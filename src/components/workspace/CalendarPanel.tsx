@@ -1,0 +1,235 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Temporal } from '@js-temporal/polyfill';
+import { useRouter } from 'next/navigation';
+import { CalendarView } from '@/components/calendar/CalendarView';
+import type { CalendarSession } from '@/components/calendar/calendarEvents';
+import { ExamDetailsModal } from '@/components/modals/ExamDetailsModal';
+import { NewSessionModal, type SessionFormValues } from '@/components/modals/NewSessionModal';
+import { SessionDetailsModal } from '@/components/modals/SessionDetailsModal';
+import { browserSupabase } from '@/lib/supabase/client';
+import { calendarRange, eventInstants, instantDate, printTime, workspaceToday } from '@/lib/workspace/dates';
+import { check, getCalendarEvents, getExam, toSession, type EventRow, type SubjectRow } from '@/lib/workspace/data';
+import type { CalendarViewType, ExamData } from '@/types';
+import { useResource } from './useResource';
+import { useWorkspace } from './WorkspaceContext';
+
+interface CalendarPanelProps {
+  initialDate?: string;
+  initialEvent?: string;
+  initialAction?: 'edit' | 'delete';
+  draft?: { title: string; subjectId: string };
+}
+
+export function CalendarPanel({ initialDate, initialEvent, initialAction, draft }: CalendarPanelProps) {
+  const { subjects, zone, notify } = useWorkspace();
+  const router = useRouter();
+  const today = workspaceToday(zone);
+  const [view, setView] = useState<CalendarViewType>(initialDate ? 'day' : 'week');
+  const [date, setDate] = useState(() => {
+    try {
+      return initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? Temporal.PlainDate.from(initialDate).toString() : today;
+    } catch { return today; }
+  });
+  const [editor, setEditor] = useState<{ date: string; row?: EventRow; draft?: CalendarPanelProps['draft'] } | undefined>(
+    () => draft && subjects.some((item) => item.id === draft.subjectId) ? { date, draft } : undefined,
+  );
+  const [selected, setSelected] = useState<{ row: EventRow; exam?: ExamData }>();
+  const [error, setError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const openedInitialEvent = useRef(false);
+  const range = calendarRange(date, view);
+  const load = useCallback(() => getCalendarEvents(browserSupabase(), range.from, range.through), [range.from, range.through]);
+  const result = useResource(load);
+  const sessions = useMemo(() => (result.value ?? []).map((row) => toCalendarSession(row, subjects, zone)), [result.value, subjects, zone]);
+  const loadNextExam = useCallback(async () => {
+    if (view !== 'day') return null;
+    return check(await browserSupabase().from('calendar_events').select('*').eq('kind', 'exam')
+      .gt('starts_at', new Date().toISOString()).order('starts_at').order('id').limit(1).maybeSingle());
+  }, [view]);
+  const upcoming = useResource(loadNextExam);
+  const nextExam = upcoming.value ? toCalendarSession(upcoming.value, subjects, zone) : undefined;
+
+  function refresh() {
+    result.refresh();
+    upcoming.refresh();
+  }
+
+  useEffect(() => {
+    if (!initialEvent || openedInitialEvent.current || !result.value) return;
+    const row = result.value.find((event) => event.id === initialEvent);
+    if (!row) return;
+    if (initialAction === 'edit') {
+      openedInitialEvent.current = true;
+      setEditor({ date: instantDate(row.starts_at, zone), row });
+      return;
+    }
+    let active = true;
+    const details = row.kind === 'exam' ? getExam(browserSupabase(), row, subjects, zone) : Promise.resolve(undefined);
+    void details.then(
+      (exam) => {
+        if (active) {
+          openedInitialEvent.current = true;
+          setSelected({ row, exam });
+          setConfirmDelete(initialAction === 'delete');
+        }
+      },
+      (cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : 'Could not open the session.'); },
+    );
+    return () => { active = false; };
+  }, [initialEvent, initialAction, result.value, subjects, zone]);
+
+  function add(onDate: string) {
+    if (!subjects.length) router.push('/subjects?new=1');
+    else setEditor({ date: onDate });
+  }
+
+  async function select(id?: string) {
+    const row = result.value?.find((event) => event.id === id);
+    if (!row) return;
+    setConfirmDelete(false);
+    setError('');
+    try {
+      const exam = row.kind === 'exam' ? await getExam(browserSupabase(), row, subjects, zone) : undefined;
+      setSelected({ row, exam });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not open the exam.');
+    }
+  }
+
+  async function changeSelected(remove: boolean) {
+    if (!selected || updating) return;
+    setUpdating(true);
+    setError('');
+    try {
+      const query = browserSupabase().from('calendar_events');
+      const update = remove ? query.delete() : query.update({ attended: !selected.row.attended });
+      const changed = check(await update.eq('id', selected.row.id).select('id').maybeSingle());
+      if (!changed) throw new Error('That session is no longer available.');
+      setSelected(undefined);
+      refresh();
+      notify(remove ? 'Session deleted.' : 'Attendance saved.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not update the session.');
+    } finally {
+      setUpdating(false);
+    }
+  }
+
+  function closeDetails() {
+    if (updating) return;
+    setConfirmDelete(false);
+    setError('');
+    setSelected(undefined);
+  }
+
+  function editDetails() {
+    if (!selected || updating) return;
+    setEditor({ date, row: selected.row });
+    closeDetails();
+  }
+
+  function deleteDetails() {
+    if (updating) return;
+    if (confirmDelete) void changeSelected(true);
+    else setConfirmDelete(true);
+  }
+
+  const bannerError = (!selected && error) || result.error || upcoming.error;
+  const detailsActions = selected && <>
+    {error && <span role="alert" className="text-sm text-rose-300">{error}</span>}
+    <button type="button" className="rounded-xl px-3 py-2 text-sm font-semibold text-zinc-300 hover:bg-cardHover"
+      disabled={updating} onClick={() => void changeSelected(false)}>
+      {selected.row.attended ? 'Undo attendance' : 'Mark attended'}
+    </button>
+  </>;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {bannerError && <p role="alert" className="px-4 py-2 text-sm text-rose-300">{bannerError} <button type="button" className="underline" onClick={() => { setError(''); refresh(); }}>Retry</button></p>}
+      {result.pending && <span role="status" className="sr-only">Loading calendar events</span>}
+      <CalendarView currentView={view} date={date} today={today} sessions={sessions} nextExam={nextExam}
+        onViewChange={setView} onDateChange={setDate} onOpenNewSession={add} onSelectSession={(item) => void select(item.id)} />
+      {editor && <EventEditor subjects={subjects} zone={zone} date={editor.date} row={editor.row} draft={editor.draft}
+        onClose={() => setEditor(undefined)} onSaved={(newDate) => {
+          setEditor(undefined); setSelected(undefined); setDate(newDate); refresh(); notify('Session saved.');
+        }} />}
+      {selected && (selected.exam
+        ? <ExamDetailsModal isOpen exam={selected.exam} onClose={closeDetails} onEdit={editDetails}
+            onDelete={deleteDetails} deleteLabel={confirmDelete ? 'Confirm delete' : undefined} extraActions={detailsActions} />
+        : <SessionDetailsModal isOpen session={toSession(selected.row, subjects, zone)} onClose={closeDetails} onEdit={editDetails}
+            onDelete={deleteDetails} deleteLabel={confirmDelete ? 'Confirm delete' : undefined} extraActions={detailsActions} />)}
+    </div>
+  );
+}
+
+function toCalendarSession(row: EventRow, subjects: SubjectRow[], zone: string): CalendarSession {
+  const end = Date.parse(row.ends_at);
+  return {
+    ...toSession(row, subjects, zone),
+    id: row.id,
+    startsAt: row.starts_at,
+    endsAt: row.ends_at,
+    startTime: printTime(row.starts_at, zone),
+    endTime: printTime(row.ends_at, zone),
+    endDate: instantDate(new Date(end - 1).toISOString(), zone),
+    durationMinutes: Math.round((end - Date.parse(row.starts_at)) / 60000),
+    coefficient: row.coefficient ?? undefined,
+    allowedMaterial: row.allowed_material ?? undefined,
+  };
+}
+
+interface EventEditorProps {
+  subjects: SubjectRow[];
+  zone: string;
+  date: string;
+  row?: EventRow;
+  draft?: CalendarPanelProps['draft'];
+  onClose: () => void;
+  onSaved: (date: string) => void;
+}
+
+function EventEditor({ subjects, zone, date, row, draft, onClose, onSaved }: EventEditorProps) {
+  const eventZone = row?.time_zone ?? zone;
+  const kind = row?.kind;
+  const initialData: SessionFormValues = {
+    type: kind === 'exam' ? kind : kind === 'revision' || draft ? 'revision' : 'university',
+    title: row?.title ?? draft?.title ?? '',
+    subjectId: row?.subject_id ?? draft?.subjectId ?? subjects[0]?.id ?? '',
+    date: row ? instantDate(row.starts_at, eventZone) : date,
+    start: row ? printTime(row.starts_at, eventZone) : '08:00',
+    duration: row ? String(Math.round((Date.parse(row.ends_at) - Date.parse(row.starts_at)) / 60000)) : '60',
+    room: row?.room ?? '',
+    professor: row?.professor ?? '',
+    description: row?.description ?? '',
+    coefficient: row?.coefficient?.toString() ?? '',
+    allowedMaterial: row?.allowed_material ?? '',
+    formatGuidelines: row?.format_guidelines.join('\n') ?? '',
+  };
+
+  async function save(data: SessionFormValues) {
+    try {
+      const isExam = data.type === 'exam';
+      const saved = {
+        subject_id: data.subjectId, title: data.title, kind: data.type, time_zone: eventZone,
+        ...eventInstants(data.date, data.start, data.duration, eventZone),
+        room: data.room || null, professor: data.professor || null, description: data.description || null,
+        coefficient: isExam && data.coefficient ? Number(data.coefficient) : null,
+        allowed_material: isExam ? data.allowedMaterial || null : null,
+        format_guidelines: isExam ? data.formatGuidelines.split('\n').map((line) => line.trim()).filter(Boolean) : [],
+      };
+      const query = browserSupabase().from('calendar_events');
+      const response = row ? await query.update(saved).eq('id', row.id).select('id').maybeSingle() : await query.insert(saved).select('id').single();
+      if (!check(response)) throw new Error('That session is no longer available.');
+      onSaved(instantDate(saved.starts_at, zone));
+    } catch (cause) {
+      if (cause instanceof RangeError) throw new Error('Choose a start time that occurs exactly once in the event time zone.');
+      throw cause;
+    }
+  }
+
+  return <NewSessionModal subjects={subjects} initialData={initialData} today={workspaceToday(eventZone)} zone={eventZone}
+    mode={row ? 'edit' : 'create'} onClose={onClose} onSubmit={save} />;
+}

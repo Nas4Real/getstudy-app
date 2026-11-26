@@ -1,0 +1,247 @@
+'use client';
+
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
+import { Sidebar } from '@/components/layout/Sidebar';
+import { ProfileDropdown } from '@/components/layout/ProfileDropdown';
+import { IconRegistry } from '@/components/common/IconRegistry';
+import { Dialog } from '@/components/common/Dialog';
+import { Toast } from '@/components/common/Toast';
+import { ToastContext } from '@/components/common/ToastContext';
+import { useNotifications } from '@/components/notifications/useNotifications';
+import { browserSupabase } from '@/lib/supabase/client';
+import { check } from '@/lib/workspace/data';
+import { readWorkspaceSubjects } from '@/lib/workspace/curriculum';
+import type { WorkspaceUser } from '@/lib/workspace/requireWorkspaceUser';
+import { WorkspaceContext } from './WorkspaceContext';
+import { useResource } from './useResource';
+import type { PageType } from '@/types';
+
+const workspacePages: readonly PageType[] = ['dashboard', 'calendar', 'tasks', 'subjects', 'documents', 'notifications', 'settings'];
+
+export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children: ReactNode }) {
+  const router = useRouter();
+  const segment = useSelectedLayoutSegment();
+  const section = workspacePages.find((page) => page === segment) ?? 'dashboard';
+  const [mobile, setMobile] = useState(false);
+  const [profile, setProfile] = useState(false);
+  const [anchor, setAnchor] = useState<'sidebar' | 'header'>('sidebar');
+  const [reminderVersion, setReminderVersion] = useState(0);
+  const [message, setMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
+  const [sessionChanged, setSessionChanged] = useState(false);
+  const refreshReminders = useCallback(() => setReminderVersion((value) => value + 1), []);
+
+  useEffect(() => {
+    const { data: { subscription } } = browserSupabase().auth.onAuthStateChange((_event, session) => {
+      if (session?.user.id === user.id) {
+        setSessionChanged(false);
+        return;
+      }
+      setSessionChanged(true);
+      router.refresh();
+    });
+    return () => subscription.unsubscribe();
+  }, [router, user.id]);
+
+  useEffect(() => {
+    setMobile(false);
+    setProfile(false);
+  }, [section]);
+
+  const loadSubjects = useCallback(() => readWorkspaceSubjects(browserSupabase()), []);
+  const loadZone = useCallback(async () => {
+    const profile = check(await browserSupabase().from('profiles').select('time_zone').eq('id', user.id).maybeSingle());
+    return profile?.time_zone ?? 'UTC';
+  }, [user.id]);
+  const subjects = useResource(loadSubjects);
+  const zone = useResource(loadZone);
+  const notifications = useNotifications({ section, ownerId: user.id,
+    zone: zone.value ?? 'UTC', subjects: subjects.value ?? [], version: reminderVersion });
+
+  const notify = useCallback((text: string) => {
+    setMessage(text);
+    window.setTimeout(() => setMessage((current) => current === text ? null : current), 3200);
+  }, []);
+
+  function navigate(page: PageType) {
+    if (!workspacePages.includes(page)) return;
+    setMobile(false);
+    setProfile(false);
+    router.push('/' + page);
+  }
+
+  async function signOut() {
+    try {
+      const { error } = await browserSupabase().auth.signOut({ scope: 'local' });
+      if (error) throw error;
+      router.replace('/login');
+      router.refresh();
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : 'Could not sign out.');
+    }
+  }
+
+  const sidebar = {
+    currentPage: section, displayName: user.name, email: user.email, availablePages: workspacePages,
+  };
+  const workspaceError = subjects.error || zone.error;
+  const ready = subjects.value !== undefined && zone.value !== undefined;
+
+  if (sessionChanged) return <p role="status" className="p-6 text-sm text-zinc-400">Checking your session…</p>;
+
+  return (
+    <ToastContext.Provider value={message}>
+      <IconRegistry />
+      <link rel="stylesheet" precedence="workspace" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600&display=swap" />
+      <div className="h-[100dvh] w-screen bg-black text-zinc-200 font-sans flex flex-col lg:flex-row p-0 sm:p-2 lg:p-3 gap-0 lg:gap-3 antialiased overflow-hidden selection:bg-white selection:text-black">
+        {/* Mobile App Bar Header */}
+        <header className="lg:hidden flex items-center justify-between px-4 py-3 bg-[#0c0c0e] border-b border-[#202026] shrink-0 z-30">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobile(true)}
+              className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-xl bg-[#18181b] border border-[#27272a] text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              aria-label="Open navigation menu"
+            >
+              <iconify-icon icon="lucide:menu" width="18" />
+            </button>
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-zinc-100 text-black flex items-center justify-center font-bold text-sm">
+                G
+              </div>
+              <span className="font-bold text-base tracking-tight text-white">GetStudy</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('notifications')}
+              className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-xl border transition-colors flex items-center justify-center relative cursor-pointer bg-[#18181b] border-[#27272a] text-zinc-300 hover:text-white"
+              aria-label="View notifications"
+              title={`${notifications.unreadCount} unread notifications`}
+            >
+              <iconify-icon icon="lucide:bell" width="16" />
+              {notifications.unreadCount > 0 && <span className="absolute top-2.5 right-2.5 size-2 rounded-full bg-red-500" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setAnchor('header');
+                setProfile((prev) => !prev);
+              }}
+              className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-full overflow-hidden border border-[#27272a] cursor-pointer"
+              aria-label="User profile and account options"
+            >
+              <img src="https://i.pravatar.cc/150?img=47" alt="Profile" className="w-full h-full object-cover" />
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Drawer (Slide-over with Backdrop) */}
+        {mobile && (
+          <Dialog label="Navigation" onClose={() => setMobile(false)}>
+          <div className="fixed inset-0 z-50 flex lg:hidden animate-fade-in">
+            <div
+              className="fixed inset-0 bg-black/80 backdrop-blur-sm transition-opacity"
+              onClick={() => setMobile(false)}
+            />
+            <div className="relative z-10 h-full animate-in slide-in-from-left duration-200">
+              <Sidebar
+                {...sidebar}
+                onSelectPage={navigate}
+                onToggleProfileDropdown={(e) => {
+                  e.stopPropagation();
+                  setMobile(false);
+                  setAnchor('header');
+                  setProfile((prev) => !prev);
+                }}
+                onCloseMobile={() => setMobile(false)}
+                isMobile={true}
+              />
+            </div>
+          </div>
+          </Dialog>
+        )}
+
+        {/* Desktop Persistent Sidebar */}
+        <Sidebar
+          {...sidebar}
+          onSelectPage={navigate}
+          onToggleProfileDropdown={(e) => {
+            e.stopPropagation();
+            setAnchor('sidebar');
+            setProfile((prev) => !prev);
+          }}
+        />
+
+        <main className="flex-1 min-w-0 min-h-0 bg-panel rounded-none lg:rounded-2xl border-0 lg:border lg:border-borderPanel shadow-2xl flex flex-col h-full overflow-hidden relative">
+          <div className="flex min-h-0 flex-1 flex-col">
+            {(actionError || workspaceError) && <div role="alert" className="border-b border-rose-950 px-4 py-3 text-sm text-rose-300">
+              {actionError || workspaceError} <button className="underline" type="button" onClick={() => {
+                setActionError('');
+                if (subjects.error) subjects.refresh();
+                if (zone.error) zone.refresh();
+              }}>Retry</button>
+            </div>}
+            {!ready && (subjects.pending || zone.pending) && <p role="status" className="p-6 text-sm text-zinc-400">Loading workspace…</p>}
+            {subjects.value && zone.value !== undefined && <WorkspaceContext.Provider value={{
+              user, subjects: subjects.value, zone: zone.value, notifications,
+              refreshSubjects: subjects.refresh, refreshZone: zone.refresh, refreshReminders, notify, signOut,
+            }}>
+              {children}
+            </WorkspaceContext.Provider>}
+          </div>
+          {/* Mobile Bottom Navigation Bar (1-Tap Tab Switching) */}
+          <nav aria-label="Main navigation" className="app-bottom-nav lg:hidden flex items-center justify-around bg-panel/95 backdrop-blur-xl border-t border-[#1e1e24] py-1.5 px-0 sm:px-2 shrink-0 z-30">
+            {[
+              { id: 'dashboard', label: 'Overview', icon: 'lucide:layout-dashboard' },
+              { id: 'calendar', label: 'Calendar', icon: 'lucide:calendar-days' },
+              { id: 'tasks', label: 'Tasks', icon: 'lucide:check-square' },
+              { id: 'flashcards', label: 'Cards', icon: 'lucide:layers' },
+              { id: 'subjects', label: 'Subjects', icon: 'lucide:book-open' },
+              { id: 'documents', label: 'Docs', icon: 'lucide:folder-open' },
+              { id: 'ai-assistant', label: 'AI', icon: 'lucide:bot' },
+            ].map((item) => {
+              const isActive = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.id as PageType)}
+                  disabled={!workspacePages.includes(item.id as PageType)}
+                  aria-label={item.label}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`flex flex-col items-center justify-center flex-1 py-1 min-h-[44px] rounded-xl transition-all cursor-pointer ${
+                    isActive ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <div
+                    className={`p-1 rounded-lg transition-all ${
+                      isActive ? 'bg-white/10 text-white' : 'text-zinc-400'
+                    }`}
+                  >
+                    <iconify-icon icon={item.icon} width="18" />
+                  </div>
+                  <span
+                    className={`max-w-full truncate text-[10px] sm:text-xs tracking-tight transition-colors ${
+                      isActive ? 'font-bold text-white' : 'font-medium text-zinc-400'
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+        </main>
+        <ProfileDropdown isOpen={profile} anchor={anchor} name={user.name} email={user.email}
+          onClose={() => setProfile(false)} onNavigateSettings={() => navigate('settings')} onSignOut={() => void signOut()} />
+        <Toast message={message} />
+      </div>
+    </ToastContext.Provider>
+  );
+}
