@@ -3,7 +3,8 @@ import type { NextConfig } from 'next';
 import { withSentryConfig } from '@sentry/nextjs/config';
 
 const connectSources = ["'self'"];
-for (const source of [process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SENTRY_DSN]) {
+const posthogHost = process.env.NEXT_PUBLIC_POSTHOG_KEY ? process.env.NEXT_PUBLIC_POSTHOG_HOST : undefined;
+for (const source of [process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SENTRY_DSN, posthogHost]) {
   if (!source || !URL.canParse(source)) continue;
   const url = new URL(source);
   if (url.protocol === 'https:' || url.protocol === 'http:') connectSources.push(url.origin);
