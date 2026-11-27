@@ -1,10 +1,11 @@
 import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
+import { withSentryConfig } from '@sentry/nextjs/config';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const connectSources = ["'self'"];
-if (supabaseUrl) {
-  const url = new URL(supabaseUrl);
+for (const source of [process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SENTRY_DSN]) {
+  if (!source || !URL.canParse(source)) continue;
+  const url = new URL(source);
   if (url.protocol === 'https:' || url.protocol === 'http:') connectSources.push(url.origin);
 }
 
@@ -36,4 +37,13 @@ const config: NextConfig = {
   },
 };
 
-export default config;
+export default withSentryConfig(config, {
+  org: 'nas4real',
+  project: 'getstudy',
+  silent: true,
+  telemetry: false,
+  bundleSizeOptimizations: { excludeTracing: true },
+  sourcemaps: { disable: !process.env.SENTRY_AUTH_TOKEN },
+  // Next.js reports App Router errors with the route template through onRequestError.
+  webpack: { autoInstrumentAppDirectory: false },
+});
