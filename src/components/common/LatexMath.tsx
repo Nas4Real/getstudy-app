@@ -56,11 +56,16 @@ export const LatexMath: React.FC<LatexMathProps> = ({
         displayMode,
         throwOnError: false,
         strict: false,
+        trust: false,
       });
     } catch {
-      return math;
+      return null;
     }
   }, [math, displayMode]);
+
+  if (html === null) {
+    return <span className={`inline-math-container select-text ${className}`}>{math}</span>;
+  }
 
   return (
     <span

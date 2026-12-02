@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify app and database
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit
+
+      - name: Check TypeScript
+        run: npm run typecheck
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: '2.119.0'
+
+      - name: Start disposable Supabase and apply migrations
+        run: |
+          supabase start -x realtime,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+          supabase migration up --local
+
+      - name: Run database tests
+        run: supabase test db
+
+      - name: Run Auth and account isolation tests
+        shell: pwsh
+        env:
+          SUPABASE_CLI: supabase
+        run: ./scripts/test-auth.ps1
+
+      - name: Configure the app for local Supabase
+        run: |
+          status=$(supabase status -o json)
+          api_url=$(jq -er '.API_URL | select(. == "http://127.0.0.1:55421")' <<< "$status")
+          key=$(jq -er '.PUBLISHABLE_KEY | strings | select(test("^[A-Za-z0-9_.-]+$"))' <<< "$status")
+          printf 'NEXT_PUBLIC_SUPABASE_URL=%s\nNEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=%s\n' "$api_url" "$key" >> "$GITHUB_ENV"
+
+      - name: Build with local Supabase
+        run: npm run build
+
+      - name: Smoke test the production build
+        run: |
+          log="$RUNNER_TEMP/getstudy-next.log"
+          node_modules/.bin/next start --hostname 127.0.0.1 --port 3100 > "$log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          login_code=$(curl --retry 15 --retry-connrefused --retry-delay 1 --max-time 5 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/login)
+          dashboard=$(curl --max-time 5 -sS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:3100/dashboard)
+          if [[ "$login_code" != '200' || "$dashboard" != '307 http://127.0.0.1:3100/login' ]]; then
+            echo "Unexpected response: /login $login_code, /dashboard $dashboard"
+            cat "$log"
+            exit 1
+          fi

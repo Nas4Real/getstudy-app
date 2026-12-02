@@ -126,3 +126,13 @@ Use the same Next.js origin throughout the local auth flow so the browser can se
 Keep callback destinations fixed on the app origin and avoid shared caching of authenticated responses. Confirmation and recovery links must be opened in the browser that started the flow. Local emails are visible at `http://127.0.0.1:55424`.
 
 With the local stack running, use PowerShell 7 to run `./scripts/test-auth.ps1`. It tests confirmation, recovery, sign-out, denied anonymous or tampered-token requests, and isolation between two verified accounts against Auth and the Data API. It then removes its disposable database accounts. For hosted setup, apply the same Auth settings, configure HTTPS redirects and SMTP, and retest access with two accounts before launch.
+
+## CI and releases
+
+GitHub Actions runs **Verify app and database** for pull requests into `main` and pushes to `main`. It installs the lockfile, checks TypeScript, audits dependencies, applies migrations to a disposable local Supabase stack, runs database and Auth tests, and smoke-tests the Next.js production build. The runner uses Node.js 26 to match Vercel and uses its own local Supabase configuration.
+
+Vercel builds branch previews and deploys `main` to Production. Review both the GitHub CI result and the Vercel Preview before merging. Require **Verify app and database** on `main` when the repository plan supports required checks.
+
+For a production release, verify the target Supabase project, review pending migrations and apply approved schema changes before any app build that needs them. Configure `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in Vercel's Production environment. Verify the production domain, Supabase Auth redirect URLs and SMTP, and any production Sentry or PostHog settings.
+
+After deployment, check the sign-in page, the signed-out workspace redirect, and a sign-in with a designated test account. Check Sentry for new errors. If the release needs rollback, use the previous Ready production deployment in Vercel and check that its app version works with the current Supabase schema. Treat database recovery as a separate operation.

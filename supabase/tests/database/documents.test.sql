@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(20);
+select plan(26);
 
 insert into auth.users (id) values
   ('00000000-0000-4000-8000-000000000031'),
@@ -99,8 +99,57 @@ select is_empty($$select id from public.documents$$, 'A student can discard an i
 
 insert into public.documents (title, file_name, category, subject_id)
 select 'Published sets', 'sets.pdf', 'problem_set', id from public.subjects;
-insert into storage.objects (bucket_id, name)
-select 'study-documents', storage_path from public.documents where title = 'Published sets';
+select set_config('getstudy.upload_path', (
+  select storage_path from public.documents where title = 'Published sets'
+), true);
+
+set local "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000032';
+select throws_ok($$
+  insert into storage.objects (bucket_id, name)
+  values ('study-documents', current_setting('getstudy.upload_path'))
+$$, '23503', null, 'Another student cannot use the owner’s reservation to upload');
+set local "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000031';
+
+reset role;
+select ok(
+  not has_table_privilege('supabase_storage_admin', 'public.documents', 'SELECT'),
+  'Storage finalization needs no direct grant on student documents'
+);
+select ok(
+  not has_function_privilege('authenticated', 'document_internal.require_upload_reservation()', 'EXECUTE')
+    and not has_function_privilege('anon', 'document_internal.require_upload_reservation()', 'EXECUTE'),
+  'The reservation trigger stays private'
+);
+
+set local role anon;
+set local "request.jwt.claim.sub" = '';
+select throws_ok($$
+  insert into storage.objects (bucket_id, name)
+  values ('study-documents', current_setting('getstudy.upload_path'))
+$$, '23503', 'Document upload reservation not found', 'Anonymous requests cannot look up an existing reservation');
+select throws_ok($$
+  insert into storage.objects (bucket_id, name)
+  values ('study-documents', '00000000-0000-4000-8000-000000000031/10000000-0000-4000-8000-000000000031')
+$$, '23503', 'Document upload reservation not found', 'Anonymous requests get the same error for an unknown path');
+reset role;
+
+-- The test runner cannot SET ROLE to the managed Storage role. Simulate its
+-- finalization privileges with a rollback-scoped revoke.
+revoke select on public.documents from service_role;
+set local role service_role;
+set local "request.jwt.claim.sub" = '';
+select lives_ok($$
+  insert into storage.objects (bucket_id, name)
+  values ('study-documents', current_setting('getstudy.upload_path'))
+$$, 'The Storage service can finalize an upload against an existing reservation');
+select throws_ok($$
+  insert into storage.objects (bucket_id, name)
+  values ('study-documents', '00000000-0000-4000-8000-000000000031/10000000-0000-4000-8000-000000000031')
+$$, '23503', null, 'Storage finalization cannot write an object after the reservation is gone');
+
+reset role;
+set local role authenticated;
+set local "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000031';
 select is_empty($$select id from public.pending_documents$$, 'A published file is absent from pending reads');
 select results_eq(
   $$select subject_name from public.library_documents$$,
@@ -108,10 +157,6 @@ select results_eq(
   'Published files are searchable by their subject'
 );
 reset role;
-select throws_ok($$
-  insert into storage.objects (bucket_id, name)
-  values ('study-documents', '00000000-0000-4000-8000-000000000031/10000000-0000-4000-8000-000000000031')
-$$, '23503', null, 'Storage finalization cannot write an object after the reservation is gone');
 
 select * from finish();
 rollback;
