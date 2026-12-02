@@ -3,7 +3,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $root
 try {
-    $statusJson = npm.cmd exec --yes --package=supabase@2.119.0 -- supabase status -o json
+    if ($env:SUPABASE_CLI) {
+        $statusJson = & $env:SUPABASE_CLI status -o json
+    } else {
+        $npm = if ($IsWindows) { 'npm.cmd' } else { 'npm' }
+        $statusJson = & $npm exec --yes --package=supabase@2.119.0 -- supabase status -o json
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Could not read local Supabase status' }
     $status = ($statusJson -join "`n") | ConvertFrom-Json
 } finally {
