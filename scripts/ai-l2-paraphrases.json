@@ -1,0 +1,98 @@
+[
+  {
+    "id": "para-photo",
+    "courseId": "biologie",
+    "category": "french_lexical",
+    "question": "Comment les plantes fabriquent-elles de l energie chimique avec le soleil ?",
+    "expectedOutcome": "excerpts",
+    "expectedPages": [
+      1
+    ]
+  },
+  {
+    "id": "para-mitose",
+    "courseId": "biologie",
+    "category": "french_lexical",
+    "question": "Division cellulaire repartissant equitablement le materiel genetique",
+    "expectedOutcome": "excerpts",
+    "expectedPages": [
+      2
+    ]
+  },
+  {
+    "id": "para-atp",
+    "courseId": "biologie",
+    "category": "french_lexical",
+    "question": "Organite qui produit du carburant cellulaire a partir du sucre",
+    "expectedOutcome": "excerpts",
+    "expectedPages": [
+      3
+    ]
+  },
+  {
+    "id": "para-ohm",
+    "courseId": "physique",
+    "category": "french_lexical",
+    "question": "Relation entre voltage et intensite dans un conducteur",
+    "expectedOutcome": "excerpts",
+    "expectedPages": [
+      3
+    ]
+  },
+  {
+    "id": "para-newton",
+    "courseId": "physique",
+    "category": "french_lexical",
+    "question": "Force d attraction universelle entre deux masses",
+    "expectedOutcome": "excerpts",
+    "expectedPages": [
+      1
+    ]
+  },
+  {
+    "id": "para-taf",
+    "courseId": "analyse",
+    "category": "french_lexical",
+    "question": "Resultat reliant pente moyenne sur un intervalle et derivee en un point interieur",
+    "expectedOutcome": "excerpts",
+    "expectedPages": [
+      3
+    ]
+  },
+  {
+    "id": "para-base",
+    "courseId": "algebre",
+    "category": "french_lexical",
+    "question": "Etendre des vecteurs lineairement independants pour generer tout l espace",
+    "expectedOutcome": "excerpts",
+    "expectedPages": [
+      3
+    ]
+  },
+  {
+    "id": "para-var",
+    "courseId": "probabilites",
+    "category": "french_lexical",
+    "question": "Indicateur de l ecart des valeurs autour de la moyenne",
+    "expectedOutcome": "excerpts",
+    "expectedPages": [
+      3
+    ]
+  },
+  {
+    "id": "para-neg-1",
+    "courseId": "biologie",
+    "category": "negative_distractor",
+    "question": "Structure des trous noirs supermassifs en astrophysique",
+    "expectedOutcome": "no_evidence",
+    "expectedPages": []
+  },
+  {
+    "id": "para-neg-2",
+    "courseId": "algebre",
+    "category": "negative_distractor",
+    "question": "Recette traditionnelle du pain au levain naturel",
+    "expectedOutcome": "no_evidence",
+    "expectedPages": []
+  }
+]

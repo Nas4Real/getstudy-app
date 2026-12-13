@@ -1,0 +1,356 @@
+{
+  "schemaVersion": "getstudy-l2-dev-corpus-v1",
+  "provenance": "synthetic_dev_only_not_release_certification",
+  "split": "dev_synthetic",
+  "locked_holdout": false,
+  "description": "Synthetic French academic development benchmark for local Karpathy retrieval baselines (B0/B1/B2/B3). Not real student data and not a locked release certification suite.",
+  "courses": [
+    {
+      "id": "analyse",
+      "title": "Analyse réelle",
+      "pages": [
+        {
+          "page": 1,
+          "label": "Exercice 12",
+          "text": "Exercice 12. Calculer la dérivée du produit (u*v)' = u'*v + u*v' et vérifier la continuité sur R."
+        },
+        {
+          "page": 2,
+          "label": "Exercice 12a",
+          "text": "Exercice 12a. La dérivée mesure le taux de variation instantané d'une fonction dérivable en un point."
+        },
+        {
+          "page": 3,
+          "label": "Théorème 3",
+          "text": "Théorème 3. Théorème des accroissements finis : si f est continue sur [a,b] et dérivable sur ]a,b[, il existe c tel que f(b)-f(a) = f'(c)(b-a). L'intégrale définie généralise l'aire sous la courbe."
+        }
+      ]
+    },
+    {
+      "id": "algebre",
+      "title": "Algèbre linéaire",
+      "pages": [
+        {
+          "page": 1,
+          "label": "Définition 2.1",
+          "text": "Définition 2.1. Un espace vectoriel sur un corps K est un ensemble muni d'une addition interne et d'une multiplication externe vérifiant les huit axiomes."
+        },
+        {
+          "page": 2,
+          "label": "Proposition 5",
+          "text": "Proposition 5. Une matrice carrée est diagonalisable si et seulement si la somme des dimensions de ses sous-espaces propres vaut n. La diagonalisation simplifie les puissances de matrices."
+        },
+        {
+          "page": 3,
+          "label": "Lemme 1",
+          "text": "Lemme 1. Toute famille libre de vecteurs dans un espace de dimension finie peut être complétée en une base."
+        }
+      ]
+    },
+    {
+      "id": "physique",
+      "title": "Physique générale",
+      "pages": [
+        {
+          "page": 1,
+          "label": "Exercice 12.1",
+          "text": "Exercice 12.1. La gravitation attire les corps massifs selon la loi universelle de Newton. La vitesse moyenne s'exprime en m/s."
+        },
+        {
+          "page": 2,
+          "label": "Exercice 12.10",
+          "text": "Exercice 12.10. La résistance électrique limite l'intensité du courant continu dans un conducteur ohmique."
+        },
+        {
+          "page": 3,
+          "label": "Formule 1.2",
+          "text": "Formule 1.2. La loi d'Ohm relie la tension U, la résistance R et le courant I par la relation U = R * I. L'énergie cinétique dépend de la masse et de la vitesse."
+        }
+      ]
+    },
+    {
+      "id": "biologie",
+      "title": "Biologie cellulaire et végétale",
+      "pages": [
+        {
+          "page": 1,
+          "label": "Chapitre 4",
+          "text": "Chapitre 4. La photosynthèse transforme l'énergie lumineuse en énergie chimique dans les chloroplastes grâce à la chlorophylle."
+        },
+        {
+          "page": 2,
+          "label": "Figure 2",
+          "text": "Figure 2. Schéma de la mitose : prophase, métaphase, anaphase et télophase assurent la répartition égale des chromosomes."
+        },
+        {
+          "page": 3,
+          "label": "Définition 4.2",
+          "text": "Définition 4.2. La respiration cellulaire oxyde le glucose dans les mitochondries pour produire de l'ATP."
+        }
+      ]
+    },
+    {
+      "id": "probabilites",
+      "title": "Probabilités et statistiques",
+      "pages": [
+        {
+          "page": 1,
+          "label": "Définition 1.1",
+          "text": "Définition 1.1. La probabilité conditionnelle de A sachant B se note P(A|B) = P(A inter B) / P(B) lorsque P(B) > 0."
+        },
+        {
+          "page": 2,
+          "label": "Formule 2.3",
+          "text": "Formule 2.3. L'espérance mathématique d'une variable aléatoire discrète X vaut la somme pondérée E[X] = somme x_i * P(X = x_i)."
+        },
+        {
+          "page": 3,
+          "label": "Théorème 4",
+          "text": "Théorème 4. La variance mesure la dispersion autour de l'espérance : Var(X) = E[X^2] - (E[X])^2."
+        }
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "id": "id-ex12",
+      "courseId": "analyse",
+      "category": "identifier_exact",
+      "question": "Explique-moi l'exercice 12",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "id-ex12a",
+      "courseId": "analyse",
+      "category": "identifier_exact",
+      "question": "Explique-moi l'exercice 12a",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [2]
+    },
+    {
+      "id": "id-th3",
+      "courseId": "analyse",
+      "category": "identifier_exact",
+      "question": "Que dit le théorème 3 ?",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [3]
+    },
+    {
+      "id": "id-def21",
+      "courseId": "algebre",
+      "category": "identifier_exact",
+      "question": "Montre la définition 2.1",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "id-ex12-1",
+      "courseId": "physique",
+      "category": "identifier_exact",
+      "question": "Où est l'exercice 12.1 ?",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "id-ex12-10",
+      "courseId": "physique",
+      "category": "identifier_exact",
+      "question": "Où est l'exercice 12.10 ?",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [2]
+    },
+    {
+      "id": "id-formule12",
+      "courseId": "physique",
+      "category": "identifier_exact",
+      "question": "Cite la formule 1.2",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [3]
+    },
+    {
+      "id": "ambig-multi-ex",
+      "courseId": "analyse",
+      "category": "identifier_ambiguous",
+      "question": "Compare les exercices 12 et 13",
+      "expectedOutcome": "clarify",
+      "expectedPages": []
+    },
+    {
+      "id": "ambig-spaced-suffix",
+      "courseId": "analyse",
+      "category": "identifier_ambiguous",
+      "question": "Montre l'exercice 12 a",
+      "expectedOutcome": "clarify",
+      "expectedPages": []
+    },
+    {
+      "id": "ambig-two-kinds",
+      "courseId": "algebre",
+      "category": "identifier_ambiguous",
+      "question": "Relie la définition 2.1 et la proposition 5",
+      "expectedOutcome": "clarify",
+      "expectedPages": []
+    },
+    {
+      "id": "lex-derivees",
+      "courseId": "analyse",
+      "category": "french_lexical",
+      "question": "dérivées",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1, 2]
+    },
+    {
+      "id": "lex-integrale",
+      "courseId": "analyse",
+      "category": "french_lexical",
+      "question": "integrale definie",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [3]
+    },
+    {
+      "id": "lex-diagonalisation",
+      "courseId": "algebre",
+      "category": "french_lexical",
+      "question": "diagonalisation matrices",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [2]
+    },
+    {
+      "id": "lex-resistance",
+      "courseId": "physique",
+      "category": "french_lexical",
+      "question": "resistance electrique",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [2]
+    },
+    {
+      "id": "lex-photosynthese",
+      "courseId": "biologie",
+      "category": "french_lexical",
+      "question": "photosynthese",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "lex-proba-cond",
+      "courseId": "probabilites",
+      "category": "french_lexical",
+      "question": "probabilite conditionnelle",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "phr-explique-photo",
+      "courseId": "biologie",
+      "category": "natural_phrasing",
+      "question": "Explique-moi la photosynthèse.",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "phr-definis-ohm",
+      "courseId": "physique",
+      "category": "natural_phrasing",
+      "question": "Définis la loi d'Ohm",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [3]
+    },
+    {
+      "id": "phr-quelle-derivee",
+      "courseId": "analyse",
+      "category": "natural_phrasing",
+      "question": "Quelle est la formule de la dérivée du produit ?",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "phr-comment-esperance",
+      "courseId": "probabilites",
+      "category": "natural_phrasing",
+      "question": "Comment calculer l'espérance mathématique ?",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [2]
+    },
+    {
+      "id": "phr-cest-quoi-ev",
+      "courseId": "algebre",
+      "category": "natural_phrasing",
+      "question": "C'est quoi un espace vectoriel ?",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "form-ohm",
+      "courseId": "physique",
+      "category": "formula_unit",
+      "question": "tension U = R * I",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [3]
+    },
+    {
+      "id": "form-vitesse-ms",
+      "courseId": "physique",
+      "category": "formula_unit",
+      "question": "vitesse moyenne m/s",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [1]
+    },
+    {
+      "id": "form-variance",
+      "courseId": "probabilites",
+      "category": "formula_unit",
+      "question": "dispersion variance Var(X)",
+      "expectedOutcome": "excerpts",
+      "expectedPages": [3]
+    },
+    {
+      "id": "neg-ex12-100",
+      "courseId": "physique",
+      "category": "negative_distractor",
+      "question": "Exercice 12.100",
+      "expectedOutcome": "no_evidence",
+      "expectedPages": []
+    },
+    {
+      "id": "neg-ex12b",
+      "courseId": "analyse",
+      "category": "negative_distractor",
+      "question": "Exercice 12b dérivée",
+      "expectedOutcome": "no_evidence",
+      "expectedPages": []
+    },
+    {
+      "id": "neg-gravitation-lunaire",
+      "courseId": "physique",
+      "category": "negative_distractor",
+      "question": "gravitation lunaire",
+      "expectedOutcome": "no_evidence",
+      "expectedPages": []
+    },
+    {
+      "id": "neg-quantique",
+      "courseId": "physique",
+      "category": "negative_distractor",
+      "question": "physique quantique",
+      "expectedOutcome": "no_evidence",
+      "expectedPages": []
+    },
+    {
+      "id": "neg-th99",
+      "courseId": "probabilites",
+      "category": "negative_distractor",
+      "question": "Théorème 99",
+      "expectedOutcome": "no_evidence",
+      "expectedPages": []
+    },
+    {
+      "id": "neg-stopwords",
+      "courseId": "biologie",
+      "category": "negative_distractor",
+      "question": "et le ou de la",
+      "expectedOutcome": "no_evidence",
+      "expectedPages": []
+    }
+  ]
+}

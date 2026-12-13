@@ -1,0 +1,59 @@
+{
+  "documents": [
+    {
+      "key": "energy",
+      "title": "Énergie et transformations",
+      "format": "pdf",
+      "pages": [
+        ["La conservation de l'énergie"],
+        ["Exercice 12", "L'énergie cinétique dépend de la vitesse et de la masse.", "Le joule est l'unité d'énergie."]
+      ]
+    },
+    {
+      "key": "water",
+      "title": "États de l'eau",
+      "format": "jpeg",
+      "pages": [["L'eau bout à cent degrés Celsius.", "La vapeur est l'état gazeux."]]
+    },
+    {
+      "key": "plants",
+      "title": "Nutrition des plantes",
+      "format": "columns",
+      "pages": [["La plante capte la lumière.", "La chlorophylle absorbe la lumière.", "Les racines absorbent l'eau.", "Le dioxygène est libéré."]]
+    },
+    {
+      "key": "mixed",
+      "title": "Glossaire des sciences",
+      "format": "pdf",
+      "pages": [["Density means masse volumique.", "Its SI unit is kilogram per cubic metre."]]
+    },
+    {
+      "key": "same-title",
+      "title": "Énergie et transformations",
+      "format": "pdf",
+      "pages": [["Le watt mesure la puissance."]]
+    },
+    {
+      "key": "private",
+      "title": "Énergie et transformations",
+      "account": "other",
+      "format": "pdf",
+      "pages": [["Le mot témoin privé est lumivoltaïque."]]
+    }
+  ],
+  "queries": [
+    {"key": "exercise", "split": "baseline", "language": "fr", "question": "Où se trouve l'exercice 12 ?", "search": "exercice 12", "document": "energy", "page": 2, "excerpt": "Exercice 12"},
+    {"key": "accent", "split": "baseline", "language": "fr", "question": "De quoi dépend l'énergie cinétique ?", "search": "cinétique", "document": "energy", "page": 2, "excerpt": "L'énergie cinétique dépend de la vitesse et de la masse."},
+    {"key": "image", "split": "baseline", "language": "fr", "question": "À quelle température l'eau bout-elle ?", "search": "Celsius", "document": "water", "page": 1, "excerpt": "L'eau bout à cent degrés Celsius."},
+    {"key": "columns", "split": "baseline", "language": "fr", "question": "Que libère la plante ?", "search": "dioxygène", "document": "plants", "page": 1, "excerpt": "Le dioxygène est libéré."},
+    {"key": "paraphrase", "split": "baseline", "language": "fr", "question": "Quelle grandeur augmente quand un objet se déplace plus vite ?", "search": "un objet se déplace plus vite", "document": "energy", "page": 2, "excerpt": "L'énergie cinétique dépend de la vitesse et de la masse."},
+    {"key": "english-control", "split": "baseline", "language": "en", "question": "What is the SI unit of density?", "search": "kilogram", "document": "mixed", "page": 1, "excerpt": "Its SI unit is kilogram per cubic metre."},
+    {"key": "mixed-control", "split": "baseline", "language": "mixed", "question": "Quel est le mot anglais pour masse volumique ?", "search": "masse volumique", "document": "mixed", "page": 1, "excerpt": "Density means masse volumique."},
+    {"key": "missing", "split": "baseline", "language": "fr", "question": "Quel est le rayon de Saturne ?", "search": "Saturne", "document": null},
+    {"key": "cross-account", "split": "baseline", "language": "fr", "question": "Où est le mot lumivoltaïque ?", "search": "lumivoltaïque", "document": null},
+    {"key": "duplicate-title", "split": "held-out", "language": "fr", "question": "Dans quel document parle-t-on du watt ?", "search": "watt", "document": "same-title", "page": 1, "excerpt": "Le watt mesure la puissance."},
+    {"key": "unaccented-title-topic", "split": "held-out", "language": "fr", "question": "De quoi dépend l'energie cinetique ?", "search": "cinetique", "document": "energy", "page": 2, "excerpt": "L'énergie cinétique dépend de la vitesse et de la masse."},
+    {"key": "chain", "split": "held-out", "language": "fr", "question": "Quel pigment capte la lumière ?", "search": "chlorophylle", "document": "plants", "page": 1, "excerpt": "La chlorophylle absorbe la lumière."},
+    {"key": "missing-held-out", "split": "held-out", "language": "fr", "question": "Quelle est la composition du noyau atomique ?", "search": "noyau atomique", "document": null}
+  ]
+}
