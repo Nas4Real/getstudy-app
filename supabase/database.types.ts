@@ -1,315 +1,1256 @@
-
-export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[]
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[]
 
 export type Database = {
-
-  "public": {
-          Tables: {
-            "calendar_events": {
-                  Row: {
-                    "allowed_material": string | null,"attended": boolean,"coefficient": number | null,"description": string | null,"ends_at": string,"format_guidelines": (string)[],"id": string,"kind": string,"owner_id": string,"professor": string | null,"room": string | null,"starts_at": string,"subject_id": string,"time_zone": string,"title": string
-                  }
-                  Insert: {
-                    "allowed_material"?: string | null,"attended"?: boolean,"coefficient"?: number | null,"description"?: string | null,"ends_at": string,"format_guidelines"?: (string)[],"id"?: string,"kind": string,"owner_id"?: string,"professor"?: string | null,"room"?: string | null,"starts_at": string,"subject_id": string,"time_zone": string,"title": string
-                  }
-                  Update: {
-                    "allowed_material"?: string | null,"attended"?: boolean,"coefficient"?: number | null,"description"?: string | null,"ends_at"?: string,"format_guidelines"?: (string)[],"id"?: string,"kind"?: string,"owner_id"?: string,"professor"?: string | null,"room"?: string | null,"starts_at"?: string,"subject_id"?: string,"time_zone"?: string,"title"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "calendar_events_subject_owner_fkey"
-      columns: ["owner_id","subject_id"]
-isOneToOne: false
-      referencedRelation: "subjects"
-      referencedColumns: ["owner_id","id"]
+  graphql_public: {
+    Tables: {
+      [_ in never]: never
     }
-                  ]
-                },"chapters": {
-                  Row: {
-                    "description": string | null,"difficulty": string | null,"estimated_hours": number | null,"id": string,"last_studied_at": string | null,"level": string,"number": number,"owner_id": string,"subject_id": string,"title": string
-                  }
-                  Insert: {
-                    "description"?: string | null,"difficulty"?: string | null,"estimated_hours"?: number | null,"id"?: string,"last_studied_at"?: string | null,"level"?: string,"number": number,"owner_id"?: string,"subject_id": string,"title": string
-                  }
-                  Update: {
-                    "description"?: string | null,"difficulty"?: string | null,"estimated_hours"?: number | null,"id"?: string,"last_studied_at"?: string | null,"level"?: string,"number"?: number,"owner_id"?: string,"subject_id"?: string,"title"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "chapters_subject_owner_fkey"
-      columns: ["owner_id","subject_id"]
-isOneToOne: false
-      referencedRelation: "subjects"
-      referencedColumns: ["owner_id","id"]
+    Views: {
+      [_ in never]: never
     }
-                  ]
-                },"document_folders": {
-                  Row: {
-                    "id": string,"name": string,"owner_id": string,"parent_id": string | null
-                  }
-                  Insert: {
-                    "id"?: string,"name": string,"owner_id"?: string,"parent_id"?: string | null
-                  }
-                  Update: {
-                    "id"?: string,"name"?: string,"owner_id"?: string,"parent_id"?: string | null
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "document_folders_parent_fkey"
-      columns: ["owner_id","parent_id"]
-isOneToOne: false
-      referencedRelation: "document_folders"
-      referencedColumns: ["owner_id","id"]
-    }
-                  ]
-                },"documents": {
-                  Row: {
-                    "category": string,"created_at": string,"file_name": string,"folder_id": string | null,"id": string,"owner_id": string,"storage_path": string | null,"subject_id": string | null,"title": string
-                  }
-                  Insert: {
-                    "category": string,"created_at"?: string,"file_name": string,"folder_id"?: string | null,"id"?: string,"owner_id"?: string,"storage_path"?: never,"subject_id"?: string | null,"title": string
-                  }
-                  Update: {
-                    "category"?: string,"created_at"?: string,"file_name"?: string,"folder_id"?: string | null,"id"?: string,"owner_id"?: string,"storage_path"?: never,"subject_id"?: string | null,"title"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "documents_folder_fkey"
-      columns: ["owner_id","folder_id"]
-isOneToOne: false
-      referencedRelation: "document_folders"
-      referencedColumns: ["owner_id","id"]
-    },{
-      foreignKeyName: "documents_subject_fkey"
-      columns: ["owner_id","subject_id"]
-isOneToOne: false
-      referencedRelation: "subjects"
-      referencedColumns: ["owner_id","id"]
-    }
-                  ]
-                },"exam_chapters": {
-                  Row: {
-                    "chapter_id": string,"event_kind": string | null,"exam_id": string,"owner_id": string,"subject_id": string
-                  }
-                  Insert: {
-                    "chapter_id": string,"event_kind"?: never,"exam_id": string,"owner_id"?: string,"subject_id": string
-                  }
-                  Update: {
-                    "chapter_id"?: string,"event_kind"?: never,"exam_id"?: string,"owner_id"?: string,"subject_id"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "exam_chapters_chapter_fkey"
-      columns: ["owner_id","subject_id","chapter_id"]
-isOneToOne: false
-      referencedRelation: "chapters"
-      referencedColumns: ["owner_id","subject_id","id"]
-    },{
-      foreignKeyName: "exam_chapters_exam_fkey"
-      columns: ["owner_id","subject_id","exam_id","event_kind"]
-isOneToOne: false
-      referencedRelation: "calendar_events"
-      referencedColumns: ["owner_id","subject_id","id","kind"]
-    }
-                  ]
-                },"notification_preferences": {
-                  Row: {
-                    "ai_digest": boolean,"assignment_24h": boolean,"assignment_2h": boolean,"class_15m": boolean,"drive_sync": boolean,"exam_48h": boolean,"exam_morning": boolean,"owner_id": string,"sound_effects": boolean
-                  }
-                  Insert: {
-                    "ai_digest"?: boolean,"assignment_24h"?: boolean,"assignment_2h"?: boolean,"class_15m"?: boolean,"drive_sync"?: boolean,"exam_48h"?: boolean,"exam_morning"?: boolean,"owner_id"?: string,"sound_effects"?: boolean
-                  }
-                  Update: {
-                    "ai_digest"?: boolean,"assignment_24h"?: boolean,"assignment_2h"?: boolean,"class_15m"?: boolean,"drive_sync"?: boolean,"exam_48h"?: boolean,"exam_morning"?: boolean,"owner_id"?: string,"sound_effects"?: boolean
-                  }
-                  Relationships: [
-
-                  ]
-                },"notifications": {
-                  Row: {
-                    "category": string,"created_at": string,"dismissed": boolean,"id": string,"is_read": boolean,"message": string,"owner_id": string,"reminder_kind": string,"source_id": string,"subject_id": string | null,"target_at": string,"title": string
-                  }
-                  Insert: {
-                    "category": string,"created_at"?: string,"dismissed"?: boolean,"id"?: string,"is_read"?: boolean,"message": string,"owner_id": string,"reminder_kind": string,"source_id": string,"subject_id"?: string | null,"target_at": string,"title": string
-                  }
-                  Update: {
-                    "category"?: string,"created_at"?: string,"dismissed"?: boolean,"id"?: string,"is_read"?: boolean,"message"?: string,"owner_id"?: string,"reminder_kind"?: string,"source_id"?: string,"subject_id"?: string | null,"target_at"?: string,"title"?: string
-                  }
-                  Relationships: [
-
-                  ]
-                },"profiles": {
-                  Row: {
-                    "id": string,"time_zone": string
-                  }
-                  Insert: {
-                    "id"?: string,"time_zone"?: string
-                  }
-                  Update: {
-                    "id"?: string,"time_zone"?: string
-                  }
-                  Relationships: [
-
-                  ]
-                },"subjects": {
-                  Row: {
-                    "code": string | null,"coefficient": number | null,"color": string,"id": string,"name": string,"owner_id": string,"professor": string | null
-                  }
-                  Insert: {
-                    "code"?: string | null,"coefficient"?: number | null,"color": string,"id"?: string,"name": string,"owner_id"?: string,"professor"?: string | null
-                  }
-                  Update: {
-                    "code"?: string | null,"coefficient"?: number | null,"color"?: string,"id"?: string,"name"?: string,"owner_id"?: string,"professor"?: string | null
-                  }
-                  Relationships: [
-
-                  ]
-                },"subtasks": {
-                  Row: {
-                    "completed": boolean,"id": string,"owner_id": string,"position": number,"task_id": string,"text": string
-                  }
-                  Insert: {
-                    "completed"?: boolean,"id"?: string,"owner_id"?: string,"position": number,"task_id": string,"text": string
-                  }
-                  Update: {
-                    "completed"?: boolean,"id"?: string,"owner_id"?: string,"position"?: number,"task_id"?: string,"text"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "subtasks_task_owner_fkey"
-      columns: ["owner_id","task_id"]
-isOneToOne: false
-      referencedRelation: "tasks"
-      referencedColumns: ["owner_id","id"]
-    }
-                  ]
-                },"tasks": {
-                  Row: {
-                    "completed": boolean,"created_at": string,"description": string | null,"due_date": string,"id": string,"owner_id": string,"priority": string,"subject_id": string | null,"title": string,"updated_at": string
-                  }
-                  Insert: {
-                    "completed"?: boolean,"created_at"?: string,"description"?: string | null,"due_date": string,"id"?: string,"owner_id"?: string,"priority": string,"subject_id"?: string | null,"title": string,"updated_at"?: string
-                  }
-                  Update: {
-                    "completed"?: boolean,"created_at"?: string,"description"?: string | null,"due_date"?: string,"id"?: string,"owner_id"?: string,"priority"?: string,"subject_id"?: string | null,"title"?: string,"updated_at"?: string
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "tasks_subject_owner_fkey"
-      columns: ["owner_id","subject_id"]
-isOneToOne: false
-      referencedRelation: "subjects"
-      referencedColumns: ["owner_id","id"]
-    }
-                  ]
-                }
-          }
-          Views: {
-            "library_documents": {
-                  Row: {
-                    "category": string | null,"created_at": string | null,"file_name": string | null,"folder_id": string | null,"id": string | null,"mime_type": string | null,"owner_id": string | null,"size_bytes": number | null,"storage_path": string | null,"subject_color": string | null,"subject_id": string | null,"subject_name": string | null,"title": string | null
-                  }
-                  Relationships: [
-                    {
-      foreignKeyName: "documents_folder_fkey"
-      columns: ["owner_id","folder_id"]
-isOneToOne: false
-      referencedRelation: "document_folders"
-      referencedColumns: ["owner_id","id"]
-    },{
-      foreignKeyName: "documents_subject_fkey"
-      columns: ["owner_id","subject_id"]
-isOneToOne: false
-      referencedRelation: "subjects"
-      referencedColumns: ["owner_id","id"]
-    }
-                  ]
-                }
-            "pending_documents": {
-              Row: {
-                created_at: string | null;
-                file_name: string | null;
-                folder_id: string | null;
-                id: string | null;
-                title: string | null;
-              };
-              Relationships: [];
-            };
-          }
-          Functions: {
-            "get_calendar_dashboard":
-{ Args: Record<PropertyKey, never>; Returns: Json
-                           },
-"get_curriculum_subjects": {
-  Args: { p_difficulty?: string; p_level?: string; p_search?: string; p_subject_ids: string[] };
-  Returns: {
-    beginner_count: number;
-    chapter_count: number;
-    hard_unmastered_count: number;
-    intermediate_count: number;
-    last_number: number;
-    mastered_count: number;
-    matching_count: number;
-    subject_id: string;
-  }[];
-},
-"get_subject_progress":
-{ Args: Record<PropertyKey, never>; Returns: {
-              "chapter_count": number,"mastered_count": number,"progress": number,"subject_id": string
-            }[]
-                           },
-"get_task_dashboard":
-{ Args: Record<PropertyKey, never>; Returns: Json
-                           },
-"list_calendar_events":
-{ Args: { "p_from": string,"p_through": string }; Returns: {
-              "allowed_material": string | null,
-"attended": boolean,
-"coefficient": number | null,
-"description": string | null,
-"ends_at": string,
-"format_guidelines": (string)[],
-"id": string,
-"kind": string,
-"owner_id": string,
-"professor": string | null,
-"room": string | null,
-"starts_at": string,
-"subject_id": string,
-"time_zone": string,
-"title": string
-            }[]
-                          SetofOptions: {
-        from: "*"
-        to: "calendar_events"
-        isOneToOne: false
-        isSetofReturn: true
-      } },
-"list_curriculum_chapters": {
-  Args: { p_subject_id: string; p_search?: string; p_level?: string; p_difficulty?: string; p_offset?: number; p_limit?: number };
-  Returns: Database['public']['Tables']['chapters']['Row'][];
-  SetofOptions: { from: "*"; to: "chapters"; isOneToOne: false; isSetofReturn: true };
-},
-"list_tasks":
-{ Args: { "p_after_due_date"?: string,"p_after_id"?: string,"p_completed"?: boolean,"p_due_from"?: string,"p_due_through"?: string,"p_limit"?: number,"p_subject_id"?: string }; Returns: Json
-                           },
-"refresh_notifications":
-{ Args: Record<PropertyKey, never>; Returns: number
-                           },
-"save_task":
-{ Args: { "p_description"?: string,"p_due_date": string,"p_priority": string,"p_subject_id": string | null,"p_subtasks"?: Json,"p_task_id"?: string,"p_title": string }; Returns: Json
-                           }
-          }
-          Enums: {
-            [_ in never]: never
-          }
-          CompositeTypes: {
-            [_ in never]: never
-          }
+    Functions: {
+      graphql: {
+        Args: {
+          extensions?: Json
+          operationName?: string
+          query?: string
+          variables?: Json
         }
+        Returns: Json
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
+  public: {
+    Tables: {
+      calendar_events: {
+        Row: {
+          allowed_material: string | null
+          attended: boolean
+          coefficient: number | null
+          description: string | null
+          ends_at: string
+          format_guidelines: string[]
+          id: string
+          kind: string
+          owner_id: string
+          professor: string | null
+          room: string | null
+          starts_at: string
+          subject_id: string
+          time_zone: string
+          title: string
+        }
+        Insert: {
+          allowed_material?: string | null
+          attended?: boolean
+          coefficient?: number | null
+          description?: string | null
+          ends_at: string
+          format_guidelines?: string[]
+          id?: string
+          kind: string
+          owner_id?: string
+          professor?: string | null
+          room?: string | null
+          starts_at: string
+          subject_id: string
+          time_zone: string
+          title: string
+        }
+        Update: {
+          allowed_material?: string | null
+          attended?: boolean
+          coefficient?: number | null
+          description?: string | null
+          ends_at?: string
+          format_guidelines?: string[]
+          id?: string
+          kind?: string
+          owner_id?: string
+          professor?: string | null
+          room?: string | null
+          starts_at?: string
+          subject_id?: string
+          time_zone?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "calendar_events_subject_owner_fkey"
+            columns: ["owner_id", "subject_id"]
+            isOneToOne: false
+            referencedRelation: "subjects"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      chapter_documents: {
+        Row: {
+          chapter_id: string
+          document_id: string
+          owner_id: string
+        }
+        Insert: {
+          chapter_id: string
+          document_id: string
+          owner_id?: string
+        }
+        Update: {
+          chapter_id?: string
+          document_id?: string
+          owner_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "chapter_documents_chapter_fkey"
+            columns: ["owner_id", "chapter_id"]
+            isOneToOne: false
+            referencedRelation: "chapters"
+            referencedColumns: ["owner_id", "id"]
+          },
+          {
+            foreignKeyName: "chapter_documents_document_fkey"
+            columns: ["owner_id", "document_id"]
+            isOneToOne: false
+            referencedRelation: "documents"
+            referencedColumns: ["owner_id", "id"]
+          },
+          {
+            foreignKeyName: "chapter_documents_document_fkey"
+            columns: ["owner_id", "document_id"]
+            isOneToOne: false
+            referencedRelation: "library_documents"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      chapters: {
+        Row: {
+          description: string | null
+          difficulty: string | null
+          estimated_hours: number | null
+          id: string
+          last_studied_at: string | null
+          level: string
+          number: number
+          owner_id: string
+          subject_id: string
+          title: string
+        }
+        Insert: {
+          description?: string | null
+          difficulty?: string | null
+          estimated_hours?: number | null
+          id?: string
+          last_studied_at?: string | null
+          level?: string
+          number: number
+          owner_id?: string
+          subject_id: string
+          title: string
+        }
+        Update: {
+          description?: string | null
+          difficulty?: string | null
+          estimated_hours?: number | null
+          id?: string
+          last_studied_at?: string | null
+          level?: string
+          number?: number
+          owner_id?: string
+          subject_id?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "chapters_subject_owner_fkey"
+            columns: ["owner_id", "subject_id"]
+            isOneToOne: false
+            referencedRelation: "subjects"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      document_folders: {
+        Row: {
+          id: string
+          name: string
+          owner_id: string
+          parent_id: string | null
+        }
+        Insert: {
+          id?: string
+          name: string
+          owner_id?: string
+          parent_id?: string | null
+        }
+        Update: {
+          id?: string
+          name?: string
+          owner_id?: string
+          parent_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "document_folders_parent_fkey"
+            columns: ["owner_id", "parent_id"]
+            isOneToOne: false
+            referencedRelation: "document_folders"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      document_pdf_passages: {
+        Row: {
+          document_id: string
+          embedding: string | null
+          extraction_method: string
+          owner_id: string
+          page_number: number
+          passage: string
+          passage_number: number
+          search_terms: unknown
+          storage_object_id: string
+          storage_version: string | null
+        }
+        Insert: {
+          document_id: string
+          embedding?: string | null
+          extraction_method?: string
+          owner_id: string
+          page_number: number
+          passage: string
+          passage_number: number
+          search_terms?: unknown
+          storage_object_id: string
+          storage_version?: string | null
+        }
+        Update: {
+          document_id?: string
+          embedding?: string | null
+          extraction_method?: string
+          owner_id?: string
+          page_number?: number
+          passage?: string
+          passage_number?: number
+          search_terms?: unknown
+          storage_object_id?: string
+          storage_version?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "document_pdf_passages_owner_id_document_id_fkey"
+            columns: ["owner_id", "document_id"]
+            isOneToOne: false
+            referencedRelation: "documents"
+            referencedColumns: ["owner_id", "id"]
+          },
+          {
+            foreignKeyName: "document_pdf_passages_owner_id_document_id_fkey"
+            columns: ["owner_id", "document_id"]
+            isOneToOne: false
+            referencedRelation: "library_documents"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      documents: {
+        Row: {
+          category: string
+          created_at: string
+          file_name: string
+          folder_id: string | null
+          id: string
+          owner_id: string
+          storage_path: string | null
+          subject_id: string | null
+          title: string
+        }
+        Insert: {
+          category: string
+          created_at?: string
+          file_name: string
+          folder_id?: string | null
+          id?: string
+          owner_id?: string
+          storage_path?: string | null
+          subject_id?: string | null
+          title: string
+        }
+        Update: {
+          category?: string
+          created_at?: string
+          file_name?: string
+          folder_id?: string | null
+          id?: string
+          owner_id?: string
+          storage_path?: string | null
+          subject_id?: string | null
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "documents_folder_fkey"
+            columns: ["owner_id", "folder_id"]
+            isOneToOne: false
+            referencedRelation: "document_folders"
+            referencedColumns: ["owner_id", "id"]
+          },
+          {
+            foreignKeyName: "documents_subject_fkey"
+            columns: ["owner_id", "subject_id"]
+            isOneToOne: false
+            referencedRelation: "subjects"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      exam_chapters: {
+        Row: {
+          chapter_id: string
+          event_kind: string | null
+          exam_id: string
+          owner_id: string
+          subject_id: string
+        }
+        Insert: {
+          chapter_id: string
+          event_kind?: string | null
+          exam_id: string
+          owner_id?: string
+          subject_id: string
+        }
+        Update: {
+          chapter_id?: string
+          event_kind?: string | null
+          exam_id?: string
+          owner_id?: string
+          subject_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "exam_chapters_chapter_fkey"
+            columns: ["owner_id", "subject_id", "chapter_id"]
+            isOneToOne: false
+            referencedRelation: "chapters"
+            referencedColumns: ["owner_id", "subject_id", "id"]
+          },
+          {
+            foreignKeyName: "exam_chapters_exam_fkey"
+            columns: ["owner_id", "subject_id", "exam_id", "event_kind"]
+            isOneToOne: false
+            referencedRelation: "calendar_events"
+            referencedColumns: ["owner_id", "subject_id", "id", "kind"]
+          },
+        ]
+      }
+      flashcards: {
+        Row: {
+          back: string
+          chapter_number: number | null
+          correct_count: number
+          created_at: string
+          formula: string | null
+          front: string
+          id: string
+          mastery: string
+          next_review_date: string
+          note: string
+          owner_id: string
+          review_count: number
+          streak: number
+          subject_id: string | null
+          tags: string[]
+          updated_at: string
+        }
+        Insert: {
+          back: string
+          chapter_number?: number | null
+          correct_count?: number
+          created_at?: string
+          formula?: string | null
+          front: string
+          id?: string
+          mastery?: string
+          next_review_date?: string
+          note?: string
+          owner_id?: string
+          review_count?: number
+          streak?: number
+          subject_id?: string | null
+          tags?: string[]
+          updated_at?: string
+        }
+        Update: {
+          back?: string
+          chapter_number?: number | null
+          correct_count?: number
+          created_at?: string
+          formula?: string | null
+          front?: string
+          id?: string
+          mastery?: string
+          next_review_date?: string
+          note?: string
+          owner_id?: string
+          review_count?: number
+          streak?: number
+          subject_id?: string | null
+          tags?: string[]
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "flashcards_subject_owner_fkey"
+            columns: ["owner_id", "subject_id"]
+            isOneToOne: false
+            referencedRelation: "subjects"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      notification_preferences: {
+        Row: {
+          ai_digest: boolean
+          assignment_24h: boolean
+          assignment_2h: boolean
+          class_15m: boolean
+          drive_sync: boolean
+          exam_48h: boolean
+          exam_morning: boolean
+          owner_id: string
+          sound_effects: boolean
+        }
+        Insert: {
+          ai_digest?: boolean
+          assignment_24h?: boolean
+          assignment_2h?: boolean
+          class_15m?: boolean
+          drive_sync?: boolean
+          exam_48h?: boolean
+          exam_morning?: boolean
+          owner_id?: string
+          sound_effects?: boolean
+        }
+        Update: {
+          ai_digest?: boolean
+          assignment_24h?: boolean
+          assignment_2h?: boolean
+          class_15m?: boolean
+          drive_sync?: boolean
+          exam_48h?: boolean
+          exam_morning?: boolean
+          owner_id?: string
+          sound_effects?: boolean
+        }
+        Relationships: []
+      }
+      notifications: {
+        Row: {
+          category: string
+          created_at: string
+          dismissed: boolean
+          id: string
+          is_read: boolean
+          message: string
+          owner_id: string
+          reminder_kind: string
+          source_id: string
+          subject_id: string | null
+          target_at: string
+          title: string
+        }
+        Insert: {
+          category: string
+          created_at?: string
+          dismissed?: boolean
+          id?: string
+          is_read?: boolean
+          message: string
+          owner_id: string
+          reminder_kind: string
+          source_id: string
+          subject_id?: string | null
+          target_at: string
+          title: string
+        }
+        Update: {
+          category?: string
+          created_at?: string
+          dismissed?: boolean
+          id?: string
+          is_read?: boolean
+          message?: string
+          owner_id?: string
+          reminder_kind?: string
+          source_id?: string
+          subject_id?: string | null
+          target_at?: string
+          title?: string
+        }
+        Relationships: []
+      }
+      profiles: {
+        Row: {
+          id: string
+          time_zone: string
+        }
+        Insert: {
+          id?: string
+          time_zone?: string
+        }
+        Update: {
+          id?: string
+          time_zone?: string
+        }
+        Relationships: []
+      }
+      subjects: {
+        Row: {
+          code: string | null
+          coefficient: number | null
+          color: string
+          id: string
+          name: string
+          owner_id: string
+          professor: string | null
+        }
+        Insert: {
+          code?: string | null
+          coefficient?: number | null
+          color: string
+          id?: string
+          name: string
+          owner_id?: string
+          professor?: string | null
+        }
+        Update: {
+          code?: string | null
+          coefficient?: number | null
+          color?: string
+          id?: string
+          name?: string
+          owner_id?: string
+          professor?: string | null
+        }
+        Relationships: []
+      }
+      subtasks: {
+        Row: {
+          completed: boolean
+          id: string
+          owner_id: string
+          position: number
+          task_id: string
+          text: string
+        }
+        Insert: {
+          completed?: boolean
+          id?: string
+          owner_id?: string
+          position: number
+          task_id: string
+          text: string
+        }
+        Update: {
+          completed?: boolean
+          id?: string
+          owner_id?: string
+          position?: number
+          task_id?: string
+          text?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "subtasks_task_owner_fkey"
+            columns: ["owner_id", "task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      tasks: {
+        Row: {
+          completed: boolean
+          created_at: string
+          description: string | null
+          due_date: string
+          id: string
+          owner_id: string
+          priority: string
+          subject_id: string | null
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          completed?: boolean
+          created_at?: string
+          description?: string | null
+          due_date: string
+          id?: string
+          owner_id?: string
+          priority: string
+          subject_id?: string | null
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          completed?: boolean
+          created_at?: string
+          description?: string | null
+          due_date?: string
+          id?: string
+          owner_id?: string
+          priority?: string
+          subject_id?: string | null
+          title?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tasks_subject_owner_fkey"
+            columns: ["owner_id", "subject_id"]
+            isOneToOne: false
+            referencedRelation: "subjects"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+    }
+    Views: {
+      chapter_library_documents: {
+        Row: {
+          chapter_id: string | null
+          document_id: string | null
+          file_name: string | null
+          mime_type: string | null
+          size_bytes: number | null
+          storage_path: string | null
+          title: string | null
+        }
+        Relationships: []
+      }
+      library_documents: {
+        Row: {
+          category: string | null
+          created_at: string | null
+          file_name: string | null
+          folder_id: string | null
+          id: string | null
+          mime_type: string | null
+          owner_id: string | null
+          size_bytes: number | null
+          storage_path: string | null
+          subject_color: string | null
+          subject_id: string | null
+          subject_name: string | null
+          title: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "documents_folder_fkey"
+            columns: ["owner_id", "folder_id"]
+            isOneToOne: false
+            referencedRelation: "document_folders"
+            referencedColumns: ["owner_id", "id"]
+          },
+          {
+            foreignKeyName: "documents_subject_fkey"
+            columns: ["owner_id", "subject_id"]
+            isOneToOne: false
+            referencedRelation: "subjects"
+            referencedColumns: ["owner_id", "id"]
+          },
+        ]
+      }
+      pending_documents: {
+        Row: {
+          created_at: string | null
+          file_name: string | null
+          folder_id: string | null
+          id: string | null
+          title: string | null
+        }
+        Insert: {
+          created_at?: string | null
+          file_name?: string | null
+          folder_id?: string | null
+          id?: string | null
+          title?: string | null
+        }
+        Update: {
+          created_at?: string | null
+          file_name?: string | null
+          folder_id?: string | null
+          id?: string | null
+          title?: string | null
+        }
+        Relationships: []
+      }
+    }
+    Functions: {
+      claim_pdf_index_job: {
+        Args: never
+        Returns: {
+          attempt: number
+          document_id: string
+          job_id: number
+          storage_object_id: string
+          storage_version: string
+        }[]
+      }
+      consume_assistant_query: { Args: never; Returns: number }
+      course_ai_account_export: { Args: { p_after?: string | null }; Returns: Json }
+      course_ai_admin_actor: { Args: never; Returns: Json }
+      course_ai_admin_audit_export: {
+        Args: { p_limit?: number }
+        Returns: Json
+      }
+      course_ai_admin_create_draft: {
+        Args: { p_config_json: Json; p_environment: string; p_reason: string }
+        Returns: Json
+      }
+      course_ai_admin_list_release_governance: {
+        Args: { p_limit?: number; p_revision_id: string }
+        Returns: Json
+      }
+      course_ai_admin_list_revisions: {
+        Args: { p_environment?: string; p_limit?: number }
+        Returns: Json
+      }
+      course_ai_admin_list_uncertain_attempts: {
+        Args: { p_limit?: number }
+        Returns: Json
+      }
+      course_ai_admin_overview: {
+        Args: { p_environment?: string }
+        Returns: Json
+      }
+      course_ai_admin_publish_revision: {
+        Args: {
+          p_expected_binding: string
+          p_expected_generation: number
+          p_reason: string
+          p_revision_id: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_reconcile_attempt: {
+        Args: {
+          p_attempt_id: string
+          p_final_state: string
+          p_input_tokens: number
+          p_output_tokens: number
+          p_reason: string
+          p_receipt_id: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_record_evaluation_run: {
+        Args: {
+          p_corpus_digest: string
+          p_corpus_id: string
+          p_expected_binding: string
+          p_expected_generation: number
+          p_metrics_json: Json
+          p_passed: boolean
+          p_reason: string
+          p_report_digest: string
+          p_revision_id: string
+          p_scorer_version: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_record_release_approval: {
+        Args: {
+          p_decision: string
+          p_evaluation_run_id: string
+          p_expected_binding: string
+          p_expected_generation: number
+          p_rationale: string
+          p_revision_id: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_rollback_config: {
+        Args: {
+          p_environment: string
+          p_expected_generation: number
+          p_reason: string
+          p_step_up_confirmed: boolean
+          p_target_revision_id: string
+        }
+        Returns: Json
+      }
+      course_ai_admin_set_budget_policy: {
+        Args: {
+          p_default_account_cap_micro_usd: number
+          p_global_cap_micro_usd: number
+          p_period_key: string
+          p_reason: string
+          p_shared_pool_micro_usd: number
+          p_step_up_confirmed: boolean
+          p_student_pool_micro_usd: number
+        }
+        Returns: Json
+      }
+      course_ai_admin_set_emergency_control: {
+        Args: {
+          p_control_key: string
+          p_disabled: boolean
+          p_reason: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_set_endpoint_status: {
+        Args: {
+          p_approval_status: string
+          p_endpoint_id: string
+          p_reason: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_update_draft: {
+        Args: {
+          p_config_json: Json
+          p_expected_draft_rev: number
+          p_reason: string
+          p_revision_id: string
+        }
+        Returns: Json
+      }
+      course_ai_admin_upsert_endpoint: {
+        Args: {
+          p_approval_status: string
+          p_capability_class: string
+          p_endpoint_id: string
+          p_expires_at: string
+          p_input_nano_usd_per_token: number
+          p_max_concurrency: number
+          p_max_rpm: number
+          p_max_tpm: number
+          p_modality: string
+          p_model_revision: string
+          p_output_nano_usd_per_token: number
+          p_private_data_approved: boolean
+          p_provider: string
+          p_reason: string
+          p_region: string
+          p_retention_policy: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_validate_draft: {
+        Args: { p_revision_id: string }
+        Returns: Json
+      }
+      course_ai_cancel: { Args: { p_run: string }; Returns: Json }
+      course_ai_claim: {
+        Args: { p_document: string; p_owner: string }
+        Returns: Json
+      }
+      course_ai_claim_run: { Args: { p_run?: string }; Returns: Json }
+      course_ai_control: {
+        Args: { p_action: string; p_document: string; p_key: string }
+        Returns: Json
+      }
+      course_ai_enqueue: {
+        Args: {
+          p_document: string
+          p_message: string
+          p_request: string
+          p_source: string
+        }
+        Returns: Json
+      }
+      course_ai_export: {
+        Args: { p_document: string; p_source: string }
+        Returns: Json
+      }
+      course_ai_file: {
+        Args: {
+          p_document: string
+          p_head?: boolean
+          p_range?: string
+          p_source: string
+        }
+        Returns: Json
+      }
+      course_ai_finish_run: {
+        Args: { p_attempt: number; p_run: string }
+        Returns: boolean
+      }
+      course_ai_fixture_read: {
+        Args: { p_from?: string; p_kind: string; p_to?: string }
+        Returns: Json
+      }
+      course_ai_publish: {
+        Args: {
+          p_document: string
+          p_object: string
+          p_owner: string
+          p_pdf: string
+          p_result: Json
+          p_version: string
+        }
+        Returns: string
+      }
+      course_ai_run: {
+        Args: {
+          p_document: string
+          p_message: string
+          p_request: string
+          p_source: string
+        }
+        Returns: Json
+      }
+      course_ai_snapshot: { Args: { p_run: string }; Returns: Json }
+      course_ai_source: { Args: { p_document: string }; Returns: Json }
+      course_ai_ticket: {
+        Args: { p_document: string; p_owner: string }
+        Returns: Json
+      }
+      course_ai_upload: {
+        Args: { p_action: string; p_id: string }
+        Returns: Json
+      }
+      course_ai_upload_result: {
+        Args: { p_document: string; p_result: string; p_token: string }
+        Returns: boolean
+      }
+      course_ai_upload_task: {
+        Args: { p_cleanup: boolean; p_document: string }
+        Returns: Json
+      }
+      find_assistant_documents: {
+        Args: { p_chapter_id?: string; p_name: string }
+        Returns: {
+          document_id: string
+          file_name: string
+          in_chapter: boolean
+          title: string
+        }[]
+      }
+      finish_pdf_index_job: {
+        Args: { p_attempt: number; p_job_id: number; p_outcome: string }
+        Returns: boolean
+      }
+      get_assistant_index_status: {
+        Args: { p_document_id: string }
+        Returns: "not_found" | "not_indexed" | "indexing" | "index_failed" | "ready"
+      }
+      get_calendar_dashboard: { Args: never; Returns: Json }
+      get_curriculum_subjects: {
+        Args: {
+          p_difficulty?: string
+          p_level?: string
+          p_search?: string
+          p_subject_ids: string[]
+        }
+        Returns: {
+          beginner_count: number
+          chapter_count: number
+          hard_unmastered_count: number
+          intermediate_count: number
+          last_number: number
+          mastered_count: number
+          matching_count: number
+          subject_id: string
+        }[]
+      }
+      get_document_crop_source: {
+        Args: { p_document_id: string; p_page: number; p_region?: number | null }
+        Returns: Json
+      }
+      get_document_index_source: {
+        Args: { p_document_id: string }
+        Returns: {
+          mime_type: string
+          storage_object_id: string
+          storage_path: string
+          storage_version: string
+        }[]
+      }
+      get_document_page_evidence: {
+        Args: { p_document_id: string; p_page: number }
+        Returns: Json
+      }
+      get_document_pdf_source: {
+        Args: { p_document_id: string }
+        Returns: {
+          storage_object_id: string
+          storage_path: string
+          storage_version: string
+        }[]
+      }
+      get_subject_progress: {
+        Args: never
+        Returns: {
+          chapter_count: number
+          mastered_count: number
+          progress: number
+          subject_id: string
+        }[]
+      }
+      get_task_dashboard: { Args: never; Returns: Json }
+      list_calendar_events: {
+        Args: { p_from: string; p_through: string }
+        Returns: {
+          allowed_material: string | null
+          attended: boolean
+          coefficient: number | null
+          description: string | null
+          ends_at: string
+          format_guidelines: string[]
+          id: string
+          kind: string
+          owner_id: string
+          professor: string | null
+          room: string | null
+          starts_at: string
+          subject_id: string
+          time_zone: string
+          title: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "calendar_events"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      list_curriculum_chapters: {
+        Args: {
+          p_difficulty?: string
+          p_level?: string
+          p_limit?: number
+          p_offset?: number
+          p_search?: string
+          p_subject_id: string
+        }
+        Returns: {
+          description: string | null
+          difficulty: string | null
+          estimated_hours: number | null
+          id: string
+          last_studied_at: string | null
+          level: string
+          number: number
+          owner_id: string
+          subject_id: string
+          title: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "chapters"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      list_tasks: {
+        Args: {
+          p_after_due_date?: string
+          p_after_id?: string
+          p_completed?: boolean
+          p_due_from?: string
+          p_due_through?: string
+          p_limit?: number
+          p_subject_id?: string
+        }
+        Returns: Json
+      }
+      publish_pdf_evidence_job: {
+        Args: {
+          p_attempt: number
+          p_embeddings: Json
+          p_job_id: number
+          p_pages: Json
+          p_passages: Json
+          p_source_sha256: string
+        }
+        Returns: number
+      }
+      publish_pdf_index_job: {
+        Args: {
+          p_attempt: number
+          p_embeddings?: Json
+          p_job_id: number
+          p_passages: Json
+        }
+        Returns: number
+      }
+      record_flashcard_reviews: {
+        Args: { p_results: Json; p_today: string }
+        Returns: {
+          back: string
+          chapter_number: number | null
+          correct_count: number
+          created_at: string
+          formula: string | null
+          front: string
+          id: string
+          mastery: string
+          next_review_date: string
+          note: string
+          owner_id: string
+          review_count: number
+          streak: number
+          subject_id: string | null
+          tags: string[]
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "flashcards"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      refresh_notifications: { Args: never; Returns: number }
+      renew_pdf_index_job: {
+        Args: { p_attempt: number; p_job_id: number }
+        Returns: boolean
+      }
+      replace_document_pdf_passages: {
+        Args: {
+          p_document_id: string
+          p_passages: Json
+          p_storage_object_id: string
+          p_storage_version: string
+        }
+        Returns: number
+      }
+      replace_document_pdf_passages_with_embeddings: {
+        Args: {
+          p_document_id: string
+          p_embeddings: Json
+          p_passages: Json
+          p_storage_object_id: string
+          p_storage_version: string
+        }
+        Returns: number
+      }
+      save_task: {
+        Args: {
+          p_description?: string
+          p_due_date: string
+          p_priority: string
+          p_subject_id: string | null
+          p_subtasks?: Json
+          p_task_id?: string
+          p_title: string
+        }
+        Returns: Json
+      }
+      search_assistant_document: {
+        Args: { p_document_id: string; p_limit?: number; p_query: string }
+        Returns: {
+          document_id: string
+          extraction_method: string
+          mime_type: string
+          page_number: number
+          passage: string
+          passage_number: number
+          title: string
+        }[]
+      }
+      search_assistant_document_hybrid: {
+        Args: {
+          p_document_id: string
+          p_embedding: string
+          p_limit?: number
+          p_query: string
+        }
+        Returns: {
+          document_id: string
+          extraction_method: string
+          mime_type: string
+          page_number: number
+          passage: string
+          passage_number: number
+          title: string
+        }[]
+      }
+      search_chapter_document_passages: {
+        Args: {
+          p_chapter_id: string
+          p_document_id?: string
+          p_embedding?: string
+          p_limit?: number
+          p_query: string
+        }
+        Returns: {
+          document_id: string
+          extraction_method: string
+          mime_type: string
+          page_number: number
+          passage: string
+          passage_number: number
+          title: string
+        }[]
+      }
+      search_chapter_pdf_hybrid: {
+        Args: {
+          p_chapter_id: string
+          p_document_id?: string
+          p_embedding: string
+          p_limit?: number
+          p_query: string
+        }
+        Returns: {
+          document_id: string
+          page_number: number
+          passage: string
+          passage_number: number
+          title: string
+        }[]
+      }
+      search_chapter_pdf_passages: {
+        Args: {
+          p_chapter_id: string
+          p_document_id?: string
+          p_limit?: number
+          p_query: string
+        }
+        Returns: {
+          document_id: string
+          page_number: number
+          passage: string
+          passage_number: number
+          title: string
+        }[]
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
 }
 
-type DatabaseWithoutInternals = Omit<Database, '__InternalSupabase'>
+type DatabaseWithoutInternals = Omit<Database, "__InternalSupabase">
 
 type DefaultSchema = DatabaseWithoutInternals[Extract<keyof Database, "public">]
 
@@ -317,107 +1258,121 @@ export type Tables<
   DefaultSchemaTableNameOrOptions extends
     | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
         DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
-    : never = never
-> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
   ? (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
       DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])[TableName] extends {
       Row: infer R
     }
     ? R
     : never
-  : DefaultSchemaTableNameOrOptions extends keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
-  ? (DefaultSchema["Tables"] & DefaultSchema["Views"])[DefaultSchemaTableNameOrOptions] extends {
-      Row: infer R
-    }
-    ? R
+  : DefaultSchemaTableNameOrOptions extends keyof (DefaultSchema["Tables"] &
+        DefaultSchema["Views"])
+    ? (DefaultSchema["Tables"] &
+        DefaultSchema["Views"])[DefaultSchemaTableNameOrOptions] extends {
+        Row: infer R
+      }
+      ? R
+      : never
     : never
-  : never
 
 export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never
-> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
   ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
       Insert: infer I
     }
     ? I
     : never
   : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
-  ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
-      Insert: infer I
-    }
-    ? I
+    ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+        Insert: infer I
+      }
+      ? I
+      : never
     : never
-  : never
 
 export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never
-> = DefaultSchemaTableNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+    : never) = never,
+> = DefaultSchemaTableNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
   ? DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"][TableName] extends {
       Update: infer U
     }
     ? U
     : never
   : DefaultSchemaTableNameOrOptions extends keyof DefaultSchema["Tables"]
-  ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
-      Update: infer U
-    }
-    ? U
+    ? DefaultSchema["Tables"][DefaultSchemaTableNameOrOptions] extends {
+        Update: infer U
+      }
+      ? U
+      : never
     : never
-  : never
 
 export type Enums<
   DefaultSchemaEnumNameOrOptions extends
     | keyof DefaultSchema["Enums"]
     | { schema: keyof DatabaseWithoutInternals },
-  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
-    : never = never
-> = DefaultSchemaEnumNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+    : never) = never,
+> = DefaultSchemaEnumNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
   ? DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"][EnumName]
   : DefaultSchemaEnumNameOrOptions extends keyof DefaultSchema["Enums"]
-  ? DefaultSchema["Enums"][DefaultSchemaEnumNameOrOptions]
-  : never
+    ? DefaultSchema["Enums"][DefaultSchemaEnumNameOrOptions]
+    : never
 
 export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
     | keyof DefaultSchema["CompositeTypes"]
     | { schema: keyof DatabaseWithoutInternals },
-  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
-    : never = never
-> = PublicCompositeTypeNameOrOptions extends { schema: keyof DatabaseWithoutInternals }
+    : never) = never,
+> = PublicCompositeTypeNameOrOptions extends {
+  schema: keyof DatabaseWithoutInternals
+}
   ? DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"][CompositeTypeName]
   : PublicCompositeTypeNameOrOptions extends keyof DefaultSchema["CompositeTypes"]
-  ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
-  : never
+    ? DefaultSchema["CompositeTypes"][PublicCompositeTypeNameOrOptions]
+    : never
 
 export const Constants = {
-  "public": {
-          Enums: {
-
-          }
-        }
+  graphql_public: {
+    Enums: {},
+  },
+  public: {
+    Enums: {},
+  },
 } as const
+
