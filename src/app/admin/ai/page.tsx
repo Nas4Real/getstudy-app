@@ -13,6 +13,10 @@ import {
   type StudioEndpointItem,
   type StudioUncertainAttemptItem,
 } from '@/components/admin/AiStudioOperationsClient';
+import {
+  AiStudioAnalyticsClient,
+  type StudioAnalyticsSummary,
+} from '@/components/admin/AiStudioAnalyticsClient';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,6 +54,7 @@ interface AdminStudioInitialData {
   readonly overview: AdminOverviewPayload;
   readonly revisions: readonly StudioRevisionItem[];
   readonly uncertainAttempts: readonly StudioUncertainAttemptItem[];
+  readonly analyticsSummary: StudioAnalyticsSummary | null;
 }
 
 function formatMicroUsd(microUsd: number): string {
@@ -62,9 +67,10 @@ async function loadStudioInitialData(): Promise<AdminStudioInitialData | null> {
     const { data: authData, error: authError } = await supabase.auth.getUser();
     if (authError || !authData.user || authData.user.is_anonymous) return null;
 
-    const [overviewRes, revisionsRes] = await Promise.all([
+    const [overviewRes, revisionsRes, analyticsRes] = await Promise.all([
       supabase.rpc('course_ai_admin_overview', { p_environment: 'local' }),
       supabase.rpc('course_ai_admin_list_revisions', { p_environment: 'local', p_limit: 50 }),
+      supabase.rpc('course_ai_admin_get_analytics_summary', { p_period_key: null }),
     ]);
     const overviewData = overviewRes.data;
     const revisionsData = revisionsRes.data;
@@ -100,10 +106,19 @@ async function loadStudioInitialData(): Promise<AdminStudioInitialData | null> {
         }
       }
     }
+    const analyticsSummary =
+      !analyticsRes.error &&
+      analyticsRes.data &&
+      typeof analyticsRes.data === 'object' &&
+      !Array.isArray(analyticsRes.data) &&
+      !('error' in analyticsRes.data)
+        ? (analyticsRes.data as unknown as StudioAnalyticsSummary)
+        : null;
     return {
       overview,
       revisions: Array.isArray(revObj.revisions) ? (revObj.revisions as StudioRevisionItem[]) : [],
       uncertainAttempts,
+      analyticsSummary,
     };
   } catch {
     // Fail closed: auth/DB outages never reveal the admin surface.
@@ -116,7 +131,7 @@ export default async function AiStudioAdminPage() {
   if (!initial) {
     notFound();
   }
-  const { overview, revisions, uncertainAttempts } = initial;
+  const { overview, revisions, uncertainAttempts, analyticsSummary } = initial;
 
   return (
     <main className="min-h-screen bg-black text-zinc-200 px-6 py-8">
@@ -204,6 +219,11 @@ export default async function AiStudioAdminPage() {
           endpoints={overview.endpoints}
           budget={overview.budget}
           uncertainAttempts={uncertainAttempts}
+        />
+
+        <AiStudioAnalyticsClient
+          actorRole={overview.actorRole}
+          initialSummary={analyticsSummary}
         />
 
         <section aria-labelledby="audit-heading" className="rounded-lg border border-zinc-800 bg-zinc-950 p-5">

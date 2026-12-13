@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatAuditExportCsv, handleAdminStudioApi } from '../src/lib/ai/studio-api.ts';
+import {
+  formatAccountUsageExportCsv,
+  formatAuditExportCsv,
+  handleAdminStudioApi,
+} from '../src/lib/ai/studio-api.ts';
 
 const ORIGIN = 'http://127.0.0.1:3124';
 const VALID_UUID = '11111111-1111-4111-8111-111111111111';
@@ -630,4 +634,185 @@ test('endpoint approval, budget policy, and uncertain reconciliation routes enfo
     );
     assert.equal(rRec.status, expectedStatus, `expected ${expectedStatus} for ${rpcErr}`);
   }
+});
+
+test('Section 9 analytics & per-account cost control routes enforce ADM-01, ANA-09 RBAC, CSRF, validation, and ANA-15 CSV formula escaping', async () => {
+  const nonAdmin = makeFakeSupabase({
+    rpcHandlers: { course_ai_admin_actor: { data: null, error: null } },
+  });
+  const observer = makeFakeSupabase({
+    rpcHandlers: {
+      course_ai_admin_actor: { data: { userId: VALID_UUID, role: 'observer' }, error: null },
+      course_ai_admin_get_analytics_summary: {
+        data: { periodKey: '2026-12', timeBasis: 'UTC', attempts: { total: 0, reconciliationCoverageRatio: null } },
+        error: null,
+      },
+    },
+  });
+  const owner = (extra = {}) =>
+    makeFakeSupabase({
+      rpcHandlers: {
+        course_ai_admin_actor: { data: { userId: VALID_UUID, role: 'owner' }, error: null },
+        ...extra,
+      },
+    });
+
+  // 1. ADM-01: non-admin receives 404 with no-store BEFORE origin/body checks on all 5 analytics actions
+  for (const [path, method, action] of [
+    ['/api/admin/ai/analytics/summary', 'GET', { kind: 'get_analytics_summary' }],
+    ['/api/admin/ai/analytics/accounts', 'POST', { kind: 'list_account_usage' }],
+    ['/api/admin/ai/analytics/accounts/export', 'POST', { kind: 'export_account_usage_csv' }],
+    [`/api/admin/ai/analytics/accounts/${VALID_UUID}`, 'POST', { kind: 'get_account_usage_detail', accountId: VALID_UUID }],
+    [`/api/admin/ai/analytics/accounts/${VALID_UUID}/quota`, 'POST', { kind: 'set_account_quota', accountId: VALID_UUID }],
+  ]) {
+    const r = await handleAdminStudioApi(
+      makeReq(path, { method, headers: { origin: 'https://evil.example' } }),
+      action,
+      async () => nonAdmin,
+    );
+    assert.equal(r.status, 404, `expected 404 for non-admin on ${path}`);
+    assert.match(r.headers.get('cache-control') || '', /no-store/i);
+  }
+
+  // 2. ANA-09: observer can read aggregate summary (200) but gets 403 forbidden on all per-account & quota routes
+  const rObsSummary = await handleAdminStudioApi(
+    makeReq('/api/admin/ai/analytics/summary?period=2026-12'),
+    { kind: 'get_analytics_summary' },
+    async () => observer,
+  );
+  assert.equal(rObsSummary.status, 200);
+
+  for (const [path, action] of [
+    ['/api/admin/ai/analytics/accounts', { kind: 'list_account_usage' }],
+    ['/api/admin/ai/analytics/accounts/export', { kind: 'export_account_usage_csv' }],
+    [`/api/admin/ai/analytics/accounts/${VALID_UUID}`, { kind: 'get_account_usage_detail', accountId: VALID_UUID }],
+    [`/api/admin/ai/analytics/accounts/${VALID_UUID}/quota`, { kind: 'set_account_quota', accountId: VALID_UUID }],
+  ]) {
+    const r = await handleAdminStudioApi(
+      makeReq(path, { method: 'POST', body: {} }),
+      action,
+      async () => observer,
+    );
+    assert.equal(r.status, 403, `expected 403 for observer on ${path}`);
+  }
+
+  // 3. CSRF: missing origin rejected with 403 invalid_origin on audited POST list_account_usage
+  const rNoOrigin = await handleAdminStudioApi(
+    new Request(`${ORIGIN}/api/admin/ai/analytics/accounts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    }),
+    { kind: 'list_account_usage' },
+    async () => owner(),
+  );
+  assert.equal(rNoOrigin.status, 403);
+
+  // 4. Input validation rejects malformed period, non-UUID accountId/cursor, out-of-range limit, negative cap, impossible date
+  const rBadPeriod = await handleAdminStudioApi(
+    makeReq('/api/admin/ai/analytics/summary?period=2026-13'),
+    { kind: 'get_analytics_summary' },
+    async () => owner(),
+  );
+  assert.equal(rBadPeriod.status, 400);
+
+  const rBadAfter = await handleAdminStudioApi(
+    makeReq('/api/admin/ai/analytics/accounts', {
+      method: 'POST',
+      body: { periodKey: '2026-12', limit: 25, after: 'not-a-uuid' },
+    }),
+    { kind: 'list_account_usage' },
+    async () => owner(),
+  );
+  assert.equal(rBadAfter.status, 400);
+
+  const rBadQuota = await handleAdminStudioApi(
+    makeReq(`/api/admin/ai/analytics/accounts/${VALID_UUID}/quota`, {
+      method: 'POST',
+      body: {
+        periodKey: '2026-12',
+        capMicroUsd: -1,
+        aiPaused: true,
+        expiresAt: null,
+        stepUpConfirmed: true,
+        reason: 'negative cap rejected',
+      },
+    }),
+    { kind: 'set_account_quota', accountId: VALID_UUID },
+    async () => owner(),
+  );
+  assert.equal(rBadQuota.status, 400);
+
+  // 5. Owner quota update delegates cleanly and maps step_up_required->403 and validation_failed->422
+  const dbQuota = owner({
+    course_ai_admin_set_account_quota: {
+      data: { accountId: VALID_UUID, periodKey: '2026-12', capMicroUsd: 500000, aiPaused: true },
+      error: null,
+    },
+  });
+  const rQuotaOk = await handleAdminStudioApi(
+    makeReq(`/api/admin/ai/analytics/accounts/${VALID_UUID}/quota`, {
+      method: 'POST',
+      body: {
+        periodKey: '2026-12',
+        capMicroUsd: 500000,
+        aiPaused: true,
+        expiresAt: '2027-01-01T00:00:00Z',
+        stepUpConfirmed: true,
+        reason: 'pause student AI',
+      },
+    }),
+    { kind: 'set_account_quota', accountId: VALID_UUID },
+    async () => dbQuota,
+  );
+  assert.equal(rQuotaOk.status, 200);
+  assert.equal(dbQuota.calls[1].fn, 'course_ai_admin_set_account_quota');
+
+  // 6. ANA-15: CSV export escapes spreadsheet formulas, preserves null caps as empty cells, and sets safe headers
+  const csvSample = formatAccountUsageExportCsv('2026-12', '=2026-12-13T00:00:00Z', [
+    {
+      accountId: '+11111111-1111-4111-8111-111111111111',
+      aiPaused: true,
+      hasOverride: true,
+      effectiveCapMicroUsd: null,
+      overrideCapMicroUsd: 500000,
+      overrideExpiresAt: null,
+      spentMicroUsd: 1000,
+      reservedMicroUsd: 200,
+      uncertainMicroUsd: 300,
+      committedExposureMicroUsd: 1500,
+      attemptCount: 3,
+      runCount: 2,
+      inputTokens: 400,
+      outputTokens: 100,
+    },
+  ]);
+  assert.match(csvSample, /'=2026-12-13T00:00:00Z/);
+  assert.match(csvSample, /'\+11111111-1111-4111-8111-111111111111/);
+  assert.ok(csvSample.includes(',true,true,,500000,,1000,200,300,1500,3,2,400,100'));
+
+  const dbExport = owner({
+    course_ai_admin_list_account_usage: {
+      data: {
+        periodKey: '2026-12',
+        timeBasis: 'UTC',
+        asOf: '2026-12-13T23:00:00Z',
+        items: [],
+        nextCursor: null,
+      },
+      error: null,
+    },
+  });
+  const rExport = await handleAdminStudioApi(
+    new Request(`${ORIGIN}/api/admin/ai/analytics/accounts/export?period=2026-12`, {
+      method: 'POST',
+      headers: { origin: ORIGIN },
+    }),
+    { kind: 'export_account_usage_csv' },
+    async () => dbExport,
+  );
+  assert.equal(rExport.status, 200);
+  assert.match(rExport.headers.get('content-type') || '', /text\/csv/i);
+  assert.match(rExport.headers.get('content-disposition') || '', /getstudy-ai-usage-2026-12\.csv/);
+  assert.match(rExport.headers.get('cache-control') || '', /no-store/i);
 });

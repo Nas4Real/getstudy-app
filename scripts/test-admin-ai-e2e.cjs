@@ -170,6 +170,19 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   await expect(obsPage.getByText('Review Current: NO')).toBeVisible();
   await expect(obsPage.getByRole('button', { name: 'Record Evaluation Run' })).toHaveCount(0);
   await expect(obsPage.getByRole('button', { name: 'Record Release Decision' })).toHaveCount(0);
+  await expect(obsPage.getByRole('heading', { name: 'Operations Analytics & Per-Account Cost Control', exact: true })).toBeVisible();
+  await expect(obsPage.getByRole('button', { name: 'Load Account Usage (Audited)' })).toHaveCount(0);
+  await expect(obsPage.getByRole('button', { name: 'Export Usage CSV' })).toHaveCount(0);
+  const obsAccountsForbidden = await obsPage.evaluate(async () => {
+    const r = await fetch('/api/admin/ai/analytics/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  });
+  assert.equal(obsAccountsForbidden.status, 403);
+  assert.equal(obsAccountsForbidden.body?.error, 'forbidden');
   await obsCtx.close();
 
   // 3. owner: sees kill-switches, operations, immutable audit events, and exports CSV
@@ -201,6 +214,24 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   assert.match(csvResult.text, /eventId,createdAt,actorRole,action,targetType,targetId,environment,reason/);
   assert.match(csvResult.text, /config\.draft\.create/);
   assert.ok(csvResult.text.includes(revId), 'expected current run revision id in exported audit CSV');
+
+  // Owner loads audited per-account usage ledger and exports formula-safe usage CSV
+  await expect(ownerPage.getByRole('button', { name: 'Load Account Usage (Audited)', exact: true })).toBeVisible();
+  await ownerPage.getByRole('button', { name: 'Load Account Usage (Audited)', exact: true }).click();
+  await expect(ownerPage.getByText(/Loaded \d+ account usage record/i)).toBeVisible({ timeout: 10000 });
+  const usageCsvRes = await ownerPage.evaluate(async () => {
+    const r = await fetch('/api/admin/ai/analytics/accounts/export', { method: 'POST', cache: 'no-store' });
+    return {
+      status: r.status,
+      ct: r.headers.get('content-type'),
+      cacheControl: r.headers.get('cache-control'),
+      text: await r.text(),
+    };
+  });
+  assert.equal(usageCsvRes.status, 200);
+  assert.match(usageCsvRes.ct || '', /text\/csv/i);
+  assert.match(usageCsvRes.cacheControl || '', /no-store/i);
+  assert.match(usageCsvRes.text, /periodKey,timeBasis,asOf,accountId,aiPaused/);
   await ownerCtx.close();
 
   assert.deepEqual(errors, []);

@@ -40,6 +40,9 @@ const REQUIRED_MIGRATIONS = [
   '20261213160000_course_ai_studio_operations.sql',
   '20261213170000_course_ai_studio_eval_approvals.sql',
   '20261213180000_flashcards.sql',
+  '20261213190000_course_ai_l2_multilabel_passages.sql',
+  '20261213200000_course_ai_l2_compound_identifiers.sql',
+  '20261213210000_course_ai_studio_analytics.sql',
 ];
 
 const REQUIRED_PGTAP_SUITES = [
@@ -56,6 +59,7 @@ const REQUIRED_PGTAP_SUITES = [
   'course_ai_studio.test.sql',
   'course_ai_studio_ops.test.sql',
   'course_ai_studio_eval_approvals.test.sql',
+  'course_ai_studio_analytics.test.sql',
   'flashcards.test.sql',
 ];
 

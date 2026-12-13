@@ -727,12 +727,44 @@ export type Database = {
         Args: { p_limit?: number; p_revision_id: string }
         Returns: Json
       }
+      course_ai_admin_get_account_usage_detail: {
+        Args: {
+          p_account_id: string
+          p_attempt_limit?: number
+          p_period_key?: string | null
+        }
+        Returns: Json
+      }
+      course_ai_admin_get_analytics_summary: {
+        Args: { p_period_key?: string | null }
+        Returns: Json
+      }
+      course_ai_admin_list_account_usage: {
+        Args: {
+          p_after?: string | null
+          p_limit?: number
+          p_period_key?: string | null
+        }
+        Returns: Json
+      }
       course_ai_admin_list_revisions: {
         Args: { p_environment?: string; p_limit?: number }
         Returns: Json
       }
       course_ai_admin_list_uncertain_attempts: {
         Args: { p_limit?: number }
+        Returns: Json
+      }
+      course_ai_admin_set_account_quota: {
+        Args: {
+          p_account_id: string
+          p_ai_paused: boolean
+          p_cap_micro_usd: number
+          p_expires_at: string | null
+          p_period_key: string
+          p_reason: string
+          p_step_up_confirmed: boolean
+        }
         Returns: Json
       }
       course_ai_admin_overview: {
