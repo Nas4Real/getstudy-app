@@ -192,6 +192,9 @@ test('buildRollbackEvalSql wraps evaluation in BEGIN/ROLLBACK with base64 payloa
   assert.match(sql, /generate_series\(0,\s*greatest\(length\(p->>'text'\)\s*-\s*1,\s*0\),\s*1000\)/i);
   assert.match(sql, /create temp table/i);
   assert.match(sql, /course_ai\.identifier\(/);
+  assert.match(sql, /course_ai\.passage_identifiers\(/);
+  assert.match(sql, /course_ai\.compute_sheet_labels\(/);
+  assert.match(sql, /course_ai\.lexical_text\(/);
   assert.match(sql, /course_ai\.french_query\(/);
 });
 

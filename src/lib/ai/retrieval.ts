@@ -325,3 +325,348 @@ export function applyRerankContract(
     })),
   };
 }
+
+// Karpathy Experiment E6 (B4): Deterministic French lexical-support abstention gate
+// for hybrid (lexical + dense) fallback. Blocks in-domain near-miss negatives where
+// dense cosine is high but domain-specific IDF lexical support is absent.
+
+const FRENCH_SUPPORT_STOPWORDS = new Set([
+  'les', 'des', 'une', 'dans', 'pour', 'avec', 'sur', 'par', 'est', 'sont', 'que', 'qui',
+  'quoi', 'quel', 'quelle', 'quels', 'quelles', 'comment', 'pourquoi', 'peut', 'peux',
+  'pouvez', 'donne', 'explique', 'montre', 'resume', 'calculer', 'determiner', 'trouver',
+  'etre', 'avoir', 'fait', 'faire', 'plus', 'moins', 'tout', 'tous', 'toute', 'toutes',
+  'cette', 'cet', 'ces', 'son', 'ses', 'leur', 'leurs', 'aux', 'dun', 'dune', 'entre',
+  'lors', 'selon', 'sans', 'tres', 'bien', 'aussi', 'comme', 'ainsi', 'donc', 'mais',
+  'ou', 'et', 'en', 'de', 'du', 'la', 'le', 'un', 'au', 'ce', 'se', 'sa', 'il', 'elle',
+  'on', 'nous', 'vous', 'ils', 'elles', 'ne', 'pas', 'si', 'suivant', 'suivante',
+  'fonction', 'signal', 'variable', 'exercice', 'question', 'partie', 'cours', 'methode',
+  'permet', 'permettant',
+]);
+
+export interface LexicalSupportPassage {
+  id: string;
+  page: number;
+  start: number;
+  text: string;
+}
+
+export interface LexicalSupportScore {
+  id: string;
+  page: number;
+  start: number;
+  matchedStems: number;
+  queryStemCount: number;
+  idfCoverage: number;
+}
+
+export interface HybridAbstentionPolicy {
+  minDenseScore?: number;
+  minMatchedStems?: number;
+  minIdfCoverage?: number;
+  rrfK?: number;
+  limit?: number;
+}
+
+export interface HybridAbstentionDecision {
+  outcome: 'excerpts' | 'no_evidence';
+  candidates: RankedCandidate[];
+  topDenseScore: number;
+  topMatchedStems: number;
+  topIdfCoverage: number;
+  reason:
+    | 'passed'
+    | 'no_candidates'
+    | 'empty_query_stems'
+    | 'below_dense_threshold'
+    | 'insufficient_lexical_support'
+    | 'below_idf_coverage';
+}
+
+export const DEFAULT_HYBRID_ABSTENTION_POLICY = Object.freeze({
+  minDenseScore: 0.82,
+  minMatchedStems: 2,
+  minIdfCoverage: 0.33,
+  rrfK: 20,
+  limit: 1,
+});
+
+function stemFrenchToken(raw: string): string {
+  let s = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (s.length > 4 && s.endsWith('s')) {
+    s = s.slice(0, -1);
+  }
+  if (
+    s.length > 5 &&
+    /(?:ation|ement|ique|euse|eur|ion|ee|er|ir|re)$/.test(s)
+  ) {
+    s = s.replace(/(?:ation|ement|ique|euse|eur|ion|ee|er|ir|re)$/, '');
+  }
+  return s;
+}
+
+export function tokenizeFrenchSupport(text: string): string[] {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const words =
+    text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[<>]/g, ' ')
+      .match(/[a-z0-9]+/g) ?? [];
+  const seen = new Set<string>();
+  const stems: string[] = [];
+  for (const w of words) {
+    if (w.length < 3 || FRENCH_SUPPORT_STOPWORDS.has(w)) continue;
+    const stemmed = stemFrenchToken(w);
+    if (stemmed.length < 3 || seen.has(stemmed)) continue;
+    seen.add(stemmed);
+    stems.push(stemmed);
+  }
+  return stems;
+}
+
+export function scoreSoftLexicalSupport(
+  query: string,
+  passages: readonly LexicalSupportPassage[],
+): LexicalSupportScore[] {
+  const seenIds = new Set<string>();
+  for (const p of passages) {
+    if (seenIds.has(p.id)) {
+      throw new RetrievalContractError(`duplicate passage id: ${p.id}`);
+    }
+    seenIds.add(p.id);
+  }
+  const queryStems = tokenizeFrenchSupport(query);
+  if (queryStems.length === 0 || passages.length === 0) return [];
+
+  const docTokenSets = passages.map((p) => ({
+    passage: p,
+    tokens: new Set(tokenizeFrenchSupport(p.text)),
+  }));
+
+  // Compute document frequency at page granularity so chunk count on one page does not skew IDF.
+  const pageTokens = new Map<number, Set<string>>();
+  for (const { passage, tokens } of docTokenSets) {
+    let pageSet = pageTokens.get(passage.page);
+    if (!pageSet) {
+      pageSet = new Set();
+      pageTokens.set(passage.page, pageSet);
+    }
+    for (const token of tokens) pageSet.add(token);
+  }
+  const pageCount = pageTokens.size;
+  const df = new Map<string, number>();
+  for (const pageSet of pageTokens.values()) {
+    for (const token of pageSet) {
+      df.set(token, (df.get(token) ?? 0) + 1);
+    }
+  }
+
+  let totalIdf = 0;
+  const stemWeight = new Map<string, number>();
+  for (const stem of queryStems) {
+    const w = Math.log((pageCount + 1) / ((df.get(stem) ?? 0) + 0.5));
+    stemWeight.set(stem, w);
+    totalIdf += w;
+  }
+
+  const scored: LexicalSupportScore[] = docTokenSets.map(({ passage, tokens }) => {
+    let matchedStems = 0;
+    let matchedIdf = 0;
+    for (const stem of queryStems) {
+      if (tokens.has(stem)) {
+        matchedStems += 1;
+        matchedIdf += stemWeight.get(stem) ?? 0;
+      }
+    }
+    return {
+      id: passage.id,
+      page: passage.page,
+      start: passage.start,
+      matchedStems,
+      queryStemCount: queryStems.length,
+      idfCoverage: totalIdf > 0 ? matchedIdf / totalIdf : 0,
+    };
+  });
+
+  scored.sort((a, b) => {
+    const qDiff = quantizeScore(b.idfCoverage) - quantizeScore(a.idfCoverage);
+    if (qDiff !== 0) return qDiff;
+    if (b.matchedStems !== a.matchedStems) return b.matchedStems - a.matchedStems;
+    if (a.page !== b.page) return a.page - b.page;
+    if (a.start !== b.start) return a.start - b.start;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+
+  return scored;
+}
+
+export function selectHybridWithAbstention(
+  query: string,
+  passages: readonly LexicalSupportPassage[],
+  denseCandidates: readonly RankedCandidate[],
+  policy: HybridAbstentionPolicy = {},
+): HybridAbstentionDecision {
+  const minDenseScore = policy.minDenseScore ?? DEFAULT_HYBRID_ABSTENTION_POLICY.minDenseScore;
+  const minMatchedStems = policy.minMatchedStems ?? DEFAULT_HYBRID_ABSTENTION_POLICY.minMatchedStems;
+  const minIdfCoverage = policy.minIdfCoverage ?? DEFAULT_HYBRID_ABSTENTION_POLICY.minIdfCoverage;
+  const rrfK = policy.rrfK ?? DEFAULT_HYBRID_ABSTENTION_POLICY.rrfK;
+  const limit = policy.limit ?? DEFAULT_HYBRID_ABSTENTION_POLICY.limit;
+
+  if (typeof minDenseScore !== 'number' || !Number.isFinite(minDenseScore) || minDenseScore < -1 || minDenseScore > 1) {
+    throw new RetrievalContractError('minDenseScore must be a finite number in [-1, 1]');
+  }
+  if (!Number.isSafeInteger(minMatchedStems) || minMatchedStems < 1) {
+    throw new RetrievalContractError('minMatchedStems must be a positive integer');
+  }
+  if (typeof minIdfCoverage !== 'number' || !Number.isFinite(minIdfCoverage) || minIdfCoverage <= 0 || minIdfCoverage > 1) {
+    throw new RetrievalContractError('minIdfCoverage must be a finite number in (0, 1]');
+  }
+  if (typeof rrfK !== 'number' || !Number.isFinite(rrfK) || rrfK <= 0) {
+    throw new RetrievalContractError('rrfK must be a positive finite number');
+  }
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new RetrievalContractError('limit must be a positive integer');
+  }
+
+  const passageIds = new Set<string>();
+  for (const p of passages) {
+    if (passageIds.has(p.id)) {
+      throw new RetrievalContractError(`duplicate passage id: ${p.id}`);
+    }
+    passageIds.add(p.id);
+  }
+
+  if (passages.length === 0 || denseCandidates.length === 0) {
+    return {
+      outcome: 'no_evidence',
+      candidates: [],
+      topDenseScore: 0,
+      topMatchedStems: 0,
+      topIdfCoverage: 0,
+      reason: 'no_candidates',
+    };
+  }
+
+  const validDense = denseCandidates.filter(
+    (c) => passageIds.has(c.id) && typeof c.score === 'number' && Number.isFinite(c.score),
+  );
+  if (validDense.length === 0) {
+    return {
+      outcome: 'no_evidence',
+      candidates: [],
+      topDenseScore: 0,
+      topMatchedStems: 0,
+      topIdfCoverage: 0,
+      reason: 'no_candidates',
+    };
+  }
+
+  const softScores = scoreSoftLexicalSupport(query, passages);
+  if (softScores.length === 0) {
+    return {
+      outcome: 'no_evidence',
+      candidates: [],
+      topDenseScore: 0,
+      topMatchedStems: 0,
+      topIdfCoverage: 0,
+      reason: 'empty_query_stems',
+    };
+  }
+
+  const softById = new Map<string, LexicalSupportScore>();
+  for (const s of softScores) {
+    if (!softById.has(s.id)) softById.set(s.id, s);
+  }
+  const denseById = new Map<string, number>();
+  for (const c of validDense) {
+    const score = c.score!;
+    const prev = denseById.get(c.id);
+    if (prev === undefined || score > prev) denseById.set(c.id, score);
+  }
+
+  const softBranchCandidates: RankedCandidate[] = softScores
+    .filter((s) => s.matchedStems >= 1)
+    .slice(0, 6)
+    .map((s) => ({ id: s.id, page: s.page, start: s.start, score: s.idfCoverage }));
+
+  const fused = fuseFamilyRrf(
+    [
+      { family: 'dense', variantId: 'e5-dense', candidates: validDense },
+      ...(softBranchCandidates.length > 0
+        ? [{ family: 'lexical' as const, variantId: 'soft-idf', candidates: softBranchCandidates }]
+        : []),
+    ],
+    { k: rrfK, weights: { dense: 1, lexical: 1 }, limit: Math.max(limit, passages.length) },
+  );
+
+  if (fused.length === 0) {
+    return {
+      outcome: 'no_evidence',
+      candidates: [],
+      topDenseScore: 0,
+      topMatchedStems: 0,
+      topIdfCoverage: 0,
+      reason: 'no_candidates',
+    };
+  }
+
+  const top = fused[0];
+  const topDenseOpt = denseById.get(top.id);
+  const topDenseScore = topDenseOpt ?? 0;
+  const topSoft = softById.get(top.id);
+  const topMatchedStems = topSoft?.matchedStems ?? 0;
+  const topIdfCoverage = topSoft?.idfCoverage ?? 0;
+
+  if (topDenseOpt === undefined || topDenseOpt < minDenseScore) {
+    return {
+      outcome: 'no_evidence',
+      candidates: [],
+      topDenseScore,
+      topMatchedStems,
+      topIdfCoverage,
+      reason: 'below_dense_threshold',
+    };
+  }
+  if (topMatchedStems < minMatchedStems) {
+    return {
+      outcome: 'no_evidence',
+      candidates: [],
+      topDenseScore,
+      topMatchedStems,
+      topIdfCoverage,
+      reason: 'insufficient_lexical_support',
+    };
+  }
+  if (topIdfCoverage < minIdfCoverage) {
+    return {
+      outcome: 'no_evidence',
+      candidates: [],
+      topDenseScore,
+      topMatchedStems,
+      topIdfCoverage,
+      reason: 'below_idf_coverage',
+    };
+  }
+
+  // Only emit candidates from the full fused shortlist that individually pass the abstention gate.
+  const admitted = fused.filter((c) => {
+    const d = denseById.get(c.id);
+    const s = softById.get(c.id);
+    return (
+      d !== undefined &&
+      d >= minDenseScore &&
+      (s?.matchedStems ?? 0) >= minMatchedStems &&
+      (s?.idfCoverage ?? 0) >= minIdfCoverage
+    );
+  });
+
+  return {
+    outcome: 'excerpts',
+    candidates: admitted.slice(0, limit),
+    topDenseScore,
+    topMatchedStems,
+    topIdfCoverage,
+    reason: 'passed',
+  };
+}

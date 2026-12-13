@@ -99,7 +99,7 @@ test('rolled-back L2 evaluation leaves zero temp tables or persistent rows in lo
     [
       '--host', localEngine, 'exec', 'supabase_db_GetStudy',
       'psql', '-XAtq', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1',
-      '-c', "select count(*) from pg_tables where tablename in ('l2_passages','l2_queries')",
+      '-c', "select count(*) from pg_tables where tablename in ('l2_pages','l2_passages','l2_queries')",
     ],
     { encoding: 'utf8', windowsHide: true, timeout: 10000 },
   );
