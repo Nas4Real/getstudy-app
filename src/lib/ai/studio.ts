@@ -1,0 +1,253 @@
+const APPROVED_BUILTIN_SKILL_IDS = new Set<string>(['course_explainer_v1']);
+
+export type AdminRole = 'owner' | 'config_editor' | 'evaluator' | 'observer';
+export type AdminPermission =
+  | 'ai.config.read'
+  | 'ai.config.edit'
+  | 'ai.config.publish'
+  | 'ai.endpoint.approve'
+  | 'ai.usage.aggregate.read'
+  | 'ai.usage.account.read'
+  | 'ai.usage.export'
+  | 'ai.budget.manage'
+  | 'ai.reconcile'
+  | 'ai.emergency.disable'
+  | 'ai.eval.record'
+  | 'ai.release.approve';
+
+export interface StudioConfigPayload {
+  readonly schemaVersion: 'ai-studio-config-v1';
+  readonly routing: {
+    readonly routineTutorEndpointId: string | null;
+    readonly routineTutorBackupEndpointId: string | null;
+  };
+  readonly retrieval: {
+    readonly embeddingSpaceId: 'e5-small-v1';
+    readonly denseFallbackEnabled: boolean;
+    readonly rrfK: number;
+    readonly maxEvidenceSpans: number;
+  };
+  readonly prompts: {
+    readonly courseExplainerVersion: string;
+  };
+  readonly skills: {
+    readonly enabledBuiltins: readonly string[];
+  };
+  readonly cachePolicy: {
+    readonly privateResponseCacheEnabled: false;
+    readonly retrievalEpochCacheEnabled: boolean;
+  };
+  readonly deferredCapabilities: {
+    readonly accountWritesEnabled: false;
+    readonly deepRouteEnabled: false;
+    readonly visualRouteEnabled: false;
+    readonly voiceEnabled: false;
+    readonly memoryEnabled: false;
+  };
+}
+
+export class StudioPolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StudioPolicyError';
+  }
+}
+
+export const ADMIN_ROLE_PERMISSIONS: Readonly<Record<AdminRole, readonly AdminPermission[]>> = {
+  owner: [
+    'ai.config.read',
+    'ai.config.edit',
+    'ai.config.publish',
+    'ai.endpoint.approve',
+    'ai.usage.aggregate.read',
+    'ai.usage.account.read',
+    'ai.usage.export',
+    'ai.budget.manage',
+    'ai.reconcile',
+    'ai.emergency.disable',
+  ],
+  config_editor: ['ai.config.read', 'ai.config.edit', 'ai.usage.aggregate.read'],
+  evaluator: ['ai.config.read', 'ai.usage.aggregate.read', 'ai.eval.record', 'ai.release.approve'],
+  observer: ['ai.config.read', 'ai.usage.aggregate.read'],
+};
+
+const SENSITIVE_AUDIT_KEY_RE =
+  /(secret|key|token|password|auth|bearer|cookie|credential|prompt|quote|content|transcript|body)/i;
+const FORMULA_PREFIX_RE = /^[\s]*[=+\-@\t\r\n]/;
+
+function isTrimmedNonEmpty(value: unknown, maxLen: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= maxLen &&
+    value.trim() === value &&
+    !value.includes('\0')
+  );
+}
+
+export function canRolePerform(role: string, permission: AdminPermission): boolean {
+  if (typeof role !== 'string' || !Object.hasOwn(ADMIN_ROLE_PERMISSIONS, role)) {
+    return false;
+  }
+  const perms = ADMIN_ROLE_PERMISSIONS[role as AdminRole];
+  return perms.includes(permission);
+}
+
+export function validateStudioConfig(raw: unknown): { readonly valid: boolean; readonly errors: readonly string[] } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new StudioPolicyError('studio config must be a JSON object');
+  }
+  const obj = raw as Record<string, unknown>;
+  const errors: string[] = [];
+
+  if (obj.schemaVersion !== 'ai-studio-config-v1') {
+    errors.push('schemaVersion must be ai-studio-config-v1');
+  }
+
+  // Routing
+  const routing = obj.routing;
+  if (!routing || typeof routing !== 'object' || Array.isArray(routing)) {
+    errors.push('routing object required');
+  } else {
+    const r = routing as Record<string, unknown>;
+    const primary = r.routineTutorEndpointId;
+    const backup = r.routineTutorBackupEndpointId;
+    if (primary !== null && !isTrimmedNonEmpty(primary, 128)) {
+      errors.push('routing.routineTutorEndpointId must be null or a valid endpoint ID');
+    }
+    if (backup !== null && !isTrimmedNonEmpty(backup, 128)) {
+      errors.push('routing.routineTutorBackupEndpointId must be null or a valid endpoint ID');
+    }
+    if (backup !== null && primary === null) {
+      errors.push('routing.routineTutorBackupEndpointId cannot be set without a primary endpoint');
+    }
+    if (backup !== null && primary !== null && backup === primary) {
+      errors.push('routing.routineTutorBackupEndpointId must differ from primary endpoint');
+    }
+  }
+
+  // Retrieval
+  const retrieval = obj.retrieval;
+  if (!retrieval || typeof retrieval !== 'object' || Array.isArray(retrieval)) {
+    errors.push('retrieval object required');
+  } else {
+    const ret = retrieval as Record<string, unknown>;
+    if (ret.embeddingSpaceId !== 'e5-small-v1') {
+      errors.push('retrieval.embeddingSpaceId must be pinned e5-small-v1');
+    }
+    if (typeof ret.denseFallbackEnabled !== 'boolean') {
+      errors.push('retrieval.denseFallbackEnabled must be boolean');
+    }
+    if (typeof ret.rrfK !== 'number' || !Number.isSafeInteger(ret.rrfK) || ret.rrfK < 1 || ret.rrfK > 200) {
+      errors.push('retrieval.rrfK must be an integer between 1 and 200');
+    }
+    if (
+      typeof ret.maxEvidenceSpans !== 'number' ||
+      !Number.isSafeInteger(ret.maxEvidenceSpans) ||
+      ret.maxEvidenceSpans < 1 ||
+      ret.maxEvidenceSpans > 12
+    ) {
+      errors.push('retrieval.maxEvidenceSpans must be an integer between 1 and 12');
+    }
+  }
+
+  // Prompts
+  const prompts = obj.prompts;
+  if (!prompts || typeof prompts !== 'object' || Array.isArray(prompts)) {
+    errors.push('prompts object required');
+  } else {
+    const p = prompts as Record<string, unknown>;
+    if (!isTrimmedNonEmpty(p.courseExplainerVersion, 32)) {
+      errors.push('prompts.courseExplainerVersion must be a non-empty version string');
+    }
+  }
+
+  // Skills
+  const skills = obj.skills;
+  if (!skills || typeof skills !== 'object' || Array.isArray(skills)) {
+    errors.push('skills object required');
+  } else {
+    const s = skills as Record<string, unknown>;
+    if (!Array.isArray(s.enabledBuiltins) || s.enabledBuiltins.length < 1 || s.enabledBuiltins.length > 4) {
+      errors.push('skills.enabledBuiltins must contain 1 to 4 approved built-in skills');
+    } else {
+      const seenSkills = new Set<string>();
+      for (const skillId of s.enabledBuiltins) {
+        if (typeof skillId !== 'string' || !APPROVED_BUILTIN_SKILL_IDS.has(skillId)) {
+          errors.push(`skills.enabledBuiltins contains unapproved skill: ${String(skillId)}`);
+        } else if (seenSkills.has(skillId)) {
+          errors.push(`skills.enabledBuiltins contains duplicate skill: ${skillId}`);
+        } else {
+          seenSkills.add(skillId);
+        }
+      }
+    }
+  }
+
+  // Cache policy: private response cache MUST remain disabled under V3.1.1
+  const cachePolicy = obj.cachePolicy;
+  if (!cachePolicy || typeof cachePolicy !== 'object' || Array.isArray(cachePolicy)) {
+    errors.push('cachePolicy object required');
+  } else {
+    const c = cachePolicy as Record<string, unknown>;
+    if (c.privateResponseCacheEnabled !== false) {
+      errors.push('cachePolicy.privateResponseCacheEnabled must remain false');
+    }
+    if (typeof c.retrievalEpochCacheEnabled !== 'boolean') {
+      errors.push('cachePolicy.retrievalEpochCacheEnabled must be boolean');
+    }
+  }
+
+  // Deferred capabilities cannot be activated via admin config before their release gates
+  const deferred = obj.deferredCapabilities;
+  if (!deferred || typeof deferred !== 'object' || Array.isArray(deferred)) {
+    errors.push('deferredCapabilities object required');
+  } else {
+    const d = deferred as Record<string, unknown>;
+    for (const flag of ['accountWritesEnabled', 'deepRouteEnabled', 'visualRouteEnabled', 'voiceEnabled', 'memoryEnabled']) {
+      if (d[flag] !== false) {
+        errors.push(`deferred capability ${flag} must remain false in MVP`);
+      }
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+export function escapeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  let text = String(value);
+  let mustQuote = false;
+  if (FORMULA_PREFIX_RE.test(text)) {
+    text = `'${text}`;
+    mustQuote = true;
+  }
+  if (mustQuote || /[",\r\n\t]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+  return text;
+}
+
+export function sanitizeAuditDetails(value: unknown, depth = 0): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {};
+  }
+  return sanitizeValue(value, depth) as Record<string, unknown>;
+}
+
+function sanitizeValue(value: unknown, depth: number): unknown {
+  if (depth > 6) return '[TRUNCATED]';
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map(item => sanitizeValue(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_AUDIT_KEY_RE.test(key)) {
+      out[key] = '[REDACTED]';
+    } else {
+      out[key] = sanitizeValue(val, depth + 1);
+    }
+  }
+  return out;
+}
