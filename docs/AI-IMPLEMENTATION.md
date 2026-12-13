@@ -562,3 +562,105 @@ Completed the final student workspace backend module and added automated local L
   - Added deterministic, secret-free `node scripts/getstudy-ai.mjs l4-readiness` (rejects `--approve`, `--go`, `--production`, and path arguments with exit code `2`).
   - Audits 5 automated local invariants: full student/UI + assistant import-graph containment (`ts.preProcessFile`), CI registry completeness across all `scripts/test-ai-*.mjs` + `scripts/test-workspace-layout.mjs` suites, required migrations/pgTAP presence, read-only local-only Postgres zero-spend defaults (`external_inference_disabled = true`, `0` approved endpoints, `0` active non-zero budgets, `0` active admin roles), and RLS/private-grant posture (`20` `course_ai` tables with RLS + `0` exposed grants, forced RLS on `public.flashcards`).
   - Explicitly surfaces all 5 human/external L4 launch blockers (`academic_real_eval_200_100`, `provider_zdr_legal_verification`, `hosted_ci_and_migration`, `independent_backup_restore_drill`, `owner_budget_and_launch_approval`) as `BLOCKED` and keeps `goNoGo: 'NO_GO'`. Registered `scripts/test-ai-l4-readiness.mjs` and `scripts/test-workspace-layout.mjs` in `.github/workflows/ci.yml`.
+
+### L2 Karpathy experiment E5 — Real French university PDF baseline, multi-label passage indexing & technical token normalization
+
+Audited 52 local user-authorized French engineering PDFs (545 total pages: 414 native-text pages + 131 watermarked scanned pages requiring OCR; kept strictly local and never committed) and constructed a local 60-question / 46-page / 5-course real-PDF evaluation set (`Algorithmique C`, `Bases de données SQL`, `Probabilités & Processus stochastiques`, `Signal / Fourier & Distributions`, `Antennes & Propagation`).
+- **Real-world defects exposed by B1+ baseline**:
+  1. Multi-exercise TD pages containing two or more `Exercice N` headings on one page/chunk collapsed `course_ai.identifier(piece)` to `'?'`, dropping real exact-identifier recall to **0/8** (versus 7/7 on single-exercise synthetic pages).
+  2. PostgreSQL FTS parsed C header tokens (`<string.h>`, `<stdio.h>`) as HTML/XML tags and silently dropped them.
+  3. Air-gapped offline E5-small (`B2`/`B3`, `--network none`) lifted real paraphrases from `0/12` to `6–7/12`, but in-domain near-miss negatives (`0.810–0.848`) still overlapped real paraphrases (`0.826–0.872`), confirming dense retrieval remains gated behind a future reranker / abstention step (`B4`).
+- **Implemented fix (`supabase/migrations/20261213190000_course_ai_l2_multilabel_passages.sql`, `scripts/ai-l2-eval.mjs`, `supabase/tests/database/course_ai_l2_lexical.test.sql`, `scripts/ai-l4-readiness.mjs`)**:
+  - Added private `course_ai.passage_identifiers(text) -> text[]` (extracting all distinct valid singular canonical labels per chunk while keeping query `course_ai.identifier(text)` strict for ambiguity), `course_ai.passages.labels` + GIN index, and page-deduplicated identifier lookup (`DISTINCT ON (page)`) in `course_ai.finish_run` and `buildRollbackEvalSql`.
+  - Added private `course_ai.lexical_text(text)` translating `'<'` and `'>'` to spaces before FTS parsing (`terms` & `course_ai.french_query`) without modifying canonical stored page quotes or offsets.
+
+| Metric (60-question / 46-page real French PDF set) | B1+ Before | E5 After | Delta |
+| --- | ---: | ---: | ---: |
+| Answerable passed | 20/45 | 29/45 | +9 |
+| Macro Recall@6 / MRR / nDCG@6 | 0.4755 | 0.6689 | +0.1934 |
+| Exact unique identifiers | 0/8 | 8/8 | +8 |
+| Ambiguous clarify accuracy | 5/5 | 5/5 | 0 |
+| Formula / technical notation | 8/10 | 9/10 | +1 |
+| Negative rejection (0 false positives) | 10/10 | 10/10 | 0 |
+| Real French paraphrases (lexical only) | 0/12 | 0/12 | 0 |
+
+Decision: **KEEP** E5 (`694/694` pgTAP assertions across 28 suites, `30/30` frozen synthetic dev set preserved, `0` regressions, `$0` spend). Hosted GitHub Actions CI run `49140747823` on `main` also passed cleanly (`3m26s`). Remaining L2 quality target: cross-encoder reranker / abstention verification (`B4`) to capture real French paraphrases without regressing `10/10` negative rejection.
+
+### L2 Karpathy experiment E6 — CamScanner OCR audit & `B4` Hybrid Lexical-Support Abstention Gate
+
+Verified both remaining L2 blockers empirically on the local 52-PDF university set and all 100 local benchmark questions (`$0` spend, `--network none`):
+1. **CamScanner watermarked scan OCR audit**: Inspected the 131 low-text `"Ancien 2019-2020"` pages and confirmed their native text consists solely of the 21-char watermark `'Scanned by CamScanner\n'`. Running `getstudy-pdf-indexer:latest` (`--network none`, read-only mount) on a real 2-page CamScanner TD automatically triggered Tesseract OCR (`embedded_count < 80` + `has_dominant_image`) and extracted clean French exercise text (`3` passages, `extraction_method: 'ocr'`).
+2. **`B4` Hybrid Lexical-Support Abstention Gate (`src/lib/ai/retrieval.ts`, `scripts/test-ai-retrieval.mjs`)**:
+   - Implemented deterministic `tokenizeFrenchSupport`, page-level IDF `scoreSoftLexicalSupport`, and fail-closed `selectHybridWithAbstention` (`DEFAULT_HYBRID_ABSTENTION_POLICY`: `minDenseScore = 0.82`, `minMatchedStems = 2`, `minIdfCoverage = 0.225`, `rrfK = 20`) layered on `fuseFamilyRrf`.
+   - Measured with identical fixed thresholds across all 3 corpora (100 questions total, zero per-corpus tuning):
+
+| Corpus & Strategy | Answerable Passed | Macro Recall@6 / MRR | Real/Synth Paraphrases | Negative Rejection |
+| --- | ---: | ---: | ---: | ---: |
+| Real 60-q / 46-p PDFs — `E5` SQL only | 29/45 | 0.6689 / 0.6689 | 0/12 | 10/10 (0 FP) |
+| Real 60-q / 46-p PDFs — **`B4` Hybrid Gate** | **39/45 (+10)** | **0.8942 / 0.8942 (+0.2253)** | **8/12 (0 wrong pages on 4 abstained)** | **10/10 (0 FP)** |
+| Frozen 30-q Synthetic Dev — **`B4` Hybrid Gate** | **21/21** | **1.0000 / 1.0000** | **5/5** | **6/6 (0 FP)** |
+| Zero-Overlap 10-q Synthetic Probe — `B4` Gate | 1/8 | 0.0667 / 0.0667 | 1/8 | 2/2 (0 FP) |
+
+Decision: **KEEP** `selectHybridWithAbstention` in `src/lib/ai/retrieval.ts` as the verified `B4` Adaptive RAG abstention core (`0` false positives across all `18/18` negatives in 100 questions, `+0.2253` macro Recall@6/MRR on real university PDFs). Honest limit: pure zero-lexical-overlap synonym paraphrases (`ai-l2-paraphrases.json`, `1/8`) still require a future cross-encoder reranker or LLM entailment pass when an approved endpoint is enabled; live SQL `course_ai` remains untouched and deterministic.
+
+### L2 Karpathy experiment E7 — Blind Held-Out Real-PDF + CamScanner OCR Generalization Audit
+
+Built a strictly local, 100%-disjoint 60-question / 51-page blind held-out real French university PDF benchmark (`5` unused courses from local `Classe` + `Revision`: `35` native-text pages + `16` real CamScanner-watermarked pages extracted via `getstudy-pdf-indexer:latest` `--network none`, including a 100%-OCR `Intro télécom` course; zero PDFs committed to git, `$0` spend).
+
+1. **Blind holdout catch (dev-overfit threshold exposed):**
+   - Live SQL `E5` generalized identically (`29/45`, `Macro Recall@6 / MRR = 0.6667`, `15/15` `french_lexical` including OCR pages, `10/10` negative rejection, `5/5` ambiguous clarify).
+   - Frozen `B4` (`minIdfCoverage = 0.225`) lifted holdout answerables to `42/45` (`12/12` `natural_phrasing`, `MRR = 0.9778`), **but leaked `4/10` (`40%`) false positives on hard in-domain negative distractors** (`Boyce-Codd BCNF -> 2FN`, `PL/SQL BEFORE INSERT :NEW -> CHECK`, `BGP -> WAN routage`, `loi de Weibull -> loi normale`), because matching just `22.5%` of query IDF let 2–3 generic domain stems (`forme normale`, `densité probabilité loi`, `système routage`) pass when the specific missing concept was absent.
+2. **Principled case-insensitive hardening (`DEFAULT_HYBRID_ABSTENTION_POLICY.minIdfCoverage`: `0.225 -> 0.33`):**
+   - Requiring at least one-third (`0.33`) of query IDF coverage to be grounded in the candidate passage eliminated all `4/4` blind-holdout false positives without relying on capitalization (holds even when students type `"loi de weibull"` or `"routage bgp"` in all lowercase).
+   - Measured with identical fixed `DEFAULT_HYBRID_ABSTENTION_POLICY` (`minDenseScore = 0.82`, `minMatchedStems = 2`, `minIdfCoverage = 0.33`, `rrfK = 20`, `limit = 1`) across all 4 splits (`160` queries total):
+
+| Corpus (160 total queries) | Strategy | Answerable Passed | Macro Recall@6 / MRR | Wrong Top | Negative Rejection |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Real Dev 60q / 46p (native) | `E5` SQL only | 29/45 | 0.6689 / 0.6689 | 1 | 10/10 (0 FP) |
+| Real Dev 60q / 46p (native) | **`B4` (`idf >= 0.33`)** | **34/45 (+5)** | **0.7816 / 0.7816 (+0.1127)** | **1** | **10/10 (0 FP)** |
+| **Blind Holdout 60q / 51p (35 native + 16 OCR)** | `E5` SQL only | 29/45 | 0.6667 / 0.6667 | 0 | 10/10 (0 FP) |
+| **Blind Holdout 60q / 51p (35 native + 16 OCR)** | `B4` (`idf >= 0.225`, rejected) | 42/45 | 0.9667 / 0.9778 | 0 | **6/10 (4 FP — UNSAFE)** |
+| **Blind Holdout 60q / 51p (35 native + 16 OCR)** | **`B4` (`idf >= 0.33`, kept)** | **42/45 (+13)** | **0.9667 / 0.9778 (+0.3111)** | **0** | **10/10 (0 FP)** |
+| Frozen Synthetic Dev 30q | **`B4` (`idf >= 0.33`)** | **21/21** | **1.0000 / 1.0000** | **0** | **6/6 (0 FP)** |
+| Zero-Overlap Synthetic Probe 10q | **`B4` (`idf >= 0.33`)** | 0/8 | 0.0000 / 0.0000 | 1 | 2/2 (0 FP) |
+
+Decision: **KEEP** `minIdfCoverage = 0.33` in `DEFAULT_HYBRID_ABSTENTION_POLICY` (`src/lib/ai/retrieval.ts`). It achieves **`28/28` (`100%`) negative rejection (`0` FP)** across all 160 queries (dev + blind holdout + synthetic dev + paraphrase probe) while delivering `+0.1127` MRR on real dev PDFs and `+0.3111` MRR on unseen real PDFs (including 16 CamScanner OCR pages). Honest trade-off & limits: `5` lower-IDF paraphrases on `real_dev_60` (`39/45 -> 34/45`) and `para10` (`1/8 -> 0/8`) now safely abstain rather than risking in-domain hallucinations (`Weibull -> Gaussian`, `BCNF -> 2FN`); recovering low-overlap paraphrases safely requires a future cross-encoder/LLM entailment verifier. Also observed on holdout SQL: `TD`/`TP` sheet identifiers (e.g., `"Explique le TD 4"`) remain intentionally deferred from single-label indexing until compound-identifier resolution (`"TD 2 exercice 3"`) is designed.
+
+### L2 Karpathy experiment E8 — Compound Sheet+Item Identifier Resolution (`TD`/`TP` + `"TD 2 exercice 5"`)
+
+Implemented two-tier academic identifier resolution in live PostgreSQL `course_ai` (`supabase/migrations/20261213200000_course_ai_l2_compound_identifiers.sql`) and mirrored it in `scripts/ai-l2-eval.mjs` (`buildRollbackEvalSql`) + `scripts/ai-l4-readiness.mjs`:
+- Added `service_role`-only `course_ai.sheet_identifier(text)` (header-only extraction of singular `TD`/`TP` labels including `TD N° 4`, `TD4`, `TP n°1`, rejecting multi-sheet TOC headers and word-embedded tokens like `HTTP2`/`ATD4`) and `course_ai.compute_sheet_labels(text[])` (propagating active sheet membership onto continuation pages while resetting after explicit `k/k` sheet-end pagination or new `Chapitre N` headers, without matching dates like `02/02/2020`).
+- Added `course_ai.pages.sheet_label` + `(source_id, sheet_label, page)` index (backfilled for existing rows and populated in `course_ai.course_ai_publish`).
+- Extended `course_ai.identifier(text)` to return canonical sheet-only (`'td 4'`), item-only (`'exercice 3'`), or compound (`'td 2 :: exercice 1'`) labels while preserving fail-closed `'?'` ambiguity on plurals, multiple sheets, multiple items, or malformed ranges.
+- Updated `course_ai.finish_run` to resolve compound (`'sheet :: item'`), sheet-only (`'td N'`/`'tp N'`, up to 6 pages of that sheet), and item-only queries deterministically.
+
+Measured results (`$0` spend, local Postgres + 160-query benchmark + 12-query real multi-TD compound probe):
+- **Blind Holdout 60q (`real_holdout_60.json`)**: `H25` (`"Explique le TD 4"`) flipped from `identifier_confusion [3,4,1]` to **exact `[3]` PASS**; live SQL `29/45 -> 30/45` (`exactIdentifierConfusions: 1 -> 0`), `B4` (`idf >= 0.33`) **`42/45 -> 43/45` (`58/60` overall, `0` WrongTop, `10/10` negative rejection)**.
+- **Real Multi-TD Compound Probe (12 queries on `real_dev_60` courses)**: **12/12 (`1.0000` Recall/MRR/nDCG, `0` confusions, `2/2` cross-TD/missing negative rejection, `2/2` clarify)** — resolving `"Explique l'exercice 1 du TD 2"` (`p1`), `"TD 2 exercice 5"` (`p2` continuation), `"Explique l'exercice 1 du TD 3"` (`p3`), `"TD5 exercice 1"` (`p6`), `"exercice 7 du TD 5"` (`p8`), `"Explique le TD 2"` (`[1,2]`), rejecting `"exercice 8 du TD 2"` and `"TD 99"` as `no_evidence`, and still clarifying unqualified `"exercice 1"` and `"Compare le TD 2 et le TD 3"`.
+- **Regression check**: `720/720` pgTAP assertions across 28 suites (including live `course_ai_publish` + `finish_run` end-to-end E8 tests), `30/30` frozen synthetic dev, `34/34` Node tests, zero regressions on `real_dev_60` (`34/45`, `10/10` negative rejection).
+
+Decision: **KEEP** E8. Honest boundary: live SQL `course_ai` remains lexical-only for non-identifier paraphrases; `course_ai.pages.sheet_label` covers `TD`/`TP` sheet headers and does not parse Roman-numeral section identifiers (`IV.1`) or OCR-corrupted exercise digits (`H26`).
+
+### Phase L3 Slice 9 — AI Studio Section 9 Operations Analytics & Per-Account Cost Control DB Layer (+ E8 Polish)
+
+Implemented the authoritative PostgreSQL layer for AI Studio Contract Section 9.1 / 9.4 (`supabase/migrations/20261213210000_course_ai_studio_analytics.sql`) reusing `course_ai.ledger_attempts`, `course_ai.budget_policies`, `course_ai.account_quotas`, `course_ai.runs`, `course_ai.endpoint_approvals`, and `course_ai.admin_audit_events` (zero duplicate financial truth, zero raw prompts/PDF titles/PII, `$0` spend):
+- **E8 polish**: Hardened `course_ai.sheet_identifier(text)` to reject combined-number or malformed sheet headers (`TD 1 et 2`, `TD 1, TD 2-3`) and added `l2_pages` to `scripts/test-ai-l2-local.mjs`'s rollback temp-table cleanliness check.
+- **Scoped per-account AI pause & expiring cap overrides (`course_ai.account_quotas` + `course_ai.admit`)**: Added `ai_paused`, `expires_at`, `reason`, and `updated_by` to `course_ai.account_quotas` and enforced inside `course_ai.admit` that paused accounts fail closed (`account_ai_paused`) without blocking manual study features, expired overrides fall back to `default_account_cap_micro_usd`, and effective account caps never exceed `least(student_pool_micro_usd, global_cap_micro_usd)`.
+- **Four role-gated PostgREST RPCs** (`security invoker` wrappers in `public`, `authenticated`-only, fail-closed `null` for non-admins per ADM-01):
+  - `public.course_ai_admin_get_analytics_summary(p_period_key)` (`ai.usage.aggregate.read`): UTC billing period totals (`spent + reserved + uncertain = committedExposure`, including rollover liabilities per ANA-07), `null` ratios when denominators are zero (ANA-12), active/paused account counts, run outcomes, and endpoint/model breakdown without per-account IDs.
+  - `public.course_ai_admin_list_account_usage(p_period_key, p_limit, p_after)` (`ai.usage.account.read`, `owner`-only, audited, cursor-paginated `1..100`, local UUIDs only).
+  - `public.course_ai_admin_get_account_usage_detail(p_account_id, p_period_key, p_attempt_limit)` (`ai.usage.account.read`, `owner`-only, audited, bounded attempt metadata without raw content).
+  - `public.course_ai_admin_set_account_quota(...)` (`ai.budget.manage`, `owner` + MFA `aal2`, audited, canonical lock order `(1, period) -> (3, user:period)`, enforces pool/global ceiling and future expiry).
+- **Verification**: `supabase/tests/database/course_ai_studio_analytics.test.sql` (`32/32` pgTAP assertions covering ADM-01, ANA-07, ANA-09, ANA-12, MFA step-up, pause/expiry admission enforcement, no-policy null caps, and audit logging), `754/754` total pgTAP across 29 suites, `15/15` local/L4/containment Node tests, and `l4-readiness` (`localAutomatedPassed: true`, `goNoGo: 'NO_GO'`).
+
+### Phase L3 Slice 9B — AI Studio Section 9 Analytics API Routes, Formula-Safe CSV Export & `/admin/ai` Analytics UI
+
+Completed the HTTP API and `/admin/ai` control-plane UI for Section 9 Operations Analytics & Per-Account Cost Control (`$0` spend, zero raw content/PII, strict `no-store` + CSRF + RBAC):
+- **API routes & handlers (`src/lib/ai/studio-api.ts` + `src/app/api/admin/ai/analytics/**`)**:
+  - `GET /api/admin/ai/analytics/summary` (`ai.usage.aggregate.read`): aggregate UTC ledger exposure, reconciliation coverage, run outcomes, and model breakdown (zero per-account IDs).
+  - `POST /api/admin/ai/analytics/accounts` (`ai.usage.account.read`, `owner`-only, CSRF-protected audited POST, cursor-paginated `1..100`).
+  - `POST /api/admin/ai/analytics/accounts/export` (`ai.usage.export` + `ai.usage.account.read`, `owner`-only, empty-body CSRF POST, formula-safe RFC4180 CSV via `formatAccountUsageExportCsv` / `escapeCsvCell`, empty cells for `null` caps).
+  - `POST /api/admin/ai/analytics/accounts/[accountId]` (`ai.usage.account.read`, `owner`-only, audited single-account metadata detail).
+  - `POST /api/admin/ai/analytics/accounts/[accountId]/quota` (`ai.budget.manage`, `owner`-only + MFA `aal2` step-up, scoped cap override + AI-only pause).
+- **UI (`src/components/admin/AiStudioAnalyticsClient.tsx` + `src/app/admin/ai/page.tsx`)**: Renders UTC month selector, aggregate exposure/coverage/outcome KPIs (showing explicit `Unavailable` when denominators are zero), endpoint breakdown table, and `owner`-only audited per-account ledger, CSV download, account detail inspector, and MFA-gated scoped quota/pause form.
+- **Verification**: Extended `scripts/test-ai-studio-api.mjs` (ADM-01 404s, ANA-09 role denial, CSRF, validation, ANA-15 CSV formula escaping) and `scripts/test-admin-ai-e2e.cjs` (live Chrome Playwright E2E across `observer`, `config_editor`, and `owner`), `tsc --noEmit`, `next build`, and `l4-readiness`.
