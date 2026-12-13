@@ -12,7 +12,7 @@ import { GoogleDriveSection } from './GoogleDriveSection';
 
 const preferenceFields = {
   exam48h: 'exam_48h', examMorning: 'exam_morning', class15m: 'class_15m',
-  assignment24h: 'assignment_24h', assignment2h: 'assignment_2h', aiDigest: 'ai_digest',
+  assignment24h: 'assignment_24h', assignment2h: 'assignment_2h',
   driveSync: 'drive_sync', soundEffects: 'sound_effects',
 } as const satisfies Record<keyof NotificationSettings, string>;
 const preferenceKeys = Object.keys(preferenceFields) as (keyof NotificationSettings)[];
@@ -96,7 +96,6 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
   if (saved) {
     for (const key of preferenceKeys) initialPreferences[key] = saved[preferenceFields[key]];
   }
-  const cacheMB = 0;
 
   return (
     <div id="page-settings" className="flex flex-col h-full w-full overflow-hidden relative">
@@ -116,22 +115,9 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
             <h2 className="text-[13px] font-bold text-zinc-400 uppercase tracking-wider mb-4">Profile</h2>
             <form onSubmit={saveName} className="rounded-2xl border border-borderPanel bg-[#0c0c0e] p-4 sm:p-6 shadow-sm">
               <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 sm:gap-6">
-                <div className="relative shrink-0">
-                  <img
-                    src="https://api.dicebear.com/7.x/notionists/svg?seed=Jane&backgroundColor=e4e4e7"
-                    className="w-20 h-20 rounded-full border-4 border-[#18181b] bg-zinc-800"
-                    alt="Profile"
-                  />
-                  <button
-                    type="button"
-                    disabled
-                    aria-label="Change profile photo"
-                    title="Change profile photo"
-                    className="absolute bottom-0 right-0 p-2 min-w-[32px] min-h-[32px] bg-cardHover border border-borderPanel rounded-full text-white hover:bg-zinc-700 transition-colors shadow-lg flex items-center justify-center cursor-pointer"
-                  >
-                    <iconify-icon icon="lucide:camera" width="14" />
-                  </button>
-                </div>
+                <span aria-hidden="true" className="flex items-center justify-center shrink-0 w-20 h-20 rounded-full border-4 border-[#18181b] bg-zinc-800 text-2xl font-semibold text-white">
+                  {user.name.slice(0, 1).toUpperCase()}
+                </span>
                 <div className="flex-1 w-full">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5">
                     <div>
@@ -207,7 +193,7 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
                 </button>
               </div>
 
-              {/* Local Storage & Cache */}
+              {/* Local storage */}
               <div className="p-4 sm:p-6 flex flex-col gap-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-4">
@@ -215,26 +201,9 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
                       <iconify-icon icon="lucide:hard-drive" width="18" />
                     </div>
                     <div>
-                      <h3 className="text-[15px] font-bold text-white">Local Offline Cache</h3>
-                      <p className="text-[13px] text-zinc-400 mt-1 max-w-sm">High-speed local cache for quick offline chapter reading and quick thumbnail previews.</p>
+                      <h3 className="text-[15px] font-bold text-white">Browser storage</h3>
+                      <p className="text-[13px] text-zinc-400 mt-1 max-w-sm">Flashcards, study notes and day reminders stay in this browser. Clearing site data will erase them.</p>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2.5 self-start sm:self-center">
-                    <span className="text-[13px] font-bold text-zinc-300 bg-cardBg border border-borderPanel px-3 py-1 rounded-lg">
-                      {cacheMB} MB / 2 GB Cache
-                    </span>
-                    <span className="text-[12px] font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-lg">
-                      Clean
-                    </span>
-                  </div>
-                </div>
-
-                <div className="ml-0 sm:ml-14 max-w-md">
-                  <div className="w-full h-2.5 bg-[#18181f] rounded-full overflow-hidden border border-borderPanel">
-                    <div
-                      className="h-full bg-white rounded-full transition-all duration-500"
-                      style={{ width: `${Math.round((cacheMB / 2000) * 100)}%` }}
-                    />
                   </div>
                 </div>
               </div>

@@ -23,7 +23,7 @@ interface CalendarPanelProps {
 }
 
 export function CalendarPanel({ initialDate, initialEvent, initialAction, draft }: CalendarPanelProps) {
-  const { subjects, zone, notify } = useWorkspace();
+  const { subjects, zone, notify, refreshReminders } = useWorkspace();
   const router = useRouter();
   const today = workspaceToday(zone);
   const [view, setView] = useState<CalendarViewType>(initialDate ? 'day' : 'week');
@@ -40,7 +40,8 @@ export function CalendarPanel({ initialDate, initialEvent, initialAction, draft 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [updating, setUpdating] = useState(false);
   const openedInitialEvent = useRef(false);
-  const range = calendarRange(date, view);
+  // Day and week share the same seven-day header and exam indicators.
+  const range = calendarRange(date, view === 'day' ? 'week' : view);
   const load = useCallback(() => getCalendarEvents(browserSupabase(), range.from, range.through), [range.from, range.through]);
   const result = useResource(load);
   const sessions = useMemo(() => (result.value ?? []).map((row) => toCalendarSession(row, subjects, zone)), [result.value, subjects, zone]);
@@ -55,6 +56,7 @@ export function CalendarPanel({ initialDate, initialEvent, initialAction, draft 
   function refresh() {
     result.refresh();
     upcoming.refresh();
+    refreshReminders();
   }
 
   useEffect(() => {

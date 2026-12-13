@@ -1,0 +1,617 @@
+import { browserSupabase } from '@/lib/supabase/client';
+import { Dialog } from '../../common/Dialog';
+import React, { useState, useEffect } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import {
+  X,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  ArrowLeft,
+  Check,
+  Mail,
+  Lock,
+  User,
+} from 'lucide-react';
+
+export type AuthMode = 'signin' | 'signup' | 'forgot';
+
+interface AlulaAuthModalProps {
+  isOpen: boolean;
+  initialMode?: 'signin' | 'signup';
+  onClose: () => void;
+  onSuccess: (mode: 'signin' | 'signup') => void;
+}
+
+const JAKARTA_FONT = '"Plus Jakarta Sans", sans-serif';
+
+export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
+  isOpen,
+  initialMode = 'signin',
+  onClose,
+  onSuccess,
+}) => {
+  const [mode, setMode] = useState<AuthMode>(initialMode);
+  const [direction, setDirection] = useState(0);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
+  const [error, setError] = useState(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('auth') === 'expired'
+      ? 'This link expired or was opened in a different browser. Request a new link and open it here.'
+      : '',
+  );
+  const [confirmation, setConfirmation] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setConfirmation(false);
+      setResetSent(false);
+      setPassword('');
+      setShowPassword(false);
+      setError('');
+      return;
+    }
+    setMode(initialMode);
+    setConfirmation(false);
+    setResetSent(false);
+    setPassword('');
+    setShowPassword(false);
+  }, [isOpen, initialMode]);
+
+  const switchMode = (newMode: AuthMode) => {
+    if (isLoading || newMode === mode) return;
+    setError('');
+    setPassword('');
+    setShowPassword(false);
+    setResetSent(false);
+    setConfirmation(false);
+    if (newMode === 'signin') {
+      setDirection(-1);
+    } else {
+      setDirection(1);
+    }
+    setMode(newMode);
+  };
+
+  const close = () => { if (!isLoading) onClose(); };
+  useEffect(() => {
+    if (!isOpen) return;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = overflow; };
+  }, [isOpen]);
+
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (isLoading || confirmation) return;
+    const address = email.trim();
+    setError('');
+    setIsLoading(true);
+    try {
+      const {auth} = browserSupabase();
+      const origin = window.location.origin;
+      if (mode === 'forgot') {
+        const result = await auth.resetPasswordForEmail(address, {redirectTo: origin + '/auth/recovery'});
+        if (result.error) throw result.error;
+        setResetSent(true);
+      } else if (mode === 'signup') {
+        if (!name.trim()) { setError('Enter your name.'); return; }
+        const result = await auth.signUp({
+          email:address, password,
+          options:{data:{full_name:name.trim()}, emailRedirectTo: origin + '/auth/callback'},
+        });
+        if (result.error) throw result.error;
+        if (result.data.session) onSuccess('signup');
+        else { setPassword(''); setConfirmation(true); }
+      } else {
+        const result = await auth.signInWithPassword({email:address,password});
+        if (result.error || !result.data.session) { setError('Check your email and password, and confirm your email before signing in.'); return; }
+        onSuccess('signin');
+      }
+    } catch {
+      setError('Could not complete this request. Check your details and try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  const viewVariants = {
+    enter: (dir: number) => ({
+      x: dir > 0 ? 28 : dir < 0 ? -28 : 0,
+      opacity: 0,
+    }),
+    center: {
+      zIndex: 1,
+      x: 0,
+      opacity: 1,
+    },
+    exit: (dir: number) => ({
+      zIndex: 0,
+      x: dir > 0 ? -28 : dir < 0 ? 28 : 0,
+      opacity: 0,
+    }),
+  };
+
+  const viewTransition = {
+    x: { type: 'spring' as const, stiffness: 420, damping: 36, mass: 0.75 },
+    opacity: { duration: 0.15, ease: 'easeOut' as const },
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <Dialog label="Account access" onClose={close}>
+    <AnimatePresence>
+      {isOpen && (
+        <div data-landing="true" data-lenis-prevent className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-5 md:p-6 overflow-y-auto">
+          {/* Ambient Deep Frosted Backdrop (Obsidian Black) */}
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={close}
+            className="fixed inset-0 bg-black/90 backdrop-blur-md transform-gpu will-change-opacity"
+            aria-hidden="true"
+          />
+
+          {/* Elevated & Spacious Modal Card (Pure Obsidian Black - 60fps GPU Composited) */}
+          <motion.div
+            initial={{ opacity: 0, scale: 0.97, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+            style={{ fontFamily: JAKARTA_FONT }}
+            className="relative w-full max-w-[500px] rounded-3xl bg-black border border-white/[0.1] shadow-[0_32px_96px_rgba(0,0,0,0.98),inset_0_1px_0_0_rgba(255,255,255,0.08)] transform-gpu p-6 sm:p-8 md:p-10 z-10 overflow-hidden my-auto text-center font-jakarta"
+          >
+            {/* Top Specular Rim Reflection */}
+            <div className="absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-white/20 to-transparent pointer-events-none" />
+
+            {/* Soft Ambient Glow at top */}
+            <div className="absolute top-0 left-1/2 -translate-x-1/2 w-64 h-32 bg-white/[0.03] blur-3xl pointer-events-none rounded-full transform-gpu" />
+
+            {/* Close Button */}
+            <button
+              type="button"
+              onClick={close}
+              aria-label="Close modal"
+              className="absolute top-5 right-5 w-9 h-9 rounded-full bg-white/[0.04] hover:bg-white/[0.08] text-zinc-400 hover:text-white border border-white/[0.08] hover:border-white/25 focus-visible:outline-none focus-visible:border-white/40 focus-visible:ring-1 focus-visible:ring-white/20 flex items-center justify-center transition-all duration-150 cursor-pointer active:scale-95 z-30"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            {error && <p role="alert" className="my-4 text-sm text-rose-300">{error}</p>}
+            {confirmation && <p role="status" className="my-4 text-sm text-emerald-300">Check your email and open the confirmation link in this browser.</p>}
+            <div className="relative w-full overflow-hidden">
+              <AnimatePresence mode="popLayout" custom={direction} initial={false}>
+                <motion.div
+                  key={mode}
+                  custom={direction}
+                  variants={viewVariants}
+                  initial="enter"
+                  animate="center"
+                  exit="exit"
+                  transition={viewTransition}
+                  className="w-full transform-gpu will-change-transform flex flex-col text-center"
+                >
+                  {/* === SIGN IN VIEW === */}
+                  {mode === 'signin' && (
+                    <>
+                      {/* Editorial Title */}
+                      <h2
+                        style={{ fontFamily: JAKARTA_FONT }}
+                        className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
+                      >
+                        Welcome back to your <br />
+                        <span className="font-serif italic font-bold text-[#facc15]">
+                          second brain.
+                        </span>
+                      </h2>
+
+                      {/* Editorial Subtitle */}
+                      <p
+                        style={{ fontFamily: JAKARTA_FONT }}
+                        className="text-[14.5px] sm:text-[15.5px] text-zinc-300 font-normal leading-relaxed mb-6 max-w-sm sm:max-w-md mx-auto font-jakarta"
+                      >
+                        All your thoughts, right where you left them.
+                      </p>
+
+                      {/* Sign In Form */}
+                      <form onSubmit={handleSubmit} className="flex flex-col gap-4 text-left font-jakarta">
+                        {/* Email Field */}
+                        <div className="group">
+                          <label
+                            htmlFor="signin-email"
+                            style={{ fontFamily: JAKARTA_FONT }}
+                            className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
+                          >
+                            Email address
+                          </label>
+                          <div className="relative flex items-center">
+                            <Mail className="absolute left-4 w-5 h-5 text-zinc-500 group-hover:text-zinc-300 group-focus-within:text-white transition-colors duration-150 pointer-events-none" />
+                            <input
+                              id="signin-email"
+                              type="email" autoComplete="email" data-autofocus
+                              required
+                              value={email}
+                              onChange={(e) => setEmail(e.target.value)}
+                              placeholder="name@example.com"
+                              style={{ fontFamily: JAKARTA_FONT }}
+                              className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-4 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Password Field */}
+                        <div className="group">
+                          <div className="flex items-center justify-between mb-2.5">
+                            <label
+                              htmlFor="signin-password"
+                              style={{ fontFamily: JAKARTA_FONT }}
+                              className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 font-jakarta tracking-tight transition-colors duration-150"
+                            >
+                              Password
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => switchMode('forgot')}
+                              style={{ fontFamily: JAKARTA_FONT }}
+                              className="text-xs sm:text-[13.5px] font-medium text-zinc-400 hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 rounded px-1 transition-colors duration-150 cursor-pointer font-jakarta"
+                            >
+                              Forgot password?
+                            </button>
+                          </div>
+                          <div className="relative flex items-center">
+                            <Lock className="absolute left-4 w-5 h-5 text-zinc-500 group-hover:text-zinc-300 group-focus-within:text-white transition-colors duration-150 pointer-events-none" />
+                            <input
+                              id="signin-password" aria-label="Password" autoComplete="current-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              placeholder="Enter your password"
+                              style={{ fontFamily: JAKARTA_FONT }}
+                              className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-12 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword(!showPassword)}
+                              aria-label={showPassword ? 'Hide secret' : 'Show secret'}
+                              className="absolute right-3.5 p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 transition-all duration-150 cursor-pointer"
+                            >
+                              {showPassword ? (
+                                <EyeOff className="w-5 h-5" />
+                              ) : (
+                                <Eye className="w-5 h-5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Primary Sign In Button */}
+                        <button
+                          type="submit"
+                          disabled={isLoading || confirmation}
+                          style={{ fontFamily: JAKARTA_FONT }}
+                          className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+                        >
+                          {isLoading ? (
+                            <div className="w-4.5 h-4.5 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
+                          ) : (
+                            <>
+                              <span style={{ fontFamily: JAKARTA_FONT }} className="font-jakarta font-bold">
+                                Sign in
+                              </span>
+                              <ArrowRight className="w-4.5 h-4.5 stroke-[2.4] text-zinc-950 group-hover:translate-x-0.5 transition-transform duration-150" />
+                            </>
+                          )}
+                        </button>
+                      </form>
+
+                      {/* Footer Switch */}
+                      <div className="mt-6 pt-5 border-t border-white/[0.08] text-center">
+                        <p
+                          style={{ fontFamily: JAKARTA_FONT }}
+                          className="text-sm sm:text-[14.5px] text-zinc-300 font-jakarta"
+                        >
+                          Don&apos;t have an account?{' '}
+                          <button
+                            type="button"
+                            onClick={() => switchMode('signup')}
+                            style={{ fontFamily: JAKARTA_FONT }}
+                            className="font-bold text-white hover:text-zinc-200 hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 rounded px-1 transition-all cursor-pointer font-jakarta"
+                          >
+                            Create an account →
+                          </button>
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {/* === SIGN UP VIEW === */}
+                  {mode === 'signup' && (
+                    <>
+                      {/* Editorial Title */}
+                      <h2
+                        style={{ fontFamily: JAKARTA_FONT }}
+                        className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
+                      >
+                        Build your personal <br />
+                        <span className="font-serif italic font-bold text-[#facc15]">
+                          cognitive OS.
+                        </span>
+                      </h2>
+
+                      {/* Editorial Subtitle */}
+                      <p
+                        style={{ fontFamily: JAKARTA_FONT }}
+                        className="text-[14.5px] sm:text-[15.5px] text-zinc-300 font-normal leading-relaxed mb-6 max-w-sm sm:max-w-md mx-auto font-jakarta"
+                      >
+                        Your thoughts, memory, and schedule in sync.
+                      </p>
+
+                      {!confirmation && (
+                      <form onSubmit={handleSubmit} className="flex flex-col gap-4 text-left font-jakarta">
+                        {/* Full Name Field */}
+                        <div className="group">
+                          <label
+                            htmlFor="signup-name"
+                            style={{ fontFamily: JAKARTA_FONT }}
+                            className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
+                          >
+                            Full name
+                          </label>
+                          <div className="relative flex items-center">
+                            <User className="absolute left-4 w-5 h-5 text-zinc-500 group-hover:text-zinc-300 group-focus-within:text-white transition-colors duration-150 pointer-events-none" />
+                            <input
+                              id="signup-name" maxLength={80} autoComplete="name" data-autofocus
+                              type="text"
+                              required
+                              value={name}
+                              onChange={(e) => setName(e.target.value)}
+                              placeholder="Alex Morgan"
+                              style={{ fontFamily: JAKARTA_FONT }}
+                              className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-4 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Email Field */}
+                        <div className="group">
+                          <label
+                            htmlFor="signup-email"
+                            style={{ fontFamily: JAKARTA_FONT }}
+                            className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
+                          >
+                            Email address
+                          </label>
+                          <div className="relative flex items-center">
+                            <Mail className="absolute left-4 w-5 h-5 text-zinc-500 group-hover:text-zinc-300 group-focus-within:text-white transition-colors duration-150 pointer-events-none" />
+                            <input
+                              id="signup-email"
+                              type="email" autoComplete="email" data-autofocus
+                              required
+                              value={email}
+                              onChange={(e) => setEmail(e.target.value)}
+                              placeholder="name@university.edu"
+                              style={{ fontFamily: JAKARTA_FONT }}
+                              className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-4 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Password Field */}
+                        <div className="group">
+                          <label
+                            htmlFor="signup-password"
+                            style={{ fontFamily: JAKARTA_FONT }}
+                            className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
+                          >
+                            Password
+                          </label>
+                          <div className="relative flex items-center">
+                            <Lock className="absolute left-4 w-5 h-5 text-zinc-500 group-hover:text-zinc-300 group-focus-within:text-white transition-colors duration-150 pointer-events-none" />
+                            <input
+                              id="signup-password" minLength={12} autoComplete="new-password"
+                              type={showPassword ? 'text' : 'password'}
+                              required
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              placeholder="At least 12 characters"
+                              style={{ fontFamily: JAKARTA_FONT }}
+                              className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-12 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword(!showPassword)}
+                              aria-label={showPassword ? 'Hide secret' : 'Show secret'}
+                              className="absolute right-3.5 p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 transition-all duration-150 cursor-pointer"
+                            >
+                              {showPassword ? (
+                                <EyeOff className="w-5 h-5" />
+                              ) : (
+                                <Eye className="w-5 h-5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Primary Sign Up Button */}
+                        <button
+                          type="submit"
+                          disabled={isLoading || confirmation}
+                          style={{ fontFamily: JAKARTA_FONT }}
+                          className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+                        >
+                          {isLoading ? (
+                            <div className="w-4.5 h-4.5 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
+                          ) : (
+                            <>
+                              <span style={{ fontFamily: JAKARTA_FONT }} className="font-jakarta font-bold">
+                                Create account & get started
+                              </span>
+                              <ArrowRight className="w-4.5 h-4.5 stroke-[2.4] text-zinc-950 group-hover:translate-x-0.5 transition-transform duration-150" />
+                            </>
+                          )}
+                        </button>
+                      </form>)}
+
+                      {/* Footer Switch */}
+                      <div className="mt-6 pt-5 border-t border-white/[0.08] text-center">
+                        <p
+                          style={{ fontFamily: JAKARTA_FONT }}
+                          className="text-sm sm:text-[14.5px] text-zinc-300 font-jakarta"
+                        >
+                          Already have an account?{' '}
+                          <button
+                            type="button"
+                            onClick={() => switchMode('signin')}
+                            style={{ fontFamily: JAKARTA_FONT }}
+                            className="font-bold text-white hover:text-zinc-200 hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 rounded px-1 transition-all cursor-pointer font-jakarta"
+                          >
+                            Sign in →
+                          </button>
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {/* === FORGOT PASSWORD VIEW === */}
+                  {mode === 'forgot' && (
+                    <>
+                      {/* Editorial Title */}
+                      <h2
+                        style={{ fontFamily: JAKARTA_FONT }}
+                        className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
+                      >
+                        Recover your <br />
+                        <span className="font-serif italic font-bold text-[#facc15]">
+                          workspace.
+                        </span>
+                      </h2>
+
+                      {/* Editorial Subtitle */}
+                      <p
+                        style={{ fontFamily: JAKARTA_FONT }}
+                        className="text-[14.5px] sm:text-[15.5px] text-zinc-300 font-normal leading-relaxed mb-6 max-w-sm sm:max-w-md mx-auto font-jakarta"
+                      >
+                        Enter your email to receive a secure recovery link.
+                      </p>
+
+                      {resetSent ? (
+                        <SuccessResetMessage
+                          email={email}
+                          onBack={() => {
+                            setResetSent(false);
+                            switchMode('signin');
+                          }}
+                        />
+                      ) : (
+                        <form onSubmit={handleSubmit} className="flex flex-col gap-4 text-left font-jakarta">
+                          {/* Email Field */}
+                          <div className="group">
+                            <label
+                              htmlFor="forgot-email"
+                              style={{ fontFamily: JAKARTA_FONT }}
+                              className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
+                            >
+                              Email address
+                            </label>
+                            <div className="relative flex items-center">
+                              <Mail className="absolute left-4 w-5 h-5 text-zinc-500 group-hover:text-zinc-300 group-focus-within:text-white transition-colors duration-150 pointer-events-none" />
+                              <input
+                                id="forgot-email"
+                                type="email" autoComplete="email" data-autofocus
+                                required
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                placeholder="name@example.com"
+                                style={{ fontFamily: JAKARTA_FONT }}
+                                className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-4 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Primary Submit Button */}
+                          <button
+                            type="submit"
+                            disabled={isLoading || confirmation}
+                            style={{ fontFamily: JAKARTA_FONT }}
+                            className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+                          >
+                            {isLoading ? (
+                              <div className="w-4.5 h-4.5 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <>
+                                <span style={{ fontFamily: JAKARTA_FONT }} className="font-jakarta font-bold">
+                                  Send reset link
+                                </span>
+                                <ArrowRight className="w-4.5 h-4.5 stroke-[2.4] text-zinc-950 group-hover:translate-x-0.5 transition-transform duration-150" />
+                              </>
+                            )}
+                          </button>
+                        </form>
+                      )}
+
+                      {/* Footer Back Link */}
+                      {!resetSent && (
+                        <div className="mt-6 pt-5 border-t border-white/[0.08] text-center">
+                          <button
+                            type="button"
+                            onClick={() => switchMode('signin')}
+                            style={{ fontFamily: JAKARTA_FONT }}
+                            className="text-sm sm:text-[14.5px] text-zinc-300 hover:text-white font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 rounded px-2 py-1 transition-colors inline-flex items-center gap-1.5 font-jakarta"
+                          >
+                            <ArrowLeft className="w-4 h-4" />
+                            <span>Back to sign in</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </motion.div>
+              </AnimatePresence>
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+    </Dialog>
+  );
+});
+
+/* --- Helper Sub-components --- */
+
+const SuccessResetMessage: React.FC<{ email: string; onBack: () => void }> = ({
+  email,
+  onBack,
+}) => (
+  <div style={{ fontFamily: JAKARTA_FONT }} className="flex flex-col items-center text-center py-6 font-jakarta">
+    <div className="w-12 h-12 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mb-4">
+      <Check className="w-6 h-6 stroke-[2.5]" />
+    </div>
+    <h3 style={{ fontFamily: JAKARTA_FONT }} className="text-base font-bold text-white mb-1.5 font-jakarta">
+      Check your inbox
+    </h3>
+    <p style={{ fontFamily: JAKARTA_FONT }} className="text-xs text-zinc-400 max-w-xs mb-6 font-jakarta">
+      If an account exists, a recovery link will arrive at{' '}
+      <span className="text-zinc-200 font-medium">{email}</span>.
+    </p>
+    <button
+      type="button"
+      onClick={onBack}
+      style={{ fontFamily: JAKARTA_FONT }}
+      className="inline-flex items-center gap-1.5 text-xs text-zinc-300 hover:text-white font-medium cursor-pointer transition-colors font-jakarta"
+    >
+      <ArrowLeft className="w-3.5 h-3.5" />
+      <span>Back to Sign In</span>
+    </button>
+  </div>
+);
+
+AlulaAuthModal.displayName = 'AlulaAuthModal';
+export default AlulaAuthModal;

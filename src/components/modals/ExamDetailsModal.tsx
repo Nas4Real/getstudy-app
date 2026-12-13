@@ -1,6 +1,16 @@
+import React, { memo } from 'react';
+import {
+  X,
+  Clock,
+  Calendar,
+  MapPin,
+  Info,
+  Trash2,
+  Pencil,
+  Check,
+} from 'lucide-react';
 import { Dialog } from '../common/Dialog';
-import React from 'react';
-import type { ExamData } from '../../types';
+import type { ChapterLevel, ExamData } from '../../types';
 
 interface ExamDetailsModalProps {
   isOpen: boolean;
@@ -11,6 +21,51 @@ interface ExamDetailsModalProps {
   deleteLabel?: string;
   extraActions?: React.ReactNode;
 }
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
+
+const CHAPTER_LEVEL_META: Record<
+  ChapterLevel,
+  {
+    label: string;
+    bars: number;
+    barClass: string;
+    textClass: string;
+  }
+> = {
+  not_started: {
+    label: 'Not Started',
+    bars: 0,
+    barClass: 'bg-white/35',
+    textClass: 'text-white/45',
+  },
+  beginner: {
+    label: 'Beginner',
+    bars: 1,
+    barClass: 'bg-amber-400',
+    textClass: 'text-white/75',
+  },
+  intermediate: {
+    label: 'Intermediate',
+    bars: 2,
+    barClass: 'bg-amber-400',
+    textClass: 'text-amber-300',
+  },
+  mastered: {
+    label: 'Mastered',
+    bars: 3,
+    barClass: 'bg-emerald-400',
+    textClass: 'text-emerald-400',
+  },
+};
 
 export const ExamDetailsModal: React.FC<ExamDetailsModalProps> = ({
   isOpen,
@@ -23,214 +78,312 @@ export const ExamDetailsModal: React.FC<ExamDetailsModalProps> = ({
 }) => {
   if (!isOpen || !exam) return null;
 
-  // Box color takes priority over subject color to match the dashboard box!
-  const accentColor = exam.boxColor || (exam.isUrgent ? '#ef4444' : exam.subjectColor) || '#ef4444';
   const chapters = exam.chapters || [];
+  const masteredCount = chapters.filter((c) => c.level === 'mastered').length;
+  const isUrgent = Boolean(exam.isUrgent);
+  const priorityLabel = exam.priority || (exam.isUrgent ? 'High' : 'Medium');
+  const activeBars = priorityLabel === 'High' ? 3 : priorityLabel === 'Medium' ? 2 : 1;
+  const barColor =
+    priorityLabel === 'High'
+      ? 'bg-red-400'
+      : priorityLabel === 'Medium'
+      ? 'bg-amber-400'
+      : 'bg-white/45';
+
+  const typeLabel = exam.type === 'Devoir Surveillé' ? 'DS' : exam.type;
+  const showDuration =
+    Boolean(exam.duration) &&
+    !(exam.time || '').toLowerCase().includes((exam.duration || '').toLowerCase()) &&
+    !(exam.time || '').includes('(');
+
+  const overviewText = exam.description || 'No description added.';
 
   return (
     <Dialog label="Exam details" onClose={onClose}>
       <div
-        className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-200"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
-        }}
+        style={LANDING_SANS_STYLE}
+        className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85"
+        onClick={onClose}
       >
         <section
-          className="relative w-full max-w-[550px] rounded-2xl border border-[#2a2a2e] bg-[#101013] shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden flex flex-col max-h-[92vh]"
+          tabIndex={-1}
+          data-autofocus
+          onClick={(e) => e.stopPropagation()}
+          style={{ contain: 'layout paint style' }}
+          className="relative w-full max-w-[680px] max-h-[88vh] rounded-2xl bg-[#050507] border border-white/[0.14] overflow-hidden flex flex-col outline-none focus:outline-none focus-visible:outline-none"
         >
-          {/* Subtle Top Glowing Hairline */}
-          <div
-            className="absolute top-0 inset-x-0 h-[1px] pointer-events-none z-10 opacity-40"
-            style={{
-              background: `linear-gradient(90deg, transparent 0%, ${accentColor} 50%, transparent 100%)`,
-            }}
-          />
+          {/* Solid #000000 Framed Header (1:1 design system match with Task/Chapter/Document modals) */}
+          <div className="px-6 sm:px-8 pt-6 pb-5 bg-[#000000] border-b border-white/[0.1]">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="text-[22px] sm:text-[24px] font-extrabold text-white tracking-[-0.025em] leading-[1.2]">
+                  {exam.title}
+                </h2>
 
-          {/* Deep Moody Ambient Top Glow */}
-          <div
-            className="absolute top-0 inset-x-0 h-32 opacity-15 pointer-events-none bg-gradient-to-b from-[var(--modal-accent)] via-[var(--modal-accent)]/5 to-transparent"
-            style={{ '--modal-accent': accentColor } as React.CSSProperties}
-          />
+                <div className="flex items-center flex-wrap gap-x-3 gap-y-2 mt-3 text-[14.5px]">
+                  {exam.countdown && (
+                    <span
+                      style={LANDING_NUMERAL_STYLE}
+                      className={`inline-flex items-center gap-1.5 font-bold tabular-nums ${
+                        isUrgent ? 'text-red-400' : 'text-white/90'
+                      }`}
+                    >
+                      <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>{exam.countdown}</span>
+                    </span>
+                  )}
 
-          {/* 1. Header with Metadata Tags */}
-          <div className="relative flex flex-col gap-4 px-5 sm:px-7 pt-6 sm:pt-7 pb-4.5 border-b border-[#202026]">
-            {/* Top row: Tags & Close */}
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2 flex-wrap">
-                {/* Subject Tag */}
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12.5px] font-semibold bg-white/[0.06] border border-white/10 text-zinc-200">
-                  <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: accentColor }}
-                  />
-                  {exam.subject}
-                </span>
+                  {exam.subject && (
+                    <>
+                      {exam.countdown && (
+                        <span className="w-px h-3.5 bg-white/[0.16] shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="font-bold text-white/90">{exam.subject}</span>
+                    </>
+                  )}
 
-                {/* Countdown Tag (Matches Box Alert Badge) */}
-                {exam.countdown && (
-                  <span
-                    className="inline-flex items-center gap-1.5 text-[12.5px] font-bold px-3 py-1 rounded-full border"
-                    style={{
-                      backgroundColor: `${accentColor}18`,
-                      color: accentColor,
-                      borderColor: `${accentColor}35`,
-                    }}
-                  >
-                    <iconify-icon icon="lucide:hourglass" width="13" />
-                    {exam.countdown}
-                  </span>
-                )}
+                  {typeLabel && (
+                    <>
+                      <span className="w-px h-3.5 bg-white/[0.16] shrink-0" aria-hidden="true" />
+                      <span className="font-semibold text-white/80">{typeLabel}</span>
+                    </>
+                  )}
 
-                {/* Duration Tag */}
-                {(exam.duration || exam.duration === undefined) && (
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-300 bg-zinc-800/80 px-3 py-1 rounded-full border border-zinc-700/50">
-                    <iconify-icon icon="lucide:clock" width="13" className="text-zinc-400" />
-                    {exam.duration || '3 Hours'}
-                  </span>
-                )}
-
-                {/* Coefficient Tag */}
-                {(exam.coefficient !== undefined || !exam.duration) && (
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-300 bg-zinc-800/80 px-3 py-1 rounded-full border border-zinc-700/50">
-                    Coeff. {exam.coefficient ?? 4}
-                  </span>
-                )}
-
-                {/* Type Tag */}
-                {exam.type && (
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-400 bg-white/[0.03] px-3 py-1 rounded-full border border-white/5">
-                    {exam.type === 'Devoir Surveillé' ? 'DS' : exam.type}
-                  </span>
-                )}
+                  {exam.coefficient !== undefined && (
+                    <>
+                      <span className="w-px h-3.5 bg-white/[0.16] shrink-0" aria-hidden="true" />
+                      <span
+                        style={LANDING_NUMERAL_STYLE}
+                        className="font-semibold text-white/65 tabular-nums"
+                      >
+                        Coeff. {exam.coefficient}
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
 
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Close exam details"
-                className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#171719] text-zinc-400 hover:bg-[#232326] hover:text-white transition-colors cursor-pointer shrink-0 min-w-[38px] min-h-[38px] -mt-0.5"
                 title="Close (Esc)"
+                className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
               >
-                <iconify-icon icon="lucide:x" width="18" />
+                <X className="w-[18px] h-[18px]" aria-hidden="true" />
               </button>
-            </div>
-
-            {/* Title & Metadata */}
-            <div>
-              <h2 className="text-xl sm:text-[23px] font-extrabold text-white tracking-tight leading-snug">
-                {exam.title}
-              </h2>
-              <p className="mt-1.5 text-[13.5px] sm:text-[14px] text-zinc-400 flex items-center gap-2">
-                <iconify-icon icon="lucide:calendar-clock" width="15" className="text-textSubtle shrink-0" />
-                <span>{exam.timeAndPlace}</span>
-              </p>
             </div>
           </div>
 
-          {/* 2. Body: Description Card (if present) + Tested Syllabus Table */}
-          <div className="relative px-5 sm:px-7 py-5 space-y-4 sm:space-y-5 max-h-[65vh] overflow-y-auto">
-            {/* Description Card (rendered ONLY if description is present) */}
-            {exam.description && exam.description.trim().length > 0 && (
-              <div className="rounded-2xl bg-[#18181c] border border-[#26262e] p-4.5 sm:p-5 text-[14px] sm:text-[14.5px] flex flex-col gap-2">
-                <span className="text-[12px] font-bold text-zinc-400 uppercase tracking-wider">
-                  Overview & Scope
-                </span>
-                <p className="text-zinc-300 leading-relaxed font-normal">
-                  {exam.description}
-                </p>
-              </div>
-            )}
+          {/* Clean Body */}
+          <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-hide px-6 sm:px-8 py-5 flex flex-col gap-5">
+            {/* Inline Schedule & Venue Strip */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[14px] font-semibold text-white/90">
+              {exam.date || exam.time || exam.room ? (
+                <>
+                  {exam.date && (
+                    <span
+                      style={LANDING_NUMERAL_STYLE}
+                      className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+                    >
+                      <Calendar className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
+                      <span>{exam.date}</span>
+                    </span>
+                  )}
 
-            {/* Allowed Material info if present */}
-            {exam.allowedMaterial && (
-              <div className="rounded-xl bg-[#141418] border border-[#24242c] px-4 py-3 flex items-center gap-3 text-[13px] sm:text-[13.5px] text-zinc-400">
-                <iconify-icon icon="lucide:info" width="16" className="text-zinc-400 shrink-0" />
-                <span>
-                  <strong className="text-zinc-300 font-medium">Materials:</strong> {exam.allowedMaterial}
-                </span>
-              </div>
-            )}
+                  {exam.time && (
+                    <>
+                      {exam.date && (
+                        <span className="text-white/20 hidden sm:inline" aria-hidden="true">
+                          ·
+                        </span>
+                      )}
+                      <span
+                        style={LANDING_NUMERAL_STYLE}
+                        className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+                      >
+                        <Clock className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
+                        <span>
+                          {exam.time}
+                          {showDuration ? ` (${exam.duration})` : ''}
+                        </span>
+                      </span>
+                    </>
+                  )}
 
-          {!!exam.formatGuidelines?.length && (
-            <div className="rounded-xl bg-[#141418] border border-[#24242c] px-4 py-3 text-[13px] sm:text-[13.5px] text-zinc-400">
-              <strong className="text-zinc-300 font-medium">Format guidelines</strong>
-              <ul className="mt-1 list-disc pl-4">
-                {exam.formatGuidelines.map((guideline, index) => <li key={index}>{guideline}</li>)}
-              </ul>
+                  {exam.room && (
+                    <>
+                      {(exam.date || exam.time) && (
+                        <span className="text-white/20 hidden sm:inline" aria-hidden="true">
+                          ·
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <MapPin className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
+                        <span>{exam.room}</span>
+                      </span>
+                    </>
+                  )}
+                </>
+              ) : (
+                exam.timeAndPlace && (
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className="inline-flex items-center gap-1.5 tabular-nums"
+                  >
+                    <Calendar className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
+                    <span>{exam.timeAndPlace}</span>
+                  </span>
+                )
+              )}
             </div>
-          )}
 
-            {/* Tested Syllabus Table */}
+            {/* Concise Overview + 3-Bar Priority Signal */}
+            <div className="flex items-start justify-between gap-4">
+              <p className="text-[15.5px] text-white/90 leading-[1.6] font-normal flex-1">
+                {overviewText}
+              </p>
+
+              <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#000000] border border-white/[0.12] shrink-0 whitespace-nowrap text-white/90">
+                <span className="inline-flex items-end gap-[2.5px] h-3.5" aria-hidden="true">
+                  <span className={`w-[2.5px] h-1.5 rounded-full ${activeBars >= 1 ? barColor : 'bg-white/15'}`} />
+                  <span className={`w-[2.5px] h-2.5 rounded-full ${activeBars >= 2 ? barColor : 'bg-white/15'}`} />
+                  <span className={`w-[2.5px] h-3.5 rounded-full ${activeBars >= 3 ? barColor : 'bg-white/15'}`} />
+                </span>
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[12px] font-bold uppercase tracking-[0.08em] leading-none"
+                >
+                  {priorityLabel}
+                </span>
+              </span>
+            </div>
+
+            {/* Allowed Material Row */}
+            {exam.allowedMaterial && (
+              <div className="pt-4 border-t border-white/[0.08] flex items-center gap-2.5 text-[14px] text-white/75 min-w-0">
+                <Info className="w-4 h-4 shrink-0 text-white/50" aria-hidden="true" />
+                <span className="leading-snug">
+                  <strong className="text-white/90 font-semibold">Materials:</strong>{' '}
+                  {exam.allowedMaterial}
+                </span>
+              </div>
+            )}
+
+            {/* Tested Chapters Section */}
             {chapters.length > 0 && (
-              <div className="rounded-2xl bg-[#18181c] border border-[#26262e] overflow-hidden divide-y divide-[#24242c] text-[14px]">
-                {/* Table Header */}
-                <div className="px-5 py-3 bg-[#141418] text-[13px] font-semibold text-zinc-300 flex items-center justify-between">
-                  <span>Tested Chapters ({chapters.length})</span>
+              <div className="pt-5 border-t border-white/[0.1] flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-[18px] sm:text-[19px] font-extrabold text-white tracking-[-0.02em]">
+                    Tested Chapters
+                  </h3>
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className="text-[14px] font-bold text-white/60 tabular-nums"
+                  >
+                    {masteredCount} / {chapters.length} ready
+                  </span>
                 </div>
 
-                {/* Chapter Rows */}
-                {chapters.map((chap, idx) => (
-                  <div
-                    key={chap.id || idx}
-                    className="px-5 py-3.5 flex items-center justify-between hover:bg-white/[0.02] transition-colors group cursor-pointer"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0 pr-2">
-                      <span className="text-[13px] font-semibold text-textSubtle w-6 shrink-0 group-hover:text-zinc-300">
-                        {String(idx + 1).padStart(2, '0')}
-                      </span>
-                      <span className="text-[14px] sm:text-[14.5px] font-medium text-zinc-200 group-hover:text-white truncate">
-                        {chap.title}
-                      </span>
-                    </div>
-                    <span
-                      className="text-[12px] font-semibold px-2.5 py-1 rounded-md shrink-0 border"
-                      style={{
-                        backgroundColor: `${accentColor}12`,
-                        color: accentColor,
-                        borderColor: `${accentColor}30`,
-                      }}
-                    >
-                      Ch. {chap.number}
-                    </span>
-                  </div>
-                ))}
+                <ul className="divide-y divide-white/[0.08]">
+                  {chapters.map((chap, idx) => {
+                    const meta = CHAPTER_LEVEL_META[chap.level] || CHAPTER_LEVEL_META.not_started;
+                    return (
+                      <li
+                        key={chap.id || idx}
+                        className="py-3 first:pt-1.5 last:pb-0.5 flex items-center justify-between gap-3.5"
+                      >
+                        <div className="flex items-baseline gap-3.5 min-w-0">
+                          <span
+                            style={LANDING_NUMERAL_STYLE}
+                            className="text-[13.5px] font-bold text-white/50 tabular-nums shrink-0 select-none"
+                          >
+                            {String(chap.number || idx + 1).padStart(2, '0')}
+                          </span>
+                          <span className="text-[15.5px] font-medium text-white/90 leading-snug truncate">
+                            {chap.title}
+                          </span>
+                        </div>
+
+                        <span className="inline-flex items-center gap-2 shrink-0 whitespace-nowrap">
+                          <span className="inline-flex items-end gap-[2px] h-3" aria-hidden="true">
+                            <span
+                              className={`w-[2px] h-1.5 rounded-full ${
+                                meta.bars >= 1 ? meta.barClass : 'bg-white/15'
+                              }`}
+                            />
+                            <span
+                              className={`w-[2px] h-2 rounded-full ${
+                                meta.bars >= 2 ? meta.barClass : 'bg-white/15'
+                              }`}
+                            />
+                            <span
+                              className={`w-[2px] h-3 rounded-full ${
+                                meta.bars >= 3 ? meta.barClass : 'bg-white/15'
+                              }`}
+                            />
+                          </span>
+                          <span
+                            style={LANDING_NUMERAL_STYLE}
+                            className={`text-[12.5px] font-semibold ${meta.textClass}`}
+                          >
+                            {meta.label}
+                          </span>
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
             )}
+
+            {!!exam.formatGuidelines?.length && <ul className="list-disc pl-5 text-sm text-zinc-300">
+              {exam.formatGuidelines.map((line, index) => <li key={index}>{line}</li>)}
+            </ul>}
           </div>
 
-          {extraActions && <div className="flex flex-wrap items-center justify-end gap-2 px-5 pb-2 sm:px-7">{extraActions}</div>}
-
-          {/* 3. Footer */}
-          <div className="relative flex items-center justify-between border-t border-[#202026] px-5 sm:px-7 py-4 bg-[#0b0b0e] rounded-b-2xl">
-            {onDelete ? (
-              <button
-                type="button"
-                onClick={onDelete}
-                className="text-[14px] font-medium text-textSubtle hover:text-red-400 transition-colors flex items-center gap-2 cursor-pointer px-3 py-2 rounded-xl hover:bg-red-500/10"
-              >
-                <iconify-icon icon="lucide:trash-2" width="17" />
-                <span>{deleteLabel}</span>
-              </button>
-            ) : (
-              <div />
-            )}
-
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-11 px-6 rounded-xl bg-[#222228] hover:bg-[#2c2c34] text-[14.5px] font-semibold text-white transition-colors cursor-pointer flex items-center justify-center min-w-[95px]"
-              >
-                Close
-              </button>
-              {onEdit && (
+          {/* Solid #000000 Framed Footer */}
+          <div className="px-6 sm:px-8 py-4 border-t border-white/[0.1] bg-[#000000] flex items-center flex-wrap justify-between gap-3 shrink-0">
+            <div>
+              {extraActions}
+              {onDelete && (
                 <button
                   type="button"
-                  onClick={() => onEdit(exam)}
-                  className="h-11 px-7 rounded-xl bg-white hover:bg-zinc-200 text-[15px] font-bold text-black transition-all cursor-pointer flex items-center justify-center gap-2.5 shadow-md hover:shadow-lg active:scale-95 min-w-[120px]"
+                  onClick={onDelete}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 -ml-2.5 rounded-lg text-[14px] font-semibold text-white/55 hover:text-red-400 hover:bg-red-500/[0.08] transition-colors cursor-pointer ${FOCUS_RING}`}
                 >
-                  <iconify-icon icon="lucide:pencil" width="16" className="text-black" />
-                  <span>Edit</span>
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  <span>{deleteLabel}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              {onEdit ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className={`px-4 py-2.5 rounded-full bg-[#050507] hover:bg-white/[0.08] border border-white/[0.16] hover:border-white/30 text-[14px] font-bold text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEdit(exam)}
+                    className={`inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black text-[14px] font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <Pencil className="w-4 h-4 stroke-[2.25]" aria-hidden="true" />
+                    <span>Edit</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className={`px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black text-[14px] font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  Done
                 </button>
               )}
             </div>

@@ -27,7 +27,15 @@ export async function readWorkspaceSubjects(client: Client) {
   }
 }
 
-export async function readCurriculumSummaries(client: Client, subjectIds: string[], filters: CurriculumFilters) {
+export async function readCurriculumSummaries(client: Client, subjectIds: string[], filters: CurriculumFilters): Promise<Map<string, SubjectSummary>> {
+  if (filters.level === 'unmastered') {
+    const [started, untouched] = await Promise.all(['in_progress', 'not_started'].map(level =>
+      readCurriculumSummaries(client, subjectIds, { ...filters, level })));
+    for (const [id, row] of started) {
+      row.matching_count += untouched.get(id)?.matching_count ?? 0;
+    }
+    return started;
+  }
   const summaries = new Map<string, SubjectSummary>();
   for (let start = 0; start < subjectIds.length; start += batchSize) {
     const rows = check(await client.rpc('get_curriculum_subjects', {
@@ -42,14 +50,32 @@ export async function readCurriculumSummaries(client: Client, subjectIds: string
 }
 
 export async function readSubjectChapters(client: Client, subjectId: string, filters: CurriculumFilters, page: number) {
-  const rows = check(await client.rpc('list_curriculum_chapters', {
+  // The RPC exposes two disjoint groups. Read only the requested page, in-progress first.
+  if (filters.level === 'unmastered') {
+    const started = { ...filters, level: 'in_progress' };
+    const count = (await readCurriculumSummaries(client, [subjectId], started)).get(subjectId)?.matching_count ?? 0;
+    const offset = page * curriculumPageSize;
+    const rows = offset < count ? await chapterRows(client, subjectId, started, offset) : [];
+    if (rows.length <= curriculumPageSize) {
+      rows.push(...await chapterRows(client, subjectId, { ...filters, level: 'not_started' }, Math.max(0, offset - count)));
+    }
+    return chapterPage(rows);
+  }
+  return chapterPage(await chapterRows(client, subjectId, filters, page * curriculumPageSize));
+}
+
+async function chapterRows(client: Client, subjectId: string, filters: CurriculumFilters, offset: number) {
+  return check(await client.rpc('list_curriculum_chapters', {
     p_subject_id: subjectId,
     p_search: filters.search,
     p_level: filters.level,
     p_difficulty: filters.difficulty.toLowerCase(),
-    p_offset: page * curriculumPageSize,
+    p_offset: offset,
     p_limit: curriculumPageSize + 1,
   })) ?? [];
+}
+
+function chapterPage(rows: Awaited<ReturnType<typeof chapterRows>>) {
   return { chapters: rows.slice(0, curriculumPageSize).map(toChapter), hasNext: rows.length > curriculumPageSize };
 }
 

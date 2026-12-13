@@ -1,5 +1,10 @@
-import { redirect } from 'next/navigation';
+'use client';
+
+import { useRouter } from 'next/navigation';
+import LandingPage from '@/components/landing/Index';
 
 export default function Home() {
-  redirect('/dashboard');
+  const router = useRouter();
+  return <LandingPage onNavigateApp={() => router.replace('/dashboard')}
+    onStartOnboarding={() => router.replace('/onboarding')} />;
 }

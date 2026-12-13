@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
+import { countDueFlashcards } from '@/lib/workspace/flashcards';
+import { workspaceToday } from '@/lib/workspace/dates';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { ProfileDropdown } from '@/components/layout/ProfileDropdown';
 import { IconRegistry } from '@/components/common/IconRegistry';
@@ -17,15 +19,16 @@ import { WorkspaceContext } from './WorkspaceContext';
 import { useResource } from './useResource';
 import type { PageType } from '@/types';
 
-const workspacePages: readonly PageType[] = ['dashboard', 'calendar', 'tasks', 'subjects', 'documents', 'notifications', 'settings'];
+const workspacePages: readonly PageType[] = ['dashboard', 'calendar', 'tasks', 'subjects', 'documents', 'flashcards', 'notifications', 'settings'];
 
 export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children: ReactNode }) {
   const router = useRouter();
   const segment = useSelectedLayoutSegment();
   const section = workspacePages.find((page) => page === segment) ?? 'dashboard';
+  const [pendingTasks, setPendingTasks] = useState<number>();
+  const [dueCards, setDueCards] = useState(0);
   const [mobile, setMobile] = useState(false);
   const [profile, setProfile] = useState(false);
-  const [anchor, setAnchor] = useState<'sidebar' | 'header'>('sidebar');
   const [reminderVersion, setReminderVersion] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
@@ -56,6 +59,22 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
   }, [user.id]);
   const subjects = useResource(loadSubjects);
   const zone = useResource(loadZone);
+  useEffect(() => {
+    if (!zone.value) return;
+    let active = true;
+    const today = workspaceToday(zone.value);
+    void countDueFlashcards(browserSupabase(), today)
+      .then((count) => {
+        if (active) setDueCards(count);
+      })
+      .catch(() => {
+        if (active) setDueCards(0);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user.id, zone.value]);
+
   const notifications = useNotifications({ section, ownerId: user.id,
     zone: zone.value ?? 'UTC', subjects: subjects.value ?? [], version: reminderVersion });
 
@@ -83,7 +102,7 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
   }
 
   const sidebar = {
-    currentPage: section, displayName: user.name, email: user.email, availablePages: workspacePages,
+    currentPage: section, pendingTasks, dueCards, name: user.name, email: user.email, onSignOut: () => void signOut(),
   };
   const workspaceError = subjects.error || zone.error;
   const ready = subjects.value !== undefined && zone.value !== undefined;
@@ -93,8 +112,8 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
   return (
     <ToastContext.Provider value={message}>
       <IconRegistry />
-      <link rel="stylesheet" precedence="workspace" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600&display=swap" />
-      <div className="h-[100dvh] w-screen bg-black text-zinc-200 font-sans flex flex-col lg:flex-row p-0 sm:p-2 lg:p-3 gap-0 lg:gap-3 antialiased overflow-hidden selection:bg-white selection:text-black">
+      <link rel="stylesheet" precedence="workspace" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600&family=JetBrains+Mono:wght@400;500;600;700&family=Poppins:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" />
+      <div className="h-[100dvh] w-screen bg-black text-zinc-200 font-jakarta flex flex-col lg:flex-row p-0 sm:p-2 lg:p-3 gap-0 lg:gap-3 antialiased overflow-hidden selection:bg-white selection:text-black">
         {/* Mobile App Bar Header */}
         <header className="lg:hidden flex items-center justify-between px-4 py-3 bg-[#0c0c0e] border-b border-[#202026] shrink-0 z-30">
           <div className="flex items-center gap-3">
@@ -130,13 +149,13 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setAnchor('header');
+
                 setProfile((prev) => !prev);
               }}
               className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-full overflow-hidden border border-[#27272a] cursor-pointer"
               aria-label="User profile and account options"
             >
-              <img src="https://i.pravatar.cc/150?img=47" alt="Profile" className="w-full h-full object-cover" />
+              <span className="font-semibold">{user.name.slice(0, 1).toUpperCase()}</span>
             </button>
           </div>
         </header>
@@ -153,12 +172,6 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
               <Sidebar
                 {...sidebar}
                 onSelectPage={navigate}
-                onToggleProfileDropdown={(e) => {
-                  e.stopPropagation();
-                  setMobile(false);
-                  setAnchor('header');
-                  setProfile((prev) => !prev);
-                }}
                 onCloseMobile={() => setMobile(false)}
                 isMobile={true}
               />
@@ -171,14 +184,10 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
         <Sidebar
           {...sidebar}
           onSelectPage={navigate}
-          onToggleProfileDropdown={(e) => {
-            e.stopPropagation();
-            setAnchor('sidebar');
-            setProfile((prev) => !prev);
-          }}
+          onPrefetchPage={(page) => router.prefetch("/" + page)}
         />
 
-        <main className="flex-1 min-w-0 min-h-0 bg-panel rounded-none lg:rounded-2xl border-0 lg:border lg:border-borderPanel shadow-2xl flex flex-col h-full overflow-hidden relative">
+        <main className="flex-1 min-w-0 min-h-0 bg-black rounded-none lg:rounded-2xl border-0 lg:border lg:border-white/[0.08] font-jakarta shadow-2xl flex flex-col h-full overflow-hidden relative">
           <div className="flex min-h-0 flex-1 flex-col">
             {(actionError || workspaceError) && <div role="alert" className="border-b border-rose-950 px-4 py-3 text-sm text-rose-300">
               {actionError || workspaceError} <button className="underline" type="button" onClick={() => {
@@ -191,12 +200,13 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
             {subjects.value && zone.value !== undefined && <WorkspaceContext.Provider value={{
               user, subjects: subjects.value, zone: zone.value, notifications,
               refreshSubjects: subjects.refresh, refreshZone: zone.refresh, refreshReminders, notify, signOut,
+              setPendingTasks, setDueCards,
             }}>
               {children}
             </WorkspaceContext.Provider>}
           </div>
           {/* Mobile Bottom Navigation Bar (1-Tap Tab Switching) */}
-          <nav aria-label="Main navigation" className="app-bottom-nav lg:hidden flex items-center justify-around bg-panel/95 backdrop-blur-xl border-t border-[#1e1e24] py-1.5 px-0 sm:px-2 shrink-0 z-30">
+          <nav aria-label="Main navigation" className="app-bottom-nav lg:hidden flex items-center justify-around bg-black/90 backdrop-blur-xl border-t border-white/[0.08] py-1.5 px-0 sm:px-2 shrink-0 z-30">
             {[
               { id: 'dashboard', label: 'Overview', icon: 'lucide:layout-dashboard' },
               { id: 'calendar', label: 'Calendar', icon: 'lucide:calendar-days' },
@@ -204,7 +214,6 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
               { id: 'flashcards', label: 'Cards', icon: 'lucide:layers' },
               { id: 'subjects', label: 'Subjects', icon: 'lucide:book-open' },
               { id: 'documents', label: 'Docs', icon: 'lucide:folder-open' },
-              { id: 'ai-assistant', label: 'AI', icon: 'lucide:bot' },
             ].map((item) => {
               const isActive = section === item.id;
               return (
@@ -212,7 +221,6 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
                   key={item.id}
                   type="button"
                   onClick={() => navigate(item.id as PageType)}
-                  disabled={!workspacePages.includes(item.id as PageType)}
                   aria-label={item.label}
                   aria-current={isActive ? 'page' : undefined}
                   className={`flex flex-col items-center justify-center flex-1 py-1 min-h-[44px] rounded-xl transition-all cursor-pointer ${
@@ -238,7 +246,7 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
             })}
           </nav>
         </main>
-        <ProfileDropdown isOpen={profile} anchor={anchor} name={user.name} email={user.email}
+        <ProfileDropdown isOpen={profile} anchor="header" name={user.name} email={user.email}
           onClose={() => setProfile(false)} onNavigateSettings={() => navigate('settings')} onSignOut={() => void signOut()} />
         <Toast message={message} />
       </div>

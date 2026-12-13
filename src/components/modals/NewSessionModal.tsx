@@ -1,5 +1,21 @@
-import { Dialog } from '../common/Dialog';
 import React, { useState, useEffect, useRef } from 'react';
+import {
+  X,
+  Plus,
+  Check,
+  Calendar,
+  Clock,
+  Timer,
+  MapPin,
+  Tag,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  BookOpen,
+  GraduationCap,
+  ClipboardCheck,
+} from 'lucide-react';
+import { Dialog } from '../common/Dialog';
 import type { SessionType } from '../../types';
 import { shiftDate } from '@/lib/workspace/dates';
 
@@ -27,14 +43,52 @@ interface NewSessionModalProps {
   zone: string;
   mode?: 'create' | 'edit';
 }
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
+
+const SUBJECT_PILL_STYLES: Record<string, string> = {
+  analyse: 'bg-sky-500/[0.12] border-sky-400/25 text-sky-300 hover:border-sky-400/45',
+  algèbre: 'bg-rose-500/[0.12] border-rose-400/25 text-rose-300 hover:border-rose-400/45',
+  physique: 'bg-emerald-500/[0.12] border-emerald-400/25 text-emerald-300 hover:border-emerald-400/45',
+  mécanique: 'bg-indigo-500/[0.13] border-indigo-400/25 text-indigo-300 hover:border-indigo-400/45',
+  méthodologie: 'bg-amber-500/[0.12] border-amber-400/25 text-amber-300 hover:border-amber-400/45',
+  informatique: 'bg-violet-500/[0.13] border-violet-400/25 text-violet-300 hover:border-violet-400/45',
+  chimie: 'bg-purple-500/[0.13] border-purple-400/25 text-purple-300 hover:border-purple-400/45',
+  mathematics: 'bg-sky-500/[0.12] border-sky-400/25 text-sky-300 hover:border-sky-400/45',
+};
+
+const getSubjectPillClass = (subjectName: string) => {
+  const key = subjectName.toLowerCase();
+  for (const [k, cls] of Object.entries(SUBJECT_PILL_STYLES)) {
+    if (key.includes(k.slice(0, 4))) return cls;
+  }
+  return 'bg-[#060609] border-white/[0.10] text-zinc-200 hover:border-white/[0.22]';
+};
+
+const SESSION_TYPE_TABS: {
+  value: SessionType;
+  label: string;
+}[] = [
+  { value: 'revision', label: 'Revision' },
+  { value: 'university', label: 'Class' },
+  { value: 'exam', label: 'Exam' },
+];
 
 const DURATION_OPTIONS = [
-  { value: '30', label: '30 minutes' },
-  { value: '45', label: '45 minutes' },
+  { value: '30', label: '30 min' },
+  { value: '45', label: '45 min' },
   { value: '60', label: '1 hour' },
-  { value: '90', label: '1 hr 30 min' },
+  { value: '90', label: '1h 30m' },
   { value: '120', label: '2 hours', badge: 'Exam std.' },
-  { value: '180', label: '3 hours (DS)', badge: 'DS' },
+  { value: '180', label: '3 hours', badge: 'DS' },
   { value: '240', label: '4 hours', badge: 'Concours' },
 ];
 
@@ -54,19 +108,26 @@ const MONTH_NAMES = [
 ];
 
 const WEEKDAY_NAMES = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
-
 const QUICK_TIMES = ['08:00', '09:00', '10:00', '11:00', '14:00', '15:30', '17:00', '18:30'];
-const HOURS_LIST = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, '0'));
-const MINUTES_LIST = Array.from({ length: 60 }, (_, minute) => String(minute).padStart(2, '0'));
-
-const formatDisplayDate = (date: string, today: string) => {
-  if (!date) return 'Select date';
-  const label = new Date(date + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  if (date === today) return `Today, ${label}`;
-  if (date === shiftDate(today, 'day', 1)) return `Tmrw, ${label}`;
-  const day = new Date(date + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short' });
-  return `${day}, ${label}`;
+const HOURS_LIST = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const MINUTES_LIST = ['00', '15', '30', '45'];
+const formatShortCustomDate = (dateStr: string) => {
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3) return dateStr;
+  const [y, m, d] = parts;
+  const dateObj = new Date(y, m - 1, d);
+  const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  return `${days[dateObj.getDay()]}, ${d} ${shortMonths[m - 1]}`;
 };
+
+const renderTypeIcon = (type: SessionType) => {
+  if (type === 'exam') return <ClipboardCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+  if (type === 'university') return <GraduationCap className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+  return <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+};
+
+type OpenMenu = 'date' | 'time' | 'duration' | 'subject' | null;
 
 export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   onClose, onSubmit, subjects, initialData, today, zone, mode = 'create',
@@ -81,144 +142,76 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const close = () => { if (!saving) onClose(); };
+  const todayIso = today;
+  const tomorrowIso = shiftDate(today, 'day', 1);
+  const initialDateIso = initialData.date;
+  const selectedSubject = subjects.find(s => s.id === subjectId) ?? subjects[0];
+  const subject = selectedSubject?.name ?? '';
+  const [showLocation, setShowLocation] = useState(() =>
+    Boolean(initialData?.room && initialData.room.trim().length > 0)
+  );
+  const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
 
-  // Custom Dropdown Open States
-  const [isSubjectOpen, setIsSubjectOpen] = useState(false);
-  const [isDurationOpen, setIsDurationOpen] = useState(false);
-  const [isDateOpen, setIsDateOpen] = useState(false);
-  const [isTimeOpen, setIsTimeOpen] = useState(false);
-
-  const subjectRef = useRef<HTMLDivElement>(null);
-  const durationRef = useRef<HTMLDivElement>(null);
+  const locationInputRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLDivElement>(null);
   const timeRef = useRef<HTMLDivElement>(null);
+  const durationRef = useRef<HTMLDivElement>(null);
+  const subjectRef = useRef<HTMLDivElement>(null);
 
   const [calendarViewDate, setCalendarViewDate] = useState(() => {
-    const [year, month] = initialData.date.split('-').map(Number);
-    return new Date(year, month - 1, 1);
+    const [y, m] = initialDateIso.split('-').map(Number);
+    if (y && m) return new Date(y, m - 1, 1);
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
   });
 
-  // Close dropdowns on outside click
   useEffect(() => {
+    if (!openMenu) return;
     const handleClickOutside = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (subjectRef.current && !subjectRef.current.contains(target)) {
-        setIsSubjectOpen(false);
-      }
-      if (durationRef.current && !durationRef.current.contains(target)) {
-        setIsDurationOpen(false);
-      }
-      if (dateRef.current && !dateRef.current.contains(target)) {
-        setIsDateOpen(false);
-      }
-      if (timeRef.current && !timeRef.current.contains(target)) {
-        setIsTimeOpen(false);
+      const map = {
+        date: dateRef,
+        time: timeRef,
+        duration: durationRef,
+        subject: subjectRef,
+      };
+      const activeRef = map[openMenu];
+      if (activeRef.current && !activeRef.current.contains(target)) {
+        setOpenMenu(null);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [openMenu]);
 
-  // Adjust duration default when selecting exam
   const handleTypeChange = (newType: SessionType) => {
     setSessionType(newType);
-    if (newType === 'exam') {
-      setDuration('120'); // 2 hours default for exams
-    } else if (newType === 'university') {
-      setDuration('90');
+    if (mode === 'create') {
+      if (newType === 'exam') setDuration('120');
+      else if (newType === 'university') setDuration('90');
     }
   };
 
-  const selectedSubject = subjects.find((subject) => subject.id === subjectId) ?? subjects[0];
-  const selectedDuration = DURATION_OPTIONS.find((option) => option.value === duration);
-  if (!selectedSubject) return null;
+  const selectedDuration =
+    DURATION_OPTIONS.find((d) => d.value === duration) || {
+      value: duration,
+      label: `${duration} min`,
+    };
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (saving) return;
-    const form = new FormData(event.currentTarget);
-    const text = (name: string) => String(form.get(name) ?? '').trim();
-    const label = sessionType === 'exam' ? 'Exam' : sessionType === 'university' ? 'Class' : 'Revision';
-    setSaving(true);
-    setError('');
-    try {
-      await onSubmit({
-        type: sessionType, title: title.trim() || `${label} : ${selectedSubject.name}`,
-        subjectId: selectedSubject.id, date, start, duration, room: room.trim(),
-        professor: text('professor'), description: text('description'),
-        coefficient: text('coefficient'), allowedMaterial: text('materials'),
-        formatGuidelines: text('guidelines'),
-      });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save the session.');
-    } finally {
-      setSaving(false);
-    }
-  };
+  const isTodaySelected = date === todayIso;
+  const isTomorrowSelected = date === tomorrowIso;
+  const isCustomDate = !isTodaySelected && !isTomorrowSelected;
 
-  // Dynamic theme styling per session type
-  const theme = {
-    exam: {
-      accentColor: '#f43f5e',
-      badge: 'border-rose-500/30 bg-rose-500/10 text-rose-400',
-      dot: 'bg-rose-400',
-      titleFocusBorder: 'focus:border-zinc-400',
-      inputFocus: 'focus:border-zinc-500 focus:ring-1 focus:ring-white/10',
-      durationGlow: {
-        borderColor: '#f43f5e',
-        boxShadow: '0 0 16px rgba(244,63,94,0.35), 0 0 0 2px rgba(244,63,94,0.25)',
-        backgroundColor: '#16161f',
-      },
-      btnSubmit:
-        'bg-gradient-to-r from-rose-500 to-rose-600 hover:from-rose-400 hover:to-rose-500 text-white',
-    },
-    university: {
-      accentColor: '#a855f7',
-      badge: 'border-purple-500/30 bg-purple-500/10 text-purple-400',
-      dot: 'bg-purple-400',
-      titleFocusBorder: 'focus:border-zinc-400',
-      inputFocus: 'focus:border-zinc-500 focus:ring-1 focus:ring-white/10',
-      durationGlow: {
-        borderColor: '#a855f7',
-        boxShadow: '0 0 16px rgba(168,85,247,0.35), 0 0 0 2px rgba(168,85,247,0.25)',
-        backgroundColor: '#16161f',
-      },
-      btnSubmit:
-        'bg-purple-600 hover:bg-purple-500 active:bg-purple-700 text-white font-semibold shadow-sm transition-colors',
-    },
-    revision: {
-      accentColor: '#38bdf8',
-      badge: 'border-sky-500/30 bg-sky-500/10 text-sky-400',
-      dot: 'bg-sky-400',
-      titleFocusBorder: 'focus:border-zinc-400',
-      inputFocus: 'focus:border-zinc-500 focus:ring-1 focus:ring-white/10',
-      durationGlow: {
-        borderColor: '#38bdf8',
-        boxShadow: '0 0 16px rgba(56,189,248,0.35), 0 0 0 2px rgba(56,189,248,0.25)',
-        backgroundColor: '#16161f',
-      },
-      btnSubmit:
-        'bg-white hover:bg-zinc-200 text-black shadow-sm',
-    },
-  }[sessionType];
-
-  // Calendar calculations
+  // Calendar grid
   const viewYear = calendarViewDate.getFullYear();
-  const viewMonth = calendarViewDate.getMonth(); // 0-indexed
-
+  const viewMonth = calendarViewDate.getMonth();
   const daysInCurrentMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
   const daysInPreviousMonth = new Date(viewYear, viewMonth, 0).getDate();
   const firstDayWeekday = (new Date(viewYear, viewMonth, 1).getDay() + 6) % 7;
 
-  const [selectedY, selectedM, selectedD] = date
-    ? date.split('-').map(Number)
-    : [0, 0, 0];
+  const [selectedY, selectedM, selectedD] = date ? date.split('-').map(Number) : [0, 0, 0];
 
-  const todayObj = new Date(today + 'T12:00:00');
-  const todayY = todayObj.getFullYear();
-  const todayM = todayObj.getMonth() + 1;
-  const todayD = todayObj.getDate();
-
+  const [todayY, todayM, todayD] = today.split('-').map(Number);
   const calendarCells: {
     day: number;
     month: number;
@@ -258,286 +251,271 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
     }
   }
 
-  const prevMonth = () => {
-    setCalendarViewDate(new Date(viewYear, viewMonth - 1, 1));
-  };
-
-  const nextMonth = () => {
-    setCalendarViewDate(new Date(viewYear, viewMonth + 1, 1));
-  };
-
-  const handleSelectDate = (y: number, m: number, d: number) => {
-    const formatted = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    setDate(formatted);
-    setIsDateOpen(false);
-  };
-
-  const handleQuickDate = (offsetDays: number) => {
-    const target = new Date(today + 'T12:00:00');
-    target.setDate(target.getDate() + offsetDays);
-    const y = target.getFullYear();
-    const m = target.getMonth() + 1;
-    const d = target.getDate();
-    setDate(`${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
-    setCalendarViewDate(new Date(y, target.getMonth(), 1));
-    setIsDateOpen(false);
-  };
-
-  // Time calculations & handlers
   const [currentHour = '14', currentMinute = '00'] = start.split(':');
 
-  const handleSelectHour = (h: string) => {
-    setStart(`${h}:${currentMinute}`);
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (saving || !selectedSubject) return;
+    const form = new FormData(event.currentTarget);
+    const text = (name: string) => String(form.get(name) ?? '').trim();
+    const label = sessionType === 'exam' ? 'Exam' : sessionType === 'university' ? 'Class' : 'Revision';
+    setSaving(true);
+    setError('');
+    try {
+      await onSubmit({
+        type: sessionType, title: title.trim() || `${label} : ${selectedSubject.name}`,
+        subjectId: selectedSubject.id, date, start, duration, room: room.trim(),
+        professor: text('professor'), description: text('description'),
+        coefficient: text('coefficient'), allowedMaterial: text('materials'),
+        formatGuidelines: text('guidelines'),
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not save the session.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleSelectMinute = (m: string) => {
-    setStart(`${currentHour}:${m}`);
-    setIsTimeOpen(false);
-  };
+  const dialogLabel =
+    mode === 'edit'
+      ? sessionType === 'exam'
+        ? 'Edit exam'
+        : sessionType === 'university'
+        ? 'Edit class'
+        : 'Edit session'
+      : 'Schedule session';
 
-  const handleQuickTime = (timeStr: string) => {
-    setStart(timeStr);
-    setIsTimeOpen(false);
-  };
+  const submitLabel =
+    mode === 'edit'
+      ? 'Save'
+      : sessionType === 'exam'
+      ? 'Add exam'
+      : sessionType === 'university'
+      ? 'Add class'
+      : 'Add session';
 
   return (
-    <Dialog label={mode === 'edit' ? "Edit session" : "Schedule a session"} onClose={() => {
-      if (isSubjectOpen || isDurationOpen || isDateOpen || isTimeOpen) {
-        setIsSubjectOpen(false);
-        setIsDurationOpen(false);
-        setIsDateOpen(false);
-        setIsTimeOpen(false);
-      } else {
-        close();
-      }
-    }}>
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-in fade-in duration-150">
-      <section
-        className="relative w-full max-w-[480px] rounded-2xl border border-[#26262d] bg-[#101013] shadow-[0_24px_70px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.04)] animate-in zoom-in-95 duration-150 flex flex-col font-sans max-h-[92vh] overflow-hidden"
+    <Dialog
+      label={dialogLabel}
+      onClose={() => {
+        if (openMenu) {
+          setOpenMenu(null);
+        } else {
+          close();
+        }
+      }}
+    >
+      <div
+        style={LANDING_SANS_STYLE}
+        className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85 backdrop-blur-[2px]"
+        onClick={close}
       >
-        {/* Ambient Top Edge Specular Line */}
-        <div className="absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-white/15 to-transparent pointer-events-none rounded-t-2xl" />
+        <section
+          tabIndex={-1}
+          onClick={(e) => e.stopPropagation()}
+          className="relative w-full max-w-[600px] rounded-2xl bg-[#060609] border border-white/[0.08] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.95),inset_0_1px_0_0_rgba(255,255,255,0.05)] flex flex-col outline-none focus:outline-none focus-visible:outline-none animate-in fade-in zoom-in-[0.98] duration-100"
+        >
+          <form onSubmit={handleSubmit} className="flex flex-col max-h-[92dvh]">
+            {/* 1. Framed #000000 Header: Type Pill Switcher + Close + Direct Title Input */}
+            <div className="px-6 pt-5 pb-4 bg-[#000000] border-b border-white/[0.06] rounded-t-2xl flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-3">
+                <div
+                  role="tablist"
+                  aria-label="Session category"
+                  className="inline-flex items-center rounded-full bg-[#060609] border border-white/[0.08] p-1"
+                >
+                  {SESSION_TYPE_TABS.map((tab) => {
+                    const isSelected = sessionType === tab.value;
+                    return (
+                      <button
+                        key={tab.value}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        onClick={() => handleTypeChange(tab.value)}
+                        className={`h-8 px-3.5 rounded-full text-[13px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS_RING} ${
+                          isSelected
+                            ? 'bg-white text-black'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className={
+                            isSelected && tab.value === 'exam'
+                              ? 'text-red-600'
+                              : isSelected
+                              ? 'text-black'
+                              : 'text-zinc-500'
+                          }
+                        >
+                          {renderTypeIcon(tab.value)}
+                        </span>
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-        {/* 1. Header with Generous Padding */}
-        <div className="flex items-center justify-between border-b border-[#202026] px-4 sm:px-6 py-4 sm:py-5 bg-[#131317]/80 rounded-t-2xl">
-          <div className="flex items-center gap-3.5">
-            <div
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-all duration-300 ${theme.badge}`}
-            >
-              <iconify-icon
-                icon={
-                  sessionType === 'exam'
-                    ? 'lucide:clipboard-check'
-                    : sessionType === 'university'
-                    ? 'lucide:school'
-                    : 'lucide:book-open'
-                }
-                width="19"
-              />
-            </div>
-            <div>
-              <h2 className="text-[17px] font-semibold text-white tracking-tight leading-snug">
-                {mode === 'edit'
-                  ? sessionType === 'exam'
-                    ? 'Edit Exam'
-                    : sessionType === 'university'
-                    ? 'Edit Class'
-                    : 'Edit Session'
-                  : sessionType === 'exam'
-                  ? 'Schedule Exam'
-                  : sessionType === 'university'
-                  ? 'Schedule Class'
-                  : 'Schedule Revision'}
-              </h2>
-              <p className="text-[13px] text-zinc-400 font-normal leading-tight mt-0.5">
-                {mode === 'edit'
-                  ? 'Update session details, timetable, or location'
-                  : sessionType === 'exam'
-                  ? 'Configure upcoming test, DS and exam duration'
-                  : sessionType === 'university'
-                  ? 'Add a lecture, lab or tutorial session'
-                  : 'Plan a focused study or problem-solving block'}
-              </p>
-            </div>
-          </div>
+                <button
+                  type="button"
+                  onClick={close}
+                  aria-label={`Close ${dialogLabel.toLowerCase()} popup`}
+                  title="Close (Esc)"
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 bg-[#060609] border border-white/[0.08] text-zinc-400 hover:text-white hover:bg-white/[0.06] hover:border-white/[0.16] ${FOCUS_RING}`}
+                >
+                  <X className="w-[18px] h-[18px]" aria-hidden="true" />
+                </button>
+              </div>
 
-          <button
-            type="button"
-            onClick={close}
-            aria-label="Close session modal"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#272730] bg-[#16161b] text-zinc-400 hover:text-white hover:bg-[#22222a] hover:border-zinc-500 transition-all cursor-pointer shrink-0 min-w-[44px] min-h-[44px]"
-            title="Close (Esc)"
-          >
-            <iconify-icon icon="lucide:x" width="16" />
-          </button>
-        </div>
-
-        {/* 2. Form Body */}
-        <form onSubmit={handleSubmit} className="flex flex-col flex-1 overflow-y-auto">
-          <div className="p-4 sm:p-6 flex flex-col gap-4">
-            {/* Segmented Type Switcher Pills */}
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#09090c] border border-[#1f1f25] rounded-xl">
-              <button
-                type="button"
-                onClick={() => handleTypeChange('revision')}
-                className={`h-9 px-3 rounded-lg text-[13px] font-medium border transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  sessionType === 'revision'
-                    ? 'bg-[#131f2d] text-sky-300 border-sky-500/40'
-                    : 'bg-transparent text-zinc-400 border-transparent hover:text-zinc-200 hover:bg-white/[0.03]'
-                }`}
-              >
-                <iconify-icon icon="lucide:book-open" width="14" />
-                <span>Revision</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleTypeChange('university')}
-                className={`h-9 px-3 rounded-lg text-[13px] font-medium border transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  sessionType === 'university'
-                    ? 'bg-[#1c1229] text-purple-300 border-purple-500/40'
-                    : 'bg-transparent text-zinc-400 border-transparent hover:text-zinc-200 hover:bg-white/[0.03]'
-                }`}
-              >
-                <iconify-icon icon="lucide:school" width="14" />
-                <span>Class</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleTypeChange('exam')}
-                className={`h-9 px-3 rounded-lg text-[13px] font-medium border transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                  sessionType === 'exam'
-                    ? 'bg-[#270f17] text-rose-300 border-rose-500/40'
-                    : 'bg-transparent text-zinc-400 border-transparent hover:text-zinc-200 hover:bg-white/[0.03]'
-                }`}
-              >
-                <iconify-icon icon="lucide:clipboard-check" width="14" />
-                <span>Exam</span>
-              </button>
-            </div>
-
-            {/* Prominent Title Field */}
-            <div className="relative pt-1 pb-1">
               <input
                 type="text"
                 autoFocus
                 data-autofocus
                 value={title}
-                maxLength={240}
+                aria-label="Session title"
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder={
                   sessionType === 'exam'
-                    ? 'Exam title (e.g. DS 3 — Algèbre Linéaire)'
+                    ? 'Exam title (e.g. Algèbre Linéaire)...'
                     : sessionType === 'university'
-                    ? 'Class title (e.g. Thermodynamics Lecture)'
-                    : 'Revision goal (e.g. Practice Problems Ch. 4)'
+                    ? 'Class title (e.g. Thermodynamics Lecture)...'
+                    : 'Revision goal (e.g. Practice Problems Ch. 4)...'
                 }
-                className={`w-full text-[17px] font-semibold text-white placeholder:text-zinc-400 bg-transparent border-b border-[#23232a] ${theme.titleFocusBorder} pb-3 pt-1 outline-none transition-colors tracking-[-0.015em]`}
+                className="w-full min-w-0 bg-transparent text-[22px] sm:text-[24px] font-extrabold text-white placeholder:text-zinc-600 outline-none tracking-[-0.025em] leading-[1.2] caret-white"
               />
             </div>
 
-            {/* Table / Properties Card: Label at Left, Interactive Input at Right */}
-            <div className="rounded-2xl bg-[#0a0a0d] border border-[#202026] divide-y divide-[#18181d] shadow-inner">
-              {/* Row 1: Subject (Custom Designed Dropdown & Glowing Pill) */}
-              <div className="h-[52px] px-4 flex items-center justify-between hover:bg-white/[0.015] transition-colors rounded-t-2xl">
-                <div className="flex items-center gap-3 text-zinc-300 text-[13.5px] font-medium shrink-0">
-                  <div className="w-5 h-5 flex items-center justify-center text-zinc-400">
-                    <iconify-icon icon="lucide:tag" width="15" />
-                  </div>
-                  <span>Subject</span>
-                </div>
-
-                {/* Custom Designed Dropdown Trigger & Popover Menu */}
-                <div ref={subjectRef} className="relative">
+            {/* 2. Obsidian Body: 1-Click Date | Start Time | Duration + Optional Location */}
+            <div className="px-6 py-5 flex flex-col gap-3.5">
+              <div className="flex items-center flex-wrap gap-2">
+                {/* 1-Click Date Segmented Pill: Today | Tomorrow | Calendar */}
+                <div
+                  ref={dateRef}
+                  className="relative inline-flex items-center rounded-full bg-[#000000] border border-white/[0.08] p-1"
+                >
                   <button
                     type="button"
                     onClick={() => {
-                      setIsSubjectOpen(!isSubjectOpen);
-                      setIsDurationOpen(false);
-                      setIsDateOpen(false);
-                      setIsTimeOpen(false);
+                      setDate(todayIso);
+                      setOpenMenu(null);
                     }}
-                    className={`relative h-9 flex items-center px-3 rounded-xl border transition-all duration-200 cursor-pointer select-none ${
-                      isSubjectOpen
-                        ? 'bg-[#16161f]'
-                        : 'bg-[#141418] hover:bg-[#1a1a20] border-[#272730] hover:border-[#383844]'
+                    className={`h-8 px-3.5 rounded-full text-[13px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
+                      isTodaySelected
+                        ? 'bg-white text-black'
+                        : 'text-zinc-400 hover:text-white'
                     }`}
-                    style={
-                      isSubjectOpen
-                        ? {
-                            borderColor: selectedSubject.color,
-                            boxShadow: `0 0 16px ${selectedSubject.color}40, 0 0 0 2px ${selectedSubject.color}25`,
-                            backgroundColor: '#16161f',
-                          }
-                        : undefined
-                    }
                   >
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full shrink-0 mr-2 transition-all duration-200 ${
-                        isSubjectOpen
-                          ? 'scale-125'
-                          : ''
-                      }`}
-                      style={{
-                        backgroundColor: selectedSubject.color,
-                        color: selectedSubject.color,
-                      }}
-                    />
-                    <span className="text-white font-medium text-[13px] mr-1">
-                      {selectedSubject.name}
-                    </span>
-                    <iconify-icon
-                      icon="lucide:chevron-down"
-                      width="13"
-                      className={`transition-all duration-200 ${
-                        isSubjectOpen ? 'text-white rotate-180' : 'text-zinc-400'
-                      }`}
-                    />
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDate(tomorrowIso);
+                      setOpenMenu(null);
+                    }}
+                    className={`h-8 px-3.5 rounded-full text-[13px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
+                      isTomorrowSelected
+                        ? 'bg-white text-black'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Tomorrow
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Pick another date"
+                    aria-haspopup="dialog"
+                    aria-expanded={openMenu === 'date'}
+                    onClick={() => {
+                      const [y, m] = date.split('-').map(Number);
+                      if (y && m) setCalendarViewDate(new Date(y, m - 1, 1));
+                      setOpenMenu(openMenu === 'date' ? null : 'date');
+                    }}
+                    className={`h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[13px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
+                      isCustomDate || openMenu === 'date'
+                        ? 'bg-white text-black'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    {isCustomDate && (
+                      <span style={LANDING_NUMERAL_STYLE} className="tabular-nums whitespace-nowrap">
+                        {formatShortCustomDate(date)}
+                      </span>
+                    )}
                   </button>
 
-                  {/* Designed Dropdown List (NOT the classic browser select menu) */}
-                  {isSubjectOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 z-50 w-[185px] rounded-xl border border-[#272734] bg-[#121216] shadow-[0_16px_40px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.06)] p-1.5 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-100">
-                      <div className="space-y-0.5">
-                        {subjects.map((s) => {
-                          const isSelected = s.id === selectedSubject.id;
+                  {openMenu === 'date' && (
+                    <div className="absolute left-0 top-full mt-2 z-50 w-[268px] max-h-[min(20rem,36dvh)] overflow-y-auto overscroll-contain rounded-2xl border border-white/[0.10] bg-[#050507] shadow-[0_20px_50px_rgba(0,0,0,0.92)] p-3.5 select-none">
+                      <div className="flex items-center justify-between mb-2.5 px-0.5">
+                        <span className="text-[13.5px] font-bold text-white">
+                          {MONTH_NAMES[viewMonth]} {viewYear}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setCalendarViewDate(new Date(viewYear, viewMonth - 1, 1))}
+                            aria-label="Previous month"
+                            className={`w-7 h-7 flex items-center justify-center rounded-full hover:bg-white/[0.08] text-zinc-400 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                          >
+                            <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCalendarViewDate(new Date(viewYear, viewMonth + 1, 1))}
+                            aria-label="Next month"
+                            className={`w-7 h-7 flex items-center justify-center rounded-full hover:bg-white/[0.08] text-zinc-400 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                          >
+                            <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-7 gap-1 mb-1 text-center">
+                        {WEEKDAY_NAMES.map((d) => (
+                          <span
+                            key={d}
+                            style={LANDING_NUMERAL_STYLE}
+                            className="text-[11px] font-bold text-zinc-500 py-0.5"
+                          >
+                            {d}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-7 gap-1 text-center">
+                        {calendarCells.map((cell, idx) => {
+                          const isSelected =
+                            cell.year === selectedY &&
+                            cell.month === selectedM &&
+                            cell.day === selectedD;
+                          const isRealToday =
+                            cell.year === todayY &&
+                            cell.month === todayM &&
+                            cell.day === todayD;
+
                           return (
                             <button
-                              key={s.id}
+                              key={idx}
                               type="button"
                               onClick={() => {
-                                setSubjectId(s.id);
-                                setIsSubjectOpen(false);
+                                setDate(
+                                  `${cell.year}-${String(cell.month).padStart(2, '0')}-${String(cell.day).padStart(2, '0')}`
+                                );
+                                setOpenMenu(null);
                               }}
-                              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium transition-all cursor-pointer ${
+                              style={LANDING_NUMERAL_STYLE}
+                              className={`h-8 w-8 mx-auto rounded-lg text-[12.5px] font-semibold tabular-nums flex flex-col items-center justify-center relative transition-colors cursor-pointer ${FOCUS_RING} ${
                                 isSelected
-                                  ? 'text-white font-semibold'
-                                  : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
+                                  ? 'bg-white text-black font-bold'
+                                  : cell.isCurrentMonth
+                                  ? 'text-zinc-200 hover:bg-white/[0.08]'
+                                  : 'text-zinc-600 hover:bg-white/[0.05] hover:text-zinc-300'
                               }`}
-                              style={
-                                isSelected
-                                  ? {
-                                      backgroundColor: `${s.color}20`,
-                                      color: s.color,
-                                    }
-                                  : undefined
-                              }
                             >
-                              <div className="flex items-center gap-2.5">
-                                <span
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{ backgroundColor: s.color, color: s.color }}
-                                />
-                                <span>{s.name}</span>
-                              </div>
-                              {isSelected && (
-                                <iconify-icon
-                                  icon="lucide:check"
-                                  width="14"
-                                  className="shrink-0"
-                                  style={{ color: s.color }}
-                                />
+                              <span>{cell.day}</span>
+                              {isRealToday && !isSelected && (
+                                <span className="absolute bottom-1 w-1 h-1 rounded-full bg-[#facc15]" />
                               )}
                             </button>
                           );
@@ -546,371 +524,157 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                     </div>
                   )}
                 </div>
-              </div>
 
-              {/* Row 2: Date & Time (Custom Designed Popovers) */}
-              <div className="h-[52px] px-4 flex items-center justify-between hover:bg-white/[0.015] transition-colors">
-                <div className="flex items-center gap-3 text-zinc-300 text-[13.5px] font-medium shrink-0">
-                  <div className="w-5 h-5 flex items-center justify-center text-zinc-400">
-                    <iconify-icon icon="lucide:calendar" width="15" />
-                  </div>
-                  <span>Date & Time</span>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {/* Custom Date Trigger & Popover */}
-                  <div ref={dateRef} className="relative">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        try {
-                          const [y, m] = date.split('-').map(Number);
-                          setCalendarViewDate(new Date(y, m - 1, 1));
-                        } catch {
-                          // ignore
-                        }
-                        setIsDateOpen(!isDateOpen);
-                        setIsTimeOpen(false);
-                        setIsSubjectOpen(false);
-                        setIsDurationOpen(false);
-                      }}
-                      className={`relative h-9 flex items-center gap-2 px-3 rounded-xl border transition-all duration-200 cursor-pointer select-none ${
-                        isDateOpen
-                          ? 'bg-[#16161f]'
-                          : 'bg-[#141418] hover:bg-[#1a1a20] border-[#272730] hover:border-[#383844]'
-                      }`}
-                      style={isDateOpen ? theme.durationGlow : undefined}
-                    >
-                      <iconify-icon
-                        icon="lucide:calendar"
-                        width="13"
-                        className={isDateOpen ? 'text-white' : 'text-zinc-400'}
-                      />
-                      <span className="text-white font-medium text-[13px]">
-                        {formatDisplayDate(date, today)}
-                      </span>
-                      <iconify-icon
-                        icon="lucide:chevron-down"
-                        width="12"
-                        className={`transition-all duration-200 ${
-                          isDateOpen ? 'text-white rotate-180' : 'text-zinc-400'
-                        }`}
-                      />
-                    </button>
-
-                    {/* Designed Date Picker Popover */}
-                    {isDateOpen && (
-                      <div className="absolute right-0 top-full mt-1.5 z-50 w-[275px] rounded-2xl border border-[#272734] bg-[#121216] shadow-[0_16px_40px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.06)] p-3 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-100 select-none">
-                        {/* Quick date presets */}
-                        <div className="flex items-center gap-1.5 mb-2.5 pb-2.5 border-b border-[#202028]">
-                          <button
-                            type="button"
-                            onClick={() => handleQuickDate(0)}
-                            className="flex-1 py-1 px-2 rounded-lg text-[11px] font-semibold bg-[#181820] hover:bg-[#22222c] text-zinc-300 hover:text-white border border-[#272732] transition-colors cursor-pointer"
-                          >
-                            Today
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleQuickDate(1)}
-                            className="flex-1 py-1 px-2 rounded-lg text-[11px] font-semibold bg-[#181820] hover:bg-[#22222c] text-zinc-300 hover:text-white border border-[#272732] transition-colors cursor-pointer"
-                          >
-                            Tomorrow
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleQuickDate(2)}
-                            className="flex-1 py-1 px-2 rounded-lg text-[11px] font-semibold bg-[#181820] hover:bg-[#22222c] text-zinc-300 hover:text-white border border-[#272732] transition-colors cursor-pointer"
-                          >
-                            +2 Days
-                          </button>
-                        </div>
-
-                        {/* Month navigation header */}
-                        <div className="flex items-center justify-between mb-2 px-1">
-                          <span className="text-[13px] font-semibold text-white">
-                            {MONTH_NAMES[viewMonth]} {viewYear}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={prevMonth}
-                              aria-label="Previous month"
-                              className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
-                            >
-                              <iconify-icon icon="lucide:chevron-left" width="14" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={nextMonth}
-                              aria-label="Next month"
-                              className="w-7 h-7 flex items-center justify-center rounded-md hover:bg-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
-                            >
-                              <iconify-icon icon="lucide:chevron-right" width="14" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Weekday column names */}
-                        <div className="grid grid-cols-7 gap-1 mb-1 text-center">
-                          {WEEKDAY_NAMES.map((d) => (
-                            <span key={d} className="text-[11px] font-semibold text-textSubtle py-0.5">
-                              {d}
-                            </span>
-                          ))}
-                        </div>
-
-                        {/* Days Grid */}
-                        <div className="grid grid-cols-7 gap-1 text-center">
-                          {calendarCells.map((cell, idx) => {
-                            const isSelected =
-                              cell.year === selectedY &&
-                              cell.month === selectedM &&
-                              cell.day === selectedD;
-                            const isRealToday =
-                              cell.year === todayY &&
-                              cell.month === todayM &&
-                              cell.day === todayD;
-
-                            return (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() => handleSelectDate(cell.year, cell.month, cell.day)}
-                                className={`h-7 w-7 mx-auto rounded-lg text-[12px] font-medium flex flex-col items-center justify-center relative transition-all cursor-pointer ${
-                                  isSelected
-                                    ? 'text-white font-bold'
-                                    : cell.isCurrentMonth
-                                    ? 'text-zinc-200 hover:bg-white/10 hover:text-white'
-                                    : 'text-zinc-400 hover:bg-white/5 hover:text-white'
-                                }`}
-                                style={
-                                  isSelected
-                                    ? {
-                                        backgroundColor: theme.accentColor,
-                                        color: sessionType === 'revision' ? '#0b1118' : '#ffffff',
-                                        boxShadow: `0 0 12px ${theme.accentColor}70`,
-                                      }
-                                    : undefined
-                                }
-                              >
-                                <span>{cell.day}</span>
-                                {isRealToday && !isSelected && (
-                                  <span
-                                    className="absolute bottom-0.5 w-1 h-1 rounded-full"
-                                    style={{ backgroundColor: theme.accentColor }}
-                                  />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Custom Time Trigger & Popover */}
-                  <div ref={timeRef} className="relative">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsTimeOpen(!isTimeOpen);
-                        setIsDateOpen(false);
-                        setIsSubjectOpen(false);
-                        setIsDurationOpen(false);
-                      }}
-                      className={`relative h-9 flex items-center gap-1.5 px-3 rounded-xl border transition-all duration-200 cursor-pointer select-none ${
-                        isTimeOpen
-                          ? 'bg-[#16161f]'
-                          : 'bg-[#141418] hover:bg-[#1a1a20] border-[#272730] hover:border-[#383844]'
-                      }`}
-                      style={isTimeOpen ? theme.durationGlow : undefined}
-                    >
-                      <iconify-icon
-                        icon="lucide:clock"
-                        width="13"
-                        className={isTimeOpen ? 'text-white' : 'text-zinc-400'}
-                      />
-                      <span className="text-white font-medium text-[13px]">
-                        {start}
-                      </span>
-                      <iconify-icon
-                        icon="lucide:chevron-down"
-                        width="12"
-                        className={`transition-all duration-200 ${
-                          isTimeOpen ? 'text-white rotate-180' : 'text-zinc-400'
-                        }`}
-                      />
-                    </button>
-
-                    {/* Designed Time Picker Popover */}
-                    {isTimeOpen && (
-                      <div className="absolute right-0 top-full mt-1.5 z-50 w-[235px] rounded-2xl border border-[#272734] bg-[#121216] shadow-[0_16px_40px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.06)] p-3 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-100 select-none">
-                        {/* Quick Presets */}
-                        <div className="text-[11px] font-semibold text-textSubtle uppercase tracking-wider mb-1.5 px-0.5">
-                          Quick Times
-                        </div>
-                        <div className="grid grid-cols-4 gap-1 mb-3 pb-2.5 border-b border-[#202028]">
-                          {QUICK_TIMES.map((qt) => {
-                            const isSelected = start === qt;
-                            return (
-                              <button
-                                key={qt}
-                                type="button"
-                                onClick={() => handleQuickTime(qt)}
-                                className={`py-1 px-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer text-center ${
-                                  isSelected
-                                    ? 'text-white font-bold'
-                                    : 'bg-[#171720] hover:bg-[#22222c] text-zinc-300 hover:text-white border border-[#262632]'
-                                }`}
-                                style={
-                                  isSelected
-                                    ? {
-                                        backgroundColor: `${theme.accentColor}30`,
-                                        color: theme.accentColor,
-                                        borderColor: theme.accentColor,
-                                      }
-                                    : undefined
-                                }
-                              >
-                                {qt}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        {/* Dual Column Picker: Hours & Minutes */}
-                        <div className="grid grid-cols-2 gap-2 text-center text-[11px] font-semibold text-textSubtle uppercase tracking-wider mb-1 px-1">
-                          <span>Hour</span>
-                          <span>Minute</span>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2">
-                          {/* Hours Column */}
-                          <div className="max-h-[148px] overflow-y-auto pr-1 space-y-0.5 [scrollbar-width:thin] [scrollbar-color:#2e2e3a_transparent]">
-                            {HOURS_LIST.map((h) => {
-                              const isSelected = h === currentHour;
-                              return (
-                                <button
-                                  key={h}
-                                  type="button"
-                                  onClick={() => handleSelectHour(h)}
-                                  className={`w-full py-1.5 rounded-lg text-[12.5px] font-medium transition-all cursor-pointer flex items-center justify-between px-2 ${
-                                    isSelected
-                                      ? 'text-white font-bold'
-                                      : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
-                                  }`}
-                                  style={
-                                    isSelected
-                                      ? {
-                                          backgroundColor: `${theme.accentColor}25`,
-                                          color: theme.accentColor,
-                                        }
-                                      : undefined
-                                  }
-                                >
-                                  <span>{h}:00</span>
-                                  {isSelected && (
-                                    <iconify-icon
-                                      icon="lucide:check"
-                                      width="12"
-                                      style={{ color: theme.accentColor }}
-                                    />
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {/* Minutes Column */}
-                          <div className="space-y-1">
-                            {MINUTES_LIST.map((m) => {
-                              const isSelected = m === currentMinute;
-                              return (
-                                <button
-                                  key={m}
-                                  type="button"
-                                  onClick={() => handleSelectMinute(m)}
-                                  className={`w-full h-8 rounded-lg text-[12.5px] font-medium transition-all cursor-pointer flex items-center justify-between px-2.5 ${
-                                    isSelected
-                                      ? 'text-white font-bold'
-                                      : 'bg-[#171720] hover:bg-[#20202a] text-zinc-300 hover:text-white border border-[#242430]'
-                                  }`}
-                                  style={
-                                    isSelected
-                                      ? {
-                                          backgroundColor: `${theme.accentColor}25`,
-                                          color: theme.accentColor,
-                                          borderColor: `${theme.accentColor}60`,
-                                        }
-                                      : undefined
-                                  }
-                                >
-                                  <span>:{m}</span>
-                                  {isSelected && (
-                                    <iconify-icon
-                                      icon="lucide:check"
-                                      width="12"
-                                      style={{ color: theme.accentColor }}
-                                    />
-                                  )}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Row 3: Duration (Custom Designed Dropdown) */}
-              <div className="h-[52px] px-4 flex items-center justify-between hover:bg-white/[0.015] transition-colors">
-                <div className="flex items-center gap-2.5 text-zinc-300 text-[13.5px] font-medium shrink-0">
-                  <div className="w-5 h-5 flex items-center justify-center text-zinc-400">
-                    <iconify-icon icon="lucide:clock-3" width="15" />
-                  </div>
-                  <span>Duration</span>
-                  {sessionType === 'exam' && (
-                    <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-rose-500/10 text-rose-400 border border-rose-500/20 leading-none">
-                      Exam
-                    </span>
-                  )}
-                </div>
-
-                {/* Duration Custom Dropdown Trigger & Popover Menu */}
-                <div ref={durationRef} className="relative">
+                {/* Start Time Picker Pill */}
+                <div ref={timeRef} className="relative">
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsDurationOpen(!isDurationOpen);
-                      setIsSubjectOpen(false);
-                      setIsDateOpen(false);
-                      setIsTimeOpen(false);
-                    }}
-                    className={`relative h-9 flex items-center px-3 rounded-xl border transition-all duration-200 cursor-pointer select-none ${
-                      isDurationOpen
-                        ? 'bg-[#16161f]'
-                        : 'bg-[#141418] hover:bg-[#1a1a20] border-[#272730] hover:border-[#383844]'
+                    aria-label={`Start time: ${start}`}
+                    aria-haspopup="dialog"
+                    aria-expanded={openMenu === 'time'}
+                    onClick={() => setOpenMenu(openMenu === 'time' ? null : 'time')}
+                    className={`h-10 px-3.5 rounded-full bg-[#000000] border text-[13.5px] font-bold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS_RING} ${
+                      openMenu === 'time'
+                        ? 'border-white/30 bg-white/[0.04]'
+                        : 'border-white/[0.08] hover:border-white/[0.2]'
                     }`}
-                    style={isDurationOpen ? theme.durationGlow : undefined}
                   >
-                    <span className="text-white font-medium text-[13px] mr-1">
-                      {selectedDuration ? selectedDuration.label : `${duration} min`}
+                    <Clock className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+                    <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">
+                      {start}
                     </span>
-                    <iconify-icon
-                      icon="lucide:chevron-down"
-                      width="13"
-                      className={`transition-all duration-200 ${
-                        isDurationOpen ? 'text-white rotate-180' : 'text-zinc-400'
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-zinc-500 transition-transform ${
+                        openMenu === 'time' ? 'rotate-180 text-white' : ''
                       }`}
+                      aria-hidden="true"
                     />
                   </button>
 
-                  {/* Designed Dropdown List for Duration (NOT the classic browser select menu) */}
-                  {isDurationOpen && (
-                    <div className="absolute right-0 bottom-full mb-1.5 z-50 w-[205px] rounded-xl border border-[#272734] bg-[#121216] shadow-[0_16px_40px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.06)] p-1.5 backdrop-blur-xl animate-in fade-in zoom-in-95 duration-100 max-h-[260px] overflow-y-auto">
+                  {openMenu === 'time' && (
+                    <div className="absolute left-0 sm:right-0 sm:left-auto top-full mt-2 z-50 w-[236px] rounded-2xl border border-white/[0.10] bg-[#050507] shadow-[0_20px_50px_rgba(0,0,0,0.92)] p-3.5 select-none">
+                      <div
+                        style={LANDING_NUMERAL_STYLE}
+                        className="text-[11px] font-bold text-zinc-500 uppercase tracking-[0.08em] mb-1.5 px-0.5"
+                      >
+                        Quick Times
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 mb-3 pb-2.5 border-b border-white/[0.06]">
+                        {QUICK_TIMES.map((qt) => {
+                          const isSelected = start === qt;
+                          return (
+                            <button
+                              key={qt}
+                              type="button"
+                              onClick={() => {
+                                setStart(qt);
+                                setOpenMenu(null);
+                              }}
+                              style={LANDING_NUMERAL_STYLE}
+                              className={`py-1 rounded-lg text-[11.5px] font-bold tabular-nums transition-colors cursor-pointer text-center ${FOCUS_RING} ${
+                                isSelected
+                                  ? 'bg-white text-black'
+                                  : 'bg-white/[0.04] hover:bg-white/[0.1] text-zinc-300 hover:text-white'
+                              }`}
+                            >
+                              {qt}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div
+                        style={LANDING_NUMERAL_STYLE}
+                        className="grid grid-cols-2 gap-2 text-center text-[11px] font-bold text-zinc-500 uppercase tracking-[0.08em] mb-1"
+                      >
+                        <span>Hour</span>
+                        <span>Minute</span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="max-h-[144px] overflow-y-auto pr-1 space-y-0.5 scrollbar-hide">
+                          {HOURS_LIST.map((h) => {
+                            const isSelected = h === currentHour;
+                            return (
+                              <button
+                                key={h}
+                                type="button"
+                                onClick={() => setStart(`${h}:${currentMinute}`)}
+                                style={LANDING_NUMERAL_STYLE}
+                                className={`w-full py-1.5 rounded-lg text-[12.5px] font-semibold tabular-nums transition-colors cursor-pointer flex items-center justify-between px-2 ${FOCUS_RING} ${
+                                  isSelected
+                                    ? 'bg-white/[0.1] text-white font-bold'
+                                    : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
+                                }`}
+                              >
+                                <span>{h}:00</span>
+                                {isSelected && <Check className="w-3.5 h-3.5 text-white" aria-hidden="true" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="space-y-1">
+                          {MINUTES_LIST.map((m) => {
+                            const isSelected = m === currentMinute;
+                            return (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => {
+                                  setStart(`${currentHour}:${m}`);
+                                  setOpenMenu(null);
+                                }}
+                                style={LANDING_NUMERAL_STYLE}
+                                className={`w-full h-8 rounded-lg text-[12.5px] font-semibold tabular-nums transition-colors cursor-pointer flex items-center justify-between px-2.5 ${FOCUS_RING} ${
+                                  isSelected
+                                    ? 'bg-white text-black font-bold'
+                                    : 'bg-white/[0.04] hover:bg-white/[0.1] text-zinc-300 hover:text-white'
+                                }`}
+                              >
+                                <span>:{m}</span>
+                                {isSelected && <Check className="w-3.5 h-3.5" aria-hidden="true" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Duration Picker Pill */}
+                <div ref={durationRef} className="relative">
+                  <button
+                    type="button"
+                    aria-label={`Duration: ${selectedDuration.label}`}
+                    aria-haspopup="listbox"
+                    aria-expanded={openMenu === 'duration'}
+                    onClick={() => setOpenMenu(openMenu === 'duration' ? null : 'duration')}
+                    className={`h-10 px-3.5 rounded-full bg-[#000000] border text-[13.5px] font-bold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS_RING} ${
+                      openMenu === 'duration'
+                        ? 'border-white/30 bg-white/[0.04]'
+                        : 'border-white/[0.08] hover:border-white/[0.2]'
+                    }`}
+                  >
+                    <Timer className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+                    <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">
+                      {selectedDuration.label}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-zinc-500 transition-transform ${
+                        openMenu === 'duration' ? 'rotate-180 text-white' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {openMenu === 'duration' && (
+                    <div
+                      role="listbox"
+                      aria-label="Choose duration"
+                      className="absolute right-0 top-full mt-2 z-50 w-[196px] rounded-2xl border border-white/[0.10] bg-[#050507] shadow-[0_20px_50px_rgba(0,0,0,0.92)] p-1.5"
+                    >
                       <div className="space-y-0.5">
                         {DURATION_OPTIONS.map((opt) => {
                           const isSelected = opt.value === duration;
@@ -918,31 +682,28 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                             <button
                               key={opt.value}
                               type="button"
+                              role="option"
+                              aria-selected={isSelected}
                               onClick={() => {
                                 setDuration(opt.value);
-                                setIsDurationOpen(false);
+                                setOpenMenu(null);
                               }}
-                              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium transition-all cursor-pointer ${
+                              style={LANDING_NUMERAL_STYLE}
+                              className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-[13px] font-semibold tabular-nums transition-colors cursor-pointer ${FOCUS_RING} ${
                                 isSelected
-                                  ? 'bg-white/10 text-white font-semibold'
+                                  ? 'bg-white/[0.1] text-white'
                                   : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
                               }`}
                             >
-                              <div className="flex items-center gap-2">
+                              <span className="inline-flex items-center gap-2">
                                 <span>{opt.label}</span>
                                 {opt.badge && sessionType === 'exam' && (
-                                  <span className="text-[11px] px-1.5 py-0.2 rounded bg-rose-500/10 text-rose-400 border border-rose-500/20 font-semibold">
+                                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-red-400">
                                     {opt.badge}
                                   </span>
                                 )}
-                              </div>
-                              {isSelected && (
-                                <iconify-icon
-                                  icon="lucide:check"
-                                  width="14"
-                                  className="text-white shrink-0"
-                                />
-                              )}
+                              </span>
+                              {isSelected && <Check className="w-3.5 h-3.5 text-white shrink-0" aria-hidden="true" />}
                             </button>
                           );
                         })}
@@ -952,37 +713,40 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
                 </div>
               </div>
 
-              {/* Row 4: Room / Location */}
-              <div className="h-[52px] px-4 flex items-center justify-between hover:bg-white/[0.015] transition-colors rounded-b-2xl">
-                <div className="flex items-center gap-3 text-zinc-300 text-[13.5px] font-medium shrink-0">
-                  <div className="w-5 h-5 flex items-center justify-center text-zinc-400">
-                    <iconify-icon icon="lucide:map-pin" width="15" />
-                  </div>
-                  <span>Location</span>
-                </div>
-                <div className="relative inline-grid items-center max-w-[260px]">
-                  <span
-                    aria-hidden="true"
-                    className="invisible px-3 text-[13px] font-medium whitespace-pre row-start-1 col-start-1 select-none pointer-events-none"
-                  >
-                    {room || (sessionType === 'exam' ? 'e.g. Amphi Schwartz' : 'Room 27 / Library (opt.)')}
-                  </span>
+              {/* Progressive Location Input */}
+              {showLocation && (
+                <div className="rounded-xl bg-[#000000] border border-white/[0.08] focus-within:border-white/25 px-3.5 h-11 flex items-center gap-2.5 transition-colors">
+                  <MapPin className="w-4 h-4 text-zinc-500 shrink-0" aria-hidden="true" />
                   <input
+                    ref={locationInputRef}
                     type="text"
                     value={room}
-                    maxLength={240}
                     onChange={(e) => setRoom(e.target.value)}
+                    aria-label="Room or location"
                     placeholder={
-                      sessionType === 'exam' ? 'e.g. Amphi Schwartz' : 'Room 27 / Library (opt.)'
+                      sessionType === 'exam'
+                        ? 'Exam room (e.g. Amphi Schwartz)...'
+                        : 'Room or location (e.g. Room 27 / Library)...'
                     }
-                    className={`row-start-1 col-start-1 w-full min-w-0 h-9 bg-[#141418] hover:bg-[#1a1a20] focus:bg-[#16161f] border border-[#272730] hover:border-[#383844] ${theme.inputFocus} rounded-xl px-3 text-white text-[13px] font-medium text-left placeholder:text-textSubtle outline-none transition-all`}
+                    className="flex-1 bg-transparent text-[14.5px] font-medium text-white placeholder:text-zinc-600 outline-none caret-white min-w-0"
                   />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoom('');
+                      setShowLocation(false);
+                    }}
+                    aria-label="Remove location"
+                    title="Remove location"
+                    className={`w-7 h-7 -mr-1 rounded-full text-zinc-500 hover:text-red-400 hover:bg-red-500/[0.1] flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
                 </div>
-              </div>
+              )}
             </div>
-          </div>
 
-          <details className="mx-4 mb-4 rounded-xl border border-borderPanel bg-cardBg px-3 py-2 text-sm text-zinc-300 sm:mx-6">
+          <details className="min-h-10 overflow-y-auto overscroll-contain mx-4 mb-4 rounded-xl border border-borderPanel bg-cardBg px-3 py-2 text-sm text-zinc-300 sm:mx-6">
             <summary className="cursor-pointer font-semibold">More session details</summary>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <label className="grid gap-1">Start time ({zone})<input type="time" value={start} required onChange={(event) => setStart(event.target.value)} className="rounded-lg border border-borderPanel bg-panel p-2" /></label>
@@ -998,35 +762,105 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
           </details>
 
           {error && <p role="alert" className="mx-4 mb-3 text-sm text-rose-300 sm:mx-6">{error}</p>}
+            {/* 3. Framed #000000 Footer: Subject Pill & Location Trigger + Cancel / Save CTA */}
+            <div className="px-6 py-4 border-t border-white/[0.06] bg-[#000000] rounded-b-2xl flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap">
+              <div className="flex items-center flex-wrap gap-2">
+                {/* Refined Subject Pill Picker */}
+                <div ref={subjectRef} className="relative">
+                  <button
+                    type="button"
+                    aria-label={`Subject: ${subject}`}
+                    aria-haspopup="listbox"
+                    aria-expanded={openMenu === 'subject'}
+                    onClick={() => setOpenMenu(openMenu === 'subject' ? null : 'subject')}
+                    className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border text-[13px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${getSubjectPillClass(subject)}`}
+                  >
+                    <Tag className="w-3.5 h-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                    <span>{subject}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 opacity-70 transition-transform ${
+                        openMenu === 'subject' ? 'rotate-180 opacity-100' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
 
-          {/* 3. Footer Bar */}
-          <div className="flex items-center justify-between border-t border-[#202026] px-4 sm:px-6 py-3.5 sm:py-4 bg-[#0c0c0f]/80 rounded-b-2xl">
-            <span className="text-[12px] text-textSubtle font-normal flex items-center gap-1.5 select-none">
-              <iconify-icon icon="lucide:calendar-check" width="14" className="text-textSubtle" />
-              <span>Saves to Calendar</span>
-            </span>
+                  {openMenu === 'subject' && (
+                    <div
+                      role="listbox"
+                      aria-label="Choose subject"
+                      className="absolute left-0 bottom-full mb-2 z-50 max-h-56 overflow-y-auto overscroll-contain w-[192px] rounded-2xl border border-white/[0.10] bg-[#050507] shadow-[0_20px_50px_rgba(0,0,0,0.92)] p-1.5"
+                    >
+                      <div className="space-y-0.5">
+                        {subjects.map((s) => {
+                          const isSelected = s.id === subjectId;
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onClick={() => {
+                                setSubjectId(s.id);
+                                setOpenMenu(null);
+                              }}
+                              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                                isSelected
+                                  ? 'bg-white/[0.08] text-white'
+                                  : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
+                              }`}
+                            >
+                              <span>{s.name}</span>
+                              {isSelected && (
+                                <Check className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={close}
-                className="h-9 px-4 rounded-xl text-[13px] font-medium text-zinc-400 hover:text-white hover:bg-white/[0.05] transition-all cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className={`h-9 px-5 rounded-xl text-[13px] font-semibold transition-all shadow-sm cursor-pointer flex items-center gap-2 active:scale-95 ${theme.btnSubmit}`}
-              >
-                <iconify-icon icon={mode === 'edit' ? "lucide:check" : "lucide:plus"} width={15} />
-                <span>{saving ? 'Saving…' : mode === 'edit' ? 'Save Changes' : `Add ${sessionType === 'exam' ? 'Exam' : 'Session'}`}</span>
-              </button>
+                {!showLocation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLocation(true);
+                      requestAnimationFrame(() => locationInputRef.current?.focus());
+                    }}
+                    className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-white/[0.08] bg-[#060609] text-[13px] font-semibold text-zinc-400 hover:text-white hover:border-white/[0.2] transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Location</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2.5 shrink-0 ml-auto">
+                <button
+                  type="button"
+                  onClick={close}
+                  className={`px-4 py-2.5 rounded-full text-[14px] font-semibold text-zinc-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit" disabled={saving || !selectedSubject}
+                  className={`inline-flex items-center gap-1.5 px-6 py-2.5 rounded-full bg-white hover:bg-zinc-200 active:scale-[0.98] text-black text-[14.5px] font-bold transition-[background-color,transform] duration-100 cursor-pointer ${FOCUS_RING}`}
+                >
+                  {mode === 'edit' ? (
+                    <Check className="w-4 h-4 stroke-[2.75]" aria-hidden="true" />
+                  ) : (
+                    <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                  )}
+                  <span>{submitLabel}</span>
+                </button>
+              </div>
             </div>
-          </div>
-        </form>
-      </section>
-    </div>
+          </form>
+        </section>
+      </div>
     </Dialog>
   );
 };

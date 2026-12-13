@@ -6,7 +6,6 @@ import type { Tables } from '@backend/database.types';
 import { TasksView, type TaskFilter } from '@/components/tasks/TasksView';
 import { NewTaskModal } from '@/components/modals/NewTaskModal';
 import { TaskDetailsModal } from '@/components/modals/TaskDetailsModal';
-import { EditTaskModal } from '@/components/modals/EditTaskModal';
 import { DeleteTaskModal } from '@/components/modals/DeleteTaskModal';
 import { browserSupabase } from '@/lib/supabase/client';
 import { check, getTask, saveTask, setTaskCompleted, toTask } from '@/lib/workspace/data';
@@ -31,21 +30,23 @@ async function readPage(filter: TaskFilter, cursor?: TaskPage['nextCursor']) {
 }
 
 export function TasksPanel({ initialTask }: { initialTask?: string }) {
-  const { subjects, notify } = useWorkspace();
+  const { subjects, notify, refreshReminders, setPendingTasks } = useWorkspace();
   const searchParams = useSearchParams();
-  const requestedFilter = searchParams.get('filter');
+  const requestedFilter = searchParams?.get('filter');
   const filter: TaskFilter = requestedFilter === 'completed' || requestedFilter === 'all' ? requestedFilter : 'pending';
   const [extra, setExtra] = useState<Awaited<ReturnType<typeof readPage>>[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [selected, setSelected] = useState<TaskData>();
   const [taskEditor, setTaskEditor] = useState<{ task?: TaskData }>();
-  const [editing, setEditing] = useState<TaskData>();
   const [deleting, setDeleting] = useState<TaskData>();
   const [error, setError] = useState('');
   const openedInitialTask = useRef<string | undefined>(undefined);
   const pageRevision = useRef(0);
   const load = useCallback(() => readPage(filter), [filter]);
   const initial = useResource(load);
+  useEffect(() => {
+    if (initial.value) setPendingTasks(initial.value.pendingCount);
+  }, [initial.value, setPendingTasks]);
   const currentExtras = extra.filter((page) => page.filter === filter);
   const lastPage = currentExtras.at(-1) ?? initial.value;
 
@@ -73,6 +74,7 @@ export function TasksPanel({ initialTask }: { initialTask?: string }) {
     pageRevision.current += 1;
     setExtra([]);
     initial.refresh();
+    refreshReminders();
   }
 
   async function toggle(task: TaskData) {
@@ -87,7 +89,7 @@ export function TasksPanel({ initialTask }: { initialTask?: string }) {
     if (!id) return;
     void perform(async () => {
       const full = await getTask(browserSupabase(), id, subjects);
-      if (editing) setEditing(full);
+      if (editing) setTaskEditor({ task: full });
       else setSelected(full);
     });
   }
@@ -140,21 +142,6 @@ export function TasksPanel({ initialTask }: { initialTask?: string }) {
           await saveTask(browserSupabase(), task);
           reload();
           notify(taskEditor.task ? 'Task updated.' : 'Task created.');
-        }} />}
-      {editing && <EditTaskModal key={editing.id} isOpen task={editing} subjects={subjects}
-        onEditSubtasks={(draft) => { setEditing(undefined); setTaskEditor({ task: draft }); }}
-        onClose={() => setEditing(undefined)} onSave={async (task) => {
-          if (!task.id) throw new Error('That task is no longer available.');
-          const changed = check(await browserSupabase().from('tasks').update({
-            title: task.title,
-            subject_id: task.subjectId ?? null,
-            due_date: task.dueDate,
-            priority: task.priority.toLowerCase(),
-            description: task.description || null,
-          }).eq('id', task.id).select('id').maybeSingle());
-          if (!changed) throw new Error('That task is no longer available.');
-          reload();
-          notify('Task updated.');
         }} />}
       {selected && <TaskDetailsModal isOpen task={selected} onClose={() => setSelected(undefined)}
         onComplete={() => void perform(() => toggle(selected))}

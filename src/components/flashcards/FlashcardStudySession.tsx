@@ -1,11 +1,35 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  X,
+  RotateCcw,
+  Lightbulb,
+  FileText,
+  Lock,
+} from 'lucide-react';
 import type { FlashcardItem } from '../../types';
-import { LatexMath } from '../common/LatexMath';
+import { RichMathText, preloadKatex } from '../common/LatexMath';
+import { getQuizForCard } from './quizBank';
+
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
+
 
 interface FlashcardStudySessionProps {
   cards: FlashcardItem[];
   deckName: string;
-  deckColor: string;
+  onSaveNote: (cardId: string, note: string) => Promise<boolean>;
+  onFinish: (results: Record<string, 'correct' | 'incorrect'>) => Promise<boolean>;
   onExit: () => void;
   onShowToast?: (msg: string) => void;
   initialAllDone?: boolean;
@@ -14,322 +38,899 @@ interface FlashcardStudySessionProps {
 export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
   cards,
   deckName,
-  deckColor,
+  onSaveNote,
+  onFinish,
   onExit,
   onShowToast,
   initialAllDone = false,
 }) => {
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [isFlipped, setIsFlipped] = useState(false);
+  const [selectedOptionId, setSelectedOptionId] = useState<string | null>(null);
+  const [revealedHintsCount, setRevealedHintsCount] = useState(0);
   const [isCompleted, setIsCompleted] = useState(initialAllDone);
-  const [reviewStats, setReviewStats] = useState({
-    again: 0,
-    hard: 0,
-    good: 0,
-    easy: 0,
+  const [isAdvancing, setIsAdvancing] = useState(false);
+  const [cardResultsById, setCardResultsById] = useState<Record<string, 'correct' | 'incorrect'>>(
+    {}
+  );
+  const [notesByCardId, setNotesByCardId] = useState<Record<string, string>>(() =>
+    Object.fromEntries(cards.filter((c) => c.note).map((c) => [c.id, c.note ?? '']))
+  );
+  const [noteState, setNoteState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const mountedRef = useRef(true);
+  const isAdvancingRef = useRef(false);
+  const currentCardIdRef = useRef<string | null>(cards[0]?.id ?? null);
+  const noteTimerRef = useRef<number | null>(null);
+  const pendingNotesRef = useRef<Map<string, string>>(new Map());
+  const noteSeqByCardRef = useRef<Map<string, number>>(new Map());
+  const inFlightNoteSaveRef = useRef<Promise<void> | null>(null);
+  const [sessionStats, setSessionStats] = useState({
+    correct: 0,
+    incorrect: 0,
+    hintsUsed: 0,
   });
 
+  useEffect(() => {
+    mountedRef.current = true;
+    preloadKatex();
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const currentCard = cards[currentIndex] || cards[0];
-  const progressPercent = cards.length > 0 ? Math.round(((currentIndex) / cards.length) * 100) : 100;
-
-  const handleRate = useCallback(
-    (rating: 'again' | 'hard' | 'good' | 'easy') => {
-      setReviewStats((prev) => ({ ...prev, [rating]: prev[rating] + 1 }));
-
-      if (currentIndex + 1 < cards.length) {
-        setIsFlipped(false);
-        setCurrentIndex((prev) => prev + 1);
-      } else {
-        setIsCompleted(true);
-        onShowToast?.(`🎉 Great job! You finished reviewing ${cards.length} cards.`);
-      }
-    },
-    [currentIndex, cards.length, onShowToast]
+  currentCardIdRef.current = currentCard?.id ?? null;
+  const quiz = useMemo(
+    () => (currentCard ? getQuizForCard(currentCard, cards) : null),
+    [currentCard, cards]
   );
 
-  // Global keyboard shortcuts: Space flips card; 1-4 rate when flipped
+  const isAnswered = selectedOptionId !== null;
+  const selectedOption = quiz?.options.find((o) => o.id === selectedOptionId) || null;
+  const isCorrectSelection = Boolean(selectedOption?.isCorrect);
+  const totalHints = quiz?.hints.length ?? 0;
+  const currentNote = currentCard ? notesByCardId[currentCard.id] || '' : '';
+
+  const progressPercent =
+    cards.length > 0
+      ? Math.round(((currentIndex + (isAnswered ? 1 : 0)) / cards.length) * 100)
+      : 100;
+
+  const chapterLabel = currentCard?.chapterNumber
+    ? `Chapter ${String(currentCard.chapterNumber).padStart(2, '0')}`
+    : null;
+  const primaryTopicTag = currentCard?.tags?.[0] || null;
+  const isSubjectInDeckName = Boolean(
+    currentCard?.subject &&
+      deckName.toLowerCase().includes(currentCard.subject.toLowerCase())
+  );
+  const totalAnswered = sessionStats.correct + sessionStats.incorrect;
+
+  const flushPendingNote = useCallback(async () => {
+    if (noteTimerRef.current !== null) {
+      window.clearTimeout(noteTimerRef.current);
+      noteTimerRef.current = null;
+    }
+    if (inFlightNoteSaveRef.current) {
+      await inFlightNoteSaveRef.current;
+    }
+    if (pendingNotesRef.current.size === 0) return;
+
+    const run = (async () => {
+      while (pendingNotesRef.current.size > 0) {
+        const nextEntry = pendingNotesRef.current.entries().next().value;
+        if (!nextEntry) break;
+        const [cardId, value] = nextEntry;
+        pendingNotesRef.current.delete(cardId);
+        const seq = noteSeqByCardRef.current.get(cardId) ?? 0;
+
+        if (mountedRef.current && currentCardIdRef.current === cardId) {
+          setNoteState('saving');
+        }
+        const ok = await onSaveNote(cardId, value);
+        if (
+          mountedRef.current &&
+          currentCardIdRef.current === cardId &&
+          (noteSeqByCardRef.current.get(cardId) ?? 0) === seq &&
+          !pendingNotesRef.current.has(cardId)
+        ) {
+          setNoteState(ok ? 'saved' : 'error');
+        }
+      }
+    })();
+
+    inFlightNoteSaveRef.current = run;
+    try {
+      await run;
+    } finally {
+      if (inFlightNoteSaveRef.current === run) {
+        inFlightNoteSaveRef.current = null;
+      }
+    }
+  }, [onSaveNote]);
+
+  useEffect(() => {
+    return () => {
+      if (noteTimerRef.current !== null) {
+        window.clearTimeout(noteTimerRef.current);
+        noteTimerRef.current = null;
+      }
+      if (pendingNotesRef.current.size > 0) {
+        void flushPendingNote();
+      }
+    };
+  }, [flushPendingNote]);
+
+  const handleNoteChange = (value: string) => {
+    if (!currentCard) return;
+    const bounded = value.slice(0, 4000);
+    const nextSeq = (noteSeqByCardRef.current.get(currentCard.id) ?? 0) + 1;
+    noteSeqByCardRef.current.set(currentCard.id, nextSeq);
+    setNotesByCardId((prev) => {
+      const next = { ...prev };
+      if (bounded) next[currentCard.id] = bounded;
+      else delete next[currentCard.id];
+      return next;
+    });
+    pendingNotesRef.current.set(currentCard.id, bounded);
+    setNoteState('saving');
+    if (noteTimerRef.current !== null) {
+      window.clearTimeout(noteTimerRef.current);
+    }
+    noteTimerRef.current = window.setTimeout(() => {
+      void flushPendingNote();
+    }, 350);
+  };
+
+  const handleExit = useCallback(() => {
+    void flushPendingNote();
+    onExit();
+  }, [flushPendingNote, onExit]);
+
+  const handleRevealNextHint = useCallback(() => {
+    if (!quiz || revealedHintsCount >= quiz.hints.length) return;
+    setRevealedHintsCount(count => count + 1);
+    setSessionStats(stats => ({ ...stats, hintsUsed: stats.hintsUsed + 1 }));
+  }, [quiz, revealedHintsCount]);
+
+  const handleSelectOption = useCallback(
+    (optionId: string) => {
+      if (isAnswered || !quiz || !currentCard) return;
+      const chosen = quiz.options.find((o) => o.id === optionId);
+      if (!chosen) return;
+
+      setSelectedOptionId(optionId);
+      setCardResultsById((prev) => ({
+        ...prev,
+        [currentCard.id]: chosen.isCorrect ? 'correct' : 'incorrect',
+      }));
+      setSessionStats((prev) => ({
+        ...prev,
+        correct: prev.correct + (chosen.isCorrect ? 1 : 0),
+        incorrect: prev.incorrect + (chosen.isCorrect ? 0 : 1),
+      }));
+    },
+    [isAnswered, quiz, currentCard]
+  );
+
+  const handleNext = useCallback(async () => {
+    if (!isAnswered || isAdvancingRef.current) return;
+    isAdvancingRef.current = true;
+    setIsAdvancing(true);
+    try {
+      await flushPendingNote();
+      if (!mountedRef.current) return;
+      if (currentIndex + 1 < cards.length) {
+        setCurrentIndex((prev) => prev + 1);
+        setSelectedOptionId(null);
+        setRevealedHintsCount(0);
+        setNoteState('idle');
+      } else {
+        const saved = await onFinish(cardResultsById);
+        if (!saved || !mountedRef.current) return;
+        setIsCompleted(true);
+        onShowToast?.(
+          `Completed review of ${cards.length} ${cards.length === 1 ? 'card' : 'cards'}.`
+        );
+      }
+    } finally {
+      isAdvancingRef.current = false;
+      if (mountedRef.current) {
+        setIsAdvancing(false);
+      }
+    }
+  }, [isAnswered, flushPendingNote, currentIndex, cards.length, onShowToast, onFinish, cardResultsById]);
+
+  // Keyboard shortcuts: 1/2/3 or A/B/C pick option; H reveals next hint; Enter/Space advances; Esc exits
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        if (e.key === 'Escape') {
+          target.blur();
+        }
+        return;
+      }
 
-      if (e.code === 'Space') {
+      if (e.key === 'Escape') {
+        handleExit();
+        return;
+      }
+
+      if (isCompleted || !quiz) return;
+
+      const key = e.key.toLowerCase();
+      if (!isAnswered) {
+        if (key === '1' || key === 'a') handleSelectOption(quiz.options[0].id);
+        else if (key === '2' || key === 'b') handleSelectOption(quiz.options[1].id);
+        else if (key === '3' || key === 'c') handleSelectOption(quiz.options[2].id);
+        else if (key === 'h') handleRevealNextHint();
+      } else if (e.key === 'Enter' || e.code === 'Space') {
+        if (target instanceof HTMLElement && target.closest('button, a, [role="button"]')) {
+          return;
+        }
         e.preventDefault();
-        setIsFlipped((prev) => !prev);
-      } else if (isFlipped) {
-        if (e.key === '1') handleRate('again');
-        if (e.key === '2') handleRate('hard');
-        if (e.key === '3') handleRate('good');
-        if (e.key === '4') handleRate('easy');
+        void handleNext();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFlipped, handleRate]);
+  }, [isCompleted, isAnswered, quiz, handleSelectOption, handleRevealNextHint, handleNext, handleExit]);
 
   const handleRestart = () => {
     setCurrentIndex(0);
-    setIsFlipped(false);
+    setSelectedOptionId(null);
+    setRevealedHintsCount(0);
     setIsCompleted(false);
-    setReviewStats({ again: 0, hard: 0, good: 0, easy: 0 });
+    setCardResultsById({});
+    setSessionStats({ correct: 0, incorrect: 0, hintsUsed: 0 });
   };
 
-  if (isCompleted || cards.length === 0) {
+  if (isCompleted || cards.length === 0 || !currentCard || !quiz) {
+    const accuracyPct =
+      totalAnswered > 0 ? Math.round((sessionStats.correct / totalAnswered) * 100) : 100;
+    const reviewedCount = totalAnswered > 0 ? totalAnswered : cards.length;
+    const displayedCorrect = totalAnswered > 0 ? sessionStats.correct : cards.length;
+    const displayedIncorrect = sessionStats.incorrect;
+    const reviewedCardRows = cards.map((item) => ({
+      card: item,
+      outcome: cardResultsById[item.id] || 'correct',
+    }));
+
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center animate-in fade-in zoom-in-95 duration-200">
-        <div className="w-20 h-20 rounded-3xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-400 mb-6">
-          <iconify-icon icon="lucide:trophy" width="38" />
-        </div>
+      <div
+        style={LANDING_SANS_STYLE}
+        className="flex-1 flex flex-col h-full w-full bg-black text-white overflow-y-auto antialiased"
+      >
+        {/* Top Bar */}
+        <header className="px-4 sm:px-8 py-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20 shrink-0">
+          <div className="max-w-[1440px] mx-auto flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={onExit}
+                aria-label="Back to flashcards"
+                className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.14] hover:border-white/30 flex items-center justify-center text-white/75 hover:text-white transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+              >
+                <ArrowLeft className="w-[17px] h-[17px]" aria-hidden="true" />
+              </button>
+              <h2 className="text-[16px] sm:text-[17px] font-bold text-white tracking-tight truncate">
+                {deckName}
+              </h2>
+            </div>
 
-        <span className="px-3.5 py-1 rounded-full text-[12px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 mb-3 inline-flex items-center gap-1.5">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-          Review Session Complete
-        </span>
+            <span
+              style={LANDING_NUMERAL_STYLE}
+              className="text-[13.5px] font-bold text-emerald-400 tabular-nums shrink-0"
+            >
+              100%
+            </span>
+          </div>
+        </header>
 
-        <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
-          All Caught Up on {deckName}!
-        </h2>
-        <p className="mt-2 text-[14px] text-zinc-400 max-w-md">
-          You've reviewed all cards scheduled for today. Regular recall strengthens neural retention before exams.
-        </p>
+        {/* Breakdown Summary */}
+        <div className="flex-1 px-4 sm:px-8 py-8 sm:py-10 w-full">
+          <div className="max-w-[1120px] mx-auto flex flex-col gap-6">
+            {/* Top Title + Primary Actions */}
+            <div className="flex items-start sm:items-center justify-between gap-4 flex-wrap">
+              <div className="flex items-center gap-4 min-w-0">
+                <span className="w-11 h-11 rounded-full bg-emerald-400 text-black flex items-center justify-center shrink-0">
+                  <Check className="w-6 h-6 stroke-[3]" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <h1 className="text-[28px] sm:text-[32px] font-jakarta font-extrabold text-white tracking-tight leading-none">
+                    Session complete
+                  </h1>
+                  <p className="mt-2 text-[15.5px] text-zinc-400 font-medium">
+                    {deckName} · {reviewedCount} {reviewedCount === 1 ? 'card' : 'cards'} reviewed
+                  </p>
+                </div>
+              </div>
 
-        {/* Stats Pill Breakdown */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-8 w-full max-w-md">
-          <div className="bg-[#141417] border border-borderPanel rounded-2xl p-3.5">
-            <span className="text-[11px] font-bold text-textSubtle uppercase tracking-wider block">Reviewed</span>
-            <span className="text-[20px] font-bold text-white mt-1 block">{cards.length}</span>
-          </div>
-          <div className="bg-[#141417] border border-borderPanel rounded-2xl p-3.5">
-            <span className="text-[11px] font-bold text-emerald-500/80 uppercase tracking-wider block">Easy / Good</span>
-            <span className="text-[20px] font-bold text-emerald-400 mt-1 block">{reviewStats.easy + reviewStats.good}</span>
-          </div>
-          <div className="bg-[#141417] border border-borderPanel rounded-2xl p-3.5">
-            <span className="text-[11px] font-bold text-amber-500/80 uppercase tracking-wider block">Hard</span>
-            <span className="text-[20px] font-bold text-amber-400 mt-1 block">{reviewStats.hard}</span>
-          </div>
-          <div className="bg-[#141417] border border-borderPanel rounded-2xl p-3.5">
-            <span className="text-[11px] font-bold text-red-500/80 uppercase tracking-wider block">Again</span>
-            <span className="text-[20px] font-bold text-red-400 mt-1 block">{reviewStats.again}</span>
-          </div>
-        </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleRestart}
+                  className={`h-11 px-5 rounded-full bg-[#050507] hover:bg-white/[0.06] text-white border border-white/[0.16] hover:border-white/30 text-[14px] font-bold inline-flex items-center gap-2 transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                  <span>Practice Again</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onExit}
+                  className={`h-11 px-6 rounded-full bg-[#facc15] hover:bg-[#fde047] text-black text-[14.5px] font-bold inline-flex items-center gap-2 transition-colors active:scale-95 cursor-pointer ${FOCUS_RING}`}
+                >
+                  <span>Back to Flashcards</span>
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onExit}
-            className="px-6 py-3 rounded-full bg-white hover:bg-zinc-200 text-black font-bold text-[14px] transition-all shadow-sm cursor-pointer"
-          >
-            Back to Decks
-          </button>
-          <button
-            type="button"
-            onClick={handleRestart}
-            className="px-5 py-3 rounded-full bg-cardHover hover:bg-[#27272a] text-zinc-300 hover:text-white border border-borderPanel font-bold text-[14px] transition-all cursor-pointer flex items-center gap-2"
-          >
-            <iconify-icon icon="lucide:rotate-ccw" width="16" />
-            <span>Practice Again</span>
-          </button>
+            {/* Unified 4-Column Obsidian Metric Bar */}
+            <div className="rounded-2xl bg-[#050507] border border-[#facc15]/20 shadow-[0_12px_32px_rgba(0,0,0,0.65),inset_0_1px_0_0_rgba(250,204,21,0.16)] grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08] overflow-hidden">
+              <div className="px-6 py-6">
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[12px] font-bold uppercase tracking-[0.09em] text-zinc-400 block"
+                >
+                  Accuracy
+                </span>
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[32px] font-extrabold text-white tabular-nums mt-1.5 block leading-none"
+                >
+                  {accuracyPct}%
+                </span>
+              </div>
+              <div className="px-6 py-6">
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[12px] font-bold uppercase tracking-[0.09em] text-emerald-400/85 block"
+                >
+                  Correct
+                </span>
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[32px] font-extrabold text-emerald-400 tabular-nums mt-1.5 block leading-none"
+                >
+                  {displayedCorrect}
+                </span>
+              </div>
+              <div className="px-6 py-6">
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[12px] font-bold uppercase tracking-[0.09em] text-rose-400/85 block"
+                >
+                  Incorrect
+                </span>
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[32px] font-extrabold text-rose-400 tabular-nums mt-1.5 block leading-none"
+                >
+                  {displayedIncorrect}
+                </span>
+              </div>
+              <div className="px-6 py-6">
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[12px] font-bold uppercase tracking-[0.09em] text-[#facc15]/85 block"
+                >
+                  Hints Used
+                </span>
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[32px] font-extrabold text-[#facc15] tabular-nums mt-1.5 block leading-none"
+                >
+                  {sessionStats.hintsUsed}
+                </span>
+              </div>
+            </div>
+
+            {/* Reviewed Cards Breakdown Table */}
+            <div className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden">
+              <div className="px-6 sm:px-8 py-4 bg-[#000000] border-b border-white/[0.08] flex items-center justify-between gap-3">
+                <h2 className="text-[17.5px] font-jakarta font-extrabold text-white tracking-tight">
+                  Reviewed Cards
+                </h2>
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[13px] font-extrabold text-[#facc15] uppercase tracking-wider tabular-nums"
+                >
+                  {reviewedCount} Total
+                </span>
+              </div>
+
+              <div className="divide-y divide-white/[0.06]">
+                {reviewedCardRows.map(({ card: reviewedCard, outcome }, idx) => {
+                  const isRight = outcome === 'correct';
+                  const rowMetaParts: string[] = [];
+                  if (!deckName.toLowerCase().includes(reviewedCard.subject.toLowerCase())) {
+                    rowMetaParts.push(reviewedCard.subject);
+                  }
+                  if (reviewedCard.chapterNumber) {
+                    rowMetaParts.push(`Chapter ${String(reviewedCard.chapterNumber).padStart(2, '0')}`);
+                  }
+                  if (reviewedCard.tags?.[0] && rowMetaParts.length < 2) {
+                    rowMetaParts.push(reviewedCard.tags[0]);
+                  }
+
+                  return (
+                    <div
+                      key={reviewedCard.id}
+                      className="px-6 sm:px-8 py-5 flex items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
+                    >
+                      <div className="flex items-center gap-4 min-w-0">
+                        <span
+                          style={LANDING_NUMERAL_STYLE}
+                          className="text-[14px] font-bold text-[#facc15] tabular-nums shrink-0"
+                        >
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[16.5px] font-jakarta font-bold text-white truncate">
+                            <RichMathText text={reviewedCard.front} />
+                          </p>
+                          {rowMetaParts.length > 0 && (
+                            <p className="text-[13.5px] text-zinc-400 font-medium mt-0.5">
+                              {rowMetaParts.join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <span
+                        style={LANDING_NUMERAL_STYLE}
+                        className={`inline-flex items-center gap-2 text-[12.5px] font-extrabold uppercase tracking-[0.09em] shrink-0 ${
+                          isRight ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center ${
+                            isRight ? 'bg-emerald-400 text-black' : 'bg-rose-500 text-white'
+                          }`}
+                        >
+                          {isRight ? (
+                            <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />
+                          ) : (
+                            <X className="w-3 h-3 stroke-[3]" aria-hidden="true" />
+                          )}
+                        </span>
+                        <span>{isRight ? 'Correct' : 'Incorrect'}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     );
   }
 
-  return (
-    <div className="flex-1 flex flex-col h-full max-w-4xl w-full mx-auto p-4 sm:p-6 justify-between animate-in fade-in duration-200">
-      {/* Top Header & Progress */}
-      <div className="flex flex-col gap-3 shrink-0">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onExit}
-              aria-label="Exit study session"
-              className="w-9 h-9 rounded-xl bg-[#141417] border border-borderPanel flex items-center justify-center text-zinc-400 hover:text-white hover:border-zinc-500 transition-colors cursor-pointer"
-              title="Exit study session"
-            >
-              <iconify-icon icon="lucide:arrow-left" width="18" />
-            </button>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: deckColor }} />
-                <h3 className="text-[15px] font-bold text-white tracking-tight">{deckName}</h3>
-              </div>
-              <p className="text-[12px] text-zinc-400 font-medium">Spaced Repetition Review</p>
-            </div>
-          </div>
+  const isLastCard = currentIndex + 1 >= cards.length;
+  const nextButtonLabel = isLastCard ? 'Finish Session' : 'Next Card';
 
-          <div className="flex items-center gap-3">
-            <span className="text-[12.5px] font-bold text-zinc-400 bg-[#141417] border border-borderPanel px-3 py-1 rounded-full">
-              Card {currentIndex + 1} of {cards.length}
-            </span>
+  // =========================================================================
+  // RIGHT COMPANION RAIL: HINTS (Calendar Day Reminders Style) + CARD NOTES
+  // =========================================================================
+  const renderRightCompanionRail = () => (
+    <aside aria-label="Hints and card notes" className="w-full flex flex-col gap-5">
+      {/* -------------------------------------------------------------------
+          1. PROGRESSIVE HINTS PANEL (H3 List · Calendar Day Reminders Style)
+          ------------------------------------------------------------------- */}
+      <div className="rounded-2xl bg-[#050507] border border-[#facc15]/20 shadow-[0_12px_32px_rgba(0,0,0,0.65),inset_0_1px_0_0_rgba(250,204,21,0.16)] overflow-hidden flex flex-col">
+        <div className="px-5 py-4 bg-[#000000] border-b border-[#facc15]/15 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Lightbulb className="w-[18px] h-[18px] text-[#facc15] shrink-0" aria-hidden="true" />
+            <h3 className="text-[17.5px] font-jakarta font-extrabold text-white tracking-tight">
+              Hints
+            </h3>
           </div>
+          <span
+            style={LANDING_NUMERAL_STYLE}
+            className="px-2.5 py-1 rounded-full bg-[#facc15]/[0.14] border border-[#facc15]/30 text-[13px] font-space font-bold text-[#facc15] tabular-nums leading-none"
+          >
+            {revealedHintsCount}/{totalHints}
+          </span>
         </div>
 
-        {/* Progress Bar */}
-        <div className="w-full h-1.5 bg-cardHover rounded-full overflow-hidden border border-white/5">
-          <div
-            className="h-full bg-white transition-all duration-300"
-            style={{ width: `${progressPercent}%` }}
-          />
+        <div className="divide-y divide-white/[0.06]">
+          {quiz.hints.map((hint, idx) => {
+            const isUnlocked = idx < revealedHintsCount;
+            const isNext = idx === revealedHintsCount;
+
+            if (isUnlocked) {
+              return (
+                <div
+                  key={idx}
+                  className="px-5 py-4 flex items-start gap-3.5 hover:bg-[#facc15]/[0.03] transition-colors"
+                >
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className="text-[14.5px] font-space font-bold text-[#facc15] tabular-nums mt-[2px] shrink-0 select-none"
+                  >
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <p className="flex-1 text-[16px] font-jakarta font-semibold text-white leading-[1.45] min-w-0">
+                    <RichMathText text={hint} />
+                  </p>
+                </div>
+              );
+            }
+
+            return (
+              <button
+                key={idx}
+                type="button"
+                disabled={!isNext}
+                onClick={() => isNext && handleRevealNextHint()}
+                className={`w-full px-5 py-4 flex items-center justify-between gap-3 text-left transition-colors ${FOCUS_RING} ${
+                  isNext
+                    ? 'hover:bg-[#facc15]/[0.04] cursor-pointer'
+                    : 'cursor-not-allowed'
+                }`}
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className={`text-[14.5px] font-space font-bold tabular-nums shrink-0 select-none ${
+                      isNext ? 'text-[#facc15]/80' : 'text-zinc-600'
+                    }`}
+                  >
+                    {String(idx + 1).padStart(2, '0')}
+                  </span>
+                  <span
+                    className={`text-[16px] font-jakarta font-semibold truncate ${
+                      isNext ? 'text-white/90' : 'text-zinc-500'
+                    }`}
+                  >
+                    {isNext ? `Reveal hint ${idx + 1}` : `Locked hint ${idx + 1}`}
+                  </span>
+                </div>
+                {isNext ? (
+                  <kbd
+                    style={LANDING_NUMERAL_STYLE}
+                    className="px-2.5 py-1 rounded-lg bg-[#facc15]/[0.12] border border-[#facc15]/30 text-[12px] font-space font-bold text-[#facc15] leading-none shrink-0"
+                  >
+                    H
+                  </kbd>
+                ) : (
+                  <Lock className="w-4 h-4 text-zinc-600 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Center 3D Flip Card */}
-      <div className="flex-1 flex items-center justify-center my-6 sm:my-8 perspective-1000">
-        <div
-          onClick={() => setIsFlipped((prev) => !prev)}
-          className={`relative w-full max-w-2xl min-h-[340px] sm:min-h-[400px] rounded-3xl bg-[#101013] border border-borderPanel p-6 sm:p-10 shadow-2xl flex flex-col justify-between cursor-pointer transition-all duration-300 hover:border-zinc-600 select-none group ${
-            isFlipped ? 'ring-1 ring-white/10' : ''
-          }`}
-        >
-          {/* Card Meta Row */}
-          <div className="flex items-center justify-between pb-4 border-b border-[#202026]">
-            <div className="flex items-center gap-2">
-              <span
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border"
-                style={{
-                  backgroundColor: `${deckColor}15`,
-                  borderColor: `${deckColor}35`,
-                  color: deckColor,
-                }}
-              >
-                <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: deckColor }} />
-                {currentCard.subject}
-              </span>
-
-              {currentCard.tags && currentCard.tags[0] && (
-                <span className="text-[11px] font-medium text-zinc-400 bg-zinc-800/80 px-2.5 py-1 rounded-full border border-zinc-700/50">
-                  {currentCard.tags[0]}
-                </span>
-              )}
-            </div>
-
-            <span className="text-[11.5px] font-medium text-textSubtle group-hover:text-zinc-300 transition-colors flex items-center gap-1.5">
-              <iconify-icon icon="lucide:rotate-3d" width="14" />
-              <span>{isFlipped ? 'Answer View' : 'Question View'}</span>
-            </span>
+      {/* -------------------------------------------------------------------
+          2. PER-CARD USER NOTES PANEL (Locked to N1 · Obsidian Scratchpad)
+          ------------------------------------------------------------------- */}
+      <div className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden flex flex-col">
+        <div className="px-5 py-4 bg-[#000000] border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <FileText className="w-[18px] h-[18px] text-white/80 shrink-0" aria-hidden="true" />
+            <h3 className="text-[17.5px] font-jakarta font-extrabold text-white tracking-tight">
+              Card Notes
+            </h3>
           </div>
 
-          {/* Card Body Content */}
-          <div className="flex-1 flex flex-col items-center justify-center text-center py-6">
-            {!isFlipped ? (
-              // FRONT OF CARD
-              <div className="flex flex-col items-center gap-4 animate-in fade-in duration-150">
-                <span className="text-[11.5px] font-bold tracking-widest text-textSubtle uppercase">
-                  Prompt / Concept
-                </span>
-                <h4 className="text-[20px] sm:text-[24px] font-bold text-white tracking-tight leading-relaxed max-w-lg">
-                  {currentCard.front}
-                </h4>
-                {currentCard.subtext && (
-                  <p className="text-[13px] text-zinc-400 italic">
-                    Hint: {currentCard.subtext}
-                  </p>
-                )}
-              </div>
-            ) : (
-              // BACK OF CARD
-              <div className="flex flex-col items-center gap-4 animate-in fade-in duration-150 w-full">
-                <span className="text-[11.5px] font-bold tracking-widest text-emerald-400 uppercase">
-                  Correct Answer & Key Rule
-                </span>
-                <p className="text-base sm:text-[18px] font-semibold text-zinc-100 leading-relaxed max-w-xl text-left bg-[#141417] p-5 rounded-2xl border border-borderPanel">
-                  {currentCard.back}
-                </p>
-                {currentCard.formula && (
-                  <div className="w-full max-w-xl flex items-center justify-center p-4 rounded-2xl bg-[#09090d] border border-zinc-700/80 shadow-md overflow-x-auto scrollbar-hide">
-                    <LatexMath math={currentCard.formula} displayMode className="text-[18px] sm:text-xl text-white font-medium" />
-                  </div>
-                )}
-              </div>
+          {noteState !== 'error' && (noteState === 'saving' || currentNote.trim().length > 0) && (
+            <span
+              style={LANDING_NUMERAL_STYLE}
+              className={`text-[11.5px] font-semibold ${noteState === 'saving' ? 'text-amber-300' : 'text-emerald-400'}`}
+            >
+              {noteState === 'saving' ? 'Saving…' : 'Saved'}
+            </span>
+          )}
+        </div>
+
+        <div className="p-5 flex flex-col gap-3">
+          <label htmlFor={`card-note-n1-${currentCard.id}`} className="sr-only">
+            Personal notes for {currentCard.front}
+          </label>
+          <textarea
+            id={`card-note-n1-${currentCard.id}`}
+            value={currentNote}
+            maxLength={4000}
+            onChange={(e) => handleNoteChange(e.target.value)}
+            onBlur={() => { void flushPendingNote(); }}
+            placeholder="Write a personal note, mnemonic, or trap to remember for this card..."
+            rows={9}
+            className={`w-full rounded-xl bg-[#000000] border border-white/[0.12] focus:border-white/35 px-4 py-3.5 text-[15.5px] text-white/95 placeholder:text-white/35 leading-relaxed resize-y min-h-[240px] transition-colors ${FOCUS_RING}`}
+          />
+          <div className="flex items-center justify-between text-[12.5px] text-white/45">
+            <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">
+              {noteState === 'error'
+                ? 'Could not save note to your account'
+                : noteState === 'saving'
+                  ? 'Syncing note…'
+                  : currentNote.trim().length > 0
+                    ? `${currentNote.trim().split(/\s+/).length} words · Synced`
+                    : 'Auto-synced to your account'}
+            </span>
+            {currentNote.trim().length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleNoteChange('')}
+                className={`font-semibold text-white/55 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+              >
+                Clear
+              </button>
             )}
           </div>
-
-          {/* Card Footer Hint */}
-          <div className="pt-4 border-t border-[#202026] flex items-center justify-between text-[12px] text-textSubtle">
-            <span>
-              {isFlipped ? 'Rate your recall below' : 'Tap anywhere or press Space to flip'}
-            </span>
-            <div className="flex items-center gap-1.5 text-zinc-400 font-mono text-[11px]">
-              <kbd className="px-1.5 py-0.5 rounded bg-cardHover border border-borderPanel">Space</kbd>
-              <span>to flip</span>
-            </div>
-          </div>
         </div>
       </div>
+    </aside>
+  );
 
-      {/* Bottom Rating Controls (Visible after flip) */}
-      <div className="shrink-0 pt-2 pb-4">
-        {isFlipped ? (
-          <div className="flex flex-col items-center gap-2.5 animate-in fade-in duration-150">
-            <span className="text-[12px] font-semibold text-zinc-400">
-              How well did you remember this?
-            </span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full max-w-xl">
-              {/* Again */}
+  return (
+    <div
+      style={LANDING_SANS_STYLE}
+      className="flex-1 flex flex-col h-full w-full bg-black text-white overflow-y-auto antialiased"
+    >
+      {/* Top Bar */}
+      <header className="px-4 sm:px-8 py-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20 shrink-0">
+        <div className="max-w-[1440px] mx-auto flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
-                onClick={() => handleRate('again')}
-                className="h-12 rounded-2xl bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/25 font-bold text-[13px] flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer shadow-sm"
+                onClick={handleExit}
+                aria-label="Exit study session"
+                className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.14] hover:border-white/30 flex items-center justify-center text-white/75 hover:text-white transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
               >
-                <iconify-icon icon="lucide:rotate-ccw" width="16" />
-                <div className="flex flex-col items-start leading-tight">
-                  <span>Again</span>
-                  <span className="text-[11px] font-normal opacity-70">&lt; 1 min</span>
-                </div>
+                <ArrowLeft className="w-[17px] h-[17px]" aria-hidden="true" />
               </button>
+              <h2 className="text-[16px] sm:text-[17px] font-bold text-white tracking-tight truncate">
+                {deckName}
+              </h2>
+            </div>
 
-              {/* Hard */}
-              <button
-                type="button"
-                onClick={() => handleRate('hard')}
-                className="h-12 rounded-2xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/25 font-bold text-[13px] flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer shadow-sm"
-              >
-                <iconify-icon icon="lucide:clock" width="16" />
-                <div className="flex flex-col items-start leading-tight">
-                  <span>Hard</span>
-                  <span className="text-[11px] font-normal opacity-70">10 min</span>
+            <div className="flex items-center gap-3 flex-wrap">
+              {totalAnswered > 0 && (
+                <div
+                  style={LANDING_NUMERAL_STYLE}
+                  className="inline-flex items-center gap-3 text-[13.5px] font-bold tabular-nums"
+                  aria-label={`${sessionStats.correct} correct, ${sessionStats.incorrect} incorrect`}
+                >
+                  <span className="inline-flex items-center gap-1 text-emerald-400">
+                    <Check className="w-3.5 h-3.5 stroke-[2.75]" aria-hidden="true" />
+                    <span>{sessionStats.correct}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-rose-400">
+                    <X className="w-3.5 h-3.5 stroke-[2.75]" aria-hidden="true" />
+                    <span>{sessionStats.incorrect}</span>
+                  </span>
+                  <span className="w-px h-3.5 bg-white/[0.14]" aria-hidden="true" />
                 </div>
-              </button>
-
-              {/* Good */}
-              <button
-                type="button"
-                onClick={() => handleRate('good')}
-                className="h-12 rounded-2xl bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/25 font-bold text-[13px] flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer shadow-sm"
+              )}
+              <span
+                style={LANDING_NUMERAL_STYLE}
+                className="text-[13.5px] font-bold text-white/75 tabular-nums shrink-0"
               >
-                <iconify-icon icon="lucide:thumbs-up" width="16" />
-                <div className="flex flex-col items-start leading-tight">
-                  <span>Good</span>
-                  <span className="text-[11px] font-normal opacity-70">1 day</span>
-                </div>
-              </button>
-
-              {/* Easy */}
-              <button
-                type="button"
-                onClick={() => handleRate('easy')}
-                className="h-12 rounded-2xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/25 font-bold text-[13px] flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer shadow-sm"
-              >
-                <iconify-icon icon="lucide:zap" width="16" />
-                <div className="flex flex-col items-start leading-tight">
-                  <span>Easy</span>
-                  <span className="text-[11px] font-normal opacity-70">4 days</span>
-                </div>
-              </button>
+                {progressPercent}%
+              </span>
             </div>
           </div>
-        ) : (
-          <div className="flex items-center justify-center">
-            <button
-              type="button"
-              onClick={() => setIsFlipped(true)}
-              className="px-8 py-3 rounded-full bg-white hover:bg-zinc-200 text-black font-bold text-[14px] transition-all shadow-sm flex items-center gap-2 active:scale-95 cursor-pointer"
-            >
-              <iconify-icon icon="lucide:eye" width="17" />
-              <span>Show Answer (Space)</span>
-            </button>
+
+          {/* Hairline Progress Bar */}
+          <div className="w-full h-1 bg-white/[0.08] rounded-full overflow-hidden">
+            <div
+              className="h-full bg-white transition-all duration-300"
+              style={{ width: `${progressPercent}%` }}
+            />
           </div>
-        )}
+        </div>
+      </header>
+
+      {/* Main Content + Right Hints / Notes Rail */}
+      <div className="flex-1 px-4 sm:px-8 py-6 sm:py-7 w-full">
+        <div className="max-w-[1440px] mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_420px] gap-6 lg:gap-8 items-start">
+          {/* ====================================================================
+              LEFT / MAIN QUIZ AREA (Stage Scale · Gold Slats + A3 Attached)
+              ==================================================================== */}
+          <div className="min-w-0">
+            <div className="w-full rounded-2xl bg-[#050507] border border-[#facc15]/20 shadow-[0_12px_32px_rgba(0,0,0,0.65),inset_0_1px_0_0_rgba(250,204,21,0.16)] overflow-hidden">
+              <div className="px-7 sm:px-10 py-5 sm:py-6 bg-[#000000] border-b border-[#facc15]/15 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 text-[18px] sm:text-[19px] font-jakarta font-extrabold tracking-tight min-w-0">
+                  {isSubjectInDeckName ? (
+                    <>
+                      <span
+                        style={chapterLabel ? LANDING_NUMERAL_STYLE : undefined}
+                        className="text-white tabular-nums shrink-0"
+                      >
+                        {chapterLabel || primaryTopicTag || 'Question'}
+                      </span>
+                      {chapterLabel && primaryTopicTag && (
+                        <>
+                          <span className="w-px h-4 bg-white/[0.2] shrink-0" aria-hidden="true" />
+                          <span className="text-zinc-300 font-semibold truncate">
+                            {primaryTopicTag}
+                          </span>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-white shrink-0">{currentCard.subject}</span>
+                      {chapterLabel && (
+                        <>
+                          <span className="w-px h-4 bg-white/[0.2] shrink-0" aria-hidden="true" />
+                          <span style={LANDING_NUMERAL_STYLE} className="text-zinc-300 font-semibold tabular-nums shrink-0">
+                            {chapterLabel}
+                          </span>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Dashboard "IN 2 DAYS" style — crisp bold borderless gold label */}
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[17.5px] sm:text-[18.5px] font-extrabold text-[#facc15] tracking-wider uppercase tabular-nums leading-none shrink-0"
+                >
+                  {String(currentIndex + 1).padStart(2, '0')} / {String(cards.length).padStart(2, '0')}
+                </span>
+              </div>
+
+              <div className="px-7 sm:px-9 py-8 sm:py-9 bg-[#000000]/45 border-b border-white/[0.08]">
+                <h3 className="text-[24px] sm:text-[28px] font-jakarta font-bold text-white tracking-[-0.02em] leading-[1.36]">
+                  <RichMathText text={quiz.prompt} />
+                </h3>
+              </div>
+
+              <div
+                className="divide-y divide-white/[0.06]"
+                role="radiogroup"
+                aria-label="Answer options"
+              >
+                {quiz.options.map((opt, idx) => {
+                  const isSelected = selectedOptionId === opt.id;
+                  const showCorrectState = isAnswered && opt.isCorrect;
+                  const showWrongState = isAnswered && isSelected && !opt.isCorrect;
+                  const isDimmed = isAnswered && !opt.isCorrect && !isSelected;
+
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isAnswered}
+                      onClick={() => handleSelectOption(opt.id)}
+                      className={`group w-full text-left px-7 sm:px-10 transition-colors ${FOCUS_RING} ${
+                        showCorrectState
+                          ? 'py-6 sm:py-7 bg-emerald-500/[0.11]'
+                          : showWrongState
+                            ? 'py-6 sm:py-7 bg-rose-500/[0.11]'
+                            : isDimmed
+                              ? 'py-4 opacity-35'
+                              : 'py-7 sm:py-8 hover:bg-[#facc15]/[0.035] cursor-pointer'
+                      }`}
+                    >
+                      <div className="flex items-start gap-4">
+                        <span
+                          style={LANDING_NUMERAL_STYLE}
+                          className={`tabular-nums shrink-0 flex items-center justify-center transition-colors ${
+                            showCorrectState
+                              ? 'w-7 h-7 rounded-full bg-emerald-400 text-black mt-0.5'
+                              : showWrongState
+                                ? 'w-7 h-7 rounded-full bg-rose-500 text-white mt-0.5'
+                                : 'text-[16px] font-bold text-[#facc15] mt-[3px] w-7'
+                          }`}
+                        >
+                          {showCorrectState ? (
+                            <Check className="w-4 h-4 stroke-[3]" aria-hidden="true" />
+                          ) : showWrongState ? (
+                            <X className="w-4 h-4 stroke-[3]" aria-hidden="true" />
+                          ) : (
+                            String(idx + 1).padStart(2, '0')
+                          )}
+                        </span>
+
+                        <div className="flex-1 min-w-0 flex flex-col gap-3.5">
+                          <div className="flex items-start justify-between gap-4">
+                            <span
+                              className={`font-jakarta text-white leading-[1.45] ${
+                                showCorrectState || showWrongState
+                                  ? 'text-[19px] sm:text-[20px] font-bold'
+                                  : 'text-[18.5px] sm:text-[20px] font-semibold'
+                              }`}
+                            >
+                              <RichMathText text={opt.label} />
+                            </span>
+
+                            {showCorrectState || showWrongState ? (
+                              <span
+                                style={LANDING_NUMERAL_STYLE}
+                                className={`text-[12.5px] font-extrabold uppercase tracking-[0.09em] shrink-0 mt-1 ${
+                                  showCorrectState ? 'text-emerald-400' : 'text-rose-400'
+                                }`}
+                              >
+                                {showCorrectState
+                                  ? isSelected
+                                    ? 'Correct'
+                                    : 'Correct Answer'
+                                  : 'Incorrect'}
+                              </span>
+                            ) : (
+                              !isAnswered && (
+                                <ArrowRight
+                                  className="w-4 h-4 text-[#facc15] opacity-0 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0 mt-1.5"
+                                  aria-hidden="true"
+                                />
+                              )
+                            )}
+                          </div>
+
+                          {(showCorrectState || showWrongState) && (
+                            <p
+                              className={`pt-3.5 border-t text-[16.5px] sm:text-[17.5px] font-jakarta text-zinc-100 leading-[1.55] font-medium ${
+                                showCorrectState ? 'border-emerald-400/20' : 'border-rose-400/20'
+                              }`}
+                            >
+                              <RichMathText text={opt.explanation} />
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Answered Verdict Footer */}
+              {isAnswered && (
+                <div
+                  className={`px-7 sm:px-10 py-5 bg-[#000000] border-t-2 flex items-center justify-between gap-4 ${
+                    isCorrectSelection ? 'border-t-emerald-400/60' : 'border-t-rose-500/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                        isCorrectSelection
+                          ? 'bg-emerald-500/15 border border-emerald-400/35 text-emerald-400'
+                          : 'bg-rose-500/15 border border-rose-400/35 text-rose-400'
+                      }`}
+                    >
+                      {isCorrectSelection ? (
+                        <Check className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
+                      ) : (
+                        <X className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
+                      )}
+                    </span>
+                    <span
+                      style={LANDING_NUMERAL_STYLE}
+                      className={`text-[17px] sm:text-[18px] font-extrabold tracking-tight ${
+                        isCorrectSelection ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {isCorrectSelection ? 'Correct answer' : 'Incorrect answer'}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isAdvancing}
+                    onClick={() => { void handleNext(); }}
+                    className={`h-11 px-6 rounded-full bg-[#facc15] hover:bg-[#fde047] text-black text-[14.5px] font-bold inline-flex items-center gap-2 transition-colors active:scale-95 cursor-pointer shrink-0 disabled:opacity-50 ${FOCUS_RING}`}
+                  >
+                    <span>{isAdvancing ? 'Saving…' : nextButtonLabel}</span>
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* ====================================================================
+              RIGHT COMPANION RAIL: HINTS + CARD NOTES
+              ==================================================================== */}
+          {renderRightCompanionRail()}
+        </div>
       </div>
     </div>
   );

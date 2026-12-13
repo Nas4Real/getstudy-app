@@ -1,5 +1,17 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  X,
+  Plus,
+  Undo2,
+  Clock,
+  MapPin,
+  User,
+  Check,
+  Trash2,
+  Pencil,
+} from 'lucide-react';
 import { Dialog } from '../common/Dialog';
-import React from 'react';
+import { useWorkspace } from '../workspace/WorkspaceContext';
 import type { SessionData } from '../../types';
 
 interface SessionDetailsModalProps {
@@ -21,212 +33,291 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
   deleteLabel = 'Delete',
   extraActions,
 }) => {
-  if (!isOpen) return null;
+  const { user, notify } = useWorkspace();
+  const key = 'getstudy:session-notes:' + user.id + ':' + session?.id;
+  const [notes, setNotes] = useState<string[]>([]);
+  useEffect(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(key) ?? '[]');
+      setNotes(Array.isArray(stored) ? stored.filter(note => typeof note === 'string') : []);
+    } catch { setNotes([]); }
+  }, [key]);
+  function saveNotes(next: string[]) {
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+      setNotes(next);
+      return true;
+    } catch {
+      notify('Could not save notes in this browser.');
+      return false;
+    }
+  }
+  const [newNoteText, setNewNoteText] = useState('');
+  const [showNoteInput, setShowNoteInput] = useState(false);
 
-  const data: SessionData = session || {
-    subject: 'Mathematics',
-    subjectColor: '#38bdf8',
-    boxColor: '#38bdf8',
-    title: 'Mathematics (Calculus)',
-    time: '11:00 AM - 12:30 PM',
-    date: 'Today',
-    room: 'Room 27',
-    professor: 'Dr. Laurent Schwartz',
-    status: 'current',
-    type: 'Lecture',
-    description: 'Lecture covering improper integrals, dominated convergence theorems, and Riemann sum approximations.',
-    notes: [
-      'Bring completed homework #3',
-      'Ask about question 4 on page 50',
-    ],
+  const notesSectionRef = useRef<HTMLDivElement>(null);
+  const noteInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setNewNoteText('');
+    setShowNoteInput(false);
+  }, [session?.id, isOpen]);
+
+  useEffect(() => {
+    if (showNoteInput) {
+      noteInputRef.current?.focus();
+    }
+  }, [showNoteInput]);
+
+  if (!isOpen || !session) return null;
+
+  const accent = session.subjectColor || '#38bdf8';
+  const canSubmitNote = newNoteText.trim().length > 0;
+  const roomLabel = session.room || 'Room TBA';
+  const instructorLabel = session.professor || 'Professor not set';
+  const descriptionText =
+    session.description || 'No description added.';
+
+  const statusText =
+    session.status === 'current'
+      ? 'In progress'
+      : session.status === 'past'
+      ? 'Completed'
+      : 'Upcoming';
+
+  const statusColorClass =
+    session.status === 'current'
+      ? 'text-emerald-400 font-semibold'
+      : session.status === 'upcoming'
+      ? 'text-amber-300 font-semibold'
+      : 'text-zinc-400 font-semibold';
+
+  const handleCancelAddNote = () => {
+    setNewNoteText('');
+    setShowNoteInput(false);
   };
 
-  // Box color takes priority to match the Next Session dashboard box (#38bdf8)!
-  const accentColor = (data as any).boxColor || data.subjectColor || '#38bdf8';
-  const notes = data.notes || [];
+  const handleNoteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newNoteText.trim();
+    if (!trimmed) return;
+    if (!saveNotes([...notes, trimmed])) return;
+    setNewNoteText('');
+    setShowNoteInput(false);
+  };
 
   return (
     <Dialog label="Session details" onClose={onClose}>
       <div
-        className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-200"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
-        }}
+        style={LANDING_SANS_STYLE}
+        className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85"
+        onClick={onClose}
       >
         <section
-          className="relative w-full max-w-[550px] rounded-2xl border border-[#2a2a2e] bg-[#101013] shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden flex flex-col max-h-[92vh]"
+          tabIndex={-1}
+          data-autofocus
+          style={MODAL_CONTAIN_STYLE}
+          onClick={(e) => e.stopPropagation()}
+          className="relative w-full max-w-[600px] rounded-2xl bg-[#060609] border border-white/[0.08] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.95),inset_0_1px_0_0_rgba(255,255,255,0.05)] overflow-hidden flex flex-col max-h-[86vh] text-left outline-none focus:outline-none focus-visible:outline-none animate-in fade-in zoom-in-[0.98] duration-100"
         >
-          {/* Subtle Top Glowing Hairline */}
-          <div
-            className="absolute top-0 inset-x-0 h-[1px] pointer-events-none z-10 opacity-40"
-            style={{
-              background: `linear-gradient(90deg, transparent 0%, ${accentColor} 50%, transparent 100%)`,
-            }}
-          />
-
-          {/* Deep Moody Ambient Top Glow */}
-          <div
-            className="absolute top-0 inset-x-0 h-32 opacity-15 pointer-events-none bg-gradient-to-b from-[var(--modal-accent)] via-[var(--modal-accent)]/5 to-transparent"
-            style={{ '--modal-accent': accentColor } as React.CSSProperties}
-          />
-
-          {/* 1. Header with Metadata Tags */}
-          <div className="relative flex flex-col gap-4 px-5 sm:px-7 pt-6 sm:pt-7 pb-4.5 border-b border-[#202026]">
-            {/* Top row: Tags & Close */}
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2 flex-wrap">
-                {/* Subject Tag */}
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12.5px] font-semibold bg-white/[0.06] border border-white/10 text-zinc-200">
+          {/* Clean Stack Header */}
+          <div className="px-6 sm:px-8 pt-6 pb-4 bg-[#000000] border-b border-white/[0.06]">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="text-[24px] sm:text-[26px] font-extrabold text-white tracking-[-0.025em] leading-[1.15]">
+                  {session.title}
+                </h2>
+                <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-2 text-[14px]">
+                  <span className="font-bold" style={{ color: accent }}>
+                    {session.type}
+                  </span>
+                  <span className="text-zinc-600" aria-hidden="true">·</span>
+                  <span className={statusColorClass}>{statusText}</span>
+                  <span className="text-zinc-600" aria-hidden="true">·</span>
                   <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: accentColor }}
-                  />
-                  {data.subject}
-                </span>
-
-                {/* Status Badge (Matches Box Pill) */}
-                <span
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12.5px] font-bold border"
-                  style={{
-                    backgroundColor: `${accentColor}18`,
-                    color: accentColor,
-                    borderColor: `${accentColor}35`,
-                  }}
-                >
-                  <span className="w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: accentColor }} />
-                  {data.attended ? 'Attended' : data.status === 'current' ? 'In progress' : data.status === 'past' ? 'Past' : 'Upcoming'}
-                </span>
-
-                {/* Room Tag */}
-                {data.room && (
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-300 bg-zinc-800/80 px-3 py-1 rounded-full border border-zinc-700/50">
-                    <iconify-icon icon="lucide:map-pin" width="13" className="text-zinc-400" />
-                    {data.room}
+                    style={LANDING_NUMERAL_STYLE}
+                    className="font-semibold text-zinc-400 tabular-nums"
+                  >
+                    {session.date}
                   </span>
-                )}
-
-                {/* Type Tag */}
-                {data.type && (
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-400 bg-white/[0.03] px-3 py-1 rounded-full border border-white/5">
-                    {data.type}
-                  </span>
-                )}
-
-                {/* Professor Tag */}
-                {data.professor && (
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-300 bg-zinc-800/80 px-3 py-1 rounded-full border border-zinc-700/50">
-                    <iconify-icon icon="lucide:user" width="13" className="text-zinc-400" />
-                    {data.professor}
-                  </span>
-                )}
+                </div>
               </div>
 
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Close session details"
-                className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#171719] text-zinc-400 hover:bg-[#232326] hover:text-white transition-colors cursor-pointer shrink-0 min-w-[38px] min-h-[38px] -mt-0.5"
-                title="Close (Esc)"
+                aria-label="Close session popup"
+                className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer shrink-0 bg-[#060609] border border-white/[0.08] text-zinc-400 hover:text-white hover:bg-white/[0.06] hover:border-white/[0.16] ${FOCUS_RING}`}
               >
-                <iconify-icon icon="lucide:x" width="18" />
+                <X className="w-[18px] h-[18px]" aria-hidden="true" />
               </button>
             </div>
+          </div>
 
-            {/* Title & Metadata */}
-            <div>
-              <h2 className="text-xl sm:text-[23px] font-extrabold text-white tracking-tight leading-snug">
-                {data.title}
-              </h2>
-              <p className="mt-1.5 text-[13.5px] sm:text-[14px] text-zinc-400 flex items-center gap-2">
-                <iconify-icon icon="lucide:calendar-clock" width="15" className="text-textSubtle shrink-0" />
-                <span>
-                  {data.date || 'Today'} • {data.time}
-                  {data.room ? ` • ${data.room}` : ''}
+          {/* Body */}
+          <div className="px-6 sm:px-8 py-5 flex-1 overflow-y-auto overscroll-contain flex flex-col gap-5">
+            {/* Inline Strip Metadata + Concise Overview */}
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[14px] font-semibold text-zinc-200">
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+                >
+                  <Clock className="w-3.5 h-3.5 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <span>{session.time}</span>
                 </span>
+                <span className="text-zinc-700 hidden sm:inline" aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <MapPin className="w-3.5 h-3.5 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <span>{roomLabel}</span>
+                </span>
+                <span className="text-zinc-700 hidden sm:inline" aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <User className="w-3.5 h-3.5 text-zinc-500 shrink-0" aria-hidden="true" />
+                  <span>{instructorLabel}</span>
+                </span>
+              </div>
+
+              <p className="text-[15px] text-zinc-300 leading-[1.6] font-normal">
+                {descriptionText}
               </p>
             </div>
-          </div>
 
-          {/* 2. Body: Description Card + Notes List */}
-          <div className="relative px-5 sm:px-7 py-5 space-y-4 sm:space-y-5 max-h-[65vh] overflow-y-auto">
-            {/* Description Card (rendered ONLY if description is present) */}
-            {data.description && data.description.trim().length > 0 && (
-              <div className="rounded-2xl bg-[#18181c] border border-[#26262e] p-4.5 sm:p-5 text-[14px] sm:text-[14.5px] flex flex-col gap-2">
-                <span className="text-[12px] font-bold text-zinc-400 uppercase tracking-wider">
-                  Overview & Scope
-                </span>
-                <p className="text-zinc-300 leading-relaxed font-normal">
-                  {data.description}
-                </p>
-              </div>
-            )}
+            {/* Notes Section — Clean Borderless Numbered Rows */}
+            <div ref={notesSectionRef} className="pt-5 border-t border-white/[0.06] flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[20px] sm:text-[21px] font-extrabold text-white tracking-[-0.02em] leading-tight">
+                  Notes on this device
+                </h3>
 
-            {/* Notes & Reminders Table */}
-            {notes.length > 0 && (
-              <div className="rounded-2xl bg-[#18181c] border border-[#26262e] overflow-hidden divide-y divide-[#24242c] text-[14px]">
-                {/* Table Header */}
-                <div className="px-5 py-3 bg-[#141418] text-[13px] font-semibold text-zinc-300 flex items-center justify-between">
-                  <span>Notes & Reminders ({notes.length})</span>
-                </div>
-
-                {/* Rows */}
-                {notes.map((note, idx) => (
-                  <div
-                    key={idx}
-                    className="px-5 py-3.5 flex items-center justify-between hover:bg-white/[0.02] transition-colors group cursor-pointer"
+                {showNoteInput ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelAddNote}
+                    aria-label="Undo adding note"
+                    title="Undo (Esc)"
+                    className={`w-8 h-8 rounded-full bg-red-500/[0.12] border border-red-500/30 text-red-400 hover:bg-red-500/20 hover:border-red-400/50 hover:text-red-300 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
                   >
-                    <div className="flex items-center gap-3.5 min-w-0 pr-2">
-                      <span className="text-[13px] font-semibold text-textSubtle w-6 shrink-0 group-hover:text-zinc-300">
-                        {String(idx + 1).padStart(2, '0')}
-                      </span>
-                      <span className="text-[14px] sm:text-[14.5px] font-medium text-zinc-200 group-hover:text-white truncate">
-                        {note}
-                      </span>
-                    </div>
-                    <span
-                      className="text-[12px] font-semibold px-2.5 py-1 rounded-md shrink-0 border"
-                      style={{
-                        backgroundColor: `${accentColor}12`,
-                        color: accentColor,
-                        borderColor: `${accentColor}30`,
-                      }}
-                    >
-                      Note {idx + 1}
-                    </span>
-                  </div>
-                ))}
+                    <Undo2 className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowNoteInput(true)}
+                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 -mr-2 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.06] text-[14px] font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    <span>Add note</span>
+                  </button>
+                )}
               </div>
-            )}
+
+              <div className="flex flex-col gap-3">
+                {notes.length > 0 ? (
+                  <div className="divide-y divide-white/[0.06]">
+                    {notes.map((note, idx) => (
+                      <div
+                        key={`${session.title}-row-note-${idx}`}
+                        className="group py-3.5 px-1 first:pt-2 last:pb-1 flex items-start justify-between gap-3.5"
+                      >
+                        <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                          <span
+                            style={LANDING_NUMERAL_STYLE}
+                            className="text-[14px] font-semibold text-zinc-500 tabular-nums mt-[3px] shrink-0 select-none"
+                          >
+                            {String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <p className="text-[15.5px] leading-[1.6] text-zinc-100 font-medium flex-1">
+                            {note}
+                          </p>
+                        </div>
+                        {(
+                          <button
+                            type="button"
+                            onClick={() => saveNotes(notes.filter((_, i) => i !== idx))}
+                            aria-label="Remove note"
+                            className={`w-7 h-7 -mr-1 -mt-0.5 rounded-lg text-zinc-500 hover:text-white hover:bg-white/[0.08] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer shrink-0 ${FOCUS_RING}`}
+                          >
+                            <X className="w-[15px] h-[15px]" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="py-2 text-[15px] text-zinc-400 leading-relaxed">
+                    No notes for this session yet.
+                  </div>
+                )}
+
+                {showNoteInput && (
+                  <form
+                    onSubmit={handleNoteSubmit}
+                    className="flex items-center gap-2 rounded-xl bg-[#000000] border border-white/[0.1] focus-within:border-white/25 pl-4 pr-2 py-2 transition-colors"
+                  >
+                    <input
+                      ref={noteInputRef}
+                      type="text"
+                      value={newNoteText}
+                      onChange={(e) => setNewNoteText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleCancelAddNote();
+                        }
+                      }}
+                      placeholder="Write a note for this session..."
+                      aria-label="Add session note"
+                      className="flex-1 h-9 bg-transparent text-[15px] text-white placeholder:text-zinc-500 focus:outline-none caret-white min-w-0"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!canSubmitNote}
+                      className={`px-4 py-1.5 rounded-full text-[13px] font-bold transition-colors shrink-0 ${FOCUS_RING} ${
+                        canSubmitNote
+                          ? 'bg-white text-black hover:bg-zinc-200 cursor-pointer'
+                          : 'bg-white/10 text-zinc-500 cursor-not-allowed'
+                      }`}
+                    >
+                      Add
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+
           </div>
 
-          {extraActions && <div className="flex flex-wrap items-center justify-end gap-2 px-5 pb-2 sm:px-7">{extraActions}</div>}
+          {/* Footer */}
+          <div className="px-6 sm:px-8 py-4 border-t border-white/[0.06] bg-[#000000] flex items-center flex-wrap justify-between gap-3">
+            {extraActions}
+              <button
+                type="button"
+                onClick={onDelete}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 -ml-2.5 rounded-lg text-[14px] font-semibold text-white/55 hover:text-red-400 hover:bg-red-500/[0.08] transition-colors cursor-pointer ${FOCUS_RING}`}
+              >
+                <Trash2 className="w-4 h-4" aria-hidden="true" />
+                <span>{deleteLabel}</span>
+              </button>
 
-          {/* 3. Footer */}
-          <div className="relative flex items-center justify-between border-t border-[#202026] px-5 sm:px-7 py-4 bg-[#0b0b0e] rounded-b-2xl">
-            <button
-              type="button"
-              onClick={onDelete}
-              className="text-[14px] font-medium text-textSubtle hover:text-red-400 transition-colors flex items-center gap-2 cursor-pointer px-3 py-2 rounded-xl hover:bg-red-500/10"
-            >
-              <iconify-icon icon="lucide:trash-2" width="17" />
-              <span>{deleteLabel}</span>
-            </button>
-
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5 shrink-0">
+              {onEdit && (
+                <button
+                  type="button"
+                  onClick={() => onEdit(session)}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-[#060609] hover:bg-white/[0.08] border border-white/[0.14] hover:border-white/30 text-[14px] font-bold text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Edit</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onClose}
-                className="h-11 px-6 rounded-xl bg-[#222228] hover:bg-[#2c2c34] text-[14.5px] font-semibold text-white transition-colors cursor-pointer flex items-center justify-center min-w-[95px]"
+                className={`px-6 py-2.5 rounded-full bg-white hover:bg-zinc-200 active:scale-[0.98] text-black text-[14.5px] font-bold transition-[background-color,transform] duration-100 cursor-pointer ${FOCUS_RING}`}
               >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => onEdit(data)}
-                className="h-11 px-7 rounded-xl bg-white hover:bg-zinc-200 text-[15px] font-bold text-black transition-all cursor-pointer flex items-center justify-center gap-2.5 shadow-md hover:shadow-lg active:scale-95 min-w-[120px]"
-              >
-                <iconify-icon icon="lucide:pencil" width="16" className="text-black" />
-                <span>Edit</span>
+                Done
               </button>
             </div>
           </div>
@@ -235,3 +326,17 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
     </Dialog>
   );
 };
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const MODAL_CONTAIN_STYLE: React.CSSProperties = {
+  contain: 'layout paint style',
+};
+
+const FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';

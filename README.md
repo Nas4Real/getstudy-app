@@ -23,9 +23,11 @@ npm.cmd ci --ignore-scripts
 npm.cmd run dev
 ```
 
-Open `http://127.0.0.1:3000`. If another service uses port 3000, run `npm.cmd run dev -- --port 3100` and use `http://127.0.0.1:3100` throughout sign-up and recovery. Both callback origins are allow-listed locally. Open the test confirmation email in [Mailpit](http://127.0.0.1:55424), then create a subject before adding a task or calendar event. The temporary sign-in screen uses real Supabase Auth. Run `npm.cmd run typecheck` and `npm.cmd run build` to verify the app.
+Open `http://127.0.0.1:3000`. If another service uses port 3000, run `npm.cmd run dev -- --port 3100` and use `http://127.0.0.1:3100` throughout sign-up and recovery. Both callback origins are allow-listed locally. Open the test confirmation email in [Mailpit](http://127.0.0.1:55424). Tasks can stand alone. Create a subject before adding a calendar event. The temporary sign-in screen uses real Supabase Auth. Run `npm.cmd run typecheck` and `npm.cmd run build` to verify the app.
 
-Dashboard, Calendar, Tasks, Subjects, Documents, and Settings use the signed-in layout, views, and theme copied from the local `web/src` prototype. The Next.js app supplies live Supabase data and actions to those views. Prototype controls for later integrations remain visible where they are part of the layout. The temporary sign-in screen uses Supabase Auth.
+The signed-in workspace uses the layout, theme and components from `GetStudy-Web-Clean`. Dashboard, Calendar, Tasks, Subjects, Documents, Notifications and Settings use the existing Supabase services. The assistant has no workspace entry. Google Drive sync and timetable imports remain unavailable.
+
+Manual flashcards, review progress, study notes and daily reminders use account-specific browser storage. They stay on this browser and origin. Clearing site data removes them. Use the same URL and port when returning to a session.
 
 ## Subjects and tasks contract
 
@@ -74,7 +76,7 @@ For the chapter form, suggest one more than the highest existing chapter number,
 
 The workspace reads subject metadata in alphabetical batches of 500 for its subject pickers. The Subjects screen displays 25 subjects per page and fetches chapter details in pages of 25 when a subject opens.
 
-Run `node --test scripts/test-curriculum.cjs` against the local preview to exercise a 1,002-subject account in Chrome. The test uses the Supabase CLI on PATH (or the executable named by `SUPABASE_CLI`), a resolvable `playwright/test` package, and installed Chrome. Set `GETSTUDY_TEST_PORT` if the preview uses a port other than 3100. It creates and removes its own local accounts.
+Run `node --experimental-strip-types --test scripts/test-workspace-layout.mjs` for calendar layout and review scheduling. Run `node --test scripts/test-curriculum.cjs scripts/test-clean-workspace.cjs` against a local production build to exercise the signed-in workspace and a 1,002-subject account. These tests use the Supabase CLI on PATH (or the executable named by `SUPABASE_CLI`), a resolvable `playwright/test` package, and installed Chrome. Set `GETSTUDY_TEST_PORT` if the preview uses a port other than 3100. The tests create and remove their own local accounts.
 
 ## Documents contract
 
@@ -89,10 +91,75 @@ All calls use the signed-in student's session.
 | Upload a file | Call `storage.from('study-documents').upload(storage_path, file, options)` with the real browser `File` and its content type. Use the same record and path for a retry. If the response was lost, check `library_documents` by ID before retrying. |
 | Download a file | Call `storage.from('study-documents').download(storage_path)` and save the result using `file_name`. |
 | Delete a document | Remove `storage_path` through the Storage API, then delete the `documents` row by ID. Retry the same sequence after an interrupted deletion. A pending registration without bytes can be discarded directly. |
+| Link a document to a chapter | Insert `chapter_id` and `document_id` into `chapter_documents`. A document can be linked to several chapters in the same account. Delete the link by both IDs to unlink it. |
+| Find source files for a chapter | Read `chapter_library_documents` filtered by `chapter_id`. It returns uploaded files the signed-in student owns. |
 
 Use categories `course_notes`, `problem_set`, `past_exam`, and `summary`. The private bucket accepts PDF, DOC, DOCX, text, LaTeX, PNG, and JPEG with the supported media types and a 50 MiB limit. For LaTeX, set a supported TeX type or `text/plain` when the browser leaves it empty. The limit and MIME allowlist validate upload metadata. The UI should download files as attachments.
 
 The library shows an entry once its file exists. The migration adds a trigger scoped to this bucket on Supabase's object catalog to ensure an upload cannot finalize after its registration is deleted. Keep a private upload and deletion smoke test when upgrading Storage. Account removal must clear documents through the same Storage and metadata sequence before deleting the Auth user.
+
+### Document passage retrieval
+
+In the local stack, completed PDF, PNG, and JPEG uploads queue a background indexing job. Link the document to a chapter to include it in that chapter's search. Install the pinned dependencies from `scripts/pdf-indexer-requirements.txt` in the worker's Python environment. For OCR outside Docker, make Tesseract available on PATH and set `GETSTUDY_OCR_LANGS` to installed languages, such as `eng+fra`. Read the local API URL and worker key from the pinned Supabase CLI and keep the key in the worker's environment, away from browser code and version control.
+
+~~~powershell
+$status = (npm.cmd exec --yes --package=supabase@2.119.0 -- supabase status -o json) -join "`n" | ConvertFrom-Json
+$env:SUPABASE_URL = $status.API_URL
+$env:SUPABASE_INDEXER_KEY = $status.SERVICE_ROLE_KEY
+try {
+    python -B scripts/index_pdf.py --worker
+} finally {
+    Remove-Item Env:SUPABASE_INDEXER_KEY
+}
+~~~
+
+Add `--once` to process at most one queued upload, or pass an uploaded document ID as the sole argument to index a supported file uploaded before its queue trigger ran. The queue retains jobs when the worker is offline and archives files with permanent content errors or exhausted retries. The worker uses embedded text when a PDF page has enough text and tries OCR on scanned pages with little or no embedded text. OCR can misread handwriting, formulas, and low-quality scans. Standalone images are returned as source images with page number 1.
+
+OCR has a 20-second limit per page and a 120-second limit for the full extraction. Long scans may exceed these limits and use the queue's retry budget.
+
+Build the parser with `docker build -f scripts/pdf-indexer.Dockerfile -t getstudy-pdf-indexer scripts`. It includes Tesseract with French, English, and Arabic language data. On the trusted worker host, set `SUPABASE_URL`, `SUPABASE_INDEXER_KEY`, and `GETSTUDY_PARSER_IMAGE` to the parser's locally built image ID. Start the supervisor with `python -B scripts/index_pdf.py --worker`. The supervisor downloads the authorized source and gives the parser only its bytes and MIME type. It starts the parser without network access, as a non-root user with a read-only filesystem and bounded memory, CPU, scratch space, process count, duration, and output. Only the trusted supervisor needs Docker engine access and Supabase credentials.
+
+For a disposable local Supabase stack, use `http://127.0.0.1:55421` on the host. The local configuration also supports subprocess extraction for diagnostics when `GETSTUDY_PARSER_IMAGE` is unset. A remote Supabase origin requires the isolated parser. Run `python -B -m unittest discover -s scripts -p test_index_pdf.py -k PdfIndexerTests` for the native-PDF, parser response, and lease regressions without OCR.
+
+Call `search_chapter_document_passages` as the signed-in student with `p_chapter_id` and `p_query`. Optionally pass `p_document_id` to limit the search to one linked file and `p_limit` to request up to 20 passages. Results include the source title, ID, one-based page number, MIME type, text, and extraction method. Label `ocr` text as machine-read in citations and let students open the original. A removed or replaced file stops returning its old text. Run the extraction tests with `python -B -m unittest discover -s scripts -p test_index_pdf.py`.
+
+### Assistant retrieval API
+
+Send a JSON `POST` to `/api/assistant/ask` with the signed-in student's same-origin session cookie. Include `question` and an optional `chapterId`, `documentId`, or `documentName`. A selected `documentId` takes precedence. An exact title or filename can resolve an owned upload outside the active chapter. The assistant also understands quoted references such as `Dans le document « Énergie et transformations »`. An open chapter supplies context when no document is specified. Questions accept up to 300 characters.
+
+Title and filename matching treats equivalent Unicode accents and letter case as the same. In a question such as `Où se trouve l’exercice n° 12 ?`, retrieval looks for the exercise label and its exact number together.
+
+An `evidence` result returns candidate citations with `documentId`, `title`, one-based `page`, `passageNumber`, `excerpt`, `mimeType`, and `extractionMethod`. The `choose_document` status returns up to six choices. Other results are `needs_scope`, `not_found`, and `no_evidence`. For a selected or named file with no current searchable passages, `indexing` means a job is queued, running, or awaiting retry. `index_failed` means that version's job reached a terminal failure. `not_indexed` means it has neither searchable passages nor a tracked job. Hybrid retrieval is optional. These candidates still need a separate sufficiency check before answer generation.
+
+Requests have a shared limit of 30 per account per minute. A `429` includes `Retry-After`. Errors use `{ "error": { "code": "..." } }` and all responses disable caching. The local HTTP verification script is `node scripts/test-assistant-ask.mjs` with the local app listening on port 3135 and the local Supabase values set. The CI workflow runs this check against the production build on port 3100.
+
+The optional answer pilot uses `generate: true` on the same request. Enable the pilot on the server with `GETSTUDY_ASSISTANT_GENERATION_ENABLED=1` and configure `GETSTUDY_ASSISTANT_MODEL_URL`, `GETSTUDY_ASSISTANT_MODEL_TOKEN`, and `GETSTUDY_ASSISTANT_MODEL` for the approved OpenAI-compatible runtime. A successful `answer` includes the answer text and verified citation locations. Each answer citation includes the current `storageObjectId` and `storageVersion`. Text citations include a verified excerpt. Visual citations have `kind: "visual"`, a document ID, a title, a page, and an optional one-based region ordinal. Abstentions return `insufficient_evidence`. Unavailable visual or model services fall back to authorized evidence.
+
+For OpenRouter, set `GETSTUDY_ASSISTANT_PROVIDER=openrouter` and use a server-only `OPENROUTER_API_KEY`. Text starts with ERNIE 5.5 Flash Preview and can fall back to Nemotron 3 Ultra. Images use Nemotron 3.5 Super VL. Override the ordered pools with `GETSTUDY_OPENROUTER_TEXT_MODELS` and `GETSTUDY_OPENROUTER_VISION_MODELS`, each with up to two comma-separated `:free` model IDs that support that input. A second attempt requires sufficient time and a fresh source check. A quota response ends the model attempts for that Ask.
+
+OpenRouter requests default to the no-collection and zero-data-retention routing filters. If no eligible inference endpoint can serve the request, Ask returns authorized evidence. `GETSTUDY_OPENROUTER_LOCAL_STANDARD_ROUTING=1` is available for synthetic or approved samples on a loopback Supabase stack. The shared provider budget and provider policy review are required before enabling for a hosted cohort.
+
+For the local visual pilot, run `python -B scripts/serve_document_crops.py` with the local `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, the pinned `GETSTUDY_PARSER_IMAGE`, and a random 32-byte hex `GETSTUDY_CROP_SECRET`. Give Ask the same secret and set `GETSTUDY_CROP_URL=http://127.0.0.1:8743`. The crop server needs access to the local Docker engine. A remote caller requires a private HTTPS proxy and a separate pilot rollout. Omit the generation enable flag to keep the retrieval-only contract.
+
+### Semantic passage search
+
+Install `scripts/pdf-semantic-requirements.txt` in a CPU Python environment and cache `intfloat/multilingual-e5-small` at the revision recorded in `scripts/index_pdf.py`. Set `GETSTUDY_PDF_SEMANTIC=1` for the indexing worker to publish text and 384-dimensional embeddings together. Use the same mode for all workers consuming this queue if semantic search is enabled. Reindex PDFs indexed before enabling this mode to add their embeddings. The worker loads the cached model offline.
+
+Run `python -B scripts/serve_embeddings.py` in that environment to keep the query model warm on loopback port 8090. Set the same random `GETSTUDY_EMBEDDINGS_TOKEN` of at least 24 ASCII characters in this process and the Next.js server. Set the server-only `GETSTUDY_EMBEDDINGS_URL` to the service origin, such as `http://127.0.0.1:8090` locally. Use a private TLS endpoint for a remote service. The encoder process needs only the model cache and its service token.
+
+Ask uses the signed-in student's session for the hybrid database query. It falls back to keywords after 500 ms or when the encoder is unavailable. Exact exercise labels use keyword retrieval. Run the Ask HTTP test with `GETSTUDY_TEST_HYBRID=1` against an app configured with the encoder to exercise the hybrid branch.
+
+The worker Dockerfile has an optional `semantic` build target. Build it with `docker build --target semantic -f scripts/pdf-indexer.Dockerfile -t getstudy-semantic scripts`. Mount a prepopulated Hugging Face cache read-only at `/models`. Use the default command for semantic indexing against a disposable local stack. For hosted indexing, run the supervisor with the semantic runtime on the trusted host and use the smaller isolated parser image for extraction. For query serving, use entrypoint `python` and arguments `-B /app/serve_embeddings.py --host 0.0.0.0`, with only the encoder token set. Bind the service to loopback or place it behind a private TLS gateway.
+
+Generate a query embedding on the trusted backend with the same model and the `query: ` prefix. For local checks, pipe UTF-8 query text to `python -B scripts/index_pdf.py --embed-query`. Pass the embedding as a JSON array string in `p_embedding` to `search_chapter_document_passages`. It combines keyword and exact vector results scoped to the chapter. The Docker worker command above runs in keyword mode by default.
+
+### Local answer-generation pilot
+
+With an authenticated llama.cpp server on loopback, set `GETSTUDY_GENERATION_URL` to its origin and `GETSTUDY_GENERATION_TOKEN` to its API key. Run `node scripts/evaluate_assistant_generation.mjs path/to/fixture.json`. The fixture has a `cases` array with an `id`, `question`, and ranked `passages` for each case. Each passage carries its one-based `page` and `excerpt`.
+
+The pilot sends up to six excerpts and returns an answer with validated citations, an explicit abstention, or a passages-only fallback. The pilot checks each quote against the text sent to the model and recovers its page from the supplied passage. The runner prints the case ID, outcome, duration, and cited quotes for local review. Check whether each quote actually supports the answer, especially when the PDF layout carries meaning. The Ask API continues to return retrieval results while the model is being evaluated.
+
+Run the transport and citation checks with `node --test scripts/test_assistant_generation.mjs`.
 
 ## Notifications contract
 

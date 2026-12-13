@@ -6,7 +6,6 @@ export type PageType =
   | 'tasks'
   | 'subjects'
   | 'flashcards'
-  | 'ai-assistant'
   | 'settings'
   | 'notifications'
   | 'auth'
@@ -54,6 +53,7 @@ export interface TaskData {
   description?: string;
   subtasks?: { id?: string; text: string; completed: boolean }[];
   type?: string;
+  estimatedTime?: string;
   completed?: boolean;
 }
 
@@ -121,9 +121,11 @@ export interface FlashcardItem {
   mastery: FlashcardMastery;
   nextReviewDate: string;
   reviewCount: number;
+  correctCount?: number;
   streak: number;
   tags?: string[];
   due?: boolean;
+  note?: string;
 }
 
 export interface FlashcardDeck {
@@ -136,4 +138,12 @@ export interface FlashcardDeck {
   dueCards: number;
   masteredPercentage: number;
   description: string;
+}
+
+export interface StudyFilterOptions {
+  chapterNumber?: number;
+  formulasOnly?: boolean;
+  dueOnly?: boolean;
+  specificCardId?: string;
+  customTitle?: string;
 }

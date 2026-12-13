@@ -9,8 +9,12 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className="dark">
-      <body>{children}</body>
+    <html lang="en" data-scroll-behavior="smooth" className="dark">
+      <head>
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Syne:wght@700&display=swap" />
+      </head>
+      <body className="bg-black text-zinc-200 antialiased m-0 p-0 selection:bg-white selection:text-black">{children}</body>
     </html>
   );
 }

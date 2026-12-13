@@ -5,7 +5,7 @@ export async function GET(request: Request) {
   const code = url.searchParams.get('code');
   if (code) {
     const { error } = await (await serverSupabase()).auth.exchangeCodeForSession(code);
-    if (!error) return new Response(null, { status: 303, headers: { Location: '/dashboard', 'Cache-Control': 'no-store' } });
+    if (!error) return new Response(null, { status: 303, headers: { Location: '/onboarding', 'Cache-Control': 'no-store' } });
   }
   return new Response(null, { status: 303, headers: { Location: '/login?auth=expired', 'Cache-Control': 'no-store' } });
 }

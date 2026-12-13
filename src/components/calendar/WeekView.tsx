@@ -1,161 +1,225 @@
-import React from 'react';
-import type { SessionData } from '@/types';
+import type React from 'react';
 import { shiftDate } from '@/lib/workspace/dates';
-import { sessionsForDate, type CalendarSession } from './calendarEvents';
+import { daySegments, positionSessions, timeInMinutes, type CalendarSession } from './calendarEvents';
+
+const HOUR_HEIGHT = 112;
+interface SubjectPalette {
+  text: string;
+  capBg: string;
+}
+
+const SUBJECT_PALETTES: Record<string, SubjectPalette> = {
+  analyse: {
+    text: 'text-sky-300',
+    capBg: 'bg-sky-500/[0.15]',
+  },
+  algèbre: {
+    text: 'text-rose-300',
+    capBg: 'bg-rose-500/[0.15]',
+  },
+  physique: {
+    text: 'text-emerald-300',
+    capBg: 'bg-emerald-500/[0.15]',
+  },
+  mécanique: {
+    text: 'text-indigo-300',
+    capBg: 'bg-indigo-500/[0.16]',
+  },
+  méthodologie: {
+    text: 'text-amber-300',
+    capBg: 'bg-amber-500/[0.15]',
+  },
+  informatique: {
+    text: 'text-violet-300',
+    capBg: 'bg-violet-500/[0.16]',
+  },
+};
+
+const EXAM_PALETTE: SubjectPalette = {
+  text: 'text-red-300',
+  capBg: 'bg-red-500/[0.20]',
+};
+
+const getSubjectPalette = (subject: string, isExam?: boolean): SubjectPalette => {
+  if (isExam) return EXAM_PALETTE;
+  const key = subject.toLowerCase();
+  if (key.includes('ana')) return SUBJECT_PALETTES.analyse;
+  if (key.includes('alg')) return SUBJECT_PALETTES['algèbre'];
+  if (key.includes('phy')) return SUBJECT_PALETTES.physique;
+  if (key.includes('méc') || key.includes('mec')) return SUBJECT_PALETTES['mécanique'];
+  if (key.includes('méth') || key.includes('meth')) return SUBJECT_PALETTES['méthodologie'];
+  if (key.includes('info')) return SUBJECT_PALETTES.informatique;
+  return SUBJECT_PALETTES.analyse;
+};
+
 
 interface WeekViewProps {
   from: string;
   today: string;
   sessions: CalendarSession[];
-  onSelectSession: (session: SessionData) => void;
   onOpenNewSession: (date: string) => void;
+  onSelectSession: (session: CalendarSession) => void;
 }
 
-const WEEKDAY_HEADERS = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
-
-export const WeekView: React.FC<WeekViewProps> = ({ from, today, sessions, onSelectSession, onOpenNewSession }) => {
-  const weekDays = WEEKDAY_HEADERS.map((shortName, index) => {
+export const WeekView: React.FC<WeekViewProps> = ({ from, today, sessions, onOpenNewSession, onSelectSession }) => {
+  let firstHour = 8;
+  let lastHour = 18;
+  const weekDays = Array.from({ length: 7 }, (_, index) => {
     const date = shiftDate(from, 'day', index);
-    return { shortName, date, dateNum: Number(date.slice(-2)), isToday: date === today,
-      sessions: sessionsForDate(sessions, date) };
+    const items = daySegments(sessions, date);
+    for (const item of items) {
+      firstHour = Math.min(firstHour, Math.floor(timeInMinutes(item.startTime) / 60));
+      lastHour = Math.max(lastHour, Math.ceil(timeInMinutes(item.endTime) / 60));
+    }
+    return { date, isToday: date === today, sessions: positionSessions(items, Math.ceil(30 * 60 / HOUR_HEIGHT)) };
   });
-  const exams = sessions.filter((session) => session.type === 'exam');
-  return (
-    <div id="view-week" className="flex-1 overflow-x-auto overflow-y-auto p-2 sm:p-4 md:p-6 pb-20 md:pb-6 scrollbar-hide flex flex-col">
-      {exams.length > 0 && (
-        <div className="mb-3.5 py-2.5 sm:py-3 px-4 sm:px-5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-center justify-between gap-3 text-rose-300 shrink-0 animate-in fade-in duration-200 shadow-sm">
-          <div className="flex items-center gap-3 min-w-0">
-            <iconify-icon icon="lucide:alert-circle" width="20" className="text-rose-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="font-bold text-white text-[14px] sm:text-[14.5px] tracking-tight leading-none">
-                Exam Week — {exams.length} {exams.length === 1 ? 'Exam' : 'Exams'} Scheduled
-              </div>
-              <div className="text-[12.5px] sm:text-[13px] font-semibold text-rose-200 mt-1 leading-tight truncate">
-                {exams.map((exam) => exam.title).join(' • ')}
-              </div>
-            </div>
-          </div>
-          <span className="text-[11px] text-rose-300 font-bold px-2.5 py-1 rounded-full bg-rose-500/20 border border-rose-500/35 shrink-0">
-            Exams Active
-          </span>
-        </div>
-      )}
-
-      {/* 7-Day Grid (100% identical to original layout) */}
-      <div className="min-w-[850px] xl:min-w-0 flex-1 grid grid-cols-7 bg-panel rounded-2xl border border-borderPanel overflow-hidden divide-x divide-borderPanel shadow-inner">
-        {weekDays.map((day) => (
-          <div
-            key={day.shortName}
-            className={`flex flex-col h-full relative ${
-              day.isToday ? 'bg-cardBg z-10 border-x border-zinc-700 shadow-2xl' : 'bg-panel'
-            }`}
-          >
-            {day.isToday && (
-              <div className="absolute top-0 left-0 right-0 h-0.5 bg-zinc-300 z-30" />
-            )}
-
-            {/* Day Header */}
+  const DAY_HOURS = Array.from({ length: lastHour - firstHour + 1 }, (_, i) => firstHour + i);
+  const totalGridHeight = (lastHour - firstHour) * HOUR_HEIGHT;
+  const timegridBody = (
+    <div
+      id="week-timegrid-scroll"
+      className="flex-1 min-h-0 overflow-y-auto scrollbar-hide bg-[#050507]"
+    >
+      <div className="relative flex" style={{ height: `${totalGridHeight}px` }}>
+        {/* Left Day-Hours Rail (Landing-Page Space Grotesk Numerals) */}
+        <div className="w-[78px] sm:w-[86px] shrink-0 relative border-r border-white/[0.08] bg-[#050507] select-none">
+          {DAY_HOURS.slice(0, -1).map((hour, idx) => (
             <div
-              className={`flex flex-col items-center py-4 sm:py-5 border-b border-borderPanel ${
-                day.isToday ? 'bg-cardBg' : 'bg-panel'
+              key={hour}
+              style={{ top: `${idx * HOUR_HEIGHT}px`, height: `${HOUR_HEIGHT}px` }}
+              className="absolute inset-x-0 flex items-start justify-center pt-3"
+            >
+              <span className="text-[15px] sm:text-[16px] font-space font-bold text-zinc-400 tabular-nums tracking-[-0.02em]">
+                {String(hour).padStart(2, '0')}:00
+              </span>
+            </div>
+          ))}
+        </div>
+
+        {/* 7 Day Columns with Horizontal Hour Hairlines */}
+        <div className="flex-1 relative grid grid-cols-7 divide-x divide-white/[0.08]">
+          {/* Horizontal Hour Hairlines */}
+          <div className="pointer-events-none absolute inset-0 z-0">
+            {DAY_HOURS.slice(0, -1).map((hour, idx) => (
+              <div
+                key={hour}
+                style={{ top: `${idx * HOUR_HEIGHT}px` }}
+                className={`absolute inset-x-0 ${
+                  idx === 0 ? '' : 'border-t border-white/[0.05]'
+                }`}
+              />
+            ))}
+          </div>
+
+          {weekDays.map((day) => (
+            <div
+              key={day.date}
+              className={`relative h-full ${
+                day.isToday ? 'bg-[#09090d]/85' : 'bg-transparent'
               }`}
             >
-              <span
-                className={`text-xs sm:text-sm font-bold uppercase tracking-wider ${
-                  day.isToday ? 'text-zinc-200' : 'text-zinc-400'
-                }`}
-              >
-                {day.shortName}
-              </span>
-              {day.isToday ? (
-                <span className="text-sm sm:text-base font-bold text-black bg-white w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-full mt-1.5 shadow-sm">
-                  {day.dateNum}
-                </span>
-              ) : (
-                <span className="text-base sm:text-lg font-bold text-zinc-300 mt-1.5">
-                  {day.dateNum}
-                </span>
-              )}
-            </div>
-
-            {/* Day Sessions List */}
-            <div className="flex flex-col gap-3 p-3 sm:p-3.5 overflow-y-auto scrollbar-hide flex-1">
               {day.sessions.length === 0 ? (
-                /* Empty state placeholder for empty/break week */
-                <div
-                  onClick={() => onOpenNewSession(day.date)}
-                  className="flex-1 flex flex-col items-center justify-center py-10 sm:py-12 px-3 text-center border border-dashed border-[#26262e] rounded-2xl m-1 group hover:border-zinc-600 hover:bg-zinc-900/30 transition-all cursor-pointer"
-                >
-                  <div className="w-12 h-12 sm:w-13 sm:h-13 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-300 mb-3 shadow-inner group-hover:border-zinc-700 group-hover:text-white group-hover:scale-105 transition-all">
-                    <iconify-icon icon="lucide:calendar-plus" width="22" />
-                  </div>
-                  <span className="text-[13.5px] sm:text-[14.5px] font-bold text-zinc-200 group-hover:text-white tracking-tight transition-colors">
-                    No classes
-                  </span>
+                <div className="absolute inset-0 p-2 flex flex-col">
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenNewSession(day.date);
-                    }}
-                    className="mt-3 px-3.5 py-1.5 rounded-xl bg-[#222228] hover:bg-zinc-700 text-zinc-200 hover:text-white text-[12px] sm:text-[12.5px] font-bold transition-all shadow-sm flex items-center gap-1 cursor-pointer active:scale-95"
+                    onClick={() => onOpenNewSession(day.date)}
+                    className="flex-1 flex flex-col items-center justify-center py-8 px-2 text-center border border-dashed border-white/[0.07] rounded-xl group hover:border-white/[0.18] hover:bg-white/[0.02] transition-all cursor-pointer"
                   >
-                    <iconify-icon icon="lucide:plus" width="13" />
-                    <span>Add</span>
+                    <div className="w-10 h-10 rounded-xl bg-black border border-white/[0.08] flex items-center justify-center text-zinc-400 mb-2.5 group-hover:text-white group-hover:border-white/[0.18] transition-colors">
+                      <iconify-icon icon="lucide:plus" width="18" />
+                    </div>
+                    <span className="text-[13px] font-geist font-semibold text-zinc-400 group-hover:text-white transition-colors">
+                      No classes
+                    </span>
                   </button>
                 </div>
               ) : (
-                day.sessions.map((sess) => (
-                  <button
-                    key={sess.id}
-                    type="button"
-                    onClick={() => onSelectSession(sess)}
-                    className={`event-card w-full text-left p-3.5 sm:p-4 rounded-xl flex flex-col cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none transition-all shadow-sm ${
-                      (sess.type === 'exam')
-                        ? 'bg-[#1b0911] border border-rose-500/60 ring-1 ring-rose-500/30 hover:border-rose-400'
-                        : sess.attended
-                        ? 'bg-[#0e0e11] border border-emerald-500/30 opacity-90 hover:opacity-100 hover:border-emerald-500/50'
-                        : 'hover:bg-zinc-800/60'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 leading-none">
-                      <div className="flex items-center gap-2">
-                        {sess.attended ? (
-                          <iconify-icon icon="lucide:check-circle-2" width="14" className="text-emerald-400 shrink-0" />
-                        ) : (
-                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: sess.subjectColor }} />
+                day.sessions.map(({ session: sess, lane, columns }) => {
+                  const startMins = timeInMinutes(sess.startTime);
+                  const endTime = sess.endTime;
+                  const durMins = Math.max(1, timeInMinutes(endTime) - startMins);
+                  const topPx = ((startMins - firstHour * 60) / 60) * HOUR_HEIGHT + 5;
+                  const heightPx = Math.max(30, durMins / 60 * HOUR_HEIGHT - 10);
+                  const width = 100 / columns;
+                  const palette = getSubjectPalette(sess.subject, sess.isExam);
+                  const openDetails = () => onSelectSession(sess);
+                  const isCompactCard = heightPx < 160;
+
+                  // Split Info Chamber: Colored Subject Cap + Room & Prof Top + Big Hours Bottom
+                  return (
+                    <button
+                      key={sess.id} aria-label={[sess.title, sess.subject, sess.startTime, endTime].join(" ")} title={sess.title}
+                      type="button"
+                      onClick={openDetails}
+                      style={{ left: 'calc(' + lane * width + '% + 4px)', width: 'calc(' + width + '% - 8px)', top: `${topPx}px`, height: `${heightPx}px` }}
+                      className="absolute left-1.5 right-1.5 z-10 rounded-xl bg-[#050507] border border-white/[0.10] hover:border-white/[0.24] overflow-hidden flex flex-col text-left cursor-pointer transition-all shadow-[0_10px_28px_rgba(0,0,0,0.65)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30 group"
+                    >
+                      {heightPx < 135 || columns > 1 ? (
+                        <div className={`flex h-full w-full flex-col justify-center px-1.5 gap-1 ${palette.capBg}`}>
+                          <span className={`truncate text-sm font-bold ${palette.text}`}>{sess.subject}</span>
+                          {heightPx >= 54 && <span className="truncate text-xs font-semibold">{sess.room || sess.title}</span>}
+                          {heightPx >= 75 && <span className="truncate font-space text-xs">{sess.startTime} – {endTime}</span>}
+                        </div>
+                      ) : <>
+                      {/* Top Colored Subject Cap */}
+                      <div
+                        className={`px-3 py-2.5 flex items-center justify-between gap-1.5 ${palette.capBg}`}
+                      >
+                        <span className={`text-[16.5px] sm:text-[17.5px] font-jakarta font-extrabold tracking-tight leading-none truncate ${palette.text}`}>
+                          {sess.subject}
+                        </span>
+                        {sess.isExam && (
+                          <span className="text-[11.5px] font-space font-bold text-red-200 shrink-0">
+                            {sess.coefficient ? 'C' + sess.coefficient : 'Exam'}
+                          </span>
                         )}
-                        <span className="text-xs sm:text-sm font-semibold text-zinc-200">{sess.time}</span>
                       </div>
-                      <span className="text-xs font-semibold text-zinc-400 bg-zinc-800/80 px-2 py-0.5 rounded-md border border-zinc-700/50">
-                        {sess.durationMinutes} min
-                      </span>
-                    </div>
-                    <h3 className="text-sm sm:text-[15px] font-semibold text-white leading-snug mt-2.5">
-                      {sess.title}
-                    </h3>
-                    <div className="flex items-center justify-between gap-1.5 flex-wrap mt-2">
-                      <span className="text-xs sm:text-sm font-medium truncate" style={{ color: sess.subjectColor }}>
-                        {sess.subject}
-                      </span>
-                      {sess.type === 'exam' && sess.coefficient !== undefined && (
-                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                          COEFF {sess.coefficient}
-                        </span>
-                      )}
-                      {sess.attended && (
-                        <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                          Attended
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                ))
+
+                      {/* Obsidian Chamber: Room & Prof Top -> Divider -> Big Hours Bottom */}
+                      <div className="flex-1 px-3 py-2.5 flex flex-col justify-between bg-[#050507] group-hover:bg-[#08080c] transition-colors min-w-0">
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <span className="text-[14px] sm:text-[14.5px] font-jakarta font-bold text-white leading-tight truncate">
+                            {sess.room || sess.title}
+                          </span>
+                          {sess.professor && (
+                            <span className="text-[13px] sm:text-[13.5px] font-jakarta font-semibold text-zinc-200 leading-tight truncate">
+                              {sess.professor}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="pt-2 border-t border-white/[0.08] flex flex-col min-w-0">
+                          <span
+                            className={`${
+                              isCompactCard ? 'text-[20px] sm:text-[21px]' : 'text-[22px] sm:text-[24px]'
+                            } font-space font-bold text-white leading-none tabular-nums tracking-[-0.03em] whitespace-nowrap`}
+                          >
+                            {sess.startTime}
+                          </span>
+                          <span className={`text-[14px] font-space font-semibold leading-none tabular-nums mt-1.5 whitespace-nowrap ${palette.text}`}>
+                            to {endTime}
+                          </span>
+                        </div>
+                      </div>
+                      </>}
+                    </button>
+                  );
+                })
               )}
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </div>
   );
+
+    return (
+      <div
+        id="view-week"
+        style={{ fontFamily: '"Plus Jakarta Sans", sans-serif' }}
+        className="flex-1 min-h-0 flex flex-col font-jakarta"
+      >
+        {timegridBody}
+      </div>
+    );
 };

@@ -1,9 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useState, type FormEvent } from 'react';
+import React, { lazy, Suspense, useCallback, useRef, useEffect, useState, type FormEvent } from 'react';
 import { Dialog } from '../common/Dialog';
-import { UploadDocumentModal } from '../modals/UploadDocumentModal';
-import { DocumentDetailsModal, type DocumentItem } from '../modals/DocumentDetailsModal';
+import type { DocumentItem } from '../modals/DocumentDetailsModal';
 import { useResource } from '../workspace/useResource';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { browserSupabase } from '@/lib/supabase/client';
@@ -11,7 +10,37 @@ import { check, type Client } from '@/lib/workspace/data';
 import { discardPendingDocument, downloadDocument, fileSizeLabel, readDirectoryFiles, readDirectoryFolders,
   readPendingUploads, removeDocument, uploadDocument, type DirectoryQuery, type DocumentFolder } from '@/lib/workspace/documents';
 
-const folderColor = '#38bdf8';
+import {
+  Plus,
+  Search,
+  X,
+  ArrowLeft,
+  HardDrive,
+  ChevronLeft,
+  ChevronRight,
+  FolderOpen,
+  Folder,
+  FileText,
+  SearchX,
+  FolderPlus,
+} from 'lucide-react';
+const UploadDocumentModal = lazy(() =>
+  import('../modals/UploadDocumentModal').then((m) => ({ default: m.UploadDocumentModal }))
+);
+const DocumentDetailsModal = lazy(() =>
+  import('../modals/DocumentDetailsModal').then((m) => ({ default: m.DocumentDetailsModal }))
+);
+
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
 
 function useDirectoryPage<T>(
   read: (client: Client, query: DirectoryQuery) => Promise<{ rows: T[]; hasNext: boolean }>,
@@ -161,137 +190,155 @@ export function DocumentsView() {
     }];
   });
 
+  const foldersScrollRef = useRef<HTMLDivElement>(null);
+
+  const scrollFoldersBy = (delta: number) => {
+    foldersScrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+
+  const navigateUp = () => navigate(path.slice(0, -1));
+  const navigateToBreadcrumb = (index: number) => navigate(path.slice(0, index + 1));
+
   return (
-    <div id="page-documents" className="flex flex-col h-full w-full text-zinc-200">
-      {/* Header & Primary Actions */}
-      <header className="px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row items-start justify-between gap-4 border-b border-borderPanel bg-panel/85 backdrop-blur-md sticky top-0 z-10">
+    <div
+      id="page-documents"
+      style={LANDING_SANS_STYLE}
+      className="flex flex-col h-full w-full bg-black text-white relative overflow-hidden"
+    >
+      {/* Header — TasksView design system, larger scale */}
+      <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-10">
         <div>
-          <div className="flex items-center gap-3 flex-wrap mb-1.5 sm:mb-2">
-            <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-none">
-              Documents & File System
-            </h1>
-            {!searching && !filePage.pending && !filePage.error &&
-              <span className="text-xs sm:text-[12.5px] font-bold px-3 py-1 rounded-full bg-[#18181c] text-zinc-300 border border-borderPanel">
-                {currentFolderDocs.length} shown
-              </span>}
-          </div>
-          <p className="text-sm font-medium text-textMuted">
-            Browse folders and manage your private study files.
+          <h1 className="text-[28px] sm:text-[34px] font-bold text-white tracking-tight leading-none mb-2">
+            Documents
+          </h1>
+          <p className="text-[15px] font-medium text-white/55">
+            Course directories, tutorial sheets, and uploaded files.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-          <button type="button" onClick={() => openFolderAction('create')} disabled={folderPage.pending || Boolean(folderPage.error)}
-            className="justify-center border border-borderPanel bg-cardBg hover:bg-cardHover text-white px-5 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 disabled:opacity-50">
-            <iconify-icon icon="lucide:folder-plus" width="16" /> New Folder
+        <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
+          <button type="button" onClick={() => openFolderAction('create')}
+            className="rounded-full border border-white/20 px-4 py-2 text-sm font-bold text-white hover:bg-white/10">
+            New Folder
           </button>
           <button
             type="button"
             onClick={() => setIsUploadModalOpen(true)}
-            disabled={filePage.pending || Boolean(filePage.error)}
-            className="w-full sm:w-auto justify-center bg-white hover:bg-zinc-200 text-black px-5 sm:px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 transition-all shadow-sm active:scale-95 cursor-pointer"
+            className={`bg-white hover:bg-white/90 text-black px-6 py-3 rounded-full text-[15px] font-bold flex items-center gap-2 transition-colors active:scale-95 cursor-pointer shrink-0 ${FOCUS_RING}`}
           >
-            <iconify-icon icon="lucide:plus" width="16" />
-            <span>Upload Document</span>
+            <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
+            <span>Upload</span>
           </button>
         </div>
       </header>
 
-      {/* Main Body */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-8 pb-20 md:pb-10 flex flex-col gap-6 scrollbar-hide">
-        {/* Search Bar */}
-        <div className="relative w-full group">
-          <div className="relative flex items-center bg-[#0d0d11] border border-[#272730] focus-within:border-zinc-400 rounded-2xl px-4 sm:px-5 h-12 sm:h-[52px] shadow-sm transition-all">
-            <iconify-icon icon="lucide:search" width="20" className="text-zinc-400 mr-3.5 shrink-0" />
-            <input
-              type="text"
-              maxLength={480}
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-              }}
-              aria-label="Search this folder"
-              placeholder="Search this folder..."
-              className="bg-transparent border-none outline-none text-[15px] text-white w-full placeholder:text-textSubtle font-medium"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
+        {/* Main Body */}
+        <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 sm:py-8 pb-20 md:pb-10 flex flex-col gap-6 scrollbar-hide">
+          {/* Full-Width Minimal Obsidian Search Bar */}
+          <div className="shrink-0 w-full">
+            <div className="flex items-center bg-[#050507] border border-white/[0.12] focus-within:border-white/35 rounded-2xl px-5 h-[56px] sm:h-[60px] transition-colors">
+              <Search className="w-5 h-5 text-white/55 mr-3.5 shrink-0" aria-hidden="true" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+
                 }}
-                aria-label="Clear document search"
-                className="text-zinc-400 hover:text-white mr-2.5 cursor-pointer p-1"
-              >
-                <iconify-icon icon="lucide:x" width="18" />
-              </button>
-            )}
-          </div>
-        </div>
+                aria-label="Search documents"
+                placeholder="Search this folder by file, subject or directory..."
+                className="bg-transparent border-none outline-none text-[16px] text-white w-full placeholder:text-white/50 font-medium caret-white"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
 
-        {/* ======================================================== */}
-        {/* DIRECTORY BREADCRUMBS & NAVIGATION BAR */}
-        {/* ======================================================== */}
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border border-[#232328] bg-[#0c0c0f]">
-          <div className="flex items-center gap-2 flex-wrap text-[13.5px]">
-            {/* Back button if inside a subfolder */}
-            {currentPath.length > 0 && (
+
+                  }}
+                  aria-label="Clear search"
+                  className={`text-white/55 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+                >
+                  <X className="w-[18px] h-[18px]" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Directory Breadcrumb Bar (pure obsidian tokens) */}
+          <nav
+            aria-label="Directory path"
+            className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-5 py-3.5 rounded-2xl border border-white/[0.12] bg-[#050507]"
+          >
+            <div className="flex items-center gap-2 flex-wrap text-[15px]">
+              {currentPath.length > 0 && (
+                <button
+                  type="button"
+                  onClick={navigateUp}
+                  className={`mr-1 px-3.5 py-2 rounded-xl bg-[#000000] hover:bg-white/[0.04] border border-white/[0.14] hover:border-white/25 text-white/85 hover:text-white text-[14px] font-bold flex items-center gap-2 transition-colors cursor-pointer ${FOCUS_RING}`}
+                  title="Go up one folder level"
+                >
+                  <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                  <span>Back</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => navigate(path.slice(0, -1))}
-                className="mr-1 px-3 py-1.5 rounded-lg bg-[#18181e] hover:bg-[#22222a] border border-[#2c2c34] text-zinc-200 hover:text-white text-[12px] font-bold flex items-center gap-1.5 transition-all shadow-sm active:scale-95 cursor-pointer"
-                title="Go up one folder level"
+                onClick={() => navigateToBreadcrumb(-1)}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition-colors cursor-pointer border ${FOCUS_RING} ${
+                  currentPath.length === 0
+                    ? 'font-bold text-white bg-[#000000] border-white/[0.18]'
+                    : 'font-semibold text-white/60 hover:text-white hover:bg-[#000000] border-transparent hover:border-white/[0.12]'
+                }`}
               >
-                <iconify-icon icon="lucide:arrow-left" width="14" />
-                <span>Back</span>
+                <HardDrive
+                  className={`w-[18px] h-[18px] shrink-0 ${
+                    currentPath.length === 0 ? 'text-white/85' : 'text-white/55'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Documents</span>
               </button>
-            )}
 
-            {/* Root "Documents" segment */}
-            <button
-              type="button"
-              onClick={() => navigate([])}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                currentPath.length === 0
-                  ? 'font-bold text-white bg-white/10'
-                  : 'font-semibold text-zinc-400 hover:text-white hover:bg-cardHover'
-              }`}
+              {currentPath.map((segment, idx) => {
+                const isLast = idx === currentPath.length - 1;
+                return (
+                  <React.Fragment key={segment}>
+                    <ChevronRight className="w-4 h-4 text-white/40 shrink-0" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => navigateToBreadcrumb(idx)}
+                      className={`flex items-center gap-2 px-3.5 py-2 rounded-xl transition-colors cursor-pointer border ${FOCUS_RING} ${
+                        isLast
+                          ? 'font-bold text-white bg-[#000000] border-white/[0.18]'
+                          : 'font-semibold text-white/60 hover:text-white hover:bg-[#000000] border-transparent hover:border-white/[0.12]'
+                      }`}
+                    >
+                      <FolderOpen
+                        className={`w-[18px] h-[18px] shrink-0 ${
+                          isLast ? 'text-white/85' : 'text-white/55'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{segment}</span>
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+            </div>
+
+            <div
+              style={LANDING_NUMERAL_STYLE}
+              className="text-[14px] font-semibold text-white/55 tabular-nums"
             >
-              <iconify-icon icon="lucide:hard-drive" width="15" className="text-zinc-400" />
-              <span>Documents</span>
-            </button>
+              {currentFolders.length} folder{currentFolders.length !== 1 ? 's' : ''} · {currentFolderDocs.length} file{currentFolderDocs.length !== 1 ? 's' : ''}
+            </div>
+          </nav>
 
-            {/* Path segments */}
-            {currentPath.map((segment, idx) => {
-              const isLast = idx === currentPath.length - 1;
-              return (
-                <React.Fragment key={idx}>
-                  <iconify-icon icon="lucide:chevron-right" width="14" className="text-zinc-400" />
-                  <button
-                    type="button"
-                    onClick={() => navigate(path.slice(0, idx + 1))}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                      isLast
-                        ? 'font-bold text-cyan-400 bg-cyan-500/10 border border-cyan-500/30'
-                        : 'font-semibold text-zinc-400 hover:text-white hover:bg-cardHover'
-                    }`}
-                  >
-                    <iconify-icon icon="lucide:folder-open" width="15" className="text-cyan-400" />
-                    <span>{segment}</span>
-                  </button>
-                </React.Fragment>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-3 text-[12px] font-medium text-zinc-400">
-            {activeFolder && <button type="button" onClick={() => openFolderAction('delete')}
-              className="rounded-lg border border-red-500/25 px-2 py-1 text-red-300 hover:bg-red-500/10">Delete Folder</button>}
-            {!searching && !folderPage.pending && !filePage.pending && !folderPage.error && !filePage.error &&
-              <>Showing {currentFolders.length} folder{currentFolders.length !== 1 ? 's' : ''} • {currentFolderDocs.length} file{currentFolderDocs.length !== 1 ? 's' : ''}</>}
-          </div>
-        </div>
-
+        {activeFolder && <button type="button" onClick={() => openFolderAction('delete')}
+          className="self-start text-sm text-red-300 hover:underline">Delete Folder</button>}
         {discardError && <p role="alert" className="text-sm text-red-300">{discardError}</p>}
         {pendingPage.error && <p role="alert" className="text-sm text-red-300">
           Could not load unfinished uploads. <button type="button" className="underline" onClick={pendingPage.refresh}>Retry</button>
@@ -314,241 +361,238 @@ export function DocumentsView() {
             <DirectoryPagination label="Unfinished upload pages" {...pendingPage} />
           </section>
         )}
-
-        {/* ======================================================== */}
-        {/* FOLDERS GRID (Browse into folders by clicking) */}
-        {/* ======================================================== */}
         {folderPage.error && <p role="alert" className="text-sm text-red-300">
           Could not load subfolders. <button type="button" className="underline" onClick={folderPage.refresh}>Retry</button>
         </p>}
-        {!searching && (currentFolders.length > 0 || folderPage.page > 0) && (
-          <section>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight flex items-center gap-2.5">
-                <iconify-icon icon="lucide:folder" width="20" className="text-zinc-400" />
-                <span>
+          {/* Framed Header Box 1 — Horizontally Scrollable Directories */}
+          {(currentFolders.length > 0 || folderPage.page > 0) && (
+            <section className="shrink-0 rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden">
+              <div className="px-5 sm:px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex items-center justify-between gap-3">
+                <h2 className="text-[14.5px] sm:text-[15.5px] font-extrabold text-white/80 uppercase tracking-[0.09em]">
                   {currentPath.length === 0
-                    ? 'Root Directories'
-                    : `Subfolders in ${currentPath[currentPath.length - 1]}`}
-                </span>
-              </h2>
-              <span className="text-[12.5px] font-medium text-zinc-400">
-                Click any folder to navigate inside
-              </span>
-            </div>
+                    ? 'Directories'
+                    : `Subfolders · ${currentPath[currentPath.length - 1]}`}
+                </h2>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {currentFolders.map((folder) => (
-                <button
-                  key={folder.id}
-                  type="button"
-                  onClick={() => navigate([...path, folder])}
-                  className="bg-[#0e0e12] border border-[#232328] hover:border-zinc-500 hover:bg-[#141419] rounded-2xl p-5 cursor-pointer transition-all group shadow-sm flex flex-col justify-between active:scale-[0.98] relative overflow-hidden text-left w-full focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none"
-                >
-                  {/* Subtle Accent Glow */}
-                  <div
-                    className="absolute top-0 right-0 w-24 h-24 rounded-full blur-2xl opacity-10 pointer-events-none group-hover:opacity-20 transition-opacity"
-                    style={{ backgroundColor: folderColor }}
-                  />
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => scrollFoldersBy(-320)}
+                    aria-label="Scroll folders left"
+                    className={`w-8 h-8 rounded-lg bg-[#050507] border border-white/[0.12] hover:border-white/30 hover:bg-white/[0.06] text-white/70 hover:text-white flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollFoldersBy(320)}
+                    aria-label="Scroll folders right"
+                    className={`w-8 h-8 rounded-lg bg-[#050507] border border-white/[0.12] hover:border-white/30 hover:bg-white/[0.06] text-white/70 hover:text-white flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
 
-                  <div className="flex items-start justify-between mb-3">
-                    <div
-                      className="w-12 h-12 rounded-xl flex items-center justify-center border shadow-inner transition-transform group-hover:scale-105"
-                      style={{
-                        backgroundColor: `${folderColor}15`,
-                        borderColor: `${folderColor}35`,
-                        color: folderColor,
-                      }}
-                    >
-                      <iconify-icon icon="lucide:folder" width="24" />
-                    </div>
-                  </div>
-
-                  <div>
-                    <h3 className="text-[15px] font-bold text-white group-hover:text-cyan-200 transition-colors mb-1 flex items-center justify-between">
-                      <span>{folder.name}</span>
-                      <iconify-icon
-                        icon="lucide:chevron-right"
-                        width="15"
-                        className="text-textSubtle group-hover:translate-x-1 group-hover:text-white transition-all"
+              <div
+                ref={foldersScrollRef}
+                className="flex overflow-x-auto scrollbar-hide divide-x divide-white/[0.08] scroll-smooth snap-x snap-mandatory"
+              >
+                {currentFolders.map((folder) => (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() => navigate([...path, folder])}
+                    className={`min-w-[270px] sm:min-w-[310px] shrink-0 snap-start px-6 py-5 sm:py-6 hover:bg-white/[0.03] transition-colors cursor-pointer group text-left flex flex-col gap-2 ${FOCUS_RING}`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Folder
+                          className="w-[22px] h-[22px] text-white/60 group-hover:text-white transition-colors shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="text-[18px] sm:text-[19px] font-bold text-white tracking-tight truncate">
+                          {folder.name}
+                        </span>
+                      </span>
+                      <ChevronRight
+                        className="w-5 h-5 text-white/45 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0"
+                        aria-hidden="true"
                       />
-                    </h3>
-                  </div>
-                </button>
-              ))}
-            </div>
+                    </div>
+                    <span
+                      style={LANDING_NUMERAL_STYLE}
+                      className="text-[14.5px] font-medium text-white/55 tabular-nums pl-[34px]"
+                    >
+                      Open folder
+                    </span>
+                  </button>
+                ))}
+              </div>
             <DirectoryPagination label="Folder pages" {...folderPage} />
-          </section>
-        )}
+            </section>
+          )}
 
-        {/* ======================================================== */}
-        {/* FILES TABLE IN CURRENT DIRECTORY */}
-        {/* ======================================================== */}
-        <section>
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight flex items-center gap-2.5">
-              <iconify-icon icon="lucide:file-text" width="20" className="text-zinc-400" />
-              <span>
-                {searchQuery
-                  ? `Search Results for "${searchQuery}" (${currentFolderDocs.length})`
-                  : currentPath.length === 0
-                  ? `Files (${currentFolderDocs.length})`
-                  : `Files in /${currentPath.join('/')} (${currentFolderDocs.length})`}
-              </span>
-            </h2>
-            {currentPath.length > 0 && (
-              <span className="text-[12px] font-mono text-zinc-400">
-                Directory: /{currentPath.join('/')}
-              </span>
-            )}
-          </div>
-
-          {filePage.error && !searching ? (
-            <p role="alert" className="rounded-xl border border-red-500/25 p-4 text-sm text-red-300">
+          {/* Framed Header Box 2 — Files */}
+          <section className="shrink-0">
+            {filePage.error ? <p role="alert" className="p-4 text-rose-300">
               Could not load files. <button type="button" className="underline" onClick={filePage.refresh}>Retry</button>
-            </p>
-          ) : searching || filePage.pending ? (
-            <p role="status" className="p-4 text-sm text-zinc-400">Loading documents…</p>
-          ) : currentFolderDocs.length === 0 ? (
-            searchQuery.trim() ? (
-              <div className="bg-[#0b0b0e] border border-[#222228] rounded-2xl py-16 sm:py-20 px-6 sm:px-12 text-center flex flex-col items-center justify-center my-2 animate-in fade-in duration-200">
-                <div className="w-16 h-16 rounded-2xl bg-[#1c1c20] border border-[#2e2e34] flex items-center justify-center text-zinc-400 mb-4 shadow-xl">
-                  <iconify-icon icon="lucide:search-x" width="34" />
-                </div>
-                <h3 className="text-xl sm:text-xl font-bold text-white mb-2 tracking-tight">
-                  No documents matching "{searchQuery}"
-                </h3>
-                <p className="text-[14.5px] sm:text-[15px] text-zinc-400 max-w-md mb-6 leading-relaxed">
-                  We couldn't find any file with that name in this folder or search scope.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                  }}
-                  className="px-6 py-2.5 bg-cardHover hover:bg-[#27272a] text-zinc-100 hover:text-white border border-[#272730] hover:border-zinc-500 rounded-full text-sm font-bold transition-all shadow-md cursor-pointer active:scale-95"
-                >
-                  Clear Search
-                </button>
-              </div>
-            ) : currentPath.length === 0 && currentFolders.length === 0 ? (
-              <div className="bg-[#0b0b0e] border border-[#222228] rounded-2xl py-16 sm:py-20 px-6 sm:px-12 text-center flex flex-col items-center justify-center my-2 animate-in fade-in zoom-in-95 duration-200">
-                <div className="w-16 h-16 rounded-3xl bg-gradient-to-b from-[#1c1c22] to-[#121216] border border-borderPanel flex items-center justify-center text-cyan-400 mb-4 shadow-xl">
-                  <iconify-icon icon="lucide:folder-plus" width="34" />
-                </div>
-                <h3 className="text-xl sm:text-xl font-bold text-white mb-2 tracking-tight">
-                  No documents in your library yet
-                </h3>
-                <p className="text-[14.5px] sm:text-[15px] text-zinc-400 max-w-md mb-6 leading-relaxed">
-                  Upload your syllabus notes, tutorial problem sheets, exam papers, and course polycopiés to organize them across subjects.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setIsUploadModalOpen(true)}
-                  className="px-6 py-3 bg-white hover:bg-zinc-200 text-black rounded-full text-[14px] font-bold transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95"
-                >
-                  <iconify-icon icon="lucide:plus" width="16" />
-                  <span>Upload Your First Document</span>
-                </button>
-              </div>
-            ) : (
-              <div className="bg-[#0b0b0e] border border-[#222228] rounded-2xl py-16 sm:py-20 px-6 sm:px-12 text-center flex flex-col items-center justify-center my-2 animate-in fade-in duration-200">
-                <div className="w-16 h-16 rounded-2xl bg-[#16161c] border border-[#27272f] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
-                  <iconify-icon icon="lucide:folder-open" width="34" />
-                </div>
-                <h3 className="text-xl sm:text-xl font-bold text-white mb-2 tracking-tight">
-                  No files in this folder yet
-                </h3>
-                <p className="text-[14.5px] sm:text-[15px] text-zinc-400 max-w-md mb-6 leading-relaxed">
-                  You can upload lecture notes, problem sets, or past exams directly into this directory.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setIsUploadModalOpen(true)}
-                  className="px-6 py-2.5 bg-white text-black rounded-full text-[14px] font-bold hover:bg-zinc-200 transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95"
-                >
-                  <iconify-icon icon="lucide:plus" width="16" />
-                  <span>Upload File Here</span>
-                </button>
-              </div>
-            )
-          ) : (
-            <div className="w-full flex flex-col bg-[#0b0b0e] border border-[#222228] rounded-2xl overflow-hidden shadow-sm">
-              <div className="overflow-x-auto scrollbar-hide">
-                <div className="min-w-[680px]">
-                  {/* Table Header */}
-                  <div className="grid grid-cols-[1fr_165px_115px_115px_145px] items-center gap-4 px-6 py-4 border-b border-[#202026] bg-[#08080a]">
-                    <div className="text-[12.5px] font-bold text-zinc-400 tracking-wider uppercase">Name & Path</div>
-                    <div className="text-[12.5px] font-bold text-zinc-400 tracking-wider uppercase">Subject</div>
-                    <div className="text-[12.5px] font-bold text-zinc-400 tracking-wider uppercase">Format</div>
-                    <div className="text-[12.5px] font-bold text-zinc-400 tracking-wider uppercase">Size</div>
-                    <div className="text-[12.5px] font-bold text-zinc-400 tracking-wider uppercase">Date</div>
-                  </div>
+            </p> : searching || filePage.pending ? <p role="status" className="p-4 text-zinc-400">Loading files…</p> :
+            currentFolderDocs.length === 0 ? (
+              searchQuery.trim() ? (
+                <div className="rounded-2xl bg-[#050507] border border-white/[0.12] py-16 px-6 text-center flex flex-col items-center justify-center">
+                  <SearchX className="w-9 h-9 text-white/55 mb-4" aria-hidden="true" />
+                  <h3 className="text-xl font-bold text-white mb-2 tracking-tight">
+                    No files matching "{searchQuery}"
+                  </h3>
+                  <p className="text-[15px] text-white/55 max-w-sm mb-6">
+                    Try another keyword or clear your search filter.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
 
-                  {/* Table Rows */}
-                  <div className="flex flex-col divide-y divide-[#1c1c22]">
-                    {currentFolderDocs.map((doc) => (
+
+                    }}
+                    className={`px-6 py-2.5 bg-[#000000] hover:bg-white/[0.08] text-white border border-white/[0.16] rounded-full text-[15px] font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    Clear Search
+                  </button>
+                </div>
+              ) : !activeFolder ? (
+                <div className="rounded-2xl bg-[#050507] border border-white/[0.12] py-16 px-6 text-center flex flex-col items-center justify-center">
+                  <FolderPlus className="w-9 h-9 text-white/55 mb-4" aria-hidden="true" />
+                  <h3 className="text-xl font-bold text-white mb-2 tracking-tight">
+                    No documents yet
+                  </h3>
+                  <p className="text-[15px] text-white/55 max-w-sm mb-6">
+                    Upload course notes, problem sets, or exam papers to organize your library.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setIsUploadModalOpen(true)}
+                    className={`px-6 py-3 bg-white hover:bg-white/90 text-black rounded-full text-[15px] font-bold inline-flex items-center gap-2 transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
+                    <span>Upload Document</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#050507] border border-white/[0.12] py-16 px-6 text-center flex flex-col items-center justify-center">
+                  <FolderOpen className="w-9 h-9 text-white/55 mb-4" aria-hidden="true" />
+                  <h3 className="text-xl font-bold text-white mb-2 tracking-tight">
+                    This folder is empty
+                  </h3>
+                  <p className="text-[15px] text-white/55 max-w-sm mb-6">
+                    Upload a document directly into this directory.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setIsUploadModalOpen(true)}
+                    className={`px-6 py-3 bg-white hover:bg-white/90 text-black rounded-full text-[15px] font-bold inline-flex items-center gap-2 transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
+                    <span>Upload Here</span>
+                  </button>
+                </div>
+              )
+            ) : (
+              <div className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden">
+                {/* Framed Obsidian Header Bar */}
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_155px_110px_145px] items-center gap-4 px-5 sm:px-6 py-4 bg-[#000000] border-b border-white/[0.08]">
+                  <div className="text-[14.5px] sm:text-[15.5px] font-extrabold text-white/80 uppercase tracking-[0.09em]">
+                    {searchQuery
+                      ? `Results for "${searchQuery}"`
+                      : currentPath.length === 0
+                      ? 'Files'
+                      : `Files · ${currentPath[currentPath.length - 1]}`}
+                  </div>
+                  <div className="hidden sm:block text-[13px] font-bold text-white/55 uppercase tracking-[0.09em]">
+                    Subject
+                  </div>
+                  <div className="hidden sm:block text-[13px] font-bold text-white/55 uppercase tracking-[0.09em] text-right">
+                    Size
+                  </div>
+                  <div className="hidden sm:block text-[13px] font-bold text-white/55 uppercase tracking-[0.09em] text-right">
+                    Updated
+                  </div>
+                </div>
+
+                {/* Clean Larger File Rows */}
+                <div className="divide-y divide-white/[0.06]">
+                  {currentFolderDocs.map((doc) => {
+                    const subFolder = activeFolder?.name;
+                    return (
                       <button
                         key={doc.id}
                         type="button"
                         onClick={() => setSelectedDoc(doc)}
-                        className="grid grid-cols-[1fr_165px_115px_115px_145px] items-center gap-4 px-6 py-[18px] hover:bg-[#131317] transition-colors cursor-pointer group w-full text-left focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none"
+                        className={`grid grid-cols-1 sm:grid-cols-[1fr_155px_110px_145px] items-center gap-2.5 sm:gap-4 px-5 sm:px-6 py-5 sm:py-[22px] hover:bg-white/[0.025] transition-colors cursor-pointer group w-full text-left ${FOCUS_RING}`}
                       >
-                        <div className="flex items-center gap-4 min-w-0 pr-4">
-                          <div
-                            className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border"
-                            style={{
-                              backgroundColor: `${doc.subjectColor}15`,
-                              borderColor: `${doc.subjectColor}35`,
-                              color: doc.subjectColor,
-                            }}
-                          >
-                            <iconify-icon icon="lucide:file-text" width="21" />
-                          </div>
+                        <div className="flex items-start gap-4 min-w-0 sm:pr-3">
+                          <FileText
+                            className="w-[22px] h-[22px] text-white/55 group-hover:text-white transition-colors shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[15.5px] font-bold text-zinc-100 group-hover:text-white transition-colors truncate">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="text-[17.5px] sm:text-[19px] font-bold text-white tracking-tight truncate">
                                 {doc.title}
                               </span>
+                              <span
+                                style={LANDING_NUMERAL_STYLE}
+                                className="text-[12px] font-bold text-white/65 bg-white/[0.06] px-2 py-0.5 rounded uppercase tracking-[0.06em] shrink-0"
+                              >
+                                {doc.type}
+                              </span>
                             </div>
-                            <span className="text-[13px] font-mono text-zinc-400 block truncate mt-0.5">
-                              {doc.fileName}
-                            </span>
+                            {subFolder && (
+                              <span className="text-[14.5px] sm:text-[15px] font-medium text-white/55 block truncate mt-1">
+                                {subFolder}
+                              </span>
+                            )}
+                            <div
+                              style={LANDING_NUMERAL_STYLE}
+                              className="flex sm:hidden items-center gap-2 text-[14px] font-medium text-white/60 mt-2 tabular-nums"
+                            >
+                              <span className="text-white/85 font-semibold">{doc.subject}</span>
+                              <span>·</span>
+                              <span>{doc.size}</span>
+                              <span>·</span>
+                              <span>{doc.date}</span>
+                            </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2.5">
-                          <span
-                            className="text-[13px] font-bold px-3 py-1 rounded-full border"
-                            style={{
-                              backgroundColor: `${doc.subjectColor}15`,
-                              borderColor: `${doc.subjectColor}35`,
-                              color: doc.subjectColor,
-                            }}
-                          >
-                            {doc.subject}
-                          </span>
+                        <div className="hidden sm:block text-[15.5px] font-semibold text-white/85 truncate">
+                          {doc.subject}
                         </div>
 
-                        <div>
-                          <span className="px-3 py-1 rounded-lg bg-[#16161c] border border-borderPanel text-zinc-200 text-[12.5px] font-bold tracking-wide">
-                            {doc.type}
-                          </span>
+                        <div
+                          style={LANDING_NUMERAL_STYLE}
+                          className="hidden sm:block text-[15.5px] font-medium text-white/70 tabular-nums text-right"
+                        >
+                          {doc.size}
                         </div>
 
-                        <div className="text-[14px] font-medium text-zinc-300">{doc.size}</div>
-                        <div className="text-[14px] font-medium text-zinc-300">{doc.date}</div>
+                        <div
+                          style={LANDING_NUMERAL_STYLE}
+                          className="hidden sm:block text-[15.5px] font-medium text-white/65 tabular-nums text-right"
+                        >
+                          {doc.date}
+                        </div>
                       </button>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
               </div>
-            </div>
-          )}
-          {!searching && <DirectoryPagination label="File pages" {...filePage} />}
-        </section>
-      </div>
+            )}
+            {!searching && <DirectoryPagination label="File pages" {...filePage} />}
+          </section>
+        </div>
 
+        <Suspense fallback={null}>
       {isUploadModalOpen && <UploadDocumentModal subjects={subjects} onClose={() => setIsUploadModalOpen(false)}
         onUpload={async (input, reservation, onReserved) => {
           await uploadDocument(browserSupabase(), folderId, input, reservation, onReserved);
@@ -569,7 +613,7 @@ export function DocumentsView() {
           refreshUploads();
           onShowToast('Document deleted.');
         }} />}
-
+      </Suspense>
       {folderAction && <Dialog label={folderAction === 'create' ? 'New Folder' : 'Delete Folder'}
         onClose={() => { if (!folderBusy) setFolderAction(undefined); }}>
         <div className="fixed inset-0 grid place-items-center bg-black/80 p-4 backdrop-blur-sm">

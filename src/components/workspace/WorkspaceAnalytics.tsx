@@ -24,7 +24,7 @@ export function WorkspaceAnalytics() {
   const visitId = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!token || !endpoint || !workspaceScreens.has(pathname)) return;
+    if (!token || !endpoint || !pathname || !workspaceScreens.has(pathname)) return;
     if (lastScreen.current === pathname || !globalThis.crypto?.randomUUID) return;
 
     lastScreen.current = pathname;

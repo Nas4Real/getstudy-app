@@ -90,12 +90,13 @@ export const GoogleDriveSection: React.FC<GoogleDriveSectionProps> = ({ onShowTo
               <div className="flex items-center gap-2.5 flex-wrap">
                 <h3 className="text-base font-bold text-white tracking-tight">Google Drive Sync</h3>
                 <span className="text-[11px] font-semibold text-zinc-400 bg-[#16161a] border border-[#26262c] px-2 py-0.5 rounded-md">
-                  {totalGB} GB Cloud Quota
+                  {connectionAvailable ? `${totalGB} GB Cloud Quota` : 'Unavailable'}
                 </span>
               </div>
               <p className="text-[13px] text-zinc-400 mt-1">
                 {isConnected
                   ? `Mirrored with ${email}. All revision summaries and document PDFs are backed up safely.`
+                  : !connectionAvailable ? 'Your documents are stored securely in GetStudy. Google Drive sync is unavailable.'
                   : 'Connect your Google account to back up documents, revision summaries, and exams.'}
               </p>
             </div>

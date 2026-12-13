@@ -10,7 +10,7 @@
   --stroke: 0 0% 12%;
   --accent: 0 0% 96%;
   --color-base: 0 0 0;
-  --color-panel: 9 9 11;
+  --color-panel: 0 0 0;
   --color-card: 18 18 20;
   --color-hover: 24 24 27;
   --color-border-base: 31 31 34;
@@ -75,16 +75,32 @@
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+*, *::before, *::after {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Force clean grayscale antialiasing on dark surfaces in Chromium to eliminate ClearType RGB color halos */
+.antialiased {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  backface-visibility: hidden;
 }
 
 @layer base {
   body {
-    font-family: theme('fontFamily.sans');
+    font-family: "Plus Jakarta Sans", sans-serif;
     margin: 0;
     padding: 0;
     background-color: rgb(var(--color-base));
     color: #ffffff;
-    overflow-x: hidden;
+    overflow-x: clip;
     color-scheme: dark;
   }
   aside, nav {
@@ -92,12 +108,63 @@ html {
   }
 }
 
-.scrollbar-hide::-webkit-scrollbar {
-  display: none;
+/* ==========================================================================
+   Minimalist Premium Scrollbar
+   ========================================================================== */
+
+/* Modern standard (Firefox / W3C) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
 }
-.scrollbar-hide {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
+
+/* WebKit & Chromium (Chrome, Edge, Safari, Brave) */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background: rgba(255, 255, 255, 0.48);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Hide utilities take absolute precedence where intended */
+.scrollbar-hide::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+.scrollbar-hide,
+.no-scrollbar {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
 }
 
 .event-card {
@@ -192,11 +259,18 @@ html {
   transform: translate(-50%, 0);
 }
 
-/* KaTeX math font scaling and visibility */
+/* KaTeX math font scaling, bold weight, and dark-surface optical clarity */
 .katex {
-  font-size: 1.1em;
+  font-size: 1.14em;
+  font-weight: 700;
   text-rendering: geometricPrecision;
   color: inherit;
+}
+.katex .katex-html {
+  font-weight: 700;
+}
+.katex .frac-line {
+  border-bottom-width: 0.065em !important;
 }
 .katex-display {
   margin: 0.5em 0;
@@ -287,4 +361,90 @@ select:focus-visible {
     transition-duration: 120ms !important;
   }
   .event-card:hover, button:active { transform: none !important; }
+}
+
+/* Explicit Plus Jakarta Sans enforcement for inputs, buttons, and placeholders */
+.font-jakarta,
+.font-jakarta input,
+.font-jakarta button,
+.font-jakarta textarea,
+.font-jakarta select,
+.font-jakarta input::placeholder,
+.font-jakarta textarea::placeholder {
+  font-family: "Plus Jakarta Sans", sans-serif !important;
+}
+
+/* Landing-page-only accessibility & focus overrides */
+@keyframes heroWordEnter {
+  from {
+    opacity: 0;
+    transform: translateY(75%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0%);
+  }
+}
+@keyframes workflowStageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+[data-landing="true"] .hero-word-enter {
+  animation: heroWordEnter 350ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+[data-landing="true"] .workflow-stage-enter {
+  animation: workflowStageEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+[data-landing="true"] :where(button, a[href], [tabindex], [role="button"], [role="checkbox"], [role="tab"]):focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 3px;
+}
+[data-landing="true"] :where(input, textarea, select):focus-visible {
+  outline: 2px solid #22d3ee !important;
+  outline-offset: 2px;
+}
+/* Auth Modal & Dialog Input/Button Focus Overrides - Minimalist & Professional */
+[data-landing="true"] [role="dialog"] :where(input, textarea, select):focus,
+[data-landing="true"] [role="dialog"] :where(input, textarea, select):focus-visible,
+[data-landing="true"] .auth-input:focus,
+[data-landing="true"] .auth-input:focus-visible {
+  outline: none !important;
+  outline-offset: 0 !important;
+  border-color: rgba(255, 255, 255, 0.6) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4), 0 0 0 4px rgba(255, 255, 255, 0.08), 0 0 20px -2px rgba(255, 255, 255, 0.1) !important;
+  background-color: rgba(255, 255, 255, 0.02) !important;
+}
+
+[data-landing="true"] [role="dialog"] :where(button, a[href], [tabindex], [role="button"]):focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.4), 0 0 0 4px rgba(255, 255, 255, 0.1) !important;
+}
+[data-landing="true"] :where(input, textarea, select) {
+  caret-color: #ffffff;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-landing="true"] .animate-pulse,
+  [data-landing="true"] .hero-word-enter,
+  [data-landing="true"] .workflow-stage-enter {
+    animation: none !important;
+  }
+}
+
+
+/* Onboarding Whisper-Subtle Specular Border Sheen */
+@property --ob-beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+.ob-conic-border {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #000000;
 }

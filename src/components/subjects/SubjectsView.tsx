@@ -1,10 +1,25 @@
-import React, { useCallback, useEffect, useState, useMemo } from 'react';
-import { NewSubjectModal } from '../modals/NewSubjectModal';
-import { NewChapterModal } from '../modals/NewChapterModal';
-import { ChapterDetailsModal } from '../modals/ChapterDetailsModal';
+import React, { useState, useCallback, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
+import {
+  Plus,
+  FilePlus2,
+  Search,
+  X,
+  ChevronDown,
+  ChevronRight,
+  Check,
+  BookOpen,
+  Calendar,
+  ArrowUpDown,
+  SlidersHorizontal,
+} from 'lucide-react';
 import type { SubjectData, ChapterData, ChapterLevel } from '../../types';
+
+const NewSubjectModal = lazy(() => import('../modals/NewSubjectModal').then((m) => ({ default: m.NewSubjectModal })));
+const NewChapterModal = lazy(() => import('../modals/NewChapterModal').then((m) => ({ default: m.NewChapterModal })));
+const ChapterDetailsModal = lazy(() => import('../modals/ChapterDetailsModal').then((m) => ({ default: m.ChapterDetailsModal })));
+
 import { browserSupabase } from '@/lib/supabase/client';
-import { curriculumPageSize, masteryPercent, readCurriculumSummaries } from '@/lib/workspace/curriculum';
+import { curriculumPageSize, readCurriculumSummaries } from '@/lib/workspace/curriculum';
 import { useResource } from '../workspace/useResource';
 import { CurriculumChapters, CurriculumPagination } from './CurriculumChapters';
 
@@ -17,56 +32,68 @@ interface SubjectsViewProps {
   onOpenNewSession?: (prefill: { title: string; subjectId: string }) => void;
 }
 
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
+
 const LEVEL_ORDER: ChapterLevel[] = ['not_started', 'beginner', 'intermediate', 'mastered'];
 
 const LEVEL_META: Record<
   ChapterLevel,
   {
     label: string;
-    subtext: string;
-    badgeBg: string;
-    badgeText: string;
-    badgeBorder: string;
-    dotBg: string;
-    icon: string;
+    bars: number;
+    barColor: string;
+    textColor: string;
+    borderTint: string;
+    activeBorder: string;
   }
 > = {
   not_started: {
     label: 'Not Started',
-    subtext: 'Not studied yet',
-    badgeBg: 'bg-zinc-800/80',
-    badgeText: 'text-zinc-400',
-    badgeBorder: 'border-zinc-700/60',
-    dotBg: 'bg-zinc-500',
-    icon: 'lucide:circle-dashed',
+    bars: 0,
+    barColor: 'bg-white/30',
+    textColor: 'text-white/55',
+    borderTint: 'border-white/[0.12]',
+    activeBorder: 'border-white/[0.16]',
   },
   beginner: {
     label: 'Beginner',
-    subtext: 'Learning concepts',
-    badgeBg: 'bg-amber-500/10',
-    badgeText: 'text-amber-400',
-    badgeBorder: 'border-amber-500/30',
-    dotBg: 'bg-amber-400',
-    icon: 'lucide:book-open',
+    bars: 1,
+    barColor: 'bg-white/65',
+    textColor: 'text-white/85',
+    borderTint: 'border-white/[0.14]',
+    activeBorder: 'border-white/[0.18]',
   },
   intermediate: {
     label: 'Intermediate',
-    subtext: 'Solving exercises',
-    badgeBg: 'bg-sky-500/10',
-    badgeText: 'text-sky-400',
-    badgeBorder: 'border-sky-500/30',
-    dotBg: 'bg-sky-400',
-    icon: 'lucide:activity',
+    bars: 2,
+    barColor: 'bg-sky-400',
+    textColor: 'text-sky-300',
+    borderTint: 'border-sky-400/25',
+    activeBorder: 'border-sky-400/30',
   },
   mastered: {
     label: 'Mastered',
-    subtext: 'Exam-ready',
-    badgeBg: 'bg-emerald-500/10',
-    badgeText: 'text-emerald-400',
-    badgeBorder: 'border-emerald-500/30',
-    dotBg: 'bg-emerald-400',
-    icon: 'lucide:check-circle-2',
+    bars: 3,
+    barColor: 'bg-[#facc15]',
+    textColor: 'text-[#facc15]',
+    borderTint: 'border-[#facc15]/30',
+    activeBorder: 'border-[#facc15]/35',
   },
+};
+
+const DIFFICULTY_COLOR: Record<'Easy' | 'Medium' | 'Hard', string> = {
+  Easy: 'text-emerald-400',
+  Medium: 'text-[#facc15]',
+  Hard: 'text-rose-400',
 };
 
 const parseSubjectFilterFromUrl = (): string => {
@@ -93,7 +120,7 @@ const parseLevelFilterFromUrl = (): string => {
   return 'all';
 };
 
-const parseDifficultyFilterFromUrl = (): string => {
+const parseDifficultyFilterFromUrl = (): 'all' | 'Easy' | 'Medium' | 'Hard' => {
   if (typeof window === 'undefined') return 'all';
   const p = new URLSearchParams(window.location.search);
   const d = (p.get('difficulty') || p.get('diff') || '').toLowerCase();
@@ -113,10 +140,11 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
   subjects, onAddSubject, onAddChapter, onUpdateLevel, startNewSubject, onOpenNewSession,
 }) => {
   const [writeError, setWriteError] = useState('');
-  // Filters
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>(parseSubjectFilterFromUrl);
-  const [selectedLevelFilter, setSelectedLevelFilter] = useState<string>(parseLevelFilterFromUrl);
-  const [selectedDifficultyFilter, setSelectedDifficultyFilter] = useState<string>(parseDifficultyFilterFromUrl);
+  const [levelFilter, setLevelFilter] = useState(parseLevelFilterFromUrl);
+  const [hideMastered, setHideMastered] = useState(false);
+  const selectedLevelFilter = hideMastered ? 'unmastered' : levelFilter;
+  const [difficultyFilter, setDifficultyFilter] = useState<ReturnType<typeof parseDifficultyFilterFromUrl>>(parseDifficultyFilterFromUrl);
   const [searchQuery, setSearchQuery] = useState(parseSearchQueryFromUrl);
   const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
   const [chapterVersions, setChapterVersions] = useState<Record<string, number>>({});
@@ -129,8 +157,8 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [searching, term]);
   const filters = useMemo(() => ({
-    search: settledSearch, level: selectedLevelFilter, difficulty: selectedDifficultyFilter,
-  }), [settledSearch, selectedLevelFilter, selectedDifficultyFilter]);
+    search: settledSearch, level: selectedLevelFilter, difficulty: difficultyFilter,
+  }), [settledSearch, selectedLevelFilter, difficultyFilter]);
   const filterKey = JSON.stringify(filters);
   const loadOverview = useCallback(async () => ({
     summaries: await readCurriculumSummaries(browserSupabase(), subjects.map((subject) => subject.id), filters),
@@ -144,24 +172,6 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
   function refreshCurriculum(subjectId: string) {
     setChapterVersions((current) => ({ ...current, [subjectId]: (current[subjectId] ?? 0) + 1 }));
   }
-  const handleToggleMasteredFilter = () => {
-    const next = selectedLevelFilter === 'mastered' ? 'all' : 'mastered';
-    setSelectedLevelFilter(next);
-    updateUrlParam('level', next === 'all' ? null : next);
-  };
-
-  const handleToggleInProgressFilter = () => {
-    const next = selectedLevelFilter === 'in_progress' ? 'all' : 'in_progress';
-    setSelectedLevelFilter(next);
-    updateUrlParam('level', next === 'all' ? null : next);
-  };
-
-  const handleToggleNotStartedFilter = () => {
-    const next = selectedLevelFilter === 'not_started' ? 'all' : 'not_started';
-    setSelectedLevelFilter(next);
-    updateUrlParam('level', next === 'all' ? null : next);
-  };
-
   const updateUrlParam = (key: string, value: string | null) => {
     if (typeof window === 'undefined') return;
     const url = new URL(window.location.href);
@@ -180,19 +190,19 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
   const [selectedChapterDetails, setSelectedChapterDetails] = useState<{ chapter: ChapterData; subject: SubjectData } | null>(null);
 
   // Active level dropdown popover (chapterId: string | null)
-  const [activeLevelDropdownChapterId, setActiveLevelDropdownChapterId] = useState<string | null>(null);
+  const [activeDropdownChapterId, setActiveDropdownChapterId] = useState<string | null>(null);
 
   // Close level dropdown on global click
   React.useEffect(() => {
-    const handleOutside = () => setActiveLevelDropdownChapterId(null);
-    if (activeLevelDropdownChapterId) {
+    const handleOutside = () => setActiveDropdownChapterId(null);
+    if (activeDropdownChapterId) {
       document.addEventListener('click', handleOutside);
     }
     return () => document.removeEventListener('click', handleOutside);
-  }, [activeLevelDropdownChapterId]);
+  }, [activeDropdownChapterId]);
 
   async function handleUpdateChapterLevel(subjectId: string, chapterId: string, level: ChapterLevel) {
-    setActiveLevelDropdownChapterId(null);
+    setActiveDropdownChapterId(null);
     setWriteError('');
     try {
       await onUpdateLevel(chapterId, level);
@@ -205,39 +215,89 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     }
   }
 
-  const stats = useMemo(() => {
-    let totalChapters = 0;
-    let masteredCount = 0;
-    let intermediateCount = 0;
-    let beginnerCount = 0;
-    let hardUnmasteredCount = 0;
-    for (const summary of summaries?.values() ?? []) {
-      totalChapters += summary.chapter_count;
-      masteredCount += summary.mastered_count;
-      intermediateCount += summary.intermediate_count;
-      beginnerCount += summary.beginner_count;
-      hardUnmasteredCount += summary.hard_unmastered_count;
-    }
-    return {
-      totalSubjects: subjects.length,
-      totalChapters,
-      masteredCount,
-      intermediateCount,
-      beginnerCount,
-      inProgressCount: intermediateCount + beginnerCount,
-      notStartedCount: totalChapters - masteredCount - intermediateCount - beginnerCount,
-      hardUnmasteredCount,
-      overallPercentage: masteryPercent(totalChapters, masteredCount, intermediateCount, beginnerCount),
+  const [coeffFilter, setCoeffFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'coeff' | 'chapters' | 'priority' | 'name'>('coeff');
+  const [openFilterMenu, setOpenFilterMenu] = useState<'filter' | 'sort' | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!openFilterMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
+        setOpenFilterMenu(null);
+      }
     };
-  }, [subjects.length, summaries]);
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenFilterMenu(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [openFilterMenu]);
+
+  const availableCoeffs = useMemo(() => {
+    const set = new Set<number>();
+    subjects.forEach((s) => {
+      if (typeof s.coefficient === 'number' && s.coefficient > 0) {
+        set.add(s.coefficient);
+      }
+    });
+    return Array.from(set).sort((a, b) => b - a);
+  }, [subjects]);
+
+  const activeFilterCount =
+    (selectedSubjectFilter !== 'all' ? 1 : 0) +
+    (levelFilter !== 'all' ? 1 : 0) +
+    (coeffFilter !== 'all' ? 1 : 0) +
+    (difficultyFilter !== 'all' ? 1 : 0) +
+    (hideMastered ? 1 : 0);
+
+  const hasChapterFilter = difficultyFilter !== 'all' || selectedLevelFilter !== 'all';
+
+  const clearFilters = () => {
+    setSelectedSubjectFilter('all');
+    setLevelFilter('all');
+    setCoeffFilter('all');
+    setDifficultyFilter('all');
+    setHideMastered(false);
+  };
+  const resetAllFilters = () => {
+    clearFilters();
+    setSearchQuery('');
+  };
+
+
+  useEffect(() => {
+    updateUrlParam('q', settledSearch);
+    updateUrlParam('difficulty', difficultyFilter);
+    updateUrlParam('subject', selectedSubjectFilter);
+    updateUrlParam('level', levelFilter);
+  }, [settledSearch, difficultyFilter, selectedSubjectFilter, levelFilter]);
+
+  const stats = { mastered: 0, total: 0 };
+  for (const row of summaries?.values() ?? []) {
+    stats.total += row.chapter_count;
+    stats.mastered += row.mastered_count;
+  }
 
   const filteredSubjects = useMemo(() => subjects.filter((subject) => {
+    if (coeffFilter !== 'all' && String(subject.coefficient) !== coeffFilter) return false;
     if (selectedSubjectFilter !== 'all' && subject.id !== selectedSubjectFilter) return false;
     const byName = filters.search && subject.name.toLowerCase().includes(filters.search.toLowerCase());
     if (filters.level === 'all' && filters.difficulty === 'all' && (!filters.search || byName)) return true;
     return (summaries?.get(subject.id)?.matching_count ?? 0) > 0;
-  }), [subjects, filters, summaries, selectedSubjectFilter]);
-  const subjectPageKey = JSON.stringify([filterKey, selectedSubjectFilter]);
+    }).sort((left, right) => {
+    if (sortBy === 'name') return left.name.localeCompare(right.name);
+    if (sortBy === 'coeff') return (right.coefficient ?? 0) - (left.coefficient ?? 0);
+    const score = (id: string) => {
+      const row = summaries?.get(id);
+      return row ? row.chapter_count - (sortBy === 'priority' ? row.mastered_count : 0) : 0;
+    };
+    return score(right.id) - score(left.id);
+  }), [subjects, filters, summaries, selectedSubjectFilter, coeffFilter, sortBy]);
+  const subjectPageKey = JSON.stringify([filterKey, selectedSubjectFilter, coeffFilter, sortBy]);
   const [position, setPosition] = useState({ key: subjectPageKey, page: 0 });
   const maxPage = Math.max(0, Math.ceil(filteredSubjects.length / curriculumPageSize) - 1);
   const subjectPage = position.key === subjectPageKey ? Math.min(position.page, maxPage) : 0;
@@ -245,910 +305,831 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     setPosition({ key: subjectPageKey, page: subjectPage });
   }
   const visibleSubjects = filteredSubjects.slice(subjectPage * curriculumPageSize, (subjectPage + 1) * curriculumPageSize);
-  const isExpanded = (subjectId: string) => expandedSubjects[subjectId] ?? selectedSubjectFilter === subjectId;
-  const allVisibleCollapsed = visibleSubjects.every(({ id }) => !isExpanded(id));
-
+  const courseExpanded = (subjectId: string) => expandedSubjects[subjectId] ?? selectedSubjectFilter === subjectId;
   function toggleSubject(subjectId: string) {
-    setExpandedSubjects((current) => ({ ...current, [subjectId]: !isExpanded(subjectId) }));
+    setExpandedSubjects((current) => ({ ...current, [subjectId]: !courseExpanded(subjectId) }));
   }
 
-  function toggleVisibleSubjects() {
-    setExpandedSubjects((current) => {
-      const next = { ...current };
-      for (const { id } of visibleSubjects) next[id] = allVisibleCollapsed;
-      return next;
-    });
-  }
+  const getNextUnmastered = (chapters: ChapterData[]) =>
+    chapters.find((ch) => ch.level !== 'mastered') || null;
 
-  function subjectProgress(subjectId: string) {
-    const summary = summaries?.get(subjectId);
-    return summary
-      ? masteryPercent(summary.chapter_count, summary.mastered_count, summary.intermediate_count, summary.beginner_count)
-      : 0;
-  }
+  // Shared 3-bar Signal Mastery Badge + obsidian dropdown (matches Filter & Sort design system)
+  const renderMasterySignalBadge = (sub: SubjectData, ch: ChapterData) => {
+    const meta = LEVEL_META[ch.level];
+    const isOpen = activeDropdownChapterId === ch.id;
 
-  return (
-    <div id="page-subjects" className="flex flex-col h-full w-full">
-      {/* Header & Action Bar */}
-      <header className="px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row items-start justify-between gap-4 border-b border-borderPanel bg-panel/85 backdrop-blur-md sticky top-0 z-10">
-        <div>
-          <div className="flex items-center gap-3 flex-wrap mb-1.5 sm:mb-2">
-            <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-none">
-              Subjects & Syllabus
-            </h1>
-            <span className="text-xs sm:text-[12.5px] font-extrabold px-3 py-1 rounded-full bg-[#18181d] text-zinc-300 border border-[#2e2e34]">
-              {stats.totalChapters > 0 && stats.masteredCount === stats.totalChapters ? (
-                <span className="text-emerald-400 flex items-center gap-1.5">
-                  <iconify-icon icon="lucide:check-circle-2" width="13" />
-                  <span>{stats.totalSubjects} Subjects • All Mastered 🎉</span>
-                </span>
-              ) : (
-                <>
-                  <strong className="text-white font-bold">{stats.totalSubjects}</strong> Subjects
-                  {(summaries || subjects.length === 0) && <> • <strong className="text-white font-bold">{stats.totalChapters}</strong> Chapters</>}
-                </>
-              )}
-            </span>
-          </div>
-          <p className="text-sm font-medium text-textMuted">
-            Track syllabus progress, curriculum coverage, and chapter mastery level.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap w-full sm:w-auto">
-          <button
-            onClick={() => setIsNewSubjectModalOpen(true)}
-            id="cta-new-subject"
-            className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-cardHover hover:bg-[#27272a] text-zinc-200 hover:text-white border border-borderPanel px-4 sm:px-5 py-2.5 rounded-full text-sm font-bold transition-all shadow-sm active:scale-95 cursor-pointer"
+    return (
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setActiveDropdownChapterId(isOpen ? null : ch.id);
+          }}
+          className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border bg-[#050507] transition-colors shrink-0 whitespace-nowrap cursor-pointer hover:border-white/30 ${meta.borderTint} ${FOCUS_RING}`}
+          aria-expanded={isOpen}
+          aria-haspopup="true"
+          title="Click to change chapter level"
+              aria-label={`Change mastery level for ${ch.title}`}
+        >
+          <span className="inline-flex items-end gap-[3px] h-3.5" aria-hidden="true">
+            <span
+              className={`w-[3px] h-1.5 rounded-full ${
+                meta.bars >= 1 ? meta.barColor : 'bg-white/15'
+              }`}
+            />
+            <span
+              className={`w-[3px] h-2.5 rounded-full ${
+                meta.bars >= 2 ? meta.barColor : 'bg-white/15'
+              }`}
+            />
+            <span
+              className={`w-[3px] h-3.5 rounded-full ${
+                meta.bars >= 3 ? meta.barColor : 'bg-white/15'
+              }`}
+            />
+          </span>
+          <span
+            style={LANDING_NUMERAL_STYLE}
+            className={`text-[12px] font-bold uppercase tracking-[0.08em] leading-none ${meta.textColor}`}
           >
-            <iconify-icon icon="lucide:folder-plus" width="16" />
-            <span>New Subject</span>
-          </button>
+            {meta.label}
+          </span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-white/45 transition-transform ${
+              isOpen ? 'rotate-180 text-white' : ''
+            }`}
+            aria-hidden="true"
+          />
+        </button>
 
-          <button
-            onClick={() => {
-              setDefaultSubjectForNewChapter(
-                selectedSubjectFilter !== 'all' ? selectedSubjectFilter : undefined
-              );
-              setIsNewChapterModalOpen(true);
-            }}
-            id="cta-new-chapter"
-            disabled={!canAddChapter}
-            className="flex-1 sm:flex-initial bg-white hover:bg-zinc-200 text-black px-5 sm:px-6 py-2.5 rounded-full text-sm font-bold flex items-center justify-center gap-2 transition-all shadow-sm active:scale-95 cursor-pointer"
+        {isOpen && (
+          <div
+            role="group"
+            aria-label="Mastery level"
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-0 top-full mt-2 w-52 bg-[#000000] border border-white/[0.16] rounded-2xl p-1.5 z-50 shadow-[0_18px_42px_rgba(0,0,0,0.9)]"
           >
-            <iconify-icon icon="lucide:plus" width="16" />
-            <span>Add Chapter</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-8 pb-20 md:pb-10 flex flex-col gap-6 scrollbar-hide">
-        {/* KPI Overview Header & Style Switcher */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-1">
-          <div className="flex items-center gap-2.5">
-            <span className="text-xs font-bold text-zinc-400 uppercase tracking-wider flex items-center gap-1.5">
-              <iconify-icon icon="lucide:layout-grid" width="14" className="text-textSubtle" />
-              <span>Overview Metrics</span>
-            </span>
-
-            {selectedLevelFilter !== 'all' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedLevelFilter('all');
-                  updateUrlParam('level', null);
-                }}
-                className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-0.5 rounded-full flex items-center gap-1.5 transition-all cursor-pointer shadow-sm active:scale-95"
-                title="Clear active status filter"
-              >
-                <span>Filter: {selectedLevelFilter === 'in_progress' ? 'Studying' : selectedLevelFilter === 'mastered' ? 'Ready' : 'Untouched'}</span>
-                <iconify-icon icon="lucide:x" width="12" />
-              </button>
-            )}
-          </div>
-
-        </div>
-
-        {/* Top Overview KPI Cards (Circular Gauges) */}
-        {(summaries || subjects.length === 0) && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Card 1: Syllabus Mastery (Circular Gauge) */}
-            <div
-              role="button"
-              tabIndex={0}
-              aria-pressed={selectedLevelFilter === 'mastered'}
-              aria-label="Filter chapters by Syllabus Mastery (Exam-Ready)"
-              onClick={handleToggleMasteredFilter}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  handleToggleMasteredFilter();
-                }
-              }}
-              className={`bg-[#101012] border rounded-2xl p-5 sm:p-5.5 flex flex-col justify-between shadow-sm transition-all duration-200 group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 active:scale-[0.99] select-none ${
-                selectedLevelFilter === 'mastered'
-                  ? 'border-emerald-500/80 bg-[#111915] ring-2 ring-emerald-500/35'
-                  : 'border-[#25252b] hover:border-emerald-500/60 hover:bg-[#111815] hover:'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex flex-col gap-1 min-w-0">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-3 h-3 rounded-full bg-emerald-400" />
-                    <span className="text-base sm:text-[16.5px] font-bold text-white tracking-wide truncate">
-                      Syllabus Mastery
-                    </span>
-                  </div>
-                  <div className="text-4xl sm:text-4xl font-bold tracking-tight text-white leading-none mt-2">
-                    {stats.overallPercentage}%
-                  </div>
-                  <span className="text-[15px] sm:text-[15.5px] text-zinc-300 font-medium mt-1 leading-snug">
-                    <strong className="text-white font-bold">{stats.masteredCount}</strong> of{' '}
-                    <strong className="text-white font-bold">{stats.totalChapters}</strong> chapters exam-ready
-                  </span>
-                </div>
-
-                {/* Circular SVG Radial Gauge */}
-                <div className="relative w-[70px] h-[70px] shrink-0 flex items-center justify-center">
-                  <svg className="w-full h-full -rotate-90 transform drop-" viewBox="0 0 64 64">
-                    <circle cx="32" cy="32" r="26" fill="transparent" stroke="#1c1c24" strokeWidth="5.5" />
-                    <circle
-                      cx="32"
-                      cy="32"
-                      r="26"
-                      fill="transparent"
-                      stroke="#10b981"
-                      strokeWidth="5.5"
-                      strokeDasharray="163.4"
-                      strokeDashoffset={163.4 - (163.4 * Math.min(100, Math.max(0, stats.overallPercentage))) / 100}
-                      strokeLinecap="round"
-                      className="transition-all duration-700 ease-out"
-                    />
-                  </svg>
-                  <div className="absolute inset-0 flex items-center justify-center text-emerald-400">
-                    <iconify-icon icon="lucide:check-circle-2" width="22" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom pill & filter CTA */}
-              <div className="mt-5 pt-3.5 border-t border-white/5 flex items-center justify-between text-[13px]">
-                <span className="font-bold px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[12.5px] sm:text-[13px]">
-                  {stats.totalChapters === 0 ? '0 Ready' : `${stats.masteredCount}/${stats.totalChapters} Ready`}
-                </span>
-                <span className="font-bold text-emerald-400 group-hover:translate-x-1 transition-transform duration-200 flex items-center gap-1 text-[13px] sm:text-[13.5px] shrink-0">
-                  <span>{selectedLevelFilter === 'mastered' ? 'Active Filter (Reset)' : 'Filter by Ready →'}</span>
-                </span>
-              </div>
+            <div className="px-2.5 pt-1.5 pb-2 mb-1 border-b border-white/[0.08] text-[10.5px] font-bold uppercase tracking-[0.09em] text-white/45 select-none">
+              Mastery level
             </div>
 
-            {/* Card 2: Currently Studying (Circular Gauge) */}
-            <div
-              role="button"
-              tabIndex={0}
-              aria-pressed={selectedLevelFilter === 'in_progress'}
-              aria-label="Filter chapters by Currently Studying"
-              onClick={handleToggleInProgressFilter}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  handleToggleInProgressFilter();
-                }
-              }}
-              className={`bg-[#101012] border rounded-2xl p-5 sm:p-5.5 flex flex-col justify-between shadow-sm transition-all duration-200 group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 active:scale-[0.99] select-none ${
-                selectedLevelFilter === 'in_progress'
-                  ? 'border-sky-500/80 bg-[#111820] ring-2 ring-sky-500/35'
-                  : 'border-[#25252b] hover:border-sky-500/60 hover:bg-[#11171c] hover:'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex flex-col gap-1 min-w-0">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-3 h-3 rounded-full bg-sky-400" />
-                    <span className="text-base sm:text-[16.5px] font-bold text-white tracking-wide truncate">
-                      Currently Studying
-                    </span>
-                  </div>
-                  <div className="text-4xl sm:text-4xl font-bold tracking-tight text-white leading-none mt-2">
-                    {String(stats.inProgressCount).padStart(2, '0')}
-                  </div>
-                  <span className="text-[15px] sm:text-[15.5px] text-zinc-300 font-medium mt-1 leading-snug">
-                    <strong className="text-white font-bold">{stats.intermediateCount}</strong> Intermediate •{' '}
-                    <strong className="text-white font-bold">{stats.beginnerCount}</strong> Beginner
-                  </span>
-                </div>
-
-                {/* Circular SVG Radial Gauge */}
-                <div className="relative w-[70px] h-[70px] shrink-0 flex items-center justify-center">
-                  <svg className="w-full h-full -rotate-90 transform drop-" viewBox="0 0 64 64">
-                    <circle cx="32" cy="32" r="26" fill="transparent" stroke="#1c1c24" strokeWidth="5.5" />
-                    <circle
-                      cx="32"
-                      cy="32"
-                      r="26"
-                      fill="transparent"
-                      stroke="#38bdf8"
-                      strokeWidth="5.5"
-                      strokeDasharray="163.4"
-                      strokeDashoffset={
-                        163.4 -
-                        (163.4 * (stats.totalChapters > 0 ? Math.round((stats.inProgressCount / stats.totalChapters) * 100) : 0)) / 100
-                      }
-                      strokeLinecap="round"
-                      className="transition-all duration-700 ease-out"
-                    />
-                  </svg>
-                  <div className="absolute inset-0 flex items-center justify-center text-sky-400">
-                    <iconify-icon icon="lucide:book-open" width="20" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom pill & filter CTA */}
-              <div className="mt-5 pt-3.5 border-t border-white/5 flex items-center justify-between text-[13px]">
-                <span className="font-bold px-3 py-1 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[12.5px] sm:text-[13px]">
-                  {stats.totalChapters > 0
-                    ? `${Math.round((stats.inProgressCount / stats.totalChapters) * 100)}% of Syllabus`
-                    : 'In Progress'}
-                </span>
-                <span className="font-bold text-sky-400 group-hover:translate-x-1 transition-transform duration-200 flex items-center gap-1 text-[13px] sm:text-[13.5px] shrink-0">
-                  <span>{selectedLevelFilter === 'in_progress' ? 'Active Filter (Reset)' : 'Filter Studying →'}</span>
-                </span>
-              </div>
-            </div>
-
-            {/* Card 3: Yet to Cover (Circular Gauge) */}
-            <div
-              role="button"
-              tabIndex={0}
-              aria-pressed={selectedLevelFilter === 'not_started'}
-              aria-label="Filter chapters by Yet to Cover (Untouched)"
-              onClick={handleToggleNotStartedFilter}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  handleToggleNotStartedFilter();
-                }
-              }}
-              className={`bg-[#101012] border rounded-2xl p-5 sm:p-5.5 flex flex-col justify-between shadow-sm transition-all duration-200 group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 active:scale-[0.99] select-none ${
-                selectedLevelFilter === 'not_started'
-                  ? 'border-amber-500/80 bg-[#1a1611] ring-2 ring-amber-500/35'
-                  : 'border-[#25252b] hover:border-amber-500/60 hover:bg-[#181512] hover:'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex flex-col gap-1 min-w-0">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-3 h-3 rounded-full bg-amber-400" />
-                    <span className="text-base sm:text-[16.5px] font-bold text-white tracking-wide truncate">
-                      Yet to Cover
-                    </span>
-                  </div>
-                  <div className="text-4xl sm:text-4xl font-bold tracking-tight text-white leading-none mt-2">
-                    {String(stats.notStartedCount).padStart(2, '0')}
-                  </div>
-                  <span className="text-[15px] sm:text-[15.5px] text-zinc-300 font-medium mt-1 leading-snug">
-                    <strong className="text-white font-bold">{stats.notStartedCount}</strong> untouched chapters remaining
-                  </span>
-                </div>
-
-                {/* Circular SVG Radial Gauge */}
-                <div className="relative w-[70px] h-[70px] shrink-0 flex items-center justify-center">
-                  <svg className="w-full h-full -rotate-90 transform drop-" viewBox="0 0 64 64">
-                    <circle cx="32" cy="32" r="26" fill="transparent" stroke="#1c1c24" strokeWidth="5.5" />
-                    <circle
-                      cx="32"
-                      cy="32"
-                      r="26"
-                      fill="transparent"
-                      stroke="#f59e0b"
-                      strokeWidth="5.5"
-                      strokeDasharray="163.4"
-                      strokeDashoffset={
-                        163.4 -
-                        (163.4 * (stats.totalChapters > 0 ? Math.round((stats.notStartedCount / stats.totalChapters) * 100) : 0)) / 100
-                      }
-                      strokeLinecap="round"
-                      className="transition-all duration-700 ease-out"
-                    />
-                  </svg>
-                  <div className="absolute inset-0 flex items-center justify-center text-amber-400">
-                    <iconify-icon icon="lucide:clock" width="20" />
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom pill & filter CTA */}
-              <div className="mt-5 pt-3.5 border-t border-white/5 flex items-center justify-between text-[13px]">
-                <span className="font-bold px-3 py-1 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30 text-[12.5px] sm:text-[13px]">
-                  {stats.hardUnmasteredCount} Hard Priority
-                </span>
-                <span className="font-bold text-amber-400 group-hover:translate-x-1 transition-transform duration-200 flex items-center gap-1 text-[13px] sm:text-[13.5px] shrink-0">
-                  <span>{selectedLevelFilter === 'not_started' ? 'Active Filter (Reset)' : 'Filter Remaining →'}</span>
-                </span>
-              </div>
-            </div>
-          </div>}
-
-        {/* Search & Subject Filters Toolbar */}
-        {subjects.length > 0 && (
-          <div className="flex flex-col gap-2.5">
-            <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
-              {/* Search Input */}
-              <div className="relative flex-1 group">
-                <div className="flex items-center bg-[#0d0d11] border border-[#272730] focus-within:border-zinc-400 rounded-xl px-4.5 h-[46px] sm:h-[48px] shadow-sm transition-all">
-                  <iconify-icon icon="lucide:search" width="20" className="text-zinc-400 mr-3 shrink-0" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => {
-                      setSearchQuery(e.target.value);
-                      updateUrlParam('q', e.target.value);
-                    }}
-                    placeholder="Search chapters, theorems, formulas, or subjects..."
-                    className="bg-transparent border-none outline-none text-[14.5px] sm:text-[15px] text-white w-full placeholder:text-textSubtle font-medium"
-                  />
-                  {searchQuery && (
-                    <button
-                      onClick={() => {
-                        setSearchQuery('');
-                        updateUrlParam('q', null);
-                      }}
-                      type="button"
-                      aria-label="Clear course search"
-                      className="text-zinc-400 hover:text-white transition-colors p-1 cursor-pointer"
-                    >
-                      <iconify-icon icon="lucide:x" width="16" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Difficulty Filter Badge if active */}
-              {selectedDifficultyFilter !== 'all' && (
-                <button
-                  onClick={() => {
-                    setSelectedDifficultyFilter('all');
-                    updateUrlParam('difficulty', null);
-                  }}
-                  className="flex items-center gap-2 h-[46px] sm:h-[48px] px-4 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[13.5px] font-bold transition-all shadow-sm shrink-0"
-                >
-                  <span>Difficulty: {selectedDifficultyFilter}</span>
-                  <iconify-icon icon="lucide:x" width="14" />
-                </button>
-              )}
-
-              {/* Level Filter Dropdown / Pills */}
-              <div className="flex items-center bg-[#111114] border border-[#242428] rounded-xl p-1.5 h-[46px] sm:h-[48px] shadow-sm shrink-0 gap-1.5 overflow-x-auto scrollbar-hide max-w-full">
-                <button
-                  onClick={() => {
-                    setSelectedLevelFilter('all');
-                    updateUrlParam('level', null);
-                  }}
-                  className={`h-[36px] sm:h-[38px] px-3.5 sm:px-4 rounded-lg text-[13px] sm:text-[13.5px] font-bold transition-all shrink-0 ${
-                    selectedLevelFilter === 'all'
-                      ? 'bg-[#27272e] text-white shadow-sm'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
-                  }`}
-                >
-                  All Levels
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedLevelFilter('mastered');
-                    updateUrlParam('level', 'mastered');
-                  }}
-                  className={`flex items-center gap-2 h-[36px] sm:h-[38px] px-3.5 sm:px-4 rounded-lg text-[13px] sm:text-[13.5px] font-bold transition-all shrink-0 ${
-                    selectedLevelFilter === 'mastered'
-                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shadow-sm'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-                  <span>Mastered</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedLevelFilter('intermediate');
-                    updateUrlParam('level', 'intermediate');
-                  }}
-                  className={`flex items-center gap-2 h-[36px] sm:h-[38px] px-3.5 sm:px-4 rounded-lg text-[13px] sm:text-[13.5px] font-bold transition-all shrink-0 ${
-                    selectedLevelFilter === 'intermediate'
-                      ? 'bg-sky-500/20 text-sky-400 border border-sky-500/40 shadow-sm'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <span className="w-2.5 h-2.5 rounded-full bg-sky-400" />
-                  <span>Intermediate</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedLevelFilter('beginner');
-                    updateUrlParam('level', 'beginner');
-                  }}
-                  className={`flex items-center gap-2 h-[36px] sm:h-[38px] px-3.5 sm:px-4 rounded-lg text-[13px] sm:text-[13.5px] font-bold transition-all shrink-0 ${
-                    selectedLevelFilter === 'beginner'
-                      ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40 shadow-sm'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-                  <span>Beginner</span>
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedLevelFilter('not_started');
-                    updateUrlParam('level', 'not_started');
-                  }}
-                  className={`flex items-center gap-2 h-[36px] sm:h-[38px] px-3.5 sm:px-4 rounded-lg text-[13px] sm:text-[13.5px] font-bold transition-all shrink-0 ${
-                    selectedLevelFilter === 'not_started'
-                      ? 'bg-zinc-800 text-zinc-200 border border-zinc-600 shadow-sm'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <span className="w-2.5 h-2.5 rounded-full bg-zinc-500" />
-                  <span>Not Started</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Subject Filter Pills Bar */}
-            <div className="flex items-center gap-2.5 sm:gap-3 overflow-x-auto pb-1.5 scrollbar-hide pt-1">
-              <button
-                onClick={() => {
-                  setSelectedSubjectFilter('all');
-                  updateUrlParam('subject', null);
-                }}
-                className={`h-[44px] sm:h-[46px] px-5 rounded-full text-[14px] sm:text-[14.5px] transition-all shrink-0 flex items-center gap-2.5 border cursor-pointer ${
-                  selectedSubjectFilter === 'all'
-                    ? 'bg-white text-black font-bold border-white shadow-[0_2px_10px_rgba(255,255,255,0.2)]'
-                    : 'bg-[#131316] hover:bg-[#1a1a20] border-[#25252a] hover:border-[#383842] text-zinc-300 hover:text-white shadow-sm font-semibold'
-                }`}
-              >
-                <span>All Subjects</span>
-                <span
-                  className={`text-[12px] font-bold px-2 py-0.5 rounded-full leading-none ${
-                    selectedSubjectFilter === 'all'
-                      ? 'bg-black/10 text-black'
-                      : 'bg-[#1e1e24] text-zinc-400'
-                  }`}
-                >
-                  {subjects.length}
-                </span>
-              </button>
-              {!overviewLoading && visibleSubjects.map((sub) => {
-                const isActive = selectedSubjectFilter === sub.id;
-                const subProgress = subjectProgress(sub.id);
+            <div className="flex flex-col gap-0.5">
+              {LEVEL_ORDER.map((lvl) => {
+                const item = LEVEL_META[lvl];
+                const isSelected = ch.level === lvl;
                 return (
                   <button
-                    key={sub.id}
-                    onClick={() => {
-                      const next = isActive ? 'all' : sub.id;
-                      setSelectedSubjectFilter(next);
-                      updateUrlParam('subject', next === 'all' ? null : sub.id.replace('sub-', ''));
-                    }}
-                    className={`h-[44px] sm:h-[46px] px-4.5 sm:px-5 rounded-full text-[14px] sm:text-[14.5px] transition-all shrink-0 flex items-center gap-3 border cursor-pointer select-none group ${
-                      isActive
-                        ? 'bg-[#181820] text-white shadow-sm font-semibold'
-                        : 'bg-[#131316] hover:bg-[#1a1a20] border-[#25252a] hover:border-[#383842] text-zinc-300 hover:text-white shadow-sm font-medium'
+                    key={lvl}
+                    type="button"
+                    aria-label={lvl === "beginner" ? "Beginner Learning concepts" : item.label}
+                    aria-pressed={isSelected}
+                    onClick={() => handleUpdateChapterLevel(sub.id, ch.id, lvl)}
+                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[13px] font-semibold border transition-colors cursor-pointer ${FOCUS_RING} ${
+                      isSelected
+                        ? `bg-[#050507] ${item.activeBorder} ${lvl === 'mastered' ? 'text-[#facc15]' : 'text-white'}`
+                        : 'border-transparent text-white/75 hover:bg-white/[0.05] hover:text-white'
                     }`}
-                    style={{
-                      borderColor: isActive ? sub.color : undefined,
-                      boxShadow: isActive ? `0 0 14px ${sub.color}35` : undefined,
-                    }}
                   >
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0 transition-transform group-hover:scale-125"
-                      style={{
-                        backgroundColor: sub.color,
-                        boxShadow: `0 0 6px ${sub.color}90`,
-                      }}
-                    />
-                    <span className="font-semibold tracking-tight">{sub.name}</span>
-                    <span className="text-[12.5px] text-zinc-400 font-medium">
-                      ({summaries?.get(sub.id)?.chapter_count ?? 0})
+                    <span className="flex items-center gap-2.5">
+                      <span className="inline-flex items-end gap-[2.5px] h-3 shrink-0" aria-hidden="true">
+                        <span
+                          className={`w-[2.5px] h-1 rounded-full ${
+                            item.bars >= 1 ? item.barColor : 'bg-white/15'
+                          }`}
+                        />
+                        <span
+                          className={`w-[2.5px] h-2 rounded-full ${
+                            item.bars >= 2 ? item.barColor : 'bg-white/15'
+                          }`}
+                        />
+                        <span
+                          className={`w-[2.5px] h-3 rounded-full ${
+                            item.bars >= 3 ? item.barColor : 'bg-white/15'
+                          }`}
+                        />
+                      </span>
+                      <span>{item.label}</span>
                     </span>
-                    <span
-                      className="text-[12px] font-bold px-2.5 py-1 rounded-full border leading-none flex items-center justify-center shrink-0 tracking-tight"
-                      style={{
-                        backgroundColor: `${sub.color}15`,
-                        color: sub.color,
-                        borderColor: `${sub.color}35`,
-                      }}
-                    >
-                      {subProgress}%
-                    </span>
+                    {isSelected && (
+                      <Check
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          lvl === 'mastered' ? 'text-[#facc15]' : 'text-white'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
           </div>
-
         )}
+      </div>
+    );
+  };
 
-        {/* ======================================================== */}
-        {/* CURRICULUM ACCORDION VIEW / EMPTY STATES */}
-        {/* ======================================================== */}
-        {subjects.length === 0 ? (
-          <div className="py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
-            <div className="w-16 h-16 rounded-3xl bg-gradient-to-b from-[#1c1c22] to-[#121216] border border-borderPanel flex items-center justify-center text-cyan-400 mb-4 shadow-xl">
-              <iconify-icon icon="lucide:book-open" width="32" />
+  // Shared Chapter Row
+  const renderChapterRow = (sub: SubjectData, ch: ChapterData) => {
+    const isOpen = activeDropdownChapterId === ch.id;
+
+    return (
+      <div
+        key={ch.id}
+        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 sm:px-7 py-4 sm:py-5 border-b border-white/[0.06] last:border-b-0 hover:bg-white/[0.025] transition-colors relative ${
+          isOpen ? 'z-30' : 'z-0'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setSelectedChapterDetails({ chapter: ch, subject: sub })}
+          className={`flex items-start gap-4 sm:gap-5 flex-1 min-w-0 text-left cursor-pointer group/row rounded-xl ${FOCUS_RING}`}
+        >
+          <span
+            style={LANDING_NUMERAL_STYLE}
+            className="text-[14.5px] font-bold text-white/55 tabular-nums pt-0.5 shrink-0 w-7"
+          >
+            {String(ch.number).padStart(2, '0')}
+          </span>
+
+          <div className="flex flex-col gap-1.5 min-w-0 flex-1">
+            <h3 className="text-[17.5px] sm:text-[18.5px] font-bold text-white tracking-[-0.015em] leading-snug truncate">
+              {ch.title}
+            </h3>
+
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 text-[14px] sm:text-[14.5px] font-medium">
+              {ch.difficulty && (
+                <span
+                  className={`font-bold shrink-0 ${DIFFICULTY_COLOR[ch.difficulty]}`}
+                >
+                  {ch.difficulty}
+                </span>
+              )}
+              {ch.description && (
+                <>
+                  {ch.difficulty && (
+                    <span
+                      className="w-px h-3.5 bg-white/[0.18] shrink-0 hidden sm:inline-block"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="text-white/75 truncate flex-1 min-w-0 hidden sm:block">
+                    {ch.description}
+                  </span>
+                </>
+              )}
             </div>
-            <h2 className="text-[20px] sm:text-xl font-bold text-white tracking-tight mb-2">
+          </div>
+        </button>
+
+        <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
+          {renderMasterySignalBadge(sub, ch)}
+
+          <button
+            type="button"
+            onClick={() => setSelectedChapterDetails({ chapter: ch, subject: sub })}
+            aria-label={`Open ${ch.title} details`}
+            className={`w-9 h-9 rounded-full bg-transparent hover:bg-white/[0.06] text-white/45 hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+          >
+            <ChevronRight className="w-[18px] h-[18px]" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      id="page-subjects"
+      style={LANDING_SANS_STYLE}
+      className="flex flex-col h-full w-full bg-black text-white relative overflow-hidden"
+    >
+      {/* Header — Obsidian design system matched to Tasks & Documents */}
+      <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20">
+        <div className="min-w-0">
+          <h1 className="text-[28px] sm:text-[34px] font-bold text-white tracking-tight leading-none mb-2">
+            Subjects
+          </h1>
+          <p className="text-[15px] font-medium text-white/55">
+            <span>{subjects.length} {subjects.length === 1 ? 'subject' : 'subjects'}</span>
+              {summaries && <span> · {stats.mastered} of {stats.total} chapters exam-ready</span>}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5 sm:gap-3 w-full sm:w-auto justify-end shrink-0">
+          <button
+            type="button" id="cta-new-chapter" disabled={!canAddChapter}
+            onClick={() => {
+              setDefaultSubjectForNewChapter(subjects[0]?.id);
+              setIsNewChapterModalOpen(true);
+            }}
+            className={`flex-1 sm:flex-initial justify-center bg-[#000000] hover:bg-white/[0.06] text-white border border-white/[0.16] hover:border-white/30 px-5 sm:px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${FOCUS_RING}`}
+          >
+            <FilePlus2 className="w-4 h-4 text-white/80" aria-hidden="true" />
+            <span>Add Chapter</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsNewSubjectModalOpen(true)}
+            id="cta-new-subject"
+            className={`flex-1 sm:flex-initial justify-center bg-white hover:bg-zinc-200 text-black px-5 sm:px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 transition-all shadow-sm active:scale-95 cursor-pointer whitespace-nowrap shrink-0 ${FOCUS_RING}`}
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+            <span>New Subject</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Scrollable Full-Width Body */}
+      <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 sm:py-8 pb-24 md:pb-12 flex flex-col gap-6 scrollbar-hide">
+        {writeError && <p role="alert" className="text-rose-300">{writeError}</p>}
+        {overview.error && <p role="alert" className="text-rose-300">Could not load the curriculum. <button onClick={overview.refresh} className="underline">Retry</button></p>}
+        {subjects.length === 0 ? (
+          <div className="shrink-0 py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto">
+            <div className="w-16 h-16 rounded-2xl bg-[#050507] border border-white/[0.12] flex items-center justify-center text-white/80 mb-5">
+              <BookOpen className="w-8 h-8" aria-hidden="true" />
+            </div>
+            <h2 className="text-xl font-bold text-white tracking-tight mb-2">
               No subjects added yet
             </h2>
-            <p className="text-[14px] sm:text-[15px] text-zinc-400 leading-relaxed mb-6">
-              Add your courses and curriculum chapters to track topic mastery, study hours, and exam readiness.
+            <p className="text-[15px] text-white/55 leading-relaxed mb-6">
+              Add your courses and chapters to organize your syllabus.
             </p>
             <button
               type="button"
               onClick={() => setIsNewSubjectModalOpen(true)}
-              className="px-6 py-3 rounded-full bg-white text-black font-bold text-[14px] hover:bg-zinc-200 transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95"
+              className={`px-6 py-3 rounded-full bg-white hover:bg-white/90 text-black font-bold text-[15px] transition-colors inline-flex items-center gap-2 cursor-pointer ${FOCUS_RING}`}
             >
-              <iconify-icon icon="lucide:plus" width="16" />
-              <span>Add Your First Subject</span>
-            </button>
-          </div>
-        ) : overview.error ? (
-          <p role="alert" className="p-4 text-sm text-rose-300">
-            Could not load the curriculum. <button type="button" className="underline" onClick={overview.refresh}>Retry</button>
-          </p>
-        ) : overviewLoading ? (
-          <p role="status" className="p-4 text-sm text-zinc-400">Loading curriculum…</p>
-        ) : filteredSubjects.length === 0 ? (
-          <div className="bg-[#101012] border border-[#25252b] rounded-2xl py-16 sm:py-20 px-6 sm:px-12 text-center flex flex-col items-center justify-center my-6 animate-in fade-in zoom-in-95 duration-200">
-            <div className="w-16 h-16 rounded-2xl bg-[#1c1c20] border border-[#2e2e34] flex items-center justify-center text-zinc-400 mb-4 shadow-xl">
-              <iconify-icon icon="lucide:book-x" width="34" />
-            </div>
-            <h2 className="text-xl sm:text-xl font-bold text-white tracking-tight mb-2">
-              No chapters found
-            </h2>
-            <p className="text-[14.5px] sm:text-[15px] text-zinc-400 max-w-md mb-6 leading-relaxed">
-              Try adjusting your search query, selecting "All Levels", or reset your filters.
-            </p>
-            <button
-              onClick={() => {
-                setSearchQuery('');
-                setSelectedLevelFilter('all');
-                setSelectedDifficultyFilter('all');
-                setSelectedSubjectFilter('all');
-                if (typeof window !== 'undefined') {
-                  const url = new URL(window.location.href);
-                  url.searchParams.delete('q');
-                  url.searchParams.delete('search');
-                  url.searchParams.delete('subjects');
-                  url.searchParams.delete('subject');
-                  url.searchParams.delete('level');
-                  url.searchParams.delete('difficulty');
-                  window.history.replaceState(null, '', url.pathname + (url.search ? url.search : '?page=subjects'));
-                }
-              }}
-              className="px-6 py-2.5 bg-cardHover hover:bg-[#27272a] text-zinc-100 hover:text-white border border-[#383840] hover:border-zinc-500 rounded-xl text-[14px] font-bold transition-all shadow-md cursor-pointer active:scale-95"
-            >
-              Reset Filters
+              <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
+              <span>Add First Subject</span>
             </button>
           </div>
         ) : (
-            <div className="flex flex-col gap-6">
-              {/* Subject Box Variant Switcher Toolbar */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 pt-1 border-b border-white/5">
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-[17px] sm:text-lg font-bold text-white tracking-tight">
-                    Course Syllabus
-                  </h2>
-                  <span className="text-[12.5px] font-bold text-zinc-300 bg-[#16161a] border border-[#26262e] px-3 py-0.5 rounded-full">
-                    {filteredSubjects.length} {filteredSubjects.length === 1 ? 'subject' : 'subjects'}
-                  </span>
+          <>
+            {/* Unified Search + Enlarged Filter & Sort Toolbar */}
+            <div className="shrink-0 w-full flex flex-col gap-3">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full">
+                <div className="w-full sm:flex-1 min-w-0 flex items-center bg-[#050507] border border-white/[0.12] focus-within:border-white/35 rounded-2xl px-5 h-[52px] sm:h-[56px] transition-colors">
+                  <Search className="w-5 h-5 text-white/55 mr-3.5 shrink-0" aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    aria-label="Search courses and chapters"
+                    placeholder="Search chapters, theorems, formulas, or subjects..."
+                    className="bg-transparent border-none outline-none text-[15.5px] sm:text-[16px] text-white w-full placeholder:text-white/50 font-medium caret-white"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className={`text-white/55 hover:text-white p-1.5 rounded-lg hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+                    >
+                      <X className="w-[18px] h-[18px]" aria-hidden="true" />
+                    </button>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={toggleVisibleSubjects}
-                  className="px-3.5 py-2 rounded-xl text-[13px] font-semibold text-zinc-300 hover:text-white bg-[#101014] hover:bg-white/5 border border-[#24242e] transition-all flex items-center gap-2 cursor-pointer shadow-sm self-start sm:self-auto"
-                >
-                  <iconify-icon
-                    icon={
-                      allVisibleCollapsed
-                        ? 'lucide:unfold-vertical'
-                        : 'lucide:fold-vertical'
-                    }
-                    width="14"
-                  />
-                  <span>
-                    {allVisibleCollapsed
-                      ? 'Expand All'
-                      : 'Collapse All'}
-                  </span>
-                </button>
-              </div>
-
-              {visibleSubjects.map((sub) => {
-                const isCollapsed = !isExpanded(sub.id);
-                const subProgress = subjectProgress(sub.id);
-                const summary = summaries?.get(sub.id);
-                const chapterCount = summary?.chapter_count ?? 0;
-                const masteredInSub = summary?.mastered_count ?? 0;
-
-                return (
-                  <div
-                    key={sub.id}
-                    className="group rounded-2xl overflow-hidden transition-all duration-300 border bg-[#101012]"
-                    style={{
-                      borderColor: '#25252b',
-                      boxShadow: '0 4px 18px -2px rgba(0,0,0,0.5)',
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.borderColor = `${sub.color}55`;
-                      e.currentTarget.style.boxShadow = `0 8px 24px -4px rgba(0,0,0,0.6), 0 0 16px -4px ${sub.color}20`;
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.borderColor = '#25252b';
-                      e.currentTarget.style.boxShadow = '0 4px 18px -2px rgba(0,0,0,0.5)';
-                    }}
-                  >
-                    {/* Subject Header */}
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      aria-expanded={!isCollapsed}
-                      onClick={() => toggleSubject(sub.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          toggleSubject(sub.id);
-                        }
-                      }}
-                      className={`px-4 sm:px-6 py-4 sm:py-5 flex items-center justify-between cursor-pointer group-hover:bg-white/[0.02] transition-colors select-none ${
-                        !isCollapsed ? 'border-b' : ''
+                <div ref={filterMenuRef} className="flex items-center gap-2.5 shrink-0">
+                  {/* Enlarged Filter Button */}
+                  <div className="relative flex-1 sm:flex-initial">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenFilterMenu((prev) => (prev === 'filter' ? null : 'filter'))
+                      }
+                      aria-haspopup="dialog"
+                      aria-expanded={openFilterMenu === 'filter'}
+                      className={`w-full sm:w-auto inline-flex items-center justify-center gap-2.5 h-[48px] sm:h-[56px] px-4 sm:px-5 rounded-2xl bg-[#050507] border text-[14.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${FOCUS_RING} ${
+                        activeFilterCount > 0 || openFilterMenu === 'filter'
+                          ? 'border-white/30 text-white'
+                          : 'border-white/[0.14] text-white/80 hover:text-white hover:border-white/25'
                       }`}
-                      style={{
-                        borderBottomColor: !isCollapsed ? "#25252b" : undefined,
-                      }}
                     >
-                      <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                        {/* Dual-ring target halo beacon (7. Glow border) */}
-                        <div
-                          className="w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110"
-                          style={{ borderColor: sub.color, backgroundColor: `${sub.color}20` }}
+                      <SlidersHorizontal
+                        className="w-4 h-4 text-white/60 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>Filter</span>
+                      {activeFilterCount > 0 && (
+                        <span
+                          style={LANDING_NUMERAL_STYLE}
+                          className="min-w-[20px] h-[20px] px-1.5 rounded-md bg-white text-black text-[11.5px] font-extrabold tabular-nums inline-flex items-center justify-center"
                         >
+                          {activeFilterCount}
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`w-4 h-4 text-white/45 transition-transform ${
+                          openFilterMenu === 'filter' ? 'rotate-180 text-white' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    {openFilterMenu === 'filter' && (
+                      <div
+                        role="dialog"
+                        aria-label="Filter courses and chapters"
+                        className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-[280px] rounded-2xl bg-[#000000] border border-white/[0.16] p-3.5 z-40 shadow-[0_18px_42px_rgba(0,0,0,0.88)] flex flex-col gap-3.5"
+                      >
+                        {/* 1. Coefficient */}
+                        <div className="flex flex-col gap-1.5">
+                          <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-white/45">
+                            Coefficient
+                          </span>
                           <div
-                            className="w-1.5 h-1.5 rounded-full"
-                            style={{ backgroundColor: sub.color, boxShadow: `0 0 6px ${sub.color}` }}
-                          />
-                        </div>
-
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-                            <h3 className="text-base sm:text-[18px] font-bold text-white tracking-tight truncate">
-                              {sub.name}
-                            </h3>
-                            <span
-                              className="text-[11px] sm:text-[12px] font-bold px-2.5 py-0.5 rounded-full shrink-0"
-                              style={{
-                                backgroundColor: `${sub.color}15`,
-                                color: sub.color,
-                              }}
-                            >
-                              {subProgress}% Mastered
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 sm:gap-3 text-[12px] sm:text-[13px] text-zinc-200 mt-1 flex-wrap">
-                            {sub.professor && <span className="truncate">{sub.professor}</span>}
-                            {sub.coefficient && (
-                              <>
-                                <span>•</span>
-                                <span>Coef {sub.coefficient}</span>
-                              </>
-                            )}
-                            <span>•</span>
-                            <span>
-                              {chapterCount} chapter{chapterCount !== 1 ? 's' : ''} ({masteredInSub} mastered)
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-2">
-                        <div className="w-24 sm:w-32 bg-[#1b1b1e] h-2 rounded-full overflow-hidden border border-borderPanel hidden sm:block">
-                          <div
-                            className="h-full rounded-full transition-all duration-300"
-                            style={{
-                              width: `${subProgress}%`,
-                              backgroundColor: sub.color,
-                            }}
-                          />
-                        </div>
-
-                        <div className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 group-hover:text-white group-hover:translate-x-1 transition-all duration-200">
-                          <iconify-icon
-                            icon={isCollapsed ? 'lucide:chevron-down' : 'lucide:chevron-up'}
-                            width="18"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Chapters List */}
-                    {!isCollapsed && (
-                      <div className="p-3.5 sm:p-6 flex flex-col gap-3.5 bg-[#08080b]/95 border-t border-white/[0.03]">
-                        <CurriculumChapters key={filterKey} subjectId={sub.id} name={sub.name} filters={filters}
-                          version={chapterVersions[sub.id] ?? 0}>
-                          {(chapters) => chapters.length === 0 ? (
-                          <div className="p-8 text-center text-textMuted text-[14px]">
-                            No chapters recorded for {sub.name} yet.{' '}
+                            role="radiogroup"
+                            aria-label="Filter by coefficient"
+                            className="inline-flex items-center flex-wrap gap-1 rounded-xl bg-[#050507] border border-white/[0.12] p-0.5 w-full"
+                          >
                             <button
-                              disabled={!canAddChapter}
-                              onClick={() => {
-                                setDefaultSubjectForNewChapter(sub.id);
-                                setIsNewChapterModalOpen(true);
-                              }}
-                              className="text-white underline font-semibold hover:text-[#38bdf8]"
+                              type="button"
+                              role="radio"
+                              aria-checked={coeffFilter === 'all'}
+                              onClick={() => setCoeffFilter('all')}
+                              className={`flex-1 h-8 px-2 rounded-[8px] text-[13px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
+                                coeffFilter === 'all'
+                                  ? 'bg-white/[0.14] text-white'
+                                  : 'text-white/55 hover:text-white'
+                              }`}
                             >
-                              Add the first chapter
+                              All
                             </button>
-                          </div>
-                        ) : (
-                          chapters.map((ch) => {
-                            const levelMeta = LEVEL_META[ch.level];
-                            const isDropdownOpen = activeLevelDropdownChapterId === ch.id;
-
-                            return (
-                              <div
-                                key={ch.id}
-                                className="group bg-[#141417] hover:bg-[#18181c] border border-[#232328] hover:border-[#383842] rounded-2xl p-5 sm:p-6 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-5 shadow-sm"
-                              >
+                            {availableCoeffs.map((coeff) => {
+                              const key = String(coeff);
+                              const active = coeffFilter === key;
+                              return (
                                 <button
+                                  key={key}
                                   type="button"
-                                  onClick={() => setSelectedChapterDetails({ chapter: ch, subject: sub })}
-                                  className="flex items-start gap-4 min-w-0 flex-1 text-left p-1 -m-1 rounded-xl focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => setCoeffFilter(key)}
+                                  style={LANDING_NUMERAL_STYLE}
+                                  className={`flex-1 h-8 px-2 rounded-[8px] text-[13px] font-bold tabular-nums transition-colors cursor-pointer ${FOCUS_RING} ${
+                                    active
+                                      ? 'bg-white/[0.14] text-white'
+                                      : 'text-white/55 hover:text-white'
+                                  }`}
                                 >
-                                  <div className="w-11 h-11 rounded-xl bg-[#1a1a20] border border-[#2e2e36] flex items-center justify-center text-white text-[15px] font-bold shrink-0 shadow-inner mt-0.5 transition-colors">
-                                    {ch.number < 10 ? `0${ch.number}` : ch.number}
-                                  </div>
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-2.5 flex-wrap">
-                                      <h3 className="text-base sm:text-[17px] font-bold text-white tracking-tight leading-snug">
-                                        {ch.title}
-                                      </h3>
-                                      {ch.difficulty && (
-                                        <span
-                                          className={`text-[11px] font-bold px-2 py-0.5 rounded-md border uppercase tracking-wider ${
-                                            ch.difficulty === 'Hard'
-                                              ? 'bg-rose-500/10 text-rose-400 border-rose-500/25'
-                                              : ch.difficulty === 'Medium'
-                                              ? 'bg-amber-500/10 text-amber-400 border-amber-500/25'
-                                              : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
-                                          }`}
-                                        >
-                                          {ch.difficulty}
-                                        </span>
-                                      )}
-                                    </div>
-                                    {ch.description && (
-                                      <p className="text-[13px] sm:text-[14px] text-zinc-200 mt-1.5 leading-relaxed">
-                                        {ch.description}
-                                      </p>
-                                    )}
-                                  </div>
+                                  {coeff}
                                 </button>
+                              );
+                            })}
+                          </div>
+                        </div>
 
-                                <div className="flex items-center gap-3.5 shrink-0 self-end sm:self-center relative">
-                                  <span className="text-[13px] font-bold uppercase tracking-wider text-zinc-400 hidden sm:inline">
-                                    Level:
-                                  </span>
+                        {/* 2. Chapter Difficulty */}
+                        <div className="flex flex-col gap-1.5">
+                          <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-white/45">
+                            Chapter difficulty
+                          </span>
+                          <div
+                            role="radiogroup"
+                            aria-label="Filter by chapter difficulty"
+                            className="grid grid-cols-4 gap-0.5 rounded-xl bg-[#050507] border border-white/[0.12] p-0.5"
+                          >
+                            {(['all', 'Easy', 'Medium', 'Hard'] as const).map((diff) => {
+                              const active = difficultyFilter === diff;
+                              return (
+                                <button
+                                  key={diff}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={active}
+                                  onClick={() => setDifficultyFilter(diff)}
+                                  className={`h-8 rounded-[8px] text-[12.5px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
+                                    active
+                                      ? 'bg-white/[0.14] text-white'
+                                      : 'text-white/55 hover:text-white'
+                                  }`}
+                                >
+                                  {diff === 'all' ? 'All' : diff}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
 
-                                  <div className="relative">
-                                    <button
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setActiveLevelDropdownChapterId(
-                                          isDropdownOpen ? null : ch.id
-                                        );
-                                      }}
-                                      className={`h-10 px-4 rounded-xl border text-[13px] font-bold transition-all shadow-sm flex items-center gap-2.5 ${levelMeta.badgeBg} ${levelMeta.badgeText} ${levelMeta.badgeBorder} hover:brightness-125 cursor-pointer`}
-                                      title="Click to change chapter level"
-                                    >
-                                      <span className={`w-2.5 h-2.5 rounded-full ${levelMeta.dotBg}`} />
-                                      <span>{levelMeta.label}</span>
-                                      <iconify-icon
-                                        icon="lucide:chevron-down"
-                                        width="15"
-                                        className="opacity-70 ml-0.5"
-                                      />
-                                    </button>
-
-                                    {isDropdownOpen && (
-                                      <div
-                                        onClick={(e) => e.stopPropagation()}
-                                        className="absolute right-0 top-full mt-2 w-56 bg-[#121215] border border-[#2c2c32] rounded-xl shadow-2xl p-1.5 z-50 animate-in fade-in zoom-in-95 duration-150"
-                                      >
-                                        <div className="px-3 py-2 border-b border-[#222228] mb-1">
-                                          <span className="text-[11px] font-bold uppercase tracking-wider text-textMuted">
-                                            Change Mastery Level
-                                          </span>
-                                        </div>
-
-                                        {LEVEL_ORDER.map((lvlKey) => {
-                                          const meta = LEVEL_META[lvlKey];
-                                          const isSelected = ch.level === lvlKey;
-                                          return (
-                                            <button
-                                              key={lvlKey}
-                                              onClick={() =>
-                                                handleUpdateChapterLevel(sub.id, ch.id, lvlKey)
-                                              }
-                                              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-semibold transition-colors ${
-                                                isSelected
-                                                  ? 'bg-[#1e1e24] text-white'
-                                                  : 'text-zinc-300 hover:bg-[#18181c] hover:text-white'
-                                              }`}
-                                            >
-                                              <div className="flex items-center gap-2.5">
-                                                <span
-                                                  className={`w-2.5 h-2.5 rounded-full ${meta.dotBg}`}
-                                                />
-                                                <div className="flex flex-col text-left">
-                                                  <span className="leading-none">{meta.label}</span>
-                                                  <span className="text-[11px] text-textMuted mt-1">
-                                                    {meta.subtext}
-                                                  </span>
-                                                </div>
-                                              </div>
-                                              {isSelected && (
-                                                <iconify-icon
-                                                  icon="lucide:check"
-                                                  width="15"
-                                                  className="text-white shrink-0 ml-2"
-                                                />
-                                              )}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })
-                          )}
-                        </CurriculumChapters>
-
-                        {chapterCount > 0 && (
+                        {/* 3. Revision Focus Toggle */}
+                        <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-3">
+                          <div className="flex flex-col">
+                            <span className="text-[13.5px] font-semibold text-white/90 leading-tight">
+                              Hide mastered
+                            </span>
+                            <span className="text-[12px] text-white/50 leading-snug">
+                              Show only chapters left to review
+                            </span>
+                          </div>
                           <button
                             type="button"
-                            disabled={!canAddChapter}
-                            onClick={() => {
-                              setDefaultSubjectForNewChapter(sub.id);
-                              setIsNewChapterModalOpen(true);
-                            }}
-                            className="w-full py-2.5 px-4 rounded-xl border border-dashed border-[#2a2a30] hover:border-zinc-500 bg-[#121215]/40 hover:bg-[#16161a] text-zinc-400 hover:text-white text-[12.5px] font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer mt-1"
+                            role="switch"
+                            aria-checked={hideMastered}
+                            aria-label="Hide mastered chapters"
+                            onClick={() => setHideMastered((v) => !v)}
+                            className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 flex items-center border ${FOCUS_RING} ${
+                              hideMastered
+                                ? 'bg-white border-white justify-end'
+                                : 'bg-[#050507] border-white/[0.18] justify-start'
+                            }`}
                           >
-                            <iconify-icon icon="lucide:plus" width="14" />
-                            <span>Add Chapter to {sub.name}</span>
+                            <span
+                              className={`w-4 h-4 rounded-full transition-colors ${
+                                hideMastered ? 'bg-black' : 'bg-white/55'
+                              }`}
+                            />
                           </button>
+                        </div>
+
+                        {/* Reset Footer */}
+                        {activeFilterCount > 0 && (
+                          <div className="pt-2 border-t border-white/[0.08] flex items-center justify-end">
+                            <button
+                              type="button"
+                              onClick={clearFilters}
+                              className={`text-[12.5px] font-semibold text-white/60 hover:text-white px-2 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
+                            >
+                              Reset filters
+                            </button>
+                          </div>
                         )}
                       </div>
                     )}
                   </div>
-                );
-              })}
-              <CurriculumPagination label="Subject pages" page={subjectPage} hasNext={subjectPage < maxPage}
-                onChange={(page) => setPosition({ key: subjectPageKey, page })} />
+
+                  {/* Enlarged Sort Button */}
+                  <div className="relative flex-1 sm:flex-initial">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenFilterMenu((prev) => (prev === 'sort' ? null : 'sort'))
+                      }
+                      aria-haspopup="menu"
+                      aria-expanded={openFilterMenu === 'sort'}
+                      className={`w-full sm:w-auto inline-flex items-center justify-center gap-2.5 h-[48px] sm:h-[56px] px-4 sm:px-5 rounded-2xl bg-[#050507] border text-[14.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${FOCUS_RING} ${
+                        openFilterMenu === 'sort'
+                          ? 'border-white/30 text-white'
+                          : 'border-white/[0.14] text-white/80 hover:text-white hover:border-white/25'
+                      }`}
+                    >
+                      <ArrowUpDown
+                        className="w-4 h-4 text-white/60 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {sortBy === 'coeff'
+                          ? 'Coeff. ↓'
+                          : sortBy === 'chapters'
+                            ? 'Chapters ↓'
+                            : sortBy === 'priority'
+                              ? 'To review ↓'
+                              : 'A–Z'}
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-white/45 transition-transform ${
+                          openFilterMenu === 'sort' ? 'rotate-180 text-white' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    {openFilterMenu === 'sort' && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 top-full mt-2 w-52 rounded-2xl bg-[#000000] border border-white/[0.16] p-1.5 z-40 shadow-[0_18px_42px_rgba(0,0,0,0.9)]"
+                      >
+                        <div className="px-2.5 pt-1.5 pb-2 mb-1 border-b border-white/[0.08] text-[10.5px] font-bold uppercase tracking-[0.09em] text-white/45 select-none">
+                          Sort courses
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          {(
+                            [
+                              { id: 'coeff', label: 'Highest Coeff.' },
+                              { id: 'chapters', label: 'Most Chapters' },
+                              { id: 'priority', label: 'Most to Review' },
+                              { id: 'name', label: 'Name (A–Z)' },
+                            ] as const
+                          ).map((opt) => {
+                            const active = sortBy === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={active}
+                                onClick={() => {
+                                  setSortBy(opt.id);
+                                  setOpenFilterMenu(null);
+                                }}
+                                className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-[13px] font-semibold border transition-colors cursor-pointer ${FOCUS_RING} ${
+                                  active
+                                    ? 'bg-[#050507] border-white/[0.16] text-white'
+                                    : 'border-transparent text-white/75 hover:bg-white/[0.05] hover:text-white'
+                                }`}
+                              >
+                                <span>{opt.label}</span>
+                                {active && (
+                                  <Check className="w-3.5 h-3.5 text-white" aria-hidden="true" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Active Filter Chips Row (only shown when filters are active) */}
+              {activeFilterCount > 0 && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  {coeffFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setCoeffFilter('all')}
+                      aria-label={`Remove coefficient ${coeffFilter} filter`}
+                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-[#050507] border border-white/[0.16] text-[13px] font-semibold text-white hover:border-white/30 transition-colors cursor-pointer ${FOCUS_RING}`}
+                    >
+                      <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">
+                        Coeff. {coeffFilter}
+                      </span>
+                      <X className="w-3.5 h-3.5 text-white/55" aria-hidden="true" />
+                    </button>
+                  )}
+
+                  {difficultyFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setDifficultyFilter('all')}
+                      aria-label={`Remove ${difficultyFilter} difficulty filter`}
+                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-[#050507] border border-white/[0.16] text-[13px] font-semibold hover:border-white/30 transition-colors cursor-pointer ${FOCUS_RING} ${DIFFICULTY_COLOR[difficultyFilter]}`}
+                    >
+                      <span>{difficultyFilter}</span>
+                      <X className="w-3.5 h-3.5 text-white/55" aria-hidden="true" />
+                    </button>
+                  )}
+
+                  {hideMastered && (
+                    <button
+                      type="button"
+                      onClick={() => setHideMastered(false)}
+                      aria-label="Show mastered chapters"
+                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-[#050507] border border-white/[0.16] text-[13px] font-semibold text-white hover:border-white/30 transition-colors cursor-pointer ${FOCUS_RING}`}
+                    >
+                      <span>To review</span>
+                      <X className="w-3.5 h-3.5 text-white/55" aria-hidden="true" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className={`h-8 px-2.5 rounded-xl text-[13px] font-semibold text-white/55 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    Clear all
+                  </button>
+                </div>
+              )}
             </div>
-          )}
+
+            {/* Single-Header Obsidian Courses Table (matches Documents Files table) */}
+            <section className="shrink-0 rounded-2xl bg-[#050507] border border-white/[0.12] w-full">
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_130px_105px_115px_36px] items-center gap-4 px-5 sm:px-6 py-4 bg-[#000000] border-b border-white/[0.08] rounded-t-2xl">
+                <h2 className="text-[14px] sm:text-[14.5px] font-extrabold text-white/85 uppercase tracking-[0.09em]">
+                  Courses
+                </h2>
+                <div className="hidden sm:block text-[13px] font-bold text-white/65 uppercase tracking-[0.09em]">
+                  Chapters
+                </div>
+                <div className="hidden sm:block text-[13px] font-bold text-white/65 uppercase tracking-[0.09em] text-right">
+                  Coeff.
+                </div>
+                <div className="hidden sm:block text-[13px] font-bold text-white/65 uppercase tracking-[0.09em] text-right">
+                  Mastered
+                </div>
+                <div className="hidden sm:block" aria-hidden="true" />
+              </div>
+
+              {overviewLoading ? <div role="status" className="p-4 text-zinc-400">{!overview.error && 'Loading curriculum…'}</div> : !visibleSubjects.length ? (
+                <div className="px-6 py-16 text-center rounded-b-2xl">
+                  <p className="text-[16px] font-bold text-white mb-1.5">
+                    No matching courses or chapters
+                  </p>
+                  <p className="text-[14.5px] text-white/55 mb-5">
+                    Clear your search or active filters to view all courses.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className={`px-5 py-2.5 rounded-full bg-[#000000] border border-white/[0.16] hover:border-white/30 text-[14px] font-bold text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    Reset Filters
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="divide-y divide-white/[0.06]">
+                    {visibleSubjects.map((sub, idx) => {
+                      const isExpanded = courseExpanded(sub.id);
+                      const isLastCourse = idx === visibleSubjects.length - 1;
+                      const summary = summaries?.get(sub.id);
+                      const masteredCount = summary?.mastered_count ?? 0;
+                      const totalCount = summary?.chapter_count ?? 0;
+                      const isFullyMastered = totalCount > 0 && masteredCount === totalCount;
+                      const chapterCountLabel = hasChapterFilter ? (summary?.matching_count ?? 0) + ' / ' + totalCount : String(totalCount);
+
+                    return (
+                      <div key={sub.id} className="flex flex-col w-full">
+                        <button
+                          type="button"
+                          onClick={() => toggleSubject(sub.id)}
+                          aria-expanded={isExpanded}
+                          className={`grid grid-cols-1 sm:grid-cols-[1fr_130px_105px_115px_36px] items-center gap-2.5 sm:gap-4 px-5 sm:px-6 py-5 sm:py-[22px] hover:bg-white/[0.025] transition-colors cursor-pointer group w-full text-left ${FOCUS_RING} ${
+                            isLastCourse && !isExpanded ? 'rounded-b-2xl' : ''
+                          }`}
+                        >
+                          <div className="flex items-start min-w-0 sm:pr-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
+                                <h3 className="text-[19px] sm:text-[21px] font-extrabold text-white tracking-[-0.02em] truncate">
+                                  {sub.name}
+                                </h3>
+                                <ChevronDown
+                                  className={`sm:hidden w-[18px] h-[18px] text-white/55 shrink-0 transition-transform duration-200 ${
+                                    isExpanded ? 'rotate-180 text-white' : ''
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              </div>
+                              <span
+                                className={`text-[14.5px] sm:text-[15px] font-medium block truncate mt-1 ${
+                                  isFullyMastered ? 'text-[#facc15]' : 'text-white/85'
+                                }`}
+                              >
+                              {isFullyMastered ? 'All chapters mastered' : totalCount ? (totalCount - masteredCount) + ' to review' : 'No chapters yet'}
+                              </span>
+                              <div
+                                style={LANDING_NUMERAL_STYLE}
+                                className="flex sm:hidden items-center gap-2 text-[14px] font-semibold text-white/75 mt-2 tabular-nums"
+                              >
+                                <span className="text-white/95">
+                                  {chapterCountLabel} {totalCount === 1 ? 'chapter' : 'chapters'}
+                                </span>
+                                {sub.coefficient && (
+                                  <>
+                                    <span className="text-white/40">·</span>
+                                    <span className="text-white/90">Coeff. {sub.coefficient}</span>
+                                  </>
+                                )}
+                                <span className="text-white/40">·</span>
+                                <span className={masteredCount > 0 ? 'text-[#facc15] font-bold' : 'text-white/80'}>
+                                  {masteredCount}/{totalCount}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="hidden sm:block text-[15.5px] font-semibold text-white/95 whitespace-nowrap">
+                            <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">
+                              {chapterCountLabel}
+                            </span>{' '}
+                            {totalCount === 1 ? 'chapter' : 'chapters'}
+                          </div>
+
+                          <div
+                            style={LANDING_NUMERAL_STYLE}
+                            className="hidden sm:block text-[15.5px] font-semibold text-white/95 tabular-nums text-right whitespace-nowrap"
+                          >
+                            {sub.coefficient ? `Coeff. ${sub.coefficient}` : '—'}
+                          </div>
+
+                          <div
+                            style={LANDING_NUMERAL_STYLE}
+                            className="hidden sm:block text-[15.5px] font-medium text-white/65 tabular-nums text-right whitespace-nowrap"
+                          >
+                            <span
+                              className={
+                                masteredCount > 0
+                                  ? 'text-[#facc15] font-bold'
+                                  : 'text-white/85 font-semibold'
+                              }
+                            >
+                              {masteredCount}
+                            </span>{' '}
+                            / {totalCount}
+                          </div>
+
+                          <div className="hidden sm:flex justify-end" aria-hidden="true">
+                            <ChevronDown
+                              className={`w-[18px] h-[18px] transition-all duration-200 ${
+                                isExpanded
+                                  ? 'rotate-180 text-white'
+                                  : 'text-white/55 group-hover:text-white'
+                              }`}
+                            />
+                          </div>
+                        </button>
+
+                        {isExpanded && (
+                          <div
+                            className={`bg-[#000000] border-t border-white/[0.08] ${
+                              isLastCourse ? 'rounded-b-2xl' : ''
+                            }`}
+                          >
+                            <CurriculumChapters key={filterKey} subjectId={sub.id} name={sub.name}
+                              filters={filters} version={chapterVersions[sub.id] ?? 0}>
+                              {(visibleChapters) => <>
+                            {visibleChapters.length === 0 ? (
+                              <div className="px-5 sm:px-7 py-8 text-center">
+                                <p className="text-[14.5px] text-white/55 mb-3">
+                                  No chapters in {sub.name} yet.
+                                </p>
+                                <button
+                                  type="button"
+                                  disabled={!canAddChapter} aria-label={"Add Chapter to " + sub.name}
+                                    onClick={() => {
+                                      setDefaultSubjectForNewChapter(sub.id);
+                                    setIsNewChapterModalOpen(true);
+                                  }}
+                                  className={`px-4 py-2 rounded-full bg-[#050507] border border-white/[0.16] hover:border-white/30 text-[13.5px] font-bold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS_RING}`}
+                                >
+                                  <Plus className="w-4 h-4" aria-hidden="true" />
+                                  <span>Add first chapter</span>
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <div>{visibleChapters.map((ch) => renderChapterRow(sub, ch))}</div>
+
+                                <div
+                                  className={`px-5 sm:px-7 py-3.5 border-t border-white/[0.08] bg-[#050507] flex items-center justify-between gap-3 flex-wrap ${
+                                    isLastCourse ? 'rounded-b-2xl' : ''
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    disabled={!canAddChapter} aria-label={"Add Chapter to " + sub.name}
+                                    onClick={() => {
+                                      setDefaultSubjectForNewChapter(sub.id);
+                                      setIsNewChapterModalOpen(true);
+                                    }}
+                                    className={`inline-flex items-center gap-1.5 text-[14px] font-semibold text-white/65 hover:text-white transition-colors cursor-pointer py-1 ${FOCUS_RING} rounded-lg`}
+                                  >
+                                    <Plus className="w-4 h-4" aria-hidden="true" />
+                                    <span>Add chapter</span>
+                                  </button>
+
+                                  {onOpenNewSession && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = getNextUnmastered(visibleChapters);
+                                        onOpenNewSession({
+                                          title: next
+                                            ? `Revise ${next.title}`
+                                            : `Review ${sub.name}`,
+                                          subjectId: sub.id,
+                                        });
+                                      }}
+                                      className={`inline-flex items-center gap-1.5 text-[14px] font-semibold text-white/65 hover:text-white transition-colors cursor-pointer py-1 ${FOCUS_RING} rounded-lg`}
+                                    >
+                                      <Calendar className="w-4 h-4" aria-hidden="true" />
+                                      <span>Schedule revision</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                              </>}
+                            </CurriculumChapters>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  </div>
+                  <CurriculumPagination label="Subject pages" page={subjectPage}
+                    hasNext={subjectPage < maxPage} onChange={(page) => setPosition({ key: subjectPageKey, page })} />
+                </>
+              )}
+            </section>
+          </>
+        )}
       </div>
 
-      {/* New Subject Modal */}
-      {writeError && <p role="alert" className="shrink-0 px-5 py-2 text-sm text-rose-300">{writeError}</p>}
-      <NewSubjectModal
+      <Suspense fallback={null}>
+      {isNewSubjectModalOpen && <NewSubjectModal
         isOpen={isNewSubjectModalOpen}
         onClose={() => {
           setIsNewSubjectModalOpen(false);
           updateUrlParam('modal', null);
         }}
         onSubmit={onAddSubject}
-      />
+      />}
 
       {/* New Chapter Modal */}
       {isNewChapterModalOpen && <NewChapterModal
@@ -1170,7 +1151,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
       />}
 
       {/* Chapter Details Modal */}
-      <ChapterDetailsModal
+      {selectedChapterDetails && <ChapterDetailsModal
         isOpen={selectedChapterDetails !== null}
         chapter={selectedChapterDetails?.chapter || null}
         subject={selectedChapterDetails?.subject || null}
@@ -1193,7 +1174,8 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
             subjectId: sub.id,
           });
         }}
-      />
+      />}
+      </Suspense>
     </div>
   );
 };

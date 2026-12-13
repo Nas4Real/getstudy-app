@@ -1,42 +1,42 @@
-import React from 'react';
-import { printDate } from '@/lib/workspace/dates';
+import type React from 'react';
 import type { TaskData } from '../../types';
 
 interface TodayTasksProps {
-  tasks: TaskData[];
   onSelectTask: (task: TaskData) => void;
-  onToggleTask: (task: TaskData) => void;
   onViewAllTasks: () => void;
-  onOpenNewTask: () => void;
+  onOpenNewTask?: () => void;
+  tasks: TaskData[];
+  onToggleTask: (task: TaskData) => void;
 }
 
 export const TodayTasks: React.FC<TodayTasksProps> = ({
-  tasks,
-  onSelectTask,
-  onToggleTask,
-  onViewAllTasks,
-  onOpenNewTask,
+  tasks, onSelectTask, onToggleTask, onViewAllTasks, onOpenNewTask,
 }) => {
   const completedCount = tasks.filter((t) => t.completed).length;
   const isAllTasksDone = tasks.length > 0 && completedCount === tasks.length;
 
   return (
-    <section className="bg-[#101012] border border-[#25252b] rounded-[24px] p-6 sm:p-7 flex flex-col shadow-sm">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-5">
-        <div className="flex items-center gap-3">
-          <h2 className="text-xl sm:text-[22px] font-bold text-white tracking-tight">Today's Tasks</h2>
+    <section
+      style={{ fontFamily: '"Plus Jakarta Sans", sans-serif' }}
+      className="w-full flex flex-col gap-4 font-jakarta"
+    >
+      {/* Section Title Outside Box (Matching Today's Focus & Today's Schedule) */}
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <div className="flex items-center gap-3 min-w-0">
+          <h2 className="text-2xl sm:text-[26px] font-extrabold text-white tracking-[-0.025em] leading-tight whitespace-nowrap">
+            Today&apos;s Tasks
+          </h2>
           {isAllTasksDone ? (
-            <span className="text-xs sm:text-[13px] font-bold px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 inline-flex items-center gap-1">
-              <iconify-icon icon="lucide:check" width="14" />
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+              <iconify-icon icon="lucide:check" width="13" />
               <span>All Done</span>
             </span>
           ) : tasks.length === 0 ? (
-            <span className="text-xs sm:text-[13px] font-bold px-3 py-1 rounded-full bg-[#1b1b20] text-zinc-400 border border-[#2c2c34] inline-flex items-center">
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-white/[0.04] text-zinc-400 border border-white/[0.08] inline-flex items-center whitespace-nowrap shrink-0">
               0 Tasks
             </span>
           ) : (
-            <span className="text-xs sm:text-[13px] font-bold px-3 py-1 rounded-full bg-[#1b1b20] text-zinc-300 border border-[#2c2c34] inline-flex items-center">
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-white/[0.04] text-zinc-300 border border-white/[0.08] inline-flex items-center whitespace-nowrap shrink-0">
               {completedCount}/{tasks.length} Done
             </span>
           )}
@@ -44,15 +44,17 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
         <button
           type="button"
           onClick={onViewAllTasks}
-          className="text-[13.5px] sm:text-[14px] font-bold text-zinc-400 hover:text-white transition-colors cursor-pointer"
+          className="text-[13px] font-bold text-zinc-400 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           View All
         </button>
       </div>
 
+      <div className="bg-[#060609] border border-white/[0.08] rounded-2xl overflow-hidden shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] flex flex-col">
+
       {/* Celebratory Status Bar when all tasks are complete */}
       {isAllTasksDone && (
-        <div className="mb-4 px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-between text-xs text-emerald-300">
+        <div className="px-6 py-3 bg-emerald-500/[0.08] border-b border-emerald-500/20 flex items-center justify-between text-xs text-emerald-300">
           <div className="flex items-center gap-2 font-medium">
             <iconify-icon icon="lucide:check-circle-2" width="16" className="text-emerald-400 shrink-0" />
             <span>All tasks completed for today</span>
@@ -71,8 +73,8 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
       )}
 
       {tasks.length === 0 ? (
-        <div className="py-12 sm:py-14 px-6 text-center flex flex-col items-center justify-center bg-[#141418] border border-[#27272e] rounded-2xl">
-          <div className="w-14 h-14 rounded-2xl bg-[#1b1b21] border border-[#2c2c36] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+        <div className="py-12 sm:py-14 px-6 text-center flex flex-col items-center justify-center">
+          <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
             <iconify-icon icon="lucide:check-circle-2" width="26" />
           </div>
           <h3 className="text-lg sm:text-xl font-bold text-white mb-2 tracking-tight">No tasks for today</h3>
@@ -89,27 +91,30 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
           </button>
         </div>
       ) : (
-        <div className="flex flex-col gap-2.5 sm:gap-3">
+        <div className="flex flex-col divide-y divide-white/[0.06]">
           {tasks.map((task) => {
             const isCompleted = task.completed;
             const isUrgent = task.priority === 'High' && !isCompleted;
+            const isDueToday = !isCompleted;
 
             return (
               <div
                 key={task.id}
-                className={`flex items-center justify-between group hover:bg-[#18181c] py-3.5 sm:py-4 px-3.5 sm:px-4 -mx-3.5 rounded-2xl transition-colors gap-3.5 ${
-                  isCompleted ? 'bg-cardBg' : ''
-                }`}
+                className={`flex items-center justify-between group px-5 sm:px-6 py-5 sm:py-6 transition-colors gap-3 ${
+                  isUrgent
+                    ? 'bg-red-500/[0.055] hover:bg-red-500/[0.085]'
+                    : 'hover:bg-white/[0.025]'
+                } ${isCompleted ? 'opacity-50' : ''}`}
               >
                 {/* Accessible Checkbox */}
                 <button
                   type="button"
                   onClick={() => onToggleTask(task)}
                   aria-label={isCompleted ? `Mark ${task.title} as incomplete` : `Mark ${task.title} as completed`}
-                  className="group/chk w-9.5 h-9.5 sm:w-10 sm:h-10 flex items-center justify-center shrink-0 -ml-0.5 rounded-xl focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:outline-none cursor-pointer"
+                  className="group/chk w-8 h-8 flex items-center justify-center shrink-0 rounded-lg focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:outline-none cursor-pointer"
                 >
                   <div
-                    className={`w-[22px] h-[22px] sm:w-[23px] sm:h-[23px] rounded-[6px] border-[2px] flex items-center justify-center transition-all duration-200 transform active:scale-90 ${
+                    className={`w-5 h-5 rounded-md border-[2px] flex items-center justify-center transition-all duration-200 transform active:scale-90 ${
                       isCompleted
                         ? 'bg-emerald-500 border-emerald-500 text-black'
                         : isUrgent
@@ -119,7 +124,7 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
                   >
                     <iconify-icon
                       icon="lucide:check"
-                      width="14"
+                      width="13"
                       className={`text-black font-extrabold stroke-[3] transition-all duration-150 transform ${
                         isCompleted ? 'scale-100 opacity-100' : 'scale-0 opacity-0'
                       }`}
@@ -133,36 +138,37 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
                   onClick={() => onSelectTask(task)}
                   className="flex-1 flex items-center justify-between min-w-0 text-left p-1 -m-1 rounded-xl focus-visible:ring-2 focus-visible:ring-zinc-400 focus-visible:outline-none cursor-pointer"
                 >
-                  <div className="flex flex-col gap-1 min-w-0 flex-1 mr-3">
+                  <div className="flex flex-col gap-1 min-w-0 flex-1 mr-2">
                     <h3
-                      className={`text-[15.5px] sm:text-[16.5px] font-bold transition-all duration-200 leading-snug tracking-tight ${
+                      className={`text-lg sm:text-[19px] font-bold transition-all duration-200 leading-snug tracking-tight truncate ${
                         isCompleted
-                          ? 'text-textSubtle line-through decoration-zinc-500'
+                          ? 'text-zinc-500 line-through decoration-zinc-500'
                           : 'text-white group-hover:text-zinc-200'
                       }`}
                     >
                       {task.title}
                     </h3>
-                    <div className="flex items-center gap-2 text-[13px] sm:text-[13.5px] text-zinc-300 flex-wrap">
-                      <span className="text-zinc-300 font-medium flex items-center gap-1.5 shrink-0">
-                        <iconify-icon icon="lucide:calendar-clock" width="14" className="text-amber-400 shrink-0" />
-                        <span>{printDate(task.dueDate, { month: 'short', day: 'numeric' })}</span>
+                    <div className="flex items-center overflow-hidden text-ellipsis whitespace-nowrap">
+                      <span
+                        className={`text-xs sm:text-[13.5px] font-extrabold uppercase tracking-wider tabular-nums shrink-0 ${
+                          isDueToday ? 'text-red-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {isCompleted ? 'Completed' : 'Due today'}
                       </span>
-                      <span className="text-textSubtle">•</span>
-                      <span className="text-zinc-200 font-semibold shrink-0">{task.subject}</span>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    {/* Render priority pill only when active */}
+                    {/* Render bigger refined pill priority badge when active */}
                     {!isCompleted && (
                       <span
-                        className={`px-3 py-0.5 rounded-full text-xs sm:text-[12.5px] font-bold tabular-nums ${
+                        className={`px-3.5 py-1 rounded-full text-[13px] sm:text-[14px] font-bold tracking-tight whitespace-nowrap ${
                           task.priority === 'High'
-                            ? 'bg-red-500/15 text-red-400 border border-red-500/30'
+                            ? 'bg-red-500/15 text-red-400 border border-red-500/35'
                             : task.priority === 'Medium'
-                            ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                            : 'bg-zinc-800 text-zinc-300 border border-zinc-700/50'
+                            ? 'bg-amber-500/15 text-amber-400 border border-amber-500/35'
+                            : 'bg-zinc-800/90 text-zinc-300 border border-zinc-700/60'
                         }`}
                       >
                         {task.priority}
@@ -170,7 +176,7 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
                     )}
                     <iconify-icon
                       icon="lucide:chevron-right"
-                      width="17"
+                      width="16"
                       className="text-zinc-400 group-hover:text-white group-hover:translate-x-0.5 transition-all"
                     />
                   </div>
@@ -180,6 +186,7 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
           })}
         </div>
       )}
+      </div>
     </section>
   );
 };

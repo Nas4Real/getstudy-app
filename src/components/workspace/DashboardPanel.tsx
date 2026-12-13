@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { DashboardView } from '@/components/dashboard/DashboardView';
 import { NewTaskModal } from '@/components/modals/NewTaskModal';
@@ -14,10 +14,13 @@ import { useResource } from './useResource';
 import { useWorkspace } from './WorkspaceContext';
 
 export function DashboardPanel() {
-  const { subjects, zone, notify, notifications, refreshReminders } = useWorkspace();
+  const { subjects, zone, notify, notifications, refreshReminders, setPendingTasks } = useWorkspace();
   const router = useRouter();
   const load = useCallback(() => loadDashboard(browserSupabase(), subjects, zone), [subjects, zone]);
   const data = useResource(load);
+  useEffect(() => {
+    if (data.value) setPendingTasks(data.value.pending);
+  }, [data.value, setPendingTasks]);
   const [newTask, setNewTask] = useState(false);
   const [selectedTask, setSelectedTask] = useState<TaskData>();
   const [session, setSession] = useState<SessionData>();
@@ -32,10 +35,6 @@ export function DashboardPanel() {
   async function perform(operation: () => Promise<void>) {
     setError('');
     try { await operation(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not complete this action.'); }
-  }
-
-  function calendar(date?: string) {
-    router.push(date ? '/calendar?date=' + encodeURIComponent(date) : '/calendar');
   }
 
   function openCalendarAction(item: SessionData, action: 'edit' | 'delete') {
@@ -66,7 +65,7 @@ export function DashboardPanel() {
         })}
         onToggleTask={(task) => void perform(() => toggle(task))}
         onNavigateToTasks={() => router.push('/tasks')}
-        onNavigateToCalendar={calendar} />}
+        onNavigateToCalendar={() => router.push('/calendar')} />}
       {newTask && data.value && <NewTaskModal isOpen subjects={subjects} initialDate={data.value.date}
         onClose={() => setNewTask(false)} onSubmit={async (task) => {
           await saveTask(browserSupabase(), task);

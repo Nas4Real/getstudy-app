@@ -1,401 +1,265 @@
-import type { FC } from 'react';
-import type { ExamData, SessionData, TaskData } from '../../types';
+import React from 'react';
+import type { ExamData, SessionData } from '@/types';
 
 interface KpiCardsProps {
+  onSelectExam?: () => void;
+  onSelectSession?: () => void;
+  onNavigateToTasks?: () => void;
   exam?: ExamData;
   session?: SessionData;
-  classes: SessionData[];
-  tasks: TaskData[];
   pending: number;
   completed: number;
-  onSelectExam: () => void;
-  onSelectSession: () => void;
-  onNavigateToTasks: () => void;
+  dueToday: number;
+  urgent: number;
 }
 
-export const KpiCards: FC<KpiCardsProps> = ({
-  exam,
-  session,
-  classes,
-  tasks,
-  pending,
-  completed,
+export const KpiCards: React.FC<KpiCardsProps> = ({
   onSelectExam,
   onSelectSession,
   onNavigateToTasks,
+  exam, session, pending, completed, dueToday, urgent,
 }) => {
-  const attendedCount = classes.filter((item) => item.attended).length;
-  const upcomingCount = classes.filter((item) => item.status === 'upcoming').length;
-  const allClassesFinished = classes.length > 0 && !session;
-  const dueToday = tasks.filter((task) => !task.completed);
-  const urgentToday = dueToday.filter((task) => task.priority === 'High').length;
-
+  const taskState = pending > 0 ? 'active' : completed > 0 ? 'all-done' : 'empty';
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 w-full">
-      {/* Card 1: Upcoming Exam */}
-      {!exam ? (
-        <button
-          type="button"
-          onClick={onSelectExam}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-zinc-500 hover:bg-[#16161b] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none min-h-[168px]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Upcoming Exam
-            </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700/50 inline-flex items-center gap-1.5">
-              <iconify-icon icon="lucide:calendar-check" width="13" />
-              <span>None Soon</span>
-            </span>
-          </div>
+    <div
+      style={{ fontFamily: '"Plus Jakarta Sans", sans-serif' }}
+      className="flex flex-col gap-4 w-full font-jakarta"
+    >
+      {/* Section Title */}
+      <h2 className="text-2xl sm:text-[26px] font-extrabold text-white tracking-[-0.025em] leading-tight px-0.5">
+        Today&apos;s Focus
+      </h2>
 
-          <div className="my-3 flex flex-col gap-1">
-            <div className="text-xl sm:text-2xl font-bold text-white leading-tight tracking-tight group-hover:text-zinc-200 transition-colors">
-              No Exams Due
-            </div>
-            <div className="text-sm font-medium text-zinc-400">
-              No upcoming exams are scheduled
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-[13px] text-zinc-300 pt-3.5 border-t border-[#1f1f26] w-full">
-            <span className="flex items-center gap-1.5 font-medium text-zinc-300">
-              <iconify-icon icon="lucide:smile" width="15" className="text-emerald-400 shrink-0" />
-              <span>All clear • Keep up pace</span>
-            </span>
-            <div className="flex items-center gap-1 font-bold text-zinc-300 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0">
-              <span>Calendar</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
-            </div>
-          </div>
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={onSelectExam}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-red-500/50 hover:bg-[#171114] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:outline-none min-h-[168px]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Upcoming Exam
-            </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-red-500/10 text-red-400 border border-red-500/20 inline-flex items-center gap-1.5">
-              <iconify-icon icon="lucide:alert-circle" width="13" />
-              <span>{exam.countdown}</span>
-            </span>
-          </div>
-
-          <div className="my-3 flex flex-col gap-1">
-            <div className="text-xl sm:text-2xl font-bold text-white leading-tight tracking-tight group-hover:text-red-200 transition-colors">
-              {exam.title}
-            </div>
-            <div className="flex items-center gap-2 text-sm flex-wrap text-zinc-300">
-              <span className="font-bold text-red-400">{exam.subject}</span>
-              {exam.coefficient != null && (
-                <>
-                  <span className="text-textSubtle">•</span>
-                  <span className="font-medium text-zinc-300">Coeff {exam.coefficient}</span>
-                </>
-              )}
-              <span className="text-textSubtle">•</span>
-              <span className="font-medium text-zinc-300">{exam.duration}</span>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-[#1f1f26] w-full">
-            <div className="flex items-center gap-2 text-[13px] flex-wrap text-zinc-300">
-              <span className="flex items-center gap-1.5 font-medium">
-                <iconify-icon icon="lucide:map-pin" width="14" className="text-red-400 shrink-0" />
-                <span>{exam.room || 'Room not set'}</span>
+      {/* Main KPI Cards Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 w-full">
+        {/* Card 1: Upcoming Exam */}
+        {!exam ? (
+          <button
+            type="button"
+            onClick={onSelectExam}
+            className="w-full text-left bg-[#060609] border border-white/[0.08] rounded-2xl shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] p-6 flex flex-col justify-between shadow-sm hover:border-zinc-500 hover:bg-white/[0.02] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none min-h-[168px]"
+          >
+            <div className="flex items-center justify-between w-full">
+              <span className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
+                UPCOMING EXAM
               </span>
-              <span className="text-textSubtle">•</span>
-              <span className="flex items-center gap-1.5 font-medium">
-                <iconify-icon icon="lucide:clock" width="13" className="text-red-400 shrink-0" />
+              <span className="text-xs sm:text-[13px] font-bold text-zinc-400 tracking-wider uppercase">
+                NONE SOON
+              </span>
+            </div>
+
+            <div className="my-3 flex flex-col gap-1">
+              <div className="text-xl sm:text-2xl font-bold text-white leading-tight tracking-tight group-hover:text-zinc-200 transition-colors">
+                No Exams Due
+              </div>
+              <div className="text-sm font-medium text-zinc-400">
+                No upcoming exams scheduled
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-[13px] text-zinc-300 pt-3.5 border-t border-white/[0.06] w-full gap-3">
+              <span className="flex items-center gap-1.5 font-medium text-zinc-300 truncate">
+                <iconify-icon
+                  icon="lucide:smile"
+                  width="15"
+                  className="text-emerald-400 shrink-0"
+                />
+                <span className="truncate">All clear • Keep up pace</span>
+              </span>
+              <div className="flex items-center gap-1.5 text-sm sm:text-[15px] font-bold text-zinc-300 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0">
+                <span>Calendar</span>
+                <iconify-icon icon="lucide:chevron-right" width="16" />
+              </div>
+            </div>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onSelectExam}
+            className="w-full text-left bg-[#060609] border border-white/[0.08] rounded-2xl shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] p-6 flex flex-col justify-between shadow-sm hover:border-red-500/50 hover:bg-red-500/[0.03] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:outline-none min-h-[168px]"
+          >
+            <div className="flex items-center justify-between w-full">
+              <span className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
+                UPCOMING EXAM
+              </span>
+              <span className="text-xs sm:text-[14.5px] font-extrabold text-red-400 tracking-wider uppercase">
+                {exam.countdown.toUpperCase()}
+              </span>
+            </div>
+
+            <div className="my-3 flex flex-col gap-1">
+              <div className="text-xl sm:text-2xl font-bold text-white leading-tight tracking-tight group-hover:text-red-200 transition-colors">
+                {exam.title}
+              </div>
+              <div className="flex items-center gap-2 text-base sm:text-[16.5px] flex-wrap text-zinc-300">
+                <span className="font-bold text-red-400">{exam.subject}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-3.5 border-t border-white/[0.06] w-full gap-3">
+              <div className="flex items-center gap-2 text-sm sm:text-[15.5px] font-bold text-white tracking-tight tabular-nums whitespace-nowrap shrink-0">
+                <iconify-icon icon="lucide:clock" width="16" className="text-red-400 shrink-0" />
                 <span>{exam.time}</span>
-              </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-sm sm:text-[15px] font-extrabold text-red-400 group-hover:text-red-300 group-hover:translate-x-0.5 transition-all shrink-0">
+                <span>Details</span>
+                <iconify-icon icon="lucide:chevron-right" width="16" />
+              </div>
             </div>
-            <div className="flex items-center gap-1 font-bold text-red-400 group-hover:translate-x-0.5 transition-transform shrink-0">
-              <span>Details</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
-            </div>
-          </div>
-        </button>
-      )}
+          </button>
+        )}
 
-      {/* Card 2: Next Session */}
-      {!session && !allClassesFinished ? (
+        {/* Card 2: Next Session */}
         <button
           type="button"
           onClick={onSelectSession}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-amber-500/50 hover:bg-[#161410] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-none min-h-[168px]"
+          className="w-full text-left bg-[#060609] border border-white/[0.08] rounded-2xl shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] p-6 flex flex-col justify-between shadow-sm hover:border-sky-500/50 hover:bg-sky-500/[0.03] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none min-h-[168px]"
         >
           <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Today's Schedule
+            <span className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
+              NEXT SESSION
             </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 inline-flex items-center gap-1.5">
-              <iconify-icon icon="lucide:coffee" width="13" />
-              <span>Free Day</span>
-            </span>
-          </div>
-
-          <div className="my-3 flex flex-col gap-1">
-            <div className="text-xl sm:text-2xl font-bold text-white leading-tight tracking-tight group-hover:text-amber-200 transition-colors">
-              No Classes Today
-            </div>
-            <div className="text-sm font-medium text-zinc-400">
-              Independent study or rest period
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-[#1f1f26] w-full">
-            <div className="flex items-center gap-2 text-[13px] flex-wrap text-zinc-300">
-              <span className="flex items-center gap-1.5 font-medium">
-                <iconify-icon icon="lucide:calendar" width="14" className="text-amber-400 shrink-0" />
-                <span>Free schedule today</span>
-              </span>
-            </div>
-            <div className="flex items-center gap-1 font-bold text-amber-400 group-hover:translate-x-0.5 transition-transform shrink-0">
-              <span>Calendar</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
-            </div>
-          </div>
-        </button>
-      ) : !session ? (
-        <button
-          type="button"
-          onClick={onSelectSession}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-emerald-500/50 hover:bg-[#101713] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:outline-none min-h-[168px]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Today's Schedule
-            </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 inline-flex items-center gap-1.5">
-              <iconify-icon icon="lucide:check-check" width="13" />
-              <span>All Done</span>
-            </span>
-          </div>
-
-          <div className="my-3 flex flex-col gap-1">
-            <div className="text-xl sm:text-2xl font-bold text-white leading-tight tracking-tight group-hover:text-emerald-200 transition-colors">
-              Classes Finished
-            </div>
-            <div className="text-sm font-medium text-zinc-400">
-              {classes.length} {classes.length === 1 ? 'class has' : 'classes have'} ended today
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-[#1f1f26] w-full">
-            <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
-              <iconify-icon icon="lucide:sparkles" width="14" />
-              <span>Day schedule complete</span>
-            </span>
-            <div className="flex items-center gap-1 font-bold text-emerald-400 group-hover:translate-x-0.5 transition-transform shrink-0">
-              <span>Schedule</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
-            </div>
-          </div>
-        </button>
-      ) : session.status === 'current' ? (
-        <button
-          type="button"
-          onClick={onSelectSession}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-sky-500/50 hover:bg-[#10151a] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:outline-none min-h-[168px]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Next Session
-            </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/20 inline-flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
-              <span>In progress</span>
-            </span>
-          </div>
-
-          <div className="my-3 flex flex-col gap-1">
-            <div className="text-xl sm:text-2xl font-bold text-white leading-tight tracking-tight group-hover:text-sky-200 transition-colors">
-              {session.title}
-            </div>
-            <div className="flex items-center gap-2 text-sm flex-wrap text-zinc-300">
-              <span className="font-bold text-sky-400">{session.subject}</span>
-              <span className="text-textSubtle">•</span>
-              <span className="font-medium text-zinc-300">{session.professor || 'Professor not set'}</span>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-[#1f1f26] w-full">
-            <span className="flex items-center gap-2 text-zinc-300 font-medium">
-              <iconify-icon icon="lucide:check-circle-2" width="15" className="text-sky-400 shrink-0" />
-              <strong className="text-white">{attendedCount} attended</strong>
-              <span className="text-textSubtle">•</span>
-              <strong className="text-sky-300">{upcomingCount} upcoming</strong>
-            </span>
-            <div className="flex items-center gap-1 font-bold text-sky-400 group-hover:translate-x-0.5 transition-transform shrink-0">
-              <span>Schedule</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
-            </div>
-          </div>
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={onSelectSession}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-sky-500/50 hover:bg-[#10151a] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none min-h-[168px]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Next Session
-            </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-[#38bdf8]/10 text-[#38bdf8] border border-[#38bdf8]/20 inline-flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8]" />
-              <span>Upcoming</span>
+            <span className="text-xs sm:text-[14.5px] font-extrabold text-[#38bdf8] tracking-wider uppercase">
+              {session?.status === 'current' ? 'IN PROGRESS' : session ? 'TODAY' : 'ALL CLEAR'}
             </span>
           </div>
 
           <div className="my-3 flex flex-col gap-1">
             <div className="text-xl sm:text-2xl font-bold text-white leading-tight tracking-tight group-hover:text-cyan-200 transition-colors">
-              {session.title}
+              {session?.title ?? 'No more classes'}
             </div>
-            <div className="flex items-center gap-2 text-sm flex-wrap text-zinc-300">
-              <span className="font-bold text-[#38bdf8]">{session.subject}</span>
-              <span className="text-textSubtle">•</span>
-              <span className="font-medium text-zinc-300">{session.professor || 'Professor not set'}</span>
+            <div className="flex items-center gap-2 text-base sm:text-[16.5px] flex-wrap text-zinc-300">
+              <span className="font-bold text-[#38bdf8]">{session?.subject ?? 'Today'}</span>
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-[#1f1f26] w-full">
-            <div className="flex items-center gap-2 text-[13px] flex-wrap text-zinc-300">
-              <span className="flex items-center gap-1.5 font-medium">
-                <iconify-icon icon="lucide:map-pin" width="14" className="text-[#38bdf8] shrink-0" />
-                <span>{session.room || 'Room not set'}</span>
-              </span>
-              <span className="text-textSubtle">•</span>
-              <span className="flex items-center gap-1.5 font-medium text-cyan-200">
-                <iconify-icon icon="lucide:clock" width="13" className="text-[#38bdf8] shrink-0" />
-                <span>{session.time}</span>
-              </span>
+          <div className="flex items-center justify-between pt-3.5 border-t border-white/[0.06] w-full gap-3">
+            <div className="flex items-center gap-2 text-sm sm:text-[15.5px] font-bold text-white tracking-tight tabular-nums whitespace-nowrap shrink-0">
+              <iconify-icon
+                icon="lucide:clock"
+                width="16"
+                className="text-[#38bdf8] shrink-0"
+              />
+              <span>{session?.time ?? 'View calendar'}</span>
             </div>
-            <div className="flex items-center gap-1 font-bold text-[#38bdf8] group-hover:translate-x-0.5 transition-transform shrink-0">
+            <div className="flex items-center gap-1.5 text-sm sm:text-[15px] font-extrabold text-[#38bdf8] group-hover:text-sky-300 group-hover:translate-x-0.5 transition-all shrink-0">
               <span>Schedule</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
+              <iconify-icon icon="lucide:chevron-right" width="16" />
             </div>
           </div>
         </button>
-      )}
 
-      {/* Card 3: Tasks */}
-      {pending === 0 && completed === 0 ? (
-        <button
-          type="button"
-          onClick={onNavigateToTasks}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-zinc-500 hover:bg-[#16161b] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none min-h-[168px]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Active Tasks
-            </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700/50 inline-flex items-center gap-1.5">
-              <iconify-icon icon="lucide:check-circle" width="13" />
-              <span>All Clear</span>
-            </span>
-          </div>
+        {/* Card 3: Active Tasks */}
+        {taskState === 'empty' ? (
+          <button
+            type="button"
+            onClick={onNavigateToTasks}
+            className="w-full text-left bg-[#060609] border border-white/[0.08] rounded-2xl shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] p-6 flex flex-col justify-between shadow-sm hover:border-zinc-500 hover:bg-white/[0.02] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none min-h-[168px]"
+          >
+            <div className="flex items-center justify-between w-full">
+              <span className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
+                ACTIVE TASKS
+              </span>
+              <span className="text-xs sm:text-[13px] font-bold text-zinc-400 tracking-wider uppercase">
+                NONE DUE
+              </span>
+            </div>
 
-          <div className="my-3 flex items-baseline gap-3">
-            <div className="text-[28px] sm:text-3xl font-bold text-white leading-none tracking-tight tabular-nums group-hover:text-zinc-200 transition-colors">
-              00
+            <div className="my-3 flex items-baseline gap-3">
+              <div className="text-[36px] sm:text-[40px] font-extrabold text-white leading-none tracking-tight tabular-nums group-hover:text-zinc-200 transition-colors">
+                00
+              </div>
+              <div className="text-base sm:text-[17px] font-bold text-zinc-400 tracking-tight">
+                remaining
+              </div>
             </div>
-            <div className="text-sm font-medium text-zinc-400">
-              pending assignments
-            </div>
-          </div>
 
-          <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-[#1f1f26] w-full">
-            <span className="flex items-center gap-1.5 text-zinc-300 font-medium">
-              <iconify-icon icon="lucide:sparkles" width="14" className="text-emerald-400 shrink-0" />
-              <span>No deadlines due today</span>
-            </span>
-            <div className="flex items-center gap-1 font-bold text-zinc-300 group-hover:text-white group-hover:translate-x-0.5 transition-transform shrink-0">
-              <span>View Tasks</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
+            <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-white/[0.06] w-full gap-3">
+              <span className="flex items-center gap-1.5 text-zinc-400 font-medium truncate">
+                <iconify-icon
+                  icon="lucide:sparkles"
+                  width="14"
+                  className="text-emerald-400 shrink-0"
+                />
+                <span className="truncate">No deadlines due today</span>
+              </span>
+              <div className="flex items-center gap-1.5 text-sm sm:text-[15px] font-bold text-zinc-300 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0">
+                <span>View Tasks</span>
+                <iconify-icon icon="lucide:chevron-right" width="16" />
+              </div>
             </div>
-          </div>
-        </button>
-      ) : pending === 0 ? (
-        <button
-          type="button"
-          onClick={onNavigateToTasks}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-emerald-500/50 hover:bg-[#101713] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:outline-none min-h-[168px]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Active Tasks
-            </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 inline-flex items-center gap-1.5">
-              <iconify-icon icon="lucide:check-check" width="13" />
-              <span>100% Done</span>
-            </span>
-          </div>
+          </button>
+        ) : taskState === 'all-done' ? (
+          <button
+            type="button"
+            onClick={onNavigateToTasks}
+            className="w-full text-left bg-[#060609] border border-white/[0.08] rounded-2xl shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] p-6 flex flex-col justify-between shadow-sm hover:border-emerald-500/50 hover:bg-emerald-500/[0.03] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:outline-none min-h-[168px]"
+          >
+            <div className="flex items-center justify-between w-full">
+              <span className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
+                ACTIVE TASKS
+              </span>
+              <span className="text-xs sm:text-[14.5px] font-extrabold text-emerald-400 tracking-wider uppercase">
+                100% DONE
+              </span>
+            </div>
 
-          <div className="my-3 flex items-baseline gap-3">
-            <div className="text-[28px] sm:text-3xl font-bold text-white leading-none tracking-tight tabular-nums group-hover:text-emerald-200 transition-colors">
-              00
+            <div className="my-3 flex items-baseline gap-3">
+              <div className="text-[36px] sm:text-[40px] font-extrabold text-white leading-none tracking-tight tabular-nums group-hover:text-emerald-200 transition-colors">
+                00
+              </div>
+              <div className="text-base sm:text-[17px] font-bold text-emerald-400 tracking-tight">
+                remaining ({completed} done)
+              </div>
             </div>
-            <div className="text-sm font-semibold text-emerald-400">
-              pending ({completed} completed)
-            </div>
-          </div>
 
-          <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-[#1f1f26] w-full">
-            <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
-              <iconify-icon icon="lucide:check-circle-2" width="14" />
-              <span>You're completely caught up</span>
-            </span>
-            <div className="flex items-center gap-1 font-bold text-emerald-400 group-hover:translate-x-0.5 transition-transform shrink-0">
-              <span>View Tasks</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
+            <div className="flex items-center justify-between text-[13px] pt-3.5 border-t border-white/[0.06] w-full gap-3">
+              <span className="flex items-center gap-1.5 text-emerald-400 font-medium truncate">
+                <iconify-icon icon="lucide:check-circle-2" width="14" />
+                <span className="truncate">You're completely caught up</span>
+              </span>
+              <div className="flex items-center gap-1.5 text-sm sm:text-[15px] font-bold text-emerald-400 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-all shrink-0">
+                <span>View Tasks</span>
+                <iconify-icon icon="lucide:chevron-right" width="16" />
+              </div>
             </div>
-          </div>
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={onNavigateToTasks}
-          className="w-full text-left bg-[#101012] border border-[#25252b] rounded-[24px] p-6 flex flex-col justify-between shadow-sm hover:border-amber-500/50 hover:bg-[#161410] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-none min-h-[168px]"
-        >
-          <div className="flex items-center justify-between w-full">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Active Tasks
-            </span>
-            <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 inline-flex items-center gap-1.5">
-              <iconify-icon icon="lucide:clock" width="13" />
-              <span>{dueToday.length} due today</span>
-            </span>
-          </div>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onNavigateToTasks}
+            className="w-full text-left bg-[#060609] border border-white/[0.08] rounded-2xl shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] p-6 flex flex-col justify-between shadow-sm hover:border-amber-500/50 hover:bg-amber-500/[0.03] transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-none min-h-[168px]"
+          >
+            <div className="flex items-center justify-between w-full">
+              <span className="text-xs sm:text-sm font-bold tracking-wider text-white uppercase">
+                ACTIVE TASKS
+              </span>
+              <span className="text-xs sm:text-[14.5px] font-extrabold text-amber-400 tracking-wider uppercase">
+                {dueToday} DUE TODAY
+              </span>
+            </div>
 
-          <div className="my-3 flex items-baseline gap-3">
-            <div className="text-[28px] sm:text-3xl font-bold text-white leading-none tracking-tight tabular-nums group-hover:text-amber-200 transition-colors">
-              {String(pending).padStart(2, '0')}
+            <div className="my-3 flex items-baseline gap-3">
+              <div className="text-[36px] sm:text-[40px] font-extrabold text-white leading-none tracking-tight tabular-nums group-hover:text-amber-200 transition-colors">
+                {String(pending).padStart(2, '0')}
+              </div>
+              <div className="text-base sm:text-[17px] font-bold text-zinc-100 tracking-tight">
+                remaining
+              </div>
             </div>
-            <div className="text-sm font-medium text-zinc-300">
-              pending assignments
-            </div>
-          </div>
 
-          <div className="flex items-center justify-between text-xs sm:text-[13px] pt-3.5 border-t border-[#1f1f26] w-full">
-            <div className="flex items-center gap-1.5 text-zinc-300">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
-              <strong className="text-amber-300 font-semibold">{urgentToday} high</strong>
-              <span className="text-textSubtle">•</span>
-              <span className="text-zinc-300">{dueToday.length - urgentToday} other</span>
+            <div className="flex items-center justify-between pt-3.5 border-t border-white/[0.06] w-full gap-3">
+              <span className="text-xs sm:text-[13.5px] font-extrabold text-amber-400 uppercase tracking-wider tabular-nums">
+                {urgent} URGENT
+              </span>
+              <div className="flex items-center gap-1.5 text-sm sm:text-[15px] font-extrabold text-amber-400 group-hover:text-amber-300 group-hover:translate-x-0.5 transition-all shrink-0">
+                <span>Tasks</span>
+                <iconify-icon icon="lucide:chevron-right" width="16" />
+              </div>
             </div>
-            <div className="flex items-center gap-1 font-bold text-amber-400 group-hover:translate-x-0.5 transition-transform shrink-0">
-              <span>Tasks</span>
-              <iconify-icon icon="lucide:chevron-right" width="14" />
-            </div>
-          </div>
-        </button>
-      )}
+          </button>
+        )}
+      </div>
     </div>
   );
 };

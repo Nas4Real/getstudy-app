@@ -1,5 +1,19 @@
+import { workspaceToday } from '@/lib/workspace/dates';
+import { useWorkspace } from '../workspace/WorkspaceContext';
+import React, { memo } from 'react';
+import {
+  X,
+  Check,
+  Clock,
+  Calendar,
+  Trash2,
+  RotateCcw,
+  BookOpen,
+  FolderKanban,
+  FilePenLine,
+  FlaskConical,
+} from 'lucide-react';
 import { Dialog } from '../common/Dialog';
-import React from 'react';
 import type { TaskData } from '../../types';
 
 interface TaskDetailsModalProps {
@@ -11,7 +25,26 @@ interface TaskDetailsModalProps {
   onSubtaskChange?: (id: string, completed: boolean) => void;
 }
 
-export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
+
+const renderTypeIcon = (type?: string) => {
+  const t = (type || '').toLowerCase();
+  if (t.includes('read')) return <BookOpen className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />;
+  if (t.includes('project')) return <FolderKanban className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />;
+  if (t.includes('lab')) return <FlaskConical className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />;
+  return <FilePenLine className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />;
+};
+
+const TaskDetailsModalComponent: React.FC<TaskDetailsModalProps> = ({
   isOpen,
   task,
   onClose,
@@ -19,290 +52,217 @@ export const TaskDetailsModal: React.FC<TaskDetailsModalProps> = ({
   onDelete,
   onSubtaskChange,
 }) => {
-
+  const { zone } = useWorkspace();
   if (!isOpen || !task) return null;
   const data = task;
-  const subtasks = data.subtasks ?? [];
-  const isCompleted = Boolean(data.completed);
-
-  const getSubjectColor = (subject: string, explicitColor?: string) => {
-    if (explicitColor) return explicitColor;
-    const s = subject.toLowerCase();
-    if (s.includes('anal') || s.includes('math')) return '#06b6d4';
-    if (s.includes('méc') || s.includes('mec') || s.includes('m\u00e9th')) return '#3b82f6';
-    if (s.includes('phys')) return '#10b981';
-    if (s.includes('alg')) return '#ec4899';
-    if (s.includes('chim')) return '#a855f7';
-    return '#f59e0b';
-  };
-
-  const subjectColor = getSubjectColor(data.subject, data.subjectColor);
-  const taskType =
-    data.type ||
-    (data.title.toLowerCase().includes('assignment')
-      ? 'Assignment'
-      : data.title.toLowerCase().includes('lab')
-      ? 'Lab Report'
-      : data.title.toLowerCase().includes('read')
-      ? 'Reading'
-      : 'Exercise');
-
+  const subtasks = task.subtasks ?? [];
+  const isCompleted = task.completed;
+  const taskType = data.type ?? 'Task';
+  const dueDisplay = data.dueDate;
+  const isOverdue = !isCompleted && data.dueDate < workspaceToday(zone);
   const completedCount = subtasks.filter((st) => st.completed).length;
+
+  const isHigh = data.priority === 'High' && !isCompleted;
+  const isMedium = data.priority === 'Medium' && !isCompleted;
+  const activeBars = data.priority === 'High' ? 3 : data.priority === 'Medium' ? 2 : 1;
+  const barColor = isCompleted
+    ? 'bg-white/30'
+    : isHigh
+    ? 'bg-red-400'
+    : isMedium
+    ? 'bg-amber-400'
+    : 'bg-white/45';
 
   function toggleSubtask(index: number) {
     const step = subtasks[index];
     if (step?.id) onSubtaskChange?.(step.id, !step.completed);
   }
-
   const handleToggleComplete = onComplete;
-
   return (
     <Dialog label="Task details" onClose={onClose}>
-    <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-200"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <section
-        className="relative w-full max-w-[480px] rounded-2xl border border-[#2a2a2e] bg-[#101013] shadow-2xl animate-in zoom-in-95 duration-200 overflow-hidden flex flex-col max-h-[92vh]"
+      <div
+        style={LANDING_SANS_STYLE}
+        className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85"
+        onClick={onClose}
       >
-        {/* Subtle Ambient Top Glow */}
-        <div
-          className="absolute top-0 inset-x-0 h-28 opacity-20 pointer-events-none bg-gradient-to-b from-[var(--sub-color)] to-transparent"
-          style={{ '--sub-color': subjectColor } as React.CSSProperties}
-        />
-
-        {/* 1. Header (Consistent with Exam & Session Popups) */}
-        <div className="relative flex flex-col gap-3 px-4 sm:px-6 pt-5 sm:pt-6 pb-4 border-b border-[#202026]">
-          {/* Top row: Subject Pill, Priority Badge, Status Badge, Close */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/[0.05] border border-white/10 text-zinc-200">
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{ backgroundColor: subjectColor }}
-                />
-                {data.subject}
-              </span>
-
-              {/* Priority Badge */}
-              {data.priority === 'High' ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-500/10 text-red-400 border border-red-500/25">
-                  <span className="w-1.5 h-1.5 rounded-full bg-red-400" />
-                  High
-                </span>
-              ) : data.priority === 'Medium' ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/25">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                  Medium
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  Low
-                </span>
-              )}
-
-              {/* Status Badge */}
-              {isCompleted ? (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  Done
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800/80 text-zinc-400 border border-zinc-700/50">
-                  <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" />
-                  Pending
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close task details"
-              className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#171719] text-zinc-400 hover:bg-[#232326] hover:text-white transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px]"
-              title="Close (Esc)"
-            >
-              <iconify-icon icon="lucide:x" width="16" />
-            </button>
-          </div>
-
-          {/* Title with Interactive Checkbox & Metadata */}
-          <div className="flex items-start gap-3">
-            <button
-              type="button"
-              onClick={handleToggleComplete}
-              aria-label={isCompleted ? 'Mark task as incomplete' : 'Mark task as complete'}
-              className={`mt-1 w-5 h-5 rounded-[6px] border flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                isCompleted
-                  ? 'bg-emerald-500 border-emerald-500 text-black'
-                  : 'border-zinc-600 hover:border-zinc-400 bg-white/[0.02]'
-              }`}
-              title={isCompleted ? 'Mark as incomplete' : 'Mark as done'}
-            >
-              {isCompleted && (
-                <iconify-icon icon="lucide:check" width="13" className="text-black font-extrabold" />
-              )}
-            </button>
-
-            <div className="min-w-0 flex-1">
-              <h2
-                className={`text-lg font-bold tracking-tight leading-snug transition-colors ${
-                  isCompleted ? 'text-textSubtle line-through decoration-zinc-500' : 'text-white'
-                }`}
-              >
-                {data.title}
-              </h2>
-              <p className="mt-1 text-[12.5px] text-zinc-400 flex items-center gap-1.5">
-                <iconify-icon icon="lucide:calendar-clock" width="13" className="text-textSubtle" />
-                <span>{data.dueDate}</span>
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* 2. Body: Two-Card Layout */}
-        <div className="relative px-4 sm:px-6 py-4 sm:py-5 space-y-4 max-h-[65vh] overflow-y-auto">
-          {/* Card 1: Overview & Description (YouTube Style) */}
-          <div className="rounded-2xl bg-[#18181c] border border-[#26262e] p-4 text-[13px] flex flex-col gap-2.5">
-            {/* Top metadata stats line */}
-            <div className="flex items-center gap-2.5 text-white font-bold text-[13px] flex-wrap">
-              <span>{data.dueDate.startsWith('Due') ? data.dueDate : `Due ${data.dueDate}`}</span>
-              <span className="text-zinc-400 font-normal">•</span>
-              <span>{data.priority} Priority</span>
-              {taskType && (
-                <>
-                  <span className="text-zinc-400 font-normal">•</span>
-                  <span className="text-zinc-400 font-normal">{taskType}</span>
-                </>
-              )}
-            </div>
-
-            {/* Description text */}
-            <p className="text-zinc-300 leading-relaxed font-normal">
-              {data.description ||
-                'Complete the assigned exercises and prepare questions for the next session.'}
-            </p>
-          </div>
-
-          {/* Card 2: Subtasks Table (YouTube / Tracklist Style) */}
-          {subtasks.length > 0 && (
-            <div className="rounded-2xl bg-[#18181c] border border-[#26262e] overflow-hidden divide-y divide-[#24242c] text-[13px]">
-              {/* Table Header */}
-              <div className="px-4 py-2.5 bg-[#141418] flex items-center justify-between text-[12px] font-semibold text-zinc-400">
-                <span>Subtasks ({completedCount}/{subtasks.length})</span>
-                <span className="text-[11px] font-semibold text-zinc-400">
-                  {Math.round((completedCount / (subtasks.length || 1)) * 100)}% Done
-                </span>
-              </div>
-
-              {/* Subtask Rows */}
-              {subtasks.map((st, idx) => (
-                <div
-                  key={idx}
-                  onClick={() => toggleSubtask(idx)}
-                  className="px-4 py-2.5 flex items-center justify-between hover:bg-white/[0.02] transition-colors group cursor-pointer"
+        <section
+          tabIndex={-1}
+          data-autofocus
+          onClick={(e) => e.stopPropagation()}
+          style={{ contain: 'layout paint style' }}
+          className="relative w-full max-w-[540px] max-h-[88vh] rounded-2xl bg-[#050507] border border-white/[0.14] overflow-hidden flex flex-col outline-none focus:outline-none focus-visible:outline-none"
+        >
+          {/* Solid #000000 Framed Header */}
+          <div className="px-6 sm:px-7 pt-6 pb-5 bg-[#000000] border-b border-white/[0.1]">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <h2
+                  className={`text-[22px] sm:text-[24px] font-extrabold tracking-[-0.025em] leading-[1.2] ${
+                    isCompleted ? 'text-white/45 line-through decoration-white/35' : 'text-white'
+                  }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0 pr-2">
-                    {/* Interactive Custom Checkbox */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleSubtask(idx);
-                      }}
-                      className={`w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-all ${
-                        st.completed
-                          ? 'bg-emerald-500 border-emerald-500 text-black'
-                          : 'border-zinc-600 hover:border-zinc-400 bg-white/[0.02]'
-                      }`}
-                    >
-                      {st.completed && (
-                        <iconify-icon
-                          icon="lucide:check"
-                          width="12"
-                          className="text-black font-extrabold"
-                        />
-                      )}
-                    </button>
+                  {data.title}
+                </h2>
 
-                    <span className="text-[12px] font-semibold text-textSubtle w-5 shrink-0 group-hover:text-zinc-300">
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-
-                    <span
-                      className={`text-[13px] font-medium transition-colors truncate ${
-                        st.completed ? 'text-textSubtle line-through' : 'text-zinc-200 group-hover:text-white'
-                      }`}
-                    >
-                      {st.text}
-                    </span>
-                  </div>
-
+                <div className="flex items-center flex-wrap gap-x-3 gap-y-2 mt-3 text-[14.5px]">
                   <span
-                    className={`text-[11px] font-semibold px-2 py-0.5 rounded-md shrink-0 border ${
-                      st.completed
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
-                        : 'bg-zinc-800/80 text-zinc-400 border-zinc-700/50'
+                    style={LANDING_NUMERAL_STYLE}
+                    className={`inline-flex items-center gap-1.5 font-bold tabular-nums ${
+                      isOverdue ? 'text-red-400' : 'text-white/90'
                     }`}
                   >
-                    {st.completed ? 'Done' : 'Pending'}
+                    {isOverdue ? (
+                      <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Calendar className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>{dueDisplay}</span>
+                  </span>
+
+                  {data.subject && (
+                    <>
+                      <span className="w-px h-3.5 bg-white/[0.16] shrink-0" aria-hidden="true" />
+
+                      <span className="font-bold text-white/90">
+                        {data.subject}
+                      </span>
+                    </>
+                  )}
+
+                  <span className="w-px h-3.5 bg-white/[0.16] shrink-0" aria-hidden="true" />
+
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-white/80">
+                    {renderTypeIcon(taskType)}
+                    <span>{taskType}</span>
                   </span>
                 </div>
-              ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close task details"
+                title="Close (Esc)"
+                className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+              >
+                <X className="w-[18px] h-[18px]" aria-hidden="true" />
+              </button>
             </div>
-          )}
-        </div>
+          </div>
 
-        {/* 3. Footer */}
-        <div className="relative flex items-center justify-between border-t border-[#202026] px-4 sm:px-6 py-3.5 bg-[#0b0b0e] rounded-b-2xl">
-          <button
-            type="button"
-            onClick={onDelete}
-            className="text-[12.5px] font-medium text-textSubtle hover:text-red-400 transition-colors flex items-center gap-1.5 cursor-pointer"
-          >
-            <iconify-icon icon="lucide:trash-2" width="14" />
-            Delete Task
-          </button>
+          {/* Clean Body */}
+          <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-hide px-6 sm:px-7 py-5 flex flex-col gap-5">
+            {/* Concise Overview + Priority Signal */}
+            <div className="flex items-start justify-between gap-4">
+              <p className="text-[15.5px] text-white/90 leading-[1.6] font-normal flex-1">
+                {data.description || 'No notes added.'}
+              </p>
 
-          <div className="flex items-center gap-2.5">
+              <span
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#000000] border border-white/[0.12] shrink-0 whitespace-nowrap ${
+                  isCompleted ? 'text-white/40' : 'text-white/90'
+                }`}
+              >
+                <span className="inline-flex items-end gap-[2.5px] h-3.5" aria-hidden="true">
+                  <span className={`w-[2.5px] h-1.5 rounded-full ${activeBars >= 1 ? barColor : 'bg-white/15'}`} />
+                  <span className={`w-[2.5px] h-2.5 rounded-full ${activeBars >= 2 ? barColor : 'bg-white/15'}`} />
+                  <span className={`w-[2.5px] h-3.5 rounded-full ${activeBars >= 3 ? barColor : 'bg-white/15'}`} />
+                </span>
+                <span
+                  style={LANDING_NUMERAL_STYLE}
+                  className="text-[12px] font-bold uppercase tracking-[0.08em] leading-none"
+                >
+                  {data.priority}
+                </span>
+              </span>
+            </div>
+
+            {/* Clean Subtasks Checklist */}
+            {subtasks.length > 0 && (
+              <div className="pt-5 border-t border-white/[0.1] flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-[18px] sm:text-[19px] font-extrabold text-white tracking-[-0.02em]">
+                    Checklist
+                  </h3>
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className="text-[14px] font-bold text-white/60 tabular-nums"
+                  >
+                    {completedCount} / {subtasks.length}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-white/[0.08]">
+                  {subtasks.map((st, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => toggleSubtask(idx)}
+                      className={`w-full py-3 first:pt-1.5 last:pb-0.5 flex items-center gap-3.5 text-left group cursor-pointer transition-colors ${FOCUS_RING}`}
+                    >
+                      <span
+                        className={`w-5 h-5 rounded-full border-[1.75px] flex items-center justify-center shrink-0 transition-colors ${
+                          st.completed
+                            ? 'bg-emerald-500 border-emerald-500 text-black'
+                            : 'border-white/35 group-hover:border-white bg-transparent'
+                        }`}
+                      >
+                        {st.completed && <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />}
+                      </span>
+                      <span
+                        className={`text-[15.5px] font-medium leading-snug transition-colors ${
+                          st.completed
+                            ? 'text-white/40 line-through decoration-white/30'
+                            : 'text-white group-hover:text-white'
+                        }`}
+                      >
+                        {st.text}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Solid #000000 Footer */}
+          <div className="px-6 sm:px-7 py-4 border-t border-white/[0.1] bg-[#000000] flex items-center justify-between gap-3 shrink-0">
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-lg bg-[#222228] hover:bg-[#2c2c34] px-4 py-1.5 text-[12.5px] font-semibold text-white transition-colors cursor-pointer"
+              onClick={onDelete}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 -ml-2.5 rounded-lg text-[14px] font-semibold text-white/55 hover:text-red-400 hover:bg-red-500/[0.08] transition-colors cursor-pointer ${FOCUS_RING}`}
             >
-              Close
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
+              <span>Delete</span>
             </button>
 
-            {/* Clear, State-Aware Primary Action Button */}
             {isCompleted ? (
               <button
                 type="button"
                 onClick={handleToggleComplete}
-                className="group rounded-lg bg-emerald-500/15 hover:bg-red-500/10 border border-emerald-500/30 hover:border-red-500/30 px-4 py-1.5 text-[12.5px] font-semibold text-emerald-400 hover:text-red-400 transition-all flex items-center gap-1.5 cursor-pointer"
+                className={`group inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#050507] hover:bg-white/[0.08] border border-white/[0.16] hover:border-white/30 text-[14px] font-bold text-emerald-400 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
                 title="Click to reopen task"
               >
-                <iconify-icon icon="lucide:check-circle-2" width="14" className="group-hover:hidden" />
-                <iconify-icon icon="lucide:rotate-ccw" width="14" className="hidden group-hover:inline-block" />
+                <Check className="w-4 h-4 group-hover:hidden" aria-hidden="true" />
+                <RotateCcw className="w-4 h-4 hidden group-hover:inline-block" aria-hidden="true" />
                 <span className="group-hover:hidden">Completed</span>
-                <span className="hidden group-hover:inline">Mark Incomplete</span>
+                <span className="hidden group-hover:inline">Reopen</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={handleToggleComplete}
-                className="rounded-lg bg-white hover:bg-zinc-200 px-4 py-1.5 text-[12.5px] font-bold text-black transition-all flex items-center gap-1.5 cursor-pointer shadow-sm hover:shadow"
+                className={`inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black text-[14px] font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
               >
-                <iconify-icon icon="lucide:check" width="15" className="text-black stroke-[3]" />
-                Mark as Done
+                <Check className="w-4 h-4 stroke-[2.75]" aria-hidden="true" />
+                <span>Mark as done</span>
               </button>
             )}
           </div>
-        </div>
-      </section>
-    </div>
+        </section>
+      </div>
     </Dialog>
   );
 };
+
+export const TaskDetailsModal = memo(TaskDetailsModalComponent);

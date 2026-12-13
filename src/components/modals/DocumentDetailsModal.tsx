@@ -2,6 +2,26 @@ import { Dialog } from '../common/Dialog';
 import { useRef, useState } from 'react';
 import { documentCategories, type DocumentCategory } from '@/lib/workspace/documents';
 
+import type React from 'react';
+import {
+  X,
+  Calendar,
+  FileText,
+  Folder,
+  Trash2,
+  Download,
+} from 'lucide-react';
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
+
 export interface DocumentItem {
   id: string;
   storagePath: string;
@@ -52,101 +72,106 @@ export function DocumentDetailsModal({ document, onClose, onDownload, onDelete }
 
   return (
     <Dialog label="Document details" onClose={close}>
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in" aria-labelledby="doc-details-title">
-      <div className="relative w-full max-w-2xl rounded-2xl border border-borderPanel bg-[#101013] p-4 sm:p-6 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
-        {/* Modal Header */}
-        <div className="flex items-start justify-between pb-3.5 sm:pb-4 border-b border-borderPanel">
-          <div className="flex items-start gap-3.5">
-            <div
-              className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border mt-0.5"
-              style={{
-                backgroundColor: `${document.subjectColor || '#38bdf8'}15`,
-                borderColor: `${document.subjectColor || '#38bdf8'}35`,
-                color: document.subjectColor || '#38bdf8',
-              }}
-            >
-              <iconify-icon icon="lucide:file-text" width="22" />
-            </div>
+      <div
+        style={LANDING_SANS_STYLE}
+        className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85"
+        onClick={close}
+      >
+        <section
+          tabIndex={-1}
+          data-autofocus
+          onClick={(e) => e.stopPropagation()}
+          style={{ contain: 'layout paint style' }}
+          className="relative w-full max-w-[540px] max-h-[88vh] rounded-2xl bg-[#050507] border border-white/[0.14] overflow-hidden flex flex-col outline-none focus:outline-none focus-visible:outline-none"
+        >
+          {/* Solid #000000 Framed Header (1:1 match with TaskDetailsModal) */}
+          <div className="px-6 sm:px-7 pt-6 pb-5 bg-[#000000] border-b border-white/[0.1]">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="text-[22px] sm:text-[24px] font-extrabold text-white tracking-[-0.025em] leading-[1.2]">
+                  {document.title}
+                </h2>
 
+                <div className="flex items-center flex-wrap gap-x-3 gap-y-2 mt-3 text-[14.5px]">
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className="inline-flex items-center gap-1.5 font-bold text-white/90 tabular-nums"
+                  >
+                    <Calendar className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
+                    <span>{document.date}</span>
+                  </span>
+
+                  {document.subject && (
+                    <>
+                      <span className="w-px h-3.5 bg-white/[0.16] shrink-0" aria-hidden="true" />
+                      <span className="font-bold text-white/90">{document.subject}</span>
+                    </>
+                  )}
+
+                  <span className="w-px h-3.5 bg-white/[0.16] shrink-0" aria-hidden="true" />
+
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className="inline-flex items-center gap-1.5 font-semibold text-white/80 tabular-nums"
+                  >
+                    <FileText className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
+                    <span>
+                      {document.type || 'PDF'} · {document.size}
+                    </span>
+                  </span>
+
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={close}
+                aria-label="Close document details"
+                title="Close (Esc)"
+                className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+              >
+                <X className="w-[18px] h-[18px]" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Clean Body */}
+          <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-hide px-6 sm:px-7 py-5 flex flex-col gap-5">
+          <p className="text-white/90 break-all">{document.fileName}</p>
+          <p className="text-sm text-zinc-400">{documentCategories[document.category as DocumentCategory]}</p>
+          {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+          </div>
+
+          {/* Solid #000000 Framed Footer (1:1 match with TaskDetailsModal) */}
+          <div className="px-5 sm:px-7 py-4 border-t border-white/[0.1] bg-[#000000] flex items-center justify-between gap-2 sm:gap-3 shrink-0">
             <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span
-                  className="text-[11px] font-bold px-2 py-0.5 rounded-md border"
-                  style={{
-                    backgroundColor: `${document.subjectColor || '#38bdf8'}15`,
-                    borderColor: `${document.subjectColor || '#38bdf8'}35`,
-                    color: document.subjectColor || '#38bdf8',
+                <button
+                  type="button"
+                  disabled={!!operation}
+                  onClick={() => {
+                    if (confirmDelete) void perform('delete', onDelete);
+                    else setConfirmDelete(true);
                   }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 -ml-2 rounded-lg text-[14px] font-semibold text-white/55 hover:text-red-400 hover:bg-red-500/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${FOCUS_RING}`}
                 >
-                  {document.subject}
-                </span>
-                <span className="text-[11px] font-semibold text-zinc-400 bg-zinc-800/80 border border-zinc-700/60 px-2 py-0.5 rounded-md">
-                  {document.type}
-                </span>
-              </div>
+                  <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{confirmDelete ? 'Confirm delete' : 'Delete'}</span>
+                </button>
+            </div>
 
-              <h2 id="doc-details-title" className="text-lg font-bold text-white tracking-tight mt-1.5">
-                {document.title}
-              </h2>
-              <p className="text-[12px] font-medium text-zinc-400 mt-0.5">
-                Uploaded {document.date} • {document.size}
-              </p>
+            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void perform('download', onDownload)} disabled={!!operation}
+                className={`inline-flex items-center gap-1.5 sm:gap-2 px-4 sm:px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black text-[13.5px] sm:text-[14px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${FOCUS_RING}`}
+              >
+                <Download className="w-4 h-4 stroke-[2.5] shrink-0" aria-hidden="true" />
+                <span>Download</span>
+              </button>
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={close}
-            aria-label="Close document details"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white hover:bg-cardHover transition-colors cursor-pointer shrink-0 min-w-[44px] min-h-[44px]"
-          >
-            <iconify-icon icon="lucide:x" width="18" />
-          </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto space-y-4 py-4">
-          <div className="rounded-2xl border border-[#232328] bg-[#0c0c0f] p-5 shadow-sm">
-            <h3 className="text-sm font-bold text-white">File details</h3>
-            <p className="mt-2 break-all text-sm text-zinc-200">{document.fileName}</p>
-            <p className="mt-1 text-xs text-zinc-400">{documentCategories[document.category as DocumentCategory] ?? document.category}</p>
-          </div>
-          <dl className="grid grid-cols-3 gap-2.5 text-xs">
-            {[
-              ['Format', document.type],
-              ['File size', document.size],
-              ['Added date', document.date],
-            ].map(([label, value]) => (
-              <div key={label} className="rounded-xl border border-[#202026] bg-[#121216] p-3">
-                <dt className="text-[11px] font-bold uppercase text-textSubtle">{label}</dt>
-                <dd className="mt-0.5 font-bold text-zinc-200">{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-        {error && <p role="alert" className="pb-3 text-sm text-red-300">{error}</p>}
-        {confirmDelete && <p className="pb-3 text-sm text-zinc-300">Delete this document and its file?</p>}
-
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-borderPanel pt-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={close} disabled={Boolean(operation)}
-              className="flex items-center gap-1.5 rounded-xl border border-borderPanel bg-cardBg px-4 py-2.5 text-[13px] font-semibold text-zinc-200 hover:bg-cardHover">
-              <iconify-icon icon="lucide:x" width="14" /> Close
-            </button>
-            <button type="button" disabled={Boolean(operation)}
-              onClick={() => confirmDelete ? void perform('delete', onDelete) : setConfirmDelete(true)}
-              className="flex items-center gap-1.5 rounded-xl border border-red-500/25 px-3.5 py-2.5 text-[13px] font-semibold text-red-300 hover:bg-red-500/10 disabled:opacity-50">
-              <iconify-icon icon="lucide:trash-2" width="14" />
-              {operation === 'delete' ? 'Deleting…' : confirmDelete ? 'Confirm Delete' : 'Delete'}
-            </button>
-          </div>
-          <button type="button" onClick={() => void perform('download', onDownload)} disabled={Boolean(operation)}
-            className="flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-[13px] font-bold text-black shadow-sm hover:bg-zinc-200 disabled:opacity-50">
-            <iconify-icon icon="lucide:download" width="15" />
-            {operation === 'download' ? 'Downloading…' : 'Download File'}
-          </button>
-        </div>
+        </section>
       </div>
-    </div>
     </Dialog>
   );
-}
+};

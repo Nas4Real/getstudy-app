@@ -1,5 +1,15 @@
+import React, { useState, useRef, useEffect, memo } from 'react';
+import {
+  X,
+  Upload,
+  FileText,
+  Tag,
+  ChevronDown,
+  Check,
+  Loader2,
+  Plus,
+} from 'lucide-react';
 import { Dialog } from '../common/Dialog';
-import { useRef, useState, type FormEvent } from 'react';
 import { documentCategories, fileSizeLabel, type DocumentCategory, type DocumentReservation,
   type DocumentUploadData } from '@/lib/workspace/documents';
 import type { SubjectRow } from '@/lib/workspace/data';
@@ -12,56 +22,192 @@ interface UploadDocumentModalProps {
   onDiscard: (reservation: DocumentReservation) => Promise<void>;
 }
 
-export function UploadDocumentModal({ subjects, onClose, onUpload, onDiscard }: UploadDocumentModalProps) {
-  const [title, setTitle] = useState('');
-  const [selectedSubjectId, setSelectedSubjectId] = useState('');
-  const [category, setCategory] = useState<DocumentCategory>('problem_set');
-  const [selectedFile, setSelectedFile] = useState<File>();
-  const [reservation, setReservation] = useState<DocumentReservation>();
-  const [isUploading, setIsUploading] = useState(false);
-  const [error, setError] = useState('');
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const busy = useRef(false);
+interface QueuedFileItem {
+  id: string;
+  title: string;
+  fileName: string;
+  fileSize: string;
+  category: DocumentUploadData['category'];
+  file: File;
+  reservation?: DocumentReservation;
+}
 
-  function chooseFile(file: File | undefined) {
-    if (!file) return;
-    setError('');
-    setSelectedFile(file);
-    if (!title.trim()) setTitle(file.name.replace(/\.[^/.]+$/, '').slice(0, 240));
+const LANDING_SANS_STYLE: React.CSSProperties = {
+  fontFamily: '"Plus Jakarta Sans", sans-serif',
+};
+
+const LANDING_NUMERAL_STYLE: React.CSSProperties = {
+  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
+};
+
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
+
+const CATEGORIES = Object.keys(documentCategories) as DocumentCategory[];
+
+const formatDefaultTitleFromFileName = (fileName: string): string => {
+  const withoutExt = fileName.replace(/\.[^/.]+$/, '');
+  const cleaned = withoutExt.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned || fileName;
+};
+
+const guessCategory = (fileName: string): DocumentUploadData['category'] => {
+  const lower = fileName.toLowerCase();
+  if (
+    /summary|summar|resum|résum|fiche|synthese|synthèse|recap|cheat|formul/.test(lower)
+  ) {
+    return 'summary';
   }
+  if (/exam|concours|partiel|midterm|final|annale|bac|\bds\b/.test(lower)) {
+    return 'past_exam';
+  }
+  if (
+    /\btd\b|\btp\b|devoir|serie|série|exercice|exercise|problem|sheet|lab|corrig/.test(lower)
+  ) {
+    return 'problem_set';
+  }
+  if (/cours|course|chapitre|chapter|lecture|poly|note|slide/.test(lower)) {
+    return 'course_notes';
+  }
+  return 'summary';
+};
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy.current || !selectedFile || !title.trim()) return;
+const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
+  onClose, onUpload, subjects, onDiscard,
+}) => {
+  const [queuedFiles, setQueuedFiles] = useState<QueuedFileItem[]>([]);
+  const [queueError, setQueueError] = useState('');
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [subjectMenuOpen, setSubjectMenuOpen] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const busy = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const subjectRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!subjectMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (subjectRef.current && !subjectRef.current.contains(e.target as Node)) {
+        setSubjectMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [subjectMenuOpen]);
+
+  const appendFiles = (fileList: FileList | File[]) => {
+    if (busy.current) return;
+    const incoming = Array.from(fileList);
+    if (incoming.length === 0) return;
+
+    const newItems: QueuedFileItem[] = incoming.map((file, idx) => ({
+      id: `qf-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      title: formatDefaultTitleFromFileName(file.name),
+      file, fileName: file.name,
+      fileSize: fileSizeLabel(file.size),
+      category: guessCategory(file.name),
+
+    }));
+
+    setQueuedFiles((prev) => [...prev, ...newItems]);
+    setQueueError('');
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      appendFiles(e.target.files);
+      e.target.value = '';
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      appendFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleTitleChange = (id: string, nextTitle: string) => {
+    setQueuedFiles((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, title: nextTitle } : item))
+    );
+    if (queueError) setQueueError('');
+  };
+
+  const handleCategoryChange = (id: string, nextCategory: DocumentUploadData['category']) => {
+    setQueuedFiles((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? { ...item, category: nextCategory }
+          : item
+      )
+    );
+    setEditingCategoryId(null);
+  };
+
+  const currentSubject = subjects.find(s => s.id === selectedSubjectId);
+  const reserved = queuedFiles.some(item => item.reservation);
+
+  async function handleRemoveFile(id: string) {
+    if (busy.current) return;
+    const item = queuedFiles.find(entry => entry.id === id);
     busy.current = true;
     setIsUploading(true);
-    setError('');
     try {
-      await onUpload({ title: title.trim(), file: selectedFile, subjectId: selectedSubjectId || null, category },
-        reservation, setReservation);
-      onClose();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not upload this file.');
+      if (item?.reservation) await onDiscard(item.reservation);
+      setQueuedFiles(prev => prev.filter(entry => entry.id !== id));
+      setQueueError('');
+    } catch {
+      setQueueError('Could not discard the pending upload. Try again.');
     } finally {
       busy.current = false;
       setIsUploading(false);
     }
   }
 
-  async function cancel() {
+  async function handleClose() {
     if (busy.current) return;
-    if (!reservation) {
-      onClose();
-      return;
+    if (reserved) {
+      busy.current = true;
+      try {
+        for (const item of queuedFiles) {
+          if (item.reservation) await onDiscard(item.reservation);
+        }
+      } catch {
+        setQueueError('Could not discard the pending upload. Try again.');
+        return;
+      } finally {
+        busy.current = false;
+      }
     }
+    onClose();
+  }
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy.current || !queuedFiles.length) return;
     busy.current = true;
     setIsUploading(true);
-    setError('');
+    setQueueError('');
+    setSubjectMenuOpen(false);
+    setEditingCategoryId(null);
     try {
-      await onDiscard(reservation);
+      // Remove only published files. On failure retry with the original reservation.
+      for (const item of queuedFiles) {
+        await onUpload({
+          file: item.file, title: item.title.trim() || formatDefaultTitleFromFileName(item.file.name),
+          category: item.category, subjectId: currentSubject?.id ?? null,
+        }, item.reservation, reservation => {
+          setQueuedFiles(prev => prev.map(entry => entry.id === item.id ? { ...entry, reservation } : entry));
+        });
+        setQueuedFiles(prev => prev.filter(entry => entry.id !== item.id));
+      }
       onClose();
-    } catch {
-      setError('Could not discard this upload. Try Cancel again.');
+    } catch (cause) {
+      setQueueError(cause instanceof Error ? cause.message : 'Could not finish uploading. Try again.');
     } finally {
       busy.current = false;
       setIsUploading(false);
@@ -69,157 +215,363 @@ export function UploadDocumentModal({ subjects, onClose, onUpload, onDiscard }: 
   }
 
   return (
-    <Dialog label="Upload Document" onClose={() => void cancel()}>
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in" aria-labelledby="upload-modal-title">
-      <div className="relative w-full max-w-lg rounded-2xl border border-borderPanel bg-[#101013] p-4 sm:p-6 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between pb-4 sm:pb-5 border-b border-[#232328]">
-          <div className="flex items-center gap-3 sm:gap-3.5">
-            <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 flex items-center justify-center shrink-0">
-              <iconify-icon icon="lucide:file-up" width="20" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 id="upload-modal-title" className="text-base sm:text-[18px] font-bold text-white tracking-tight">Upload Study Document</h2>
-                </div>
-              <p className="text-[13px] font-medium text-zinc-400 mt-0.5">
-                Upload lecture notes, problem sets, or past exams to your private library.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void cancel()}
-            disabled={isUploading}
-            aria-label="Close upload dialog"
-            className="w-8 h-8 rounded-xl flex items-center justify-center text-zinc-400 hover:text-white hover:bg-[#1a1a20] transition-colors focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none shrink-0 min-w-[44px] min-h-[44px]"
-          >
-            <iconify-icon icon="lucide:x" width="18" />
-          </button>
-        </div>
-
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto py-5 flex flex-col gap-5">
-          <fieldset disabled={isUploading || Boolean(reservation)} className="flex min-w-0 flex-col gap-5">
-          {/* File Dropzone */}
-          <div>
-            <label htmlFor="doc-file-input" className="block text-[13px] font-semibold text-zinc-300 mb-2">Attached File</label>
+    <Dialog
+      label="Upload Documents"
+      onClose={() => {
+        if (subjectMenuOpen) {
+          setSubjectMenuOpen(false);
+        } else if (editingCategoryId) {
+          setEditingCategoryId(null);
+        } else {
+          handleClose();
+        }
+      }}
+    >
+      <div
+        style={LANDING_SANS_STYLE}
+        className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85"
+        onClick={handleClose}
+      >
+        <section
+          tabIndex={-1}
+          data-autofocus
+          onClick={(e) => e.stopPropagation()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDragging) setIsDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setIsDragging(false);
+            }
+          }}
+          onDrop={handleDrop}
+          className={`relative w-full max-w-[580px] rounded-2xl bg-[#050507] border transition-colors flex flex-col outline-none focus:outline-none focus-visible:outline-none ${
+            isDragging ? 'border-white/45' : 'border-white/[0.14]'
+          }`}
+        >
+          <form inert={isUploading} onSubmit={handleSubmit} noValidate className="flex flex-col">
+            {/* Hidden Multi-File Input */}
             <input
               id="doc-file-input"
               type="file"
+              multiple
               ref={fileInputRef}
-              onChange={(event) => chooseFile(event.target.files?.[0])}
+              onChange={handleFileChange}
               className="hidden"
               accept=".pdf,.docx,.doc,.txt,.tex,.png,.jpg,.jpeg"
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Upload document file"
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                event.preventDefault();
-                if (!isUploading && !reservation) chooseFile(event.dataTransfer.files[0]);
-              }}
-              className="w-full border-2 border-dashed border-[#2c2c34] hover:border-zinc-500 rounded-xl p-5 bg-[#141417] flex flex-col items-center justify-center text-center cursor-pointer transition-colors group focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none"
-            >
-              <div className="w-10 h-10 rounded-full bg-[#1e1e24] flex items-center justify-center text-zinc-400 group-hover:text-white transition-colors mb-2">
-                <iconify-icon icon="lucide:upload-cloud" width="20" />
+
+            {/* 1. Solid #000000 Framed Header */}
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.1] rounded-t-2xl flex items-center justify-between gap-3">
+              <div className="flex items-baseline gap-2.5 min-w-0">
+                <h2 className="text-[19px] sm:text-[20px] font-extrabold text-white tracking-[-0.025em] leading-none">
+                  Upload files
+                </h2>
+                {queuedFiles.length > 0 && (
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className="text-[13px] font-semibold text-white/55 tabular-nums"
+                  >
+                    {queuedFiles.length} {queuedFiles.length === 1 ? 'file' : 'files'}
+                  </span>
+                )}
               </div>
-              <span className="text-[13px] font-bold text-white">
-                {selectedFile ? selectedFile.name : 'Click to select or drag & drop'}
-              </span>
-              <span className="text-[11px] text-zinc-400 mt-0.5">
-                {selectedFile ? `Size: ${fileSizeLabel(selectedFile.size)} (Click to change)` : 'PDF, DOC, DOCX, TXT, TEX, PNG or JPEG up to 50 MB'}
-              </span>
-            </button>
-          </div>
 
-          {/* Document Title */}
-          <div>
-            <label htmlFor="doc-title" className="block text-[13px] font-semibold text-zinc-300 mb-2">Document Title</label>
-            <input
-              id="doc-title"
-              type="text"
-              required
-              maxLength={240}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Devoir de Contrôle N°2 - Corrigé Détaillé"
-              className="w-full h-11 bg-[#141417] border border-borderPanel rounded-xl px-4 text-[14px] text-white placeholder:text-zinc-400 focus:outline-none focus:border-white/50 focus:ring-1 focus:ring-white/10 transition-colors"
-            />
-          </div>
-
-          {/* Subject & Category Grid */}
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="doc-subject" className="block text-[13px] font-semibold text-zinc-300 mb-2">Subject</label>
-              <select
-                id="doc-subject"
-                value={selectedSubjectId}
-                onChange={(e) => setSelectedSubjectId(e.target.value)}
-                className="w-full h-11 bg-[#141417] border border-borderPanel rounded-xl px-3 text-[13px] font-semibold text-white focus:outline-none focus:border-white/50 focus:ring-1 focus:ring-white/10 transition-colors"
+              <button
+                type="button"
+                onClick={handleClose}
+                aria-label="Close upload popup"
+                title="Close (Esc)"
+                className={`w-8 h-8 -mr-1 rounded-full text-white/65 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
               >
-                <option value="">No subject</option>
-                {subjects.map((sub) => (
-                  <option key={sub.id} value={sub.id} className="bg-cardBg text-white">
-                    {sub.name}
-                  </option>
-                ))}
-              </select>
+                <X className="w-[18px] h-[18px]" aria-hidden="true" />
+              </button>
             </div>
 
-            <div>
-              <label htmlFor="doc-category" className="block text-[13px] font-semibold text-zinc-300 mb-2">Category</label>
-              <select
-                id="doc-category"
-                value={category}
-                onChange={(e) => setCategory(e.target.value as DocumentCategory)}
-                className="w-full h-11 bg-[#141417] border border-borderPanel rounded-xl px-3 text-[13px] font-semibold text-white focus:outline-none focus:border-white/50 focus:ring-1 focus:ring-white/10 transition-colors"
-              >
-                {Object.entries(documentCategories).map(([value, label]) => (
-                  <option key={value} value={value}>{label}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          </fieldset>
-          {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
-
-          {/* Modal Actions */}
-          <div className="pt-3 border-t border-borderPanel flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => void cancel()}
-              disabled={isUploading}
-              className="px-4 py-2.5 rounded-xl border border-red-500/25 bg-red-500/10 hover:bg-red-500/20 text-red-400 font-semibold text-[13px] transition-all flex items-center gap-1.5 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none"
-            >
-              <iconify-icon icon="lucide:x" width="14" />
-              <span>Cancel</span>
-            </button>
-
-            <button
-              type="submit"
-              disabled={isUploading || !selectedFile || !title.trim()}
-              className="px-5 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-black font-bold text-[13px] transition-all shadow-sm flex items-center gap-2 active:scale-95 disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:outline-none"
-            >
-              {isUploading ? (
-                <>
-                  <iconify-icon icon="lucide:loader-2" width="15" className="animate-spin" />
-                  <span>Uploading...</span>
-                </>
+            {/* 2. File Queue & Bulk Dropzone */}
+            <div className="px-6 py-5 flex flex-col gap-3.5">
+              {queuedFiles.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Select one or more files to upload"
+                  className={`w-full rounded-xl border border-dashed bg-[#000000] px-5 py-9 flex flex-col items-center justify-center text-center cursor-pointer transition-colors group ${FOCUS_RING} ${
+                    isDragging
+                      ? 'border-white/50 bg-white/[0.04]'
+                      : 'border-white/[0.18] hover:border-white/35'
+                  }`}
+                >
+                  <Upload
+                    className="w-6 h-6 text-white/60 group-hover:text-white transition-colors mb-2.5"
+                    aria-hidden="true"
+                  />
+                  <span className="text-[15px] font-bold text-white">
+                    Drop files here or click to browse
+                  </span>
+                  <span
+                    style={LANDING_NUMERAL_STYLE}
+                    className="text-[13px] text-white/55 mt-1"
+                  >
+                    Upload one or multiple files · PDF, DOCX, LaTeX, images
+                  </span>
+                </button>
               ) : (
                 <>
-                  <iconify-icon icon="lucide:check" width="15" />
-                  <span>Upload Document</span>
+                  {/* Scrollable Multi-File Queue */}
+                  <div className="max-h-[270px] overflow-y-auto overscroll-contain scrollbar-hide rounded-xl border border-white/[0.12] bg-[#000000] divide-y divide-white/[0.08]">
+                    {queuedFiles.map((item) => {
+                      const isEditingCat = editingCategoryId === item.id;
+                      return (
+                        <div key={item.id} className="px-4 py-3.5 flex flex-col gap-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-start gap-2.5 sm:gap-3">
+                            <div className="flex items-start gap-3 flex-1 min-w-0">
+                              <FileText
+                                className="w-[18px] h-[18px] text-white/55 shrink-0 mt-1"
+                                aria-hidden="true"
+                              />
+
+                              <div className="flex-1 min-w-0">
+                                <input
+                                  type="text"
+                                  value={item.title} maxLength={240} disabled={Boolean(item.reservation)}
+                                  aria-label={`Title for ${item.fileName}`}
+                                  onChange={(e) => handleTitleChange(item.id, e.target.value)}
+                                  placeholder={formatDefaultTitleFromFileName(item.fileName)}
+                                  className="w-full bg-transparent text-[15.5px] font-bold text-white placeholder:text-white/45 outline-none tracking-[-0.015em] caret-white"
+                                />
+                                <span
+                                  style={LANDING_NUMERAL_STYLE}
+                                  className="text-[12.5px] font-medium text-white/55 tabular-nums block truncate mt-0.5"
+                                >
+                                  {item.fileName} · {item.fileSize}
+                                </span>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFile(item.id)}
+                                aria-label={`Remove ${item.fileName}`}
+                                className={`sm:hidden w-8 h-8 -mr-1 rounded-lg text-white/50 hover:text-red-400 hover:bg-red-500/[0.1] flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+                              >
+                                <X className="w-4 h-4" aria-hidden="true" />
+                              </button>
+                            </div>
+
+                            <div className="flex items-center justify-between sm:justify-end gap-2 pl-[30px] sm:pl-0 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingCategoryId((prev) =>
+                                    prev === item.id ? null : item.id
+                                  )
+                                }
+                                aria-expanded={isEditingCat}
+                              disabled={Boolean(item.reservation)}
+                              title="Click to change category"
+                                className={`h-8 px-2.5 rounded-lg border text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${FOCUS_RING} ${
+                                  isEditingCat
+                                    ? 'bg-white/[0.14] border-white/30 text-white'
+                                    : 'bg-[#050507] border-white/[0.14] text-white/85 hover:text-white hover:border-white/30'
+                                }`}
+                              >
+                                <span>{documentCategories[item.category]}</span>
+                                <ChevronDown
+                                  className={`w-3 h-3 text-white/55 transition-transform ${
+                                    isEditingCat ? 'rotate-180 text-white' : ''
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFile(item.id)}
+                                aria-label={`Remove ${item.fileName}`}
+                                className={`hidden sm:flex w-8 h-8 -mr-1 rounded-lg text-white/50 hover:text-red-400 hover:bg-red-500/[0.1] items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+                              >
+                                <X className="w-4 h-4" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Inline Category Editor (never clips inside scroll container) */}
+                          {isEditingCat && (
+                            <div className="pl-[30px] flex flex-col gap-2">
+                              <div
+                                role="radiogroup"
+                                aria-label={`Category for ${item.title || item.fileName}`}
+                                className="grid grid-cols-2 sm:inline-flex sm:items-center w-full sm:w-auto gap-0.5 rounded-lg bg-[#050507] border border-white/[0.12] p-0.5"
+                              >
+                                {CATEGORIES.map((cat) => {
+                                  const selected = item.category === cat;
+                                  return (
+                                    <button
+                                      key={documentCategories[cat]}
+                                      type="button"
+                                      role="radio"
+                                      aria-checked={selected}
+                                      onClick={() => handleCategoryChange(item.id, cat)}
+                                      className={`h-7 px-2.5 rounded-[6px] text-[12.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${FOCUS_RING} ${
+                                        selected
+                                          ? 'bg-white/[0.14] text-white font-bold'
+                                          : 'text-white/60 hover:text-white'
+                                      }`}
+                                    >
+                                      {cat}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Compact Bulk Add Strip */}
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`w-full h-11 rounded-xl border border-dashed bg-[#000000] px-4 flex items-center justify-center gap-2 text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                      isDragging
+                        ? 'border-white/50 text-white bg-white/[0.04]'
+                        : 'border-white/[0.16] hover:border-white/35 text-white/70 hover:text-white'
+                    }`}
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    <span>Add more files or drop here</span>
+                  </button>
                 </>
               )}
-            </button>
-          </div>
-        </form>
+
+              {queueError && (
+                <p role="alert" className="text-[13px] font-medium text-red-400">
+                  {queueError}
+                </p>
+              )}
+            </div>
+
+            {/* 3. Framed #000000 Footer: Optional Quiet Triggers + Primary CTA */}
+            <div className="px-5 sm:px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] rounded-b-2xl flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
+              <div className="flex items-center flex-wrap gap-1 -ml-2">
+                {/* Optional Monochrome Subject Picker */}
+                <div ref={subjectRef} className="relative">
+                  <button
+                    type="button"
+                    aria-label={
+                      currentSubject ? `Subject: ${currentSubject.name}` : 'Add subject (optional)'
+                    }
+                    aria-haspopup="listbox"
+                    aria-expanded={subjectMenuOpen}
+                    disabled={reserved} onClick={() => setSubjectMenuOpen((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                      subjectMenuOpen || currentSubject
+                        ? 'bg-white/[0.1] text-white'
+                        : 'text-white/65 hover:text-white hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <Tag className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                    <span className={currentSubject ? 'font-bold text-white' : ''}>
+                      {currentSubject ? currentSubject.name : 'Subject'}
+                    </span>
+                    <ChevronDown
+                      className={`w-3 h-3 text-white/55 transition-transform ${
+                        subjectMenuOpen ? 'rotate-180 text-white' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {subjectMenuOpen && (
+                    <div
+                      role="listbox"
+                      aria-label="Choose subject (optional)"
+                      className="absolute left-0 bottom-full mb-2 z-50 max-h-56 overflow-y-auto overscroll-contain w-[184px] rounded-xl border border-white/[0.16] bg-[#000000] p-1.5"
+                    >
+                      <div className="space-y-0.5">
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={selectedSubjectId === ''}
+                          onClick={() => {
+                            setSelectedSubjectId('');
+                            setSubjectMenuOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                            selectedSubjectId === ''
+                              ? 'bg-white/[0.08] text-white'
+                              : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <span>No subject</span>
+                          {selectedSubjectId === '' && (
+                            <Check className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
+                          )}
+                        </button>
+
+                        <div className="h-px bg-white/[0.08] my-1" />
+
+                        {subjects.map((sub) => {
+                          const isSelected = sub.id === selectedSubjectId;
+                          return (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onClick={() => {
+                                setSelectedSubjectId(sub.id);
+                                setSubjectMenuOpen(false);
+                              }}
+                              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                                isSelected
+                                  ? 'bg-white/[0.08] text-white'
+                                  : 'text-white/85 hover:text-white hover:bg-white/[0.06]'
+                              }`}
+                            >
+                              <span>{sub.name}</span>
+                              {isSelected && (
+                                <Check className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+              </div>
+
+              <button
+                type="submit"
+                disabled={isUploading || queuedFiles.length === 0}
+                className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-white hover:bg-white/90 text-black text-[14px] font-bold transition-colors cursor-pointer shrink-0 ml-auto disabled:opacity-45 disabled:cursor-not-allowed ${FOCUS_RING}`}
+              >
+                {isUploading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <span>Uploading...</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                    <span>
+                      {queuedFiles.length > 1
+                        ? `Upload ${queuedFiles.length} files`
+                        : 'Upload'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        </section>
       </div>
-    </div>
     </Dialog>
   );
-}
+};
+
+export const UploadDocumentModal = memo(UploadDocumentModalComponent);

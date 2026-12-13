@@ -1,6 +1,11 @@
-import React, { useMemo } from 'react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
+import React, { useMemo, lazy, Suspense, memo } from 'react';
+
+const loadKatexEngine = () => import('./LatexMathEngine');
+const LazyLatexMathEngine = lazy(loadKatexEngine);
+
+export function preloadKatex(): void {
+  void loadKatexEngine();
+}
 
 interface LatexMathProps {
   math: string;
@@ -8,69 +13,78 @@ interface LatexMathProps {
   className?: string;
 }
 
-/**
- * Normalizes mathematical formulas that may contain mixed Unicode, fractions, or plain ASCII
- * into clean standard LaTeX for KaTeX.
- */
-function normalizeLatex(input: string): string {
-  if (!input) return '';
-  let s = input.trim();
+export const LatexMath: React.FC<LatexMathProps> = memo(
+  ({ math, displayMode = false, className = '' }) => {
+    return (
+      <Suspense fallback={<span className={`inline-math-container ${className}`}>{math}</span>}>
+        <LazyLatexMathEngine math={math} displayMode={displayMode} className={className} />
+      </Suspense>
+    );
+  }
+);
 
-  // Replace unicode mathematical operators with LaTeX equivalents
-  s = s.replace(/→/g, '\\to ');
-  s = s.replace(/∑/g, '\\sum ');
-  s = s.replace(/∫/g, '\\int ');
-  s = s.replace(/∞/g, '\\infty ');
-  s = s.replace(/⇔/g, '\\iff ');
-  s = s.replace(/⇒/g, '\\implies ');
-  s = s.replace(/≤/g, '\\le ');
-  s = s.replace(/≥/g, '\\ge ');
-  s = s.replace(/·/g, '\\cdot ');
-  s = s.replace(/α/g, '\\alpha ');
-  s = s.replace(/β/g, '\\beta ');
-  s = s.replace(/λ/g, '\\lambda ');
-  s = s.replace(/μ/g, '\\mu ');
-  s = s.replace(/γ/g, '\\gamma ');
-
-  // Fix unescaped standard functions
-  s = s.replace(/(^|[^\\a-zA-Z])lim_\{/g, '$1\\lim_{');
-  s = s.replace(/(^|[^\\a-zA-Z])dim\(/g, '$1\\dim(');
-  s = s.replace(/(^|[^\\a-zA-Z])ker\(/g, '$1\\ker(');
-  s = s.replace(/(^|[^\\a-zA-Z])max\(/g, '$1\\max(');
-
-  // Turn ||x|| into \|x\| for standard norm rendering
-  s = s.replace(/\|\|/g, '\\|');
-
-  return s;
+interface RichMathTextProps {
+  text: string;
+  className?: string;
 }
 
-export const LatexMath: React.FC<LatexMathProps> = ({
-  math,
-  displayMode = false,
-  className = '',
-}) => {
-  const html = useMemo(() => {
-    try {
-      const normalized = normalizeLatex(math);
-      return katex.renderToString(normalized, {
-        displayMode,
-        throwOnError: false,
-        strict: false,
-        trust: false,
-      });
-    } catch {
-      return null;
-    }
-  }, [math, displayMode]);
+const HAS_MATH_RE = /\$|\\\(/;
 
-  if (html === null) {
-    return <span className={`inline-math-container select-text ${className}`}>{math}</span>;
+/**
+ * Renders prose containing inline ($...$ or \(...\)) or display ($$...$$) LaTeX segments
+ * with native KaTeX typesetting while preserving plain text with zero KaTeX bundle overhead.
+ */
+export const RichMathText: React.FC<RichMathTextProps> = memo(({ text, className = '' }) => {
+  const hasMath = Boolean(text) && HAS_MATH_RE.test(text);
+
+  const segments = useMemo(() => {
+    if (!text || !hasMath) return null;
+    const segmentRe = /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\))/g;
+    const parts: { type: 'text' | 'inline' | 'display'; value: string }[] = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+
+    while ((match = segmentRe.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        parts.push({ type: 'text', value: text.slice(lastIndex, match.index) });
+      }
+      const token = match[0];
+      if (token.startsWith('$$') && token.endsWith('$$')) {
+        parts.push({ type: 'display', value: token.slice(2, -2).trim() });
+      } else if (token.startsWith('\\(') && token.endsWith('\\)')) {
+        parts.push({ type: 'inline', value: token.slice(2, -2).trim() });
+      } else if (token.startsWith('$') && token.endsWith('$')) {
+        parts.push({ type: 'inline', value: token.slice(1, -1).trim() });
+      }
+      lastIndex = segmentRe.lastIndex;
+    }
+
+    if (lastIndex < text.length) {
+      parts.push({ type: 'text', value: text.slice(lastIndex) });
+    }
+
+    return parts;
+  }, [text, hasMath]);
+
+  if (!segments) {
+    return <span className={className}>{text}</span>;
   }
 
   return (
-    <span
-      className={`inline-math-container select-text ${className}`}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <span className={className}>
+      {segments.map((seg, idx) => {
+        if (seg.type === 'text') {
+          return <React.Fragment key={idx}>{seg.value}</React.Fragment>;
+        }
+        return (
+          <LatexMath
+            key={idx}
+            math={seg.value}
+            displayMode={seg.type === 'display'}
+            className={seg.type === 'inline' ? 'mx-[1px] align-baseline' : 'my-2 block'}
+          />
+        );
+      })}
+    </span>
   );
-};
+});

@@ -3,10 +3,19 @@ import { cookies } from 'next/headers';
 import type { Database } from '@backend/database.types';
 import { supabaseConfig } from './config';
 
-export async function serverSupabase() {
+export async function serverSupabase(signal?: AbortSignal) {
   const { url, key } = supabaseConfig();
   const store = await cookies();
   return createServerClient<Database>(url, key, {
+    ...(signal && {
+      global: {
+        fetch: (input, init) => fetch(input, {
+          ...init,
+          cache: 'no-store',
+          signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+        }),
+      },
+    }),
     cookies: {
       getAll: () => store.getAll(),
       setAll(values) {

@@ -15,7 +15,6 @@ const defaults = {
     class15m: true,
     assignment24h: true,
     assignment2h: true,
-    aiDigest: true,
     driveSync: false,
     soundEffects: true,
 };
@@ -155,10 +154,10 @@ export const NotificationPreferencesModal: React.FC<NotificationPreferencesModal
             </div>
           </div>
 
-          {/* Section: Daily Routine & AI */}
+          {/* Section: Daily Routine */}
           <div>
             <h4 className="text-[12px] font-bold text-zinc-400 uppercase tracking-wider mb-2.5">
-              Daily Schedule & AI
+              Daily Schedule
             </h4>
             <div className="rounded-xl border border-borderPanel bg-[#141417] divide-y divide-[#27272a]">
               <div className="p-3.5 flex items-center justify-between gap-4">
@@ -182,26 +181,6 @@ export const NotificationPreferencesModal: React.FC<NotificationPreferencesModal
                 </button>
               </div>
 
-              <div className="p-3.5 flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-[13px] font-semibold text-white">Morning AI Study Digest (08:00 AM)</div>
-                  <div className="text-[12px] text-zinc-400">Brief summary of today's targets and recommended revision slots.</div>
-                </div>
-                <button
-                  type="button"
-                  role="switch" aria-label="AI Digest" aria-checked={prefs.aiDigest}
-                  onClick={() => toggle('aiDigest')}
-                  className={`w-11 h-6 rounded-full transition-colors relative shrink-0 p-0.5 ${
-                    prefs.aiDigest ? 'bg-white' : 'bg-[#27272a]'
-                  }`}
-                >
-                  <div
-                    className={`w-5 h-5 rounded-full transition-transform ${
-                      prefs.aiDigest ? 'translate-x-5 bg-black' : 'translate-x-0 bg-zinc-400'
-                    }`}
-                  />
-                </button>
-              </div>
 
               <div className="p-3.5 flex items-center justify-between gap-4">
                 <div>
