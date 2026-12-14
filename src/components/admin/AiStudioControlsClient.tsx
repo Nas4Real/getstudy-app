@@ -1,77 +1,81 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { canRolePerform } from '@/lib/ai/studio';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Edit3,
+  Lock,
+  Plus,
+  RotateCcw,
+  X,
+} from 'lucide-react';
+import { canRolePerform, validateStudioConfig, type StudioConfigPayload } from '@/lib/ai/studio';
+import { ModelProviderBadge } from './ModelProviderIcon';
+import {
+  DEFAULT_LOCAL_DRAFT_CONFIG,
+  normalizeStudioConfig,
+  parseStrictPosInt,
+  type AuditSummary,
+  type StudioEmergencyControlItem,
+  type StudioEndpointItem,
+  type StudioRevisionItem,
+} from './aiStudioTypes';
 
-export interface StudioEmergencyControlItem {
-  readonly controlKey: string;
-  readonly disabled: boolean;
-  readonly reason: string;
-  readonly updatedAt: string;
-}
-
-export interface StudioRevisionItem {
-  readonly revisionId: string;
-  readonly environment: string;
-  readonly versionNumber: number;
-  readonly draftRevision: number;
-  readonly status: string;
-  readonly configSha256: string;
-  readonly validationPassed: boolean;
-  readonly validationErrors: readonly string[];
-  readonly reviewCurrent: boolean;
-  readonly evaluatedBinding: string | null;
-  readonly evaluatedGeneration: number | null;
-  readonly publishedAt: string | null;
-  readonly updatedAt: string;
-}
+export type { StudioEmergencyControlItem, StudioRevisionItem };
 
 interface AiStudioControlsClientProps {
+  readonly view: 'routing' | 'safety';
   readonly actorRole: string;
   readonly environment: string;
   readonly activeGeneration: number;
   readonly emergencyControls: readonly StudioEmergencyControlItem[];
   readonly revisions: readonly StudioRevisionItem[];
+  readonly endpoints: readonly StudioEndpointItem[];
+  readonly recentAudit: readonly AuditSummary[];
+  readonly onInspectRevision?: (revisionId: string) => void;
 }
 
-const DEFAULT_LOCAL_DRAFT_CONFIG = {
-  schemaVersion: 'ai-studio-config-v1',
-  routing: {
-    routineTutorEndpointId: null,
-    routineTutorBackupEndpointId: null,
-  },
-  retrieval: {
-    embeddingSpaceId: 'e5-small-v1',
-    denseFallbackEnabled: false,
-    rrfK: 60,
-    maxEvidenceSpans: 6,
-  },
-  prompts: {
-    courseExplainerVersion: '1.0.0',
-  },
-  skills: {
-    enabledBuiltins: ['course_explainer_v1'],
-  },
-  cachePolicy: {
-    privateResponseCacheEnabled: false,
-    retrievalEpochCacheEnabled: true,
-  },
-  deferredCapabilities: {
-    accountWritesEnabled: false,
-    deepRouteEnabled: false,
-    visualRouteEnabled: false,
-    voiceEnabled: false,
-    memoryEnabled: false,
-  },
-} as const;
+function getRevisionStatusBadge(status: string): string {
+  switch (status) {
+    case 'published':
+    case 'active':
+      return 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300';
+    case 'validated':
+      return 'bg-sky-500/15 border-sky-500/40 text-sky-300';
+    case 'superseded':
+      return 'bg-amber-500/15 border-amber-500/40 text-amber-200';
+    default:
+      return 'bg-white/[0.08] border-white/[0.16] text-zinc-200';
+  }
+}
+
+function humanControlTitle(controlKey: string): string {
+  switch (controlKey) {
+    case 'global_ai_disabled':
+      return 'Global AI';
+    case 'external_inference_disabled':
+      return 'External AI Models';
+    case 'ingestion_disabled':
+      return 'Document Indexing';
+    default:
+      return controlKey;
+  }
+}
 
 export function AiStudioControlsClient({
+  view,
   actorRole,
   environment,
   activeGeneration,
   emergencyControls,
   revisions,
+  endpoints,
+  recentAudit,
+  onInspectRevision,
 }: AiStudioControlsClientProps) {
   const router = useRouter();
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -79,10 +83,146 @@ export function AiStudioControlsClient({
   const [reason, setReason] = useState('');
   const [stepUpConfirmed, setStepUpConfirmed] = useState(false);
 
+  // Draft Config Editor state
+  const [editingRevisionId, setEditingRevisionId] = useState<string | null>(null);
+  const [showAdvancedRetrieval, setShowAdvancedRetrieval] = useState(false);
+  const [primaryEndpointId, setPrimaryEndpointId] = useState<string>('');
+  const [backupEndpointId, setBackupEndpointId] = useState<string>('');
+  const [denseFallbackEnabled, setDenseFallbackEnabled] = useState<boolean>(
+    DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.denseFallbackEnabled,
+  );
+  const [rrfKInput, setRrfKInput] = useState<string>(String(DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.rrfK));
+  const [maxSpansInput, setMaxSpansInput] = useState<string>(
+    String(DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.maxEvidenceSpans),
+  );
+  const [promptVersion, setPromptVersion] = useState<string>(
+    DEFAULT_LOCAL_DRAFT_CONFIG.prompts.courseExplainerVersion,
+  );
+  const [epochCacheEnabled, setEpochCacheEnabled] = useState<boolean>(
+    DEFAULT_LOCAL_DRAFT_CONFIG.cachePolicy.retrievalEpochCacheEnabled,
+  );
+
   const canEdit = canRolePerform(actorRole, 'ai.config.edit');
   const canPublish = canRolePerform(actorRole, 'ai.config.publish');
   const canDisable = canRolePerform(actorRole, 'ai.emergency.disable');
   const canExport = canRolePerform(actorRole, 'ai.usage.export');
+
+  const endpointMap = useMemo(() => {
+    const map = new Map<string, StudioEndpointItem>();
+    for (const ep of endpoints) map.set(ep.endpointId, ep);
+    return map;
+  }, [endpoints]);
+
+  const editingRevision = useMemo(
+    () =>
+      editingRevisionId
+        ? revisions.find(
+            rev =>
+              rev.revisionId === editingRevisionId &&
+              (rev.status === 'draft' || rev.status === 'validated'),
+          ) ?? null
+        : null,
+    [editingRevisionId, revisions],
+  );
+
+  useEffect(() => {
+    if (editingRevisionId && !editingRevision) {
+      setEditingRevisionId(null);
+    }
+  }, [editingRevisionId, editingRevision]);
+
+  const draftCandidate = useMemo(() => {
+    const parsedRrfK = parseStrictPosInt(rrfKInput, 200);
+    const parsedMaxSpans = parseStrictPosInt(maxSpansInput, 12);
+    const primary = primaryEndpointId.trim() || null;
+    const backup = primary !== null && backupEndpointId.trim() ? backupEndpointId.trim() : null;
+
+    const errors: string[] = [];
+    if (parsedRrfK === null) errors.push('RRF K must be an integer between 1 and 200');
+    if (parsedMaxSpans === null) errors.push('Max evidence spans must be an integer between 1 and 12');
+
+    const config: StudioConfigPayload = {
+      schemaVersion: 'ai-studio-config-v1',
+      routing: {
+        routineTutorEndpointId: primary,
+        routineTutorBackupEndpointId: backup,
+      },
+      retrieval: {
+        embeddingSpaceId: 'e5-small-v1',
+        denseFallbackEnabled,
+        rrfK: parsedRrfK ?? -1,
+        maxEvidenceSpans: parsedMaxSpans ?? -1,
+      },
+      prompts: {
+        courseExplainerVersion: promptVersion.trim(),
+      },
+      skills: {
+        enabledBuiltins: ['course_explainer_v1'],
+      },
+      cachePolicy: {
+        privateResponseCacheEnabled: false,
+        retrievalEpochCacheEnabled: epochCacheEnabled,
+      },
+      deferredCapabilities: {
+        accountWritesEnabled: false,
+        deepRouteEnabled: false,
+        visualRouteEnabled: false,
+        voiceEnabled: false,
+        memoryEnabled: false,
+      },
+    };
+
+    const schemaCheck = validateStudioConfig(config);
+    const combinedErrors = Array.from(new Set([...errors, ...schemaCheck.errors]));
+    return {
+      config,
+      valid: combinedErrors.length === 0,
+      errors: combinedErrors,
+    };
+  }, [
+    primaryEndpointId,
+    backupEndpointId,
+    denseFallbackEnabled,
+    rrfKInput,
+    maxSpansInput,
+    promptVersion,
+    epochCacheEnabled,
+  ]);
+
+  function loadRevisionIntoEditor(rev: StudioRevisionItem) {
+    const cfg = normalizeStudioConfig(rev.configJson);
+    setEditingRevisionId(rev.revisionId);
+    setPrimaryEndpointId(cfg.routing.routineTutorEndpointId ?? '');
+    setBackupEndpointId(cfg.routing.routineTutorBackupEndpointId ?? '');
+    setDenseFallbackEnabled(cfg.retrieval.denseFallbackEnabled);
+    setRrfKInput(String(cfg.retrieval.rrfK));
+    setMaxSpansInput(String(cfg.retrieval.maxEvidenceSpans));
+    setPromptVersion(cfg.prompts.courseExplainerVersion);
+    setEpochCacheEnabled(cfg.cachePolicy.retrievalEpochCacheEnabled);
+    setShowAdvancedRetrieval(true);
+    setStatusMessage({
+      kind: 'ok',
+      text: `Editing v${rev.versionNumber} (rev ${rev.draftRevision}). Adjust settings and save.`,
+    });
+  }
+
+  function resetDraftEditor() {
+    setEditingRevisionId(null);
+    setPrimaryEndpointId('');
+    setBackupEndpointId('');
+    setDenseFallbackEnabled(DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.denseFallbackEnabled);
+    setRrfKInput(String(DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.rrfK));
+    setMaxSpansInput(String(DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.maxEvidenceSpans));
+    setPromptVersion(DEFAULT_LOCAL_DRAFT_CONFIG.prompts.courseExplainerVersion);
+    setEpochCacheEnabled(DEFAULT_LOCAL_DRAFT_CONFIG.cachePolicy.retrievalEpochCacheEnabled);
+  }
+
+  function handlePrimaryChange(nextPrimary: string) {
+    setPrimaryEndpointId(nextPrimary);
+    if (!nextPrimary || nextPrimary === backupEndpointId) {
+      setBackupEndpointId('');
+    }
+  }
 
   async function callAdminJson(key: string, path: string, method: 'POST' | 'PATCH', body?: unknown) {
     setBusyKey(key);
@@ -99,22 +239,25 @@ export function AiStudioControlsClient({
         const err = typeof payload.error === 'string' ? payload.error : `http_${res.status}`;
         const detail = Array.isArray(payload.errors) ? `: ${payload.errors.join('; ')}` : '';
         setStatusMessage({ kind: 'error', text: `Action rejected (${err}${detail})` });
-        return;
+        return false;
       }
       if (payload.valid === false) {
-        const detail = Array.isArray(payload.errors) && payload.errors.length > 0
-          ? `: ${payload.errors.join('; ')}`
-          : '';
-        setStatusMessage({ kind: 'error', text: `Draft validation failed${detail}` });
+        const detail =
+          Array.isArray(payload.errors) && payload.errors.length > 0
+            ? `: ${payload.errors.join('; ')}`
+            : '';
+        setStatusMessage({ kind: 'error', text: `Validation failed${detail}` });
         router.refresh();
-        return;
+        return false;
       }
-      setStatusMessage({ kind: 'ok', text: `Action succeeded (${key}). Refreshing primary database view.` });
+      setStatusMessage({ kind: 'ok', text: `Saved (${key}). View refreshed.` });
       setReason('');
       setStepUpConfirmed(false);
       router.refresh();
+      return true;
     } catch {
       setStatusMessage({ kind: 'error', text: 'Network error communicating with AI Studio API.' });
+      return false;
     } finally {
       setBusyKey(null);
     }
@@ -147,7 +290,7 @@ export function AiStudioControlsClient({
       } finally {
         URL.revokeObjectURL(blobUrl);
       }
-      setStatusMessage({ kind: 'ok', text: 'Exported audit CSV and recorded audit event. Refreshing view.' });
+      setStatusMessage({ kind: 'ok', text: 'Audit CSV exported.' });
       router.refresh();
     } catch {
       setStatusMessage({ kind: 'error', text: 'Network error exporting audit CSV.' });
@@ -159,249 +302,476 @@ export function AiStudioControlsClient({
   function requireReason(): string | null {
     const trimmed = reason.trim();
     if (trimmed.length === 0) {
-      setStatusMessage({ kind: 'error', text: 'Enter an audit reason before executing an admin action.' });
+      setStatusMessage({ kind: 'error', text: 'Enter a short reason before running this action.' });
       return null;
     }
     return trimmed;
   }
 
+  async function handleSubmitDraftEditor(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = requireReason();
+    if (!trimmed) return;
+    if (!draftCandidate.valid) {
+      setStatusMessage({
+        kind: 'error',
+        text: `Fix errors before saving: ${draftCandidate.errors.join('; ')}`,
+      });
+      return;
+    }
+    if (editingRevision) {
+      const ok = await callAdminJson(
+        `draft:update:${editingRevision.revisionId}`,
+        `/api/admin/ai/drafts/${encodeURIComponent(editingRevision.revisionId)}`,
+        'PATCH',
+        {
+          expectedDraftRevision: editingRevision.draftRevision,
+          config: draftCandidate.config,
+          reason: trimmed,
+        },
+      );
+      if (ok) setEditingRevisionId(null);
+    } else {
+      await callAdminJson('draft:create', '/api/admin/ai/drafts', 'POST', {
+        environment,
+        config: draftCandidate.config,
+        reason: trimmed,
+      });
+    }
+  }
+
+  const selectedPrimaryEndpoint = primaryEndpointId ? endpointMap.get(primaryEndpointId) : undefined;
+  const selectedBackupEndpoint = backupEndpointId ? endpointMap.get(backupEndpointId) : undefined;
+  const disabledSwitchesCount = emergencyControls.filter(c => c.disabled).length;
+
   return (
     <div className="space-y-8">
-      {(canEdit || canPublish || canDisable || canExport) && (
-        <section
-          aria-labelledby="operator-bar-heading"
-          className="rounded-lg border border-zinc-800 bg-zinc-950 p-5 space-y-4"
+      {statusMessage && (
+        <p
+          role={statusMessage.kind === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+          className={
+            statusMessage.kind === 'ok'
+              ? 'rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-5 py-3.5 text-sm sm:text-[15px] font-semibold text-emerald-200'
+              : 'rounded-xl border border-red-500/40 bg-red-500/15 px-5 py-3.5 text-sm sm:text-[15px] font-semibold text-red-200'
+          }
         >
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 id="operator-bar-heading" className="text-base font-medium text-white">
-                Operator Action Context
-              </h2>
-              <p className="mt-1 text-xs text-zinc-400">
-                Every mutation requires a durable audit reason. Publish, rollback, and re-enable actions require a live MFA (`aal2`) session.
-              </p>
-            </div>
-            {canExport && (
-              <button
-                type="button"
-                disabled={busyKey !== null}
-                onClick={() => void handleExportAuditCsv()}
-                className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
-              >
-                {busyKey === 'audit:export' ? 'Exporting...' : 'Export Audit CSV'}
-              </button>
-            )}
-          </div>
-
-          <div className="grid gap-3 md:grid-cols-[1fr_auto] items-end">
-            <div>
-              <label htmlFor="studio-audit-reason" className="block text-xs font-medium text-zinc-300">
-                Audit reason (1–500 chars)
-              </label>
-              <input
-                id="studio-audit-reason"
-                type="text"
-                maxLength={500}
-                value={reason}
-                onChange={e => setReason(e.target.value)}
-                placeholder="e.g. Incident pause or local retrieval config draft"
-                className="mt-1 w-full rounded-md border border-zinc-700 bg-black px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-none"
-              />
-            </div>
-
-            {canPublish && (
-              <label className="flex items-center gap-2 rounded-md border border-zinc-800 bg-black px-3 py-2 text-xs text-zinc-300">
-                <input
-                  type="checkbox"
-                  checked={stepUpConfirmed}
-                  onChange={e => setStepUpConfirmed(e.target.checked)}
-                  className="h-4 w-4 rounded border-zinc-600 bg-zinc-900"
-                />
-                Confirm MFA (`aal2`) step-up
-              </label>
-            )}
-          </div>
-
-          {statusMessage && (
-            <p
-              role="status"
-              aria-live="polite"
-              className={
-                statusMessage.kind === 'ok'
-                  ? 'rounded-md border border-emerald-800 bg-emerald-950/60 px-3 py-2 text-xs text-emerald-200'
-                  : 'rounded-md border border-amber-800 bg-amber-950/60 px-3 py-2 text-xs text-amber-200'
-              }
-            >
-              {statusMessage.text}
-            </p>
-          )}
-        </section>
+          {statusMessage.text}
+        </p>
       )}
 
-      <section aria-labelledby="controls-heading" className="rounded-lg border border-zinc-800 bg-zinc-950 p-5">
-        <h2 id="controls-heading" className="text-base font-medium text-white">
-          Emergency Kill-Switches
-        </h2>
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <caption className="sr-only">Current live emergency controls from primary PostgreSQL</caption>
-            <thead className="border-b border-zinc-800 text-xs uppercase text-zinc-400">
-              <tr>
-                <th scope="col" className="py-2 pr-4">Control</th>
-                <th scope="col" className="py-2 pr-4">State</th>
-                <th scope="col" className="py-2 pr-4">Reason</th>
-                {(canDisable || canPublish) && <th scope="col" className="py-2 text-right">Action</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-900">
-              {emergencyControls.map(ctrl => {
-                const nextDisabled = !ctrl.disabled;
-                const allowed = nextDisabled ? canDisable : canPublish;
-                const actionKey = `control:${ctrl.controlKey}`;
-                return (
-                  <tr key={ctrl.controlKey}>
-                    <td className="py-3 pr-4 font-mono text-zinc-200">{ctrl.controlKey}</td>
-                    <td className="py-3 pr-4 font-mono text-xs">
-                      <span
-                        className={
-                          ctrl.disabled
-                            ? 'rounded border border-amber-700 bg-amber-950 px-2 py-0.5 text-amber-200'
-                            : 'rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-zinc-200'
-                        }
-                      >
-                        {ctrl.disabled ? 'DISABLED (BLOCKED)' : 'ENABLED'}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4 text-zinc-300">{ctrl.reason}</td>
-                    {(canDisable || canPublish) && (
-                      <td className="py-3 text-right">
-                        {allowed ? (
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() => {
-                              const trimmed = requireReason();
-                              if (!trimmed) return;
-                              void callAdminJson(actionKey, '/api/admin/ai/controls', 'POST', {
-                                controlKey: ctrl.controlKey,
-                                disabled: nextDisabled,
-                                stepUpConfirmed: nextDisabled ? false : stepUpConfirmed,
-                                reason: trimmed,
-                              });
-                            }}
-                            className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
-                          >
-                            {busyKey === actionKey
-                              ? 'Applying...'
-                              : nextDisabled
-                                ? 'Emergency Disable'
-                                : 'Re-enable (aal2)'}
-                          </button>
-                        ) : (
-                          <span className="text-xs text-zinc-500">Read-only</span>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section aria-labelledby="revisions-heading" className="rounded-lg border border-zinc-800 bg-zinc-950 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 id="revisions-heading" className="text-base font-medium text-white">
-              Config Revisions ({environment} · Generation {activeGeneration})
-            </h2>
-            <p className="mt-1 text-xs text-zinc-400">
-              Publish requires server validation, an active passing review binding matching generation {activeGeneration}, and MFA step-up.
-            </p>
-          </div>
+      {/* ==================== ROUTING & DRAFTS VIEW ==================== */}
+      {view === 'routing' && (
+        <>
           {canEdit && (
-            <button
-              type="button"
-              disabled={busyKey !== null}
-              onClick={() => {
-                const trimmed = requireReason();
-                if (!trimmed) return;
-                void callAdminJson('draft:create', '/api/admin/ai/drafts', 'POST', {
-                  environment,
-                  config: DEFAULT_LOCAL_DRAFT_CONFIG,
-                  reason: trimmed,
-                });
-              }}
-              className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
+            <section
+              aria-labelledby="draft-editor-heading"
+              className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
             >
-              {busyKey === 'draft:create' ? 'Creating...' : 'Create Local-Only Draft'}
-            </button>
-          )}
-        </div>
+              <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <h2
+                    id="draft-editor-heading"
+                    className="text-base font-extrabold uppercase tracking-[0.06em] text-white"
+                  >
+                    {editingRevision
+                      ? `Editing Draft v${editingRevision.versionNumber}`
+                      : 'Model Selection & Draft Configuration'}
+                  </h2>
+                  {editingRevision && (
+                    <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-3 py-0.5 text-xs font-bold text-sky-300">
+                      Rev {editingRevision.draftRevision}
+                    </span>
+                  )}
+                </div>
 
-        {revisions.length === 0 ? (
-          <p className="mt-3 text-sm text-zinc-400">
-            No configuration revisions created for this environment yet.
-          </p>
-        ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <caption className="sr-only">AI Studio configuration revisions and release actions</caption>
-              <thead className="border-b border-zinc-800 text-xs uppercase text-zinc-400">
-                <tr>
-                  <th scope="col" className="py-2 pr-4">Version</th>
-                  <th scope="col" className="py-2 pr-4">Status</th>
-                  <th scope="col" className="py-2 pr-4">Validation / Review</th>
-                  <th scope="col" className="py-2 pr-4">Config SHA-256</th>
-                  {(canEdit || canPublish) && <th scope="col" className="py-2 text-right">Actions</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-900">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {editingRevision && (
+                    <button
+                      type="button"
+                      onClick={resetDraftEditor}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.10] px-3.5 py-2 text-sm font-semibold text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                      <span>Cancel Edit</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={() => {
+                      const trimmed = requireReason();
+                      if (!trimmed) return;
+                      void callAdminJson('draft:create', '/api/admin/ai/drafts', 'POST', {
+                        environment,
+                        config: DEFAULT_LOCAL_DRAFT_CONFIG,
+                        reason: trimmed,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.10] px-4 py-2 text-sm font-bold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{busyKey === 'draft:create' ? 'Creating...' : 'Create Local-Only Draft'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <form onSubmit={handleSubmitDraftEditor} className="p-6 space-y-6">
+                {/* Primary & Backup Model Selectors with Live Vendor Icons */}
+                <div className="grid gap-5 md:grid-cols-2">
+                  <div className="space-y-2">
+                    <label htmlFor="draft-primary-endpoint" className="block text-sm font-bold text-zinc-200">
+                      Primary Tutor Model
+                    </label>
+                    <div className="flex items-center gap-3">
+                      <ModelProviderBadge
+                        provider={selectedPrimaryEndpoint?.provider}
+                        modelRevision={selectedPrimaryEndpoint?.modelRevision ?? (primaryEndpointId || 'local')}
+                      />
+                      <select
+                        id="draft-primary-endpoint"
+                        value={primaryEndpointId}
+                        onChange={e => handlePrimaryChange(e.target.value)}
+                        className="flex-1 min-w-0 rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-3 text-sm sm:text-[15px] font-medium text-white focus:border-white/40 focus:outline-none"
+                      >
+                        <option value="">None — Local Retrieval Only ($0)</option>
+                        {primaryEndpointId && !endpointMap.has(primaryEndpointId) && (
+                          <option value={primaryEndpointId}>{primaryEndpointId} (custom)</option>
+                        )}
+                        {endpoints.map(ep => (
+                          <option key={ep.endpointId} value={ep.endpointId}>
+                            {ep.endpointId} · {ep.modelRevision} ({ep.approvalStatus})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label htmlFor="draft-backup-endpoint" className="block text-sm font-bold text-zinc-200">
+                      Backup Fallback Model
+                    </label>
+                    <div className="flex items-center gap-3">
+                      <ModelProviderBadge
+                        provider={selectedBackupEndpoint?.provider}
+                        modelRevision={selectedBackupEndpoint?.modelRevision ?? (backupEndpointId || 'local')}
+                      />
+                      <select
+                        id="draft-backup-endpoint"
+                        value={backupEndpointId}
+                        disabled={!primaryEndpointId}
+                        onChange={e => setBackupEndpointId(e.target.value)}
+                        className="flex-1 min-w-0 rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-3 text-sm sm:text-[15px] font-medium text-white focus:border-white/40 focus:outline-none disabled:opacity-45"
+                      >
+                        <option value="">None (No Fallback)</option>
+                        {backupEndpointId &&
+                          backupEndpointId !== primaryEndpointId &&
+                          !endpointMap.has(backupEndpointId) && (
+                            <option value={backupEndpointId}>{backupEndpointId} (custom)</option>
+                          )}
+                        {endpoints
+                          .filter(ep => ep.endpointId !== primaryEndpointId)
+                          .map(ep => (
+                            <option key={ep.endpointId} value={ep.endpointId}>
+                              {ep.endpointId} · {ep.modelRevision} ({ep.approvalStatus})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Essential Retrieval Toggle + Audit Reason */}
+                <div className="grid gap-5 md:grid-cols-2 items-end">
+                  <label className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.12] bg-[#000000] px-4 py-3.5 cursor-pointer">
+                    <div>
+                      <span className="block text-[15px] font-bold text-white">Dense Semantic Fallback</span>
+                      <span className="block text-xs text-zinc-400">
+                        Use local embeddings when keyword search is sparse
+                      </span>
+                    </div>
+                    <input
+                      id="draft-dense-fallback"
+                      type="checkbox"
+                      checked={denseFallbackEnabled}
+                      onChange={e => setDenseFallbackEnabled(e.target.checked)}
+                      className="h-5 w-5 rounded border-zinc-600 bg-black accent-emerald-400 shrink-0"
+                    />
+                  </label>
+
+                  <div>
+                    <label htmlFor="studio-audit-reason" className="block text-sm font-bold text-zinc-200">
+                      Change Reason (required)
+                    </label>
+                    <input
+                      id="studio-audit-reason"
+                      type="text"
+                      maxLength={500}
+                      value={reason}
+                      onChange={e => setReason(e.target.value)}
+                      placeholder="e.g. Assign primary model or tune RRF ranking"
+                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-3 text-sm sm:text-[15px] text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Progressive Disclosure: Advanced Retrieval, Prompts & Guardrails */}
+                <div className="border-t border-white/[0.08] pt-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedRetrieval(prev => !prev)}
+                    aria-expanded={showAdvancedRetrieval}
+                    className="inline-flex items-center gap-2 text-sm font-bold text-zinc-300 hover:text-white cursor-pointer"
+                  >
+                    <ChevronDown
+                      className={`w-4 h-4 transition-transform ${showAdvancedRetrieval ? 'rotate-180' : ''}`}
+                    />
+                    <span>Advanced retrieval, prompt &amp; cache settings</span>
+                  </button>
+
+                  {showAdvancedRetrieval && (
+                    <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      <div>
+                        <label htmlFor="draft-rrf-k" className="block text-sm font-semibold text-zinc-300">
+                          RRF K (1–200)
+                        </label>
+                        <input
+                          id="draft-rrf-k"
+                          type="text"
+                          inputMode="numeric"
+                          value={rrfKInput}
+                          onChange={e => setRrfKInput(e.target.value)}
+                          className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="draft-max-spans" className="block text-sm font-semibold text-zinc-300">
+                          Max Evidence Spans (1–12)
+                        </label>
+                        <input
+                          id="draft-max-spans"
+                          type="text"
+                          inputMode="numeric"
+                          value={maxSpansInput}
+                          onChange={e => setMaxSpansInput(e.target.value)}
+                          className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="draft-prompt-version" className="block text-sm font-semibold text-zinc-300">
+                          Prompt Version
+                        </label>
+                        <input
+                          id="draft-prompt-version"
+                          type="text"
+                          maxLength={32}
+                          value={promptVersion}
+                          onChange={e => setPromptVersion(e.target.value)}
+                          className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                        />
+                      </div>
+
+                      <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 py-2.5 self-end cursor-pointer">
+                        <span className="text-sm font-semibold text-zinc-200">Epoch Cache</span>
+                        <input
+                          id="draft-epoch-cache"
+                          type="checkbox"
+                          checked={epochCacheEnabled}
+                          onChange={e => setEpochCacheEnabled(e.target.checked)}
+                          className="h-4 w-4 accent-emerald-400"
+                        />
+                      </label>
+
+                      <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-2 pt-1 text-xs text-zinc-400">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.10] bg-[#000000] px-3 py-1.5">
+                          <Lock className="w-3.5 h-3.5" /> Embedding: e5-small-v1
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.10] bg-[#000000] px-3 py-1.5">
+                          <Lock className="w-3.5 h-3.5" /> Skill: course_explainer_v1
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-red-300 font-semibold">
+                          <Lock className="w-3.5 h-3.5" /> Private Response Cache: Locked OFF
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Action Footer */}
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.10] pt-5">
+                  <div className="flex items-center gap-2.5 text-sm">
+                    {draftCandidate.valid ? (
+                      <>
+                        <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                        <span className="font-semibold text-emerald-300">Ready to save</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
+                        <span className="font-semibold text-red-300">{draftCandidate.errors[0]}</span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    {canPublish && (
+                      <label className="flex items-center gap-2 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 py-2 text-sm font-semibold text-zinc-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={stepUpConfirmed}
+                          onChange={e => setStepUpConfirmed(e.target.checked)}
+                          className="h-4 w-4 accent-emerald-400"
+                        />
+                        <span>MFA (aal2)</span>
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      onClick={resetDraftEditor}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.14] px-3.5 py-2.5 text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.05] cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Reset</span>
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busyKey !== null || !draftCandidate.valid}
+                      className="rounded-full bg-white hover:bg-zinc-200 px-6 py-2.5 text-sm font-bold text-black transition-colors disabled:opacity-45 cursor-pointer"
+                    >
+                      {busyKey?.startsWith('draft:')
+                        ? 'Saving...'
+                        : editingRevision
+                          ? `Update Draft v${editingRevision.versionNumber}`
+                          : 'Save Configuration Draft'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {/* Block 2: Saved Config Revisions */}
+          <section
+            aria-labelledby="revisions-heading"
+            className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+          >
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
+              <h2 id="revisions-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+                Config Revisions ({revisions.length})
+              </h2>
+              <span className="text-sm font-medium text-zinc-400">
+                Generation {activeGeneration}
+              </span>
+            </div>
+
+            {revisions.length === 0 ? (
+              <p className="px-6 py-8 text-base text-zinc-400">
+                No configuration revisions yet. Create a draft above to get started.
+              </p>
+            ) : (
+              <div className="divide-y divide-white/[0.08]">
                 {revisions.map(rev => {
                   const reviewReady =
                     rev.reviewCurrent &&
                     rev.evaluatedGeneration === activeGeneration &&
                     rev.evaluatedBinding !== null;
+                  const cfg = normalizeStudioConfig(rev.configJson);
+                  const primaryEp = cfg.routing.routineTutorEndpointId
+                    ? endpointMap.get(cfg.routing.routineTutorEndpointId)
+                    : undefined;
+                  const isEditingThis = editingRevision?.revisionId === rev.revisionId;
+
                   return (
-                  <tr key={rev.revisionId}>
-                    <td className="py-3 pr-4 font-mono text-zinc-200">
-                      v{rev.versionNumber} <span className="text-xs text-zinc-500">(rev {rev.draftRevision})</span>
-                    </td>
-                    <td className="py-3 pr-4 font-mono text-xs text-zinc-200">{rev.status}</td>
-                    <td className="py-3 pr-4 font-mono text-xs text-zinc-300">
-                      <div>
-                        {rev.validationPassed ? 'valid' : 'unvalidated'} ·{' '}
-                        {reviewReady ? 'review_current' : 'review_required'}
+                    <div
+                      key={rev.revisionId}
+                      className={`px-6 py-5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+                        isEditingThis ? 'bg-white/[0.05]' : 'hover:bg-white/[0.02]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-4 min-w-0">
+                        <ModelProviderBadge
+                          provider={primaryEp?.provider}
+                          modelRevision={primaryEp?.modelRevision ?? (cfg.routing.routineTutorEndpointId ?? 'local')}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="text-base sm:text-[17px] font-bold text-white">
+                              v{rev.versionNumber}
+                            </span>
+                            <span
+                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold ${getRevisionStatusBadge(rev.status)}`}
+                            >
+                              {rev.status}
+                            </span>
+                            {reviewReady ? (
+                              <span className="rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-xs font-bold text-emerald-300">
+                                Approved
+                              </span>
+                            ) : (
+                              <span className="text-xs font-medium text-zinc-400">
+                                {rev.validationPassed ? 'Needs review' : 'Not validated'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-sm text-zinc-300 truncate">
+                            {cfg.routing.routineTutorEndpointId ?? 'Local retrieval only'}
+                            {cfg.routing.routineTutorBackupEndpointId
+                              ? ` → ${cfg.routing.routineTutorBackupEndpointId}`
+                              : ''}{' '}
+                            <span className="text-zinc-500">
+                              · k={cfg.retrieval.rrfK} · {cfg.retrieval.maxEvidenceSpans} spans
+                            </span>
+                          </p>
+                          {rev.validationErrors.length > 0 && (
+                            <p className="mt-1 text-sm font-semibold text-red-300">
+                              {rev.validationErrors.join('; ')}
+                            </p>
+                          )}
+                        </div>
                       </div>
-                      {rev.validationErrors.length > 0 && (
-                        <p className="mt-1 text-amber-300">{rev.validationErrors.join('; ')}</p>
-                      )}
-                    </td>
-                    <td className="py-3 pr-4 font-mono text-xs text-zinc-400">
-                      {rev.configSha256.slice(0, 12)}…
-                    </td>
-                    {(canEdit || canPublish) && (
-                      <td className="py-3 text-right space-x-2">
-                        {canEdit && (rev.status === 'draft' || rev.status === 'validated') && (
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() =>
-                              void callAdminJson(
-                                `validate:${rev.revisionId}`,
-                                `/api/admin/ai/drafts/${rev.revisionId}/validate`,
-                                'POST',
-                              )
-                            }
-                            className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
-                          >
-                            Validate
-                          </button>
-                        )}
-                        {canPublish &&
-                          rev.status === 'validated' &&
-                          reviewReady && (
+
+                      {(canEdit || canPublish || onInspectRevision) && (
+                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                          {onInspectRevision && (
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => onInspectRevision(rev.revisionId)}
+                              className="rounded-xl border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-3.5 py-2 text-sm font-semibold text-zinc-200 disabled:opacity-50 cursor-pointer"
+                            >
+                              Review
+                            </button>
+                          )}
+                          {canEdit && (rev.status === 'draft' || rev.status === 'validated') && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busyKey !== null}
+                                onClick={() => loadRevisionIntoEditor(rev)}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-3.5 py-2 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                                <span>Edit Config</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyKey !== null}
+                                onClick={() =>
+                                  void callAdminJson(
+                                    `validate:${rev.revisionId}`,
+                                    `/api/admin/ai/drafts/${rev.revisionId}/validate`,
+                                    'POST',
+                                  )
+                                }
+                                className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3.5 py-2 text-sm font-bold text-emerald-200 disabled:opacity-50 cursor-pointer"
+                              >
+                                Validate
+                              </button>
+                            </>
+                          )}
+                          {canPublish && rev.status === 'validated' && reviewReady && (
                             <button
                               type="button"
                               disabled={busyKey !== null}
@@ -420,41 +790,224 @@ export function AiStudioControlsClient({
                                   },
                                 );
                               }}
-                              className="rounded-md border border-zinc-600 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+                              className="rounded-full bg-emerald-400 hover:bg-emerald-300 px-4 py-2 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
                             >
                               Publish (aal2)
                             </button>
                           )}
-                        {canPublish && rev.status === 'superseded' && (
+                          {canPublish && rev.status === 'superseded' && (
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => {
+                                const trimmed = requireReason();
+                                if (!trimmed) return;
+                                void callAdminJson(`rollback:${rev.revisionId}`, '/api/admin/ai/rollback', 'POST', {
+                                  environment,
+                                  targetRevisionId: rev.revisionId,
+                                  expectedGeneration: activeGeneration,
+                                  stepUpConfirmed,
+                                  reason: trimmed,
+                                });
+                              }}
+                              className="rounded-xl border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 px-3.5 py-2 text-sm font-bold text-red-200 disabled:opacity-50 cursor-pointer"
+                            >
+                              Rollback (aal2)
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* ==================== KILL-SWITCHES & AUDIT VIEW ==================== */}
+      {view === 'safety' && (
+        <>
+          <section
+            aria-labelledby="controls-heading"
+            className={`rounded-2xl bg-[#050507] border overflow-hidden ${
+              disabledSwitchesCount > 0 ? 'border-red-500/40' : 'border-emerald-500/35'
+            }`}
+          >
+            <div
+              className={`px-6 py-4 bg-[#000000] border-b flex flex-wrap items-center justify-between gap-3 ${
+                disabledSwitchesCount > 0 ? 'border-red-500/25' : 'border-emerald-500/25'
+              }`}
+            >
+              <h2
+                id="controls-heading"
+                className={`text-base font-extrabold uppercase tracking-[0.06em] ${
+                  disabledSwitchesCount > 0 ? 'text-red-400' : 'text-emerald-400'
+                }`}
+              >
+                Emergency Kill-Switches
+              </h2>
+              <span className="text-sm font-semibold text-zinc-300">
+                Disabling applies immediately
+              </span>
+            </div>
+
+            {(canDisable || canPublish) && (
+              <div className="px-6 py-4 bg-black/30 border-b border-white/[0.08] grid gap-3 md:grid-cols-[1fr_auto] items-end">
+                <div>
+                  <label htmlFor="safety-audit-reason" className="block text-sm font-bold text-zinc-200">
+                    Reason for switch change
+                  </label>
+                  <input
+                    id="safety-audit-reason"
+                    type="text"
+                    maxLength={500}
+                    value={reason}
+                    onChange={e => setReason(e.target.value)}
+                    placeholder="e.g. Incident pause or authorized re-enable"
+                    className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 text-sm sm:text-[15px] text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                  />
+                </div>
+                {canPublish && (
+                  <label className="flex items-center gap-2.5 rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={stepUpConfirmed}
+                      onChange={e => setStepUpConfirmed(e.target.checked)}
+                      className="h-4 w-4 accent-emerald-400"
+                    />
+                    <span>MFA (aal2) for re-enable</span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            <div className="divide-y divide-white/[0.08]">
+              {emergencyControls.map(ctrl => {
+                const nextDisabled = !ctrl.disabled;
+                const allowed = nextDisabled ? canDisable : canPublish;
+                const actionKey = `control:${ctrl.controlKey}`;
+                return (
+                  <div
+                    key={ctrl.controlKey}
+                    className="px-6 py-5 flex flex-wrap items-center justify-between gap-4"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="text-base sm:text-[17px] font-bold text-white">
+                          {humanControlTitle(ctrl.controlKey)}
+                        </span>
+                        <span className="font-mono text-xs text-zinc-400">{ctrl.controlKey}</span>
+                      </div>
+                      <p className="mt-1 text-sm text-zinc-400">{ctrl.reason}</p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <span
+                        className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-sm font-bold ${
+                          ctrl.disabled
+                            ? 'border-red-500/40 bg-red-500/15 text-red-300'
+                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full ${ctrl.disabled ? 'bg-red-400' : 'bg-emerald-400'}`}
+                          aria-hidden="true"
+                        />
+                        {ctrl.disabled ? 'DISABLED (BLOCKED)' : 'ENABLED'}
+                      </span>
+
+                      {(canDisable || canPublish) &&
+                        (allowed ? (
                           <button
                             type="button"
                             disabled={busyKey !== null}
                             onClick={() => {
                               const trimmed = requireReason();
                               if (!trimmed) return;
-                              void callAdminJson(`rollback:${rev.revisionId}`, '/api/admin/ai/rollback', 'POST', {
-                                environment,
-                                targetRevisionId: rev.revisionId,
-                                expectedGeneration: activeGeneration,
-                                stepUpConfirmed,
+                              void callAdminJson(actionKey, '/api/admin/ai/controls', 'POST', {
+                                controlKey: ctrl.controlKey,
+                                disabled: nextDisabled,
+                                stepUpConfirmed: nextDisabled ? false : stepUpConfirmed,
                                 reason: trimmed,
                               });
                             }}
-                            className="rounded-md border border-amber-700 bg-amber-950 px-2.5 py-1 text-xs text-amber-200 hover:bg-amber-900 disabled:opacity-50"
+                            className={
+                              nextDisabled
+                                ? 'rounded-xl border border-red-500/45 bg-red-500/20 hover:bg-red-500/30 px-4 py-2 text-sm font-bold text-red-200 disabled:opacity-50 cursor-pointer'
+                                : 'rounded-xl border border-emerald-500/45 bg-emerald-500/20 hover:bg-emerald-500/30 px-4 py-2 text-sm font-bold text-emerald-200 disabled:opacity-50 cursor-pointer'
+                            }
                           >
-                            Rollback (aal2)
+                            {busyKey === actionKey
+                              ? 'Applying...'
+                              : nextDisabled
+                                ? 'Emergency Disable'
+                                : 'Re-enable (aal2)'}
                           </button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+                        ) : (
+                          <span className="text-sm text-zinc-500">Read-only</span>
+                        ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Block 2: Immutable Audit Log */}
+          <section
+            aria-labelledby="audit-heading"
+            className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+          >
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
+              <h2 id="audit-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+                Immutable Audit Log
+              </h2>
+              {canExport && (
+                <button
+                  type="button"
+                  disabled={busyKey !== null}
+                  onClick={() => void handleExportAuditCsv()}
+                  className="inline-flex items-center gap-2 rounded-full bg-white hover:bg-zinc-200 px-4 py-2 text-sm font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{busyKey === 'audit:export' ? 'Exporting...' : 'Export Audit CSV'}</span>
+                </button>
+              )}
+            </div>
+
+            {recentAudit.length === 0 ? (
+              <p className="px-6 py-8 text-base text-zinc-400">No administrative actions recorded yet.</p>
+            ) : (
+              <div className="divide-y divide-white/[0.08]">
+                {recentAudit.map(ev => (
+                  <div
+                    key={ev.eventId}
+                    className="px-6 py-4 flex flex-wrap items-start justify-between gap-3 hover:bg-white/[0.02]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="font-mono text-sm font-bold text-white">{ev.action}</span>
+                        <span className="rounded-full bg-white/[0.08] px-2.5 py-0.5 text-xs font-bold text-zinc-200">
+                          {ev.actorRole}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sm text-zinc-300">{ev.reason}</p>
+                      <p className="mt-0.5 font-mono text-xs text-zinc-500">
+                        {ev.targetType}:{ev.targetId}
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs text-zinc-400 shrink-0 tabular-nums">
+                      {ev.createdAt.replace('T', ' ').slice(0, 19)} UTC
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 }

@@ -1,0 +1,348 @@
+import type { StudioConfigPayload } from '@/lib/ai/studio';
+
+export type AiStudioSectionId = 'overview' | 'models_routing' | 'spend_usage' | 'safety';
+export type ModelsRoutingSubTab = 'models' | 'routing' | 'review';
+export type SpendUsageSubTab = 'summary' | 'budgets' | 'accounts';
+
+export interface ModelEndpointPreset {
+  readonly label: string;
+  readonly endpointId: string;
+  readonly provider: string;
+  readonly modelRevision: string;
+  readonly inputNanoUsdPerToken: string;
+  readonly outputNanoUsdPerToken: string;
+  readonly region: string;
+}
+
+export const MODEL_ENDPOINT_PRESETS: readonly ModelEndpointPreset[] = [
+  {
+    label: 'GPT-4.1 Mini',
+    endpointId: 'openrouter-gpt-4-1-mini',
+    provider: 'openrouter',
+    modelRevision: 'openai/gpt-4.1-mini-2025-04-14',
+    inputNanoUsdPerToken: '400',
+    outputNanoUsdPerToken: '1600',
+    region: 'eu-west',
+  },
+  {
+    label: 'Claude 3.5 Haiku',
+    endpointId: 'openrouter-claude-3-5-haiku',
+    provider: 'openrouter',
+    modelRevision: 'anthropic/claude-3.5-haiku-20241022',
+    inputNanoUsdPerToken: '800',
+    outputNanoUsdPerToken: '4000',
+    region: 'eu-west',
+  },
+  {
+    label: 'Gemini 2.5 Flash',
+    endpointId: 'openrouter-gemini-2-5-flash',
+    provider: 'openrouter',
+    modelRevision: 'google/gemini-2.5-flash-preview-05-20',
+    inputNanoUsdPerToken: '150',
+    outputNanoUsdPerToken: '600',
+    region: 'eu-west',
+  },
+];
+
+export interface ActiveConfigSummary {
+  readonly environment: string;
+  readonly generation: number;
+  readonly activeRevisionId: string | null;
+  readonly versionNumber: number | null;
+  readonly status: string;
+  readonly configSha256: string | null;
+  readonly updatedAt: string | null;
+}
+
+export interface AuditSummary {
+  readonly eventId: string;
+  readonly actorRole: string;
+  readonly action: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly reason: string;
+  readonly createdAt: string;
+}
+
+export interface StudioEmergencyControlItem {
+  readonly controlKey: string;
+  readonly disabled: boolean;
+  readonly reason: string;
+  readonly updatedAt: string;
+}
+
+export interface StudioRevisionItem {
+  readonly revisionId: string;
+  readonly environment: string;
+  readonly versionNumber: number;
+  readonly draftRevision: number;
+  readonly status: string;
+  readonly configSha256: string;
+  readonly validationPassed: boolean;
+  readonly validationErrors: readonly string[];
+  readonly reviewCurrent: boolean;
+  readonly evaluatedBinding: string | null;
+  readonly evaluatedGeneration: number | null;
+  readonly publishedAt: string | null;
+  readonly updatedAt: string;
+  readonly configJson?: unknown;
+}
+
+export interface StudioEndpointItem {
+  readonly endpointId: string;
+  readonly provider: string;
+  readonly modelRevision: string;
+  readonly modality: string;
+  readonly capabilityClass?: string;
+  readonly region: string;
+  readonly retentionPolicy: string;
+  readonly approvalStatus: string;
+  readonly inputNanoUsdPerToken: number;
+  readonly outputNanoUsdPerToken: number;
+  readonly expiresAt: string;
+}
+
+export interface StudioBudgetItem {
+  readonly periodKeyUtc: string;
+  readonly policyConfigured: boolean;
+  readonly globalCapMicroUsd: number;
+  readonly studentPoolMicroUsd: number;
+  readonly sharedPoolMicroUsd: number;
+  readonly defaultAccountCapMicroUsd: number;
+  readonly settledMicroUsd: number;
+  readonly reservedMicroUsd: number;
+  readonly uncertainMicroUsd: number;
+  readonly totalExposureMicroUsd: number;
+}
+
+export interface StudioUncertainAttemptItem {
+  readonly attemptId: string;
+  readonly endpointId: string;
+  readonly capability: string;
+  readonly periodKey: string;
+  readonly estInputTokens: number;
+  readonly estOutputTokens: number;
+  readonly reservedMicroUsd: number;
+  readonly httpStatus: number | null;
+  readonly createdAt: string;
+}
+
+export interface AdminOverviewPayload {
+  readonly actorRole: string;
+  readonly fetchedAtUtc: string;
+  readonly activeConfig: ActiveConfigSummary;
+  readonly emergencyControls: readonly StudioEmergencyControlItem[];
+  readonly endpoints: readonly StudioEndpointItem[];
+  readonly budget: StudioBudgetItem;
+  readonly recentAudit: readonly AuditSummary[];
+}
+
+export const STUDIO_MODALITIES = ['text', 'vision', 'embedding', 'rerank', 'stt'] as const;
+export type StudioModality = (typeof STUDIO_MODALITIES)[number];
+
+export const STUDIO_CAPABILITY_CLASSES = [
+  'routine_tutor',
+  'deep_tutor',
+  'vision_tutor',
+  'embedding',
+  'rerank',
+  'decision',
+] as const;
+export type StudioCapabilityClass = (typeof STUDIO_CAPABILITY_CLASSES)[number];
+
+export const STUDIO_ENDPOINT_STATUSES = ['draft', 'approved', 'revoked', 'quarantined'] as const;
+export type StudioEndpointStatus = (typeof STUDIO_ENDPOINT_STATUSES)[number];
+
+export const ENDPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const FORBIDDEN_MODEL_REVISION_RE =
+  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended)(?::|$)/i;
+export const STRICT_NON_NEG_INT_RE = /^(?:0|[1-9][0-9]*)$/;
+export const STRICT_POS_INT_RE = /^[1-9][0-9]*$/;
+export const PG_INT32_MAX = 2_147_483_647;
+export const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const ISO_TIMESTAMPTZ_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|([+-])(\d{2}):(\d{2}))$/;
+
+export const DEFAULT_LOCAL_DRAFT_CONFIG: StudioConfigPayload = {
+  schemaVersion: 'ai-studio-config-v1',
+  routing: {
+    routineTutorEndpointId: null,
+    routineTutorBackupEndpointId: null,
+  },
+  retrieval: {
+    embeddingSpaceId: 'e5-small-v1',
+    denseFallbackEnabled: false,
+    rrfK: 60,
+    maxEvidenceSpans: 6,
+  },
+  prompts: {
+    courseExplainerVersion: '1.0.0',
+  },
+  skills: {
+    enabledBuiltins: ['course_explainer_v1'],
+  },
+  cachePolicy: {
+    privateResponseCacheEnabled: false,
+    retrievalEpochCacheEnabled: true,
+  },
+  deferredCapabilities: {
+    accountWritesEnabled: false,
+    deepRouteEnabled: false,
+    visualRouteEnabled: false,
+    voiceEnabled: false,
+    memoryEnabled: false,
+  },
+};
+
+export function formatMicroUsd(microUsd: number | null | undefined): string {
+  if (microUsd === null || microUsd === undefined || !Number.isFinite(microUsd)) {
+    return 'Unavailable';
+  }
+  return `$${(microUsd / 1_000_000).toFixed(6)}`;
+}
+
+/**
+ * 1 nano-USD/token = 1e-9 USD/token = 1e-3 USD per 1M tokens ($0.001 / 1M).
+ */
+export function formatNanoUsdPerMillion(nanoUsdPerToken: number): string {
+  if (!Number.isFinite(nanoUsdPerToken) || nanoUsdPerToken < 0) return '—';
+  const usdPerMillion = nanoUsdPerToken / 1_000;
+  return `$${usdPerMillion.toFixed(usdPerMillion >= 1 ? 2 : 4)} / 1M`;
+}
+
+export function parseStrictNonNegInt(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!STRICT_NON_NEG_INT_RE.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function parseStrictPosInt(raw: string, max: number = PG_INT32_MAX): number | null {
+  const trimmed = raw.trim();
+  if (!STRICT_POS_INT_RE.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= max ? parsed : null;
+}
+
+export function isValidIsoTimestamptz(value: string): boolean {
+  const trimmed = value.trim();
+  const m = ISO_TIMESTAMPTZ_RE.exec(trimmed);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  if (m[8] !== undefined && (Number(m[8]) > 14 || Number(m[9]) > 59)) {
+    return false;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() + 1 !== month ||
+    check.getUTCDate() !== day
+  ) {
+    return false;
+  }
+  return Number.isFinite(Date.parse(trimmed));
+}
+
+export function addDaysUtcIso(baseIsoUtc: string, days: number): string {
+  const baseMs = Date.parse(baseIsoUtc);
+  const safeBase = Number.isFinite(baseMs) ? baseMs : Date.UTC(2026, 0, 1, 0, 0, 0);
+  const target = new Date(safeBase + days * 86_400_000);
+  return target.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+export function normalizeStudioConfig(raw: unknown): StudioConfigPayload {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return DEFAULT_LOCAL_DRAFT_CONFIG;
+  }
+  const obj = raw as Record<string, unknown>;
+  const routing =
+    obj.routing && typeof obj.routing === 'object' && !Array.isArray(obj.routing)
+      ? (obj.routing as Record<string, unknown>)
+      : {};
+  const retrieval =
+    obj.retrieval && typeof obj.retrieval === 'object' && !Array.isArray(obj.retrieval)
+      ? (obj.retrieval as Record<string, unknown>)
+      : {};
+  const prompts =
+    obj.prompts && typeof obj.prompts === 'object' && !Array.isArray(obj.prompts)
+      ? (obj.prompts as Record<string, unknown>)
+      : {};
+  const cachePolicy =
+    obj.cachePolicy && typeof obj.cachePolicy === 'object' && !Array.isArray(obj.cachePolicy)
+      ? (obj.cachePolicy as Record<string, unknown>)
+      : {};
+
+  const primary =
+    typeof routing.routineTutorEndpointId === 'string' && routing.routineTutorEndpointId.trim().length > 0
+      ? routing.routineTutorEndpointId.trim()
+      : null;
+  const rawBackup =
+    typeof routing.routineTutorBackupEndpointId === 'string' &&
+    routing.routineTutorBackupEndpointId.trim().length > 0
+      ? routing.routineTutorBackupEndpointId.trim()
+      : null;
+  const backup = primary !== null && rawBackup !== null && rawBackup !== primary ? rawBackup : null;
+
+  const rrfK =
+    typeof retrieval.rrfK === 'number' && Number.isSafeInteger(retrieval.rrfK) && retrieval.rrfK >= 1 && retrieval.rrfK <= 200
+      ? retrieval.rrfK
+      : DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.rrfK;
+  const maxEvidenceSpans =
+    typeof retrieval.maxEvidenceSpans === 'number' &&
+    Number.isSafeInteger(retrieval.maxEvidenceSpans) &&
+    retrieval.maxEvidenceSpans >= 1 &&
+    retrieval.maxEvidenceSpans <= 12
+      ? retrieval.maxEvidenceSpans
+      : DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.maxEvidenceSpans;
+  const denseFallbackEnabled =
+    typeof retrieval.denseFallbackEnabled === 'boolean'
+      ? retrieval.denseFallbackEnabled
+      : DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.denseFallbackEnabled;
+  const courseExplainerVersion =
+    typeof prompts.courseExplainerVersion === 'string' && prompts.courseExplainerVersion.trim().length > 0
+      ? prompts.courseExplainerVersion.trim().slice(0, 32)
+      : DEFAULT_LOCAL_DRAFT_CONFIG.prompts.courseExplainerVersion;
+  const retrievalEpochCacheEnabled =
+    typeof cachePolicy.retrievalEpochCacheEnabled === 'boolean'
+      ? cachePolicy.retrievalEpochCacheEnabled
+      : DEFAULT_LOCAL_DRAFT_CONFIG.cachePolicy.retrievalEpochCacheEnabled;
+
+  return {
+    schemaVersion: 'ai-studio-config-v1',
+    routing: {
+      routineTutorEndpointId: primary,
+      routineTutorBackupEndpointId: backup,
+    },
+    retrieval: {
+      embeddingSpaceId: 'e5-small-v1',
+      denseFallbackEnabled,
+      rrfK,
+      maxEvidenceSpans,
+    },
+    prompts: {
+      courseExplainerVersion,
+    },
+    skills: {
+      enabledBuiltins: ['course_explainer_v1'],
+    },
+    cachePolicy: {
+      privateResponseCacheEnabled: false,
+      retrievalEpochCacheEnabled,
+    },
+    deferredCapabilities: {
+      accountWritesEnabled: false,
+      deepRouteEnabled: false,
+      visualRouteEnabled: false,
+      voiceEnabled: false,
+      memoryEnabled: false,
+    },
+  };
+}

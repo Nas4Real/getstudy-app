@@ -89,6 +89,17 @@ const CATEGORIES: NavCategory[] = [
       },
     ],
   },
+  {
+    id: 'intelligence',
+    title: 'Cognitive AI',
+    items: [
+      {
+        id: 'ai-assistant',
+        label: 'AI Assistant',
+        icon: Sparkles,
+      },
+    ],
+  },
 ];
 
 interface TabStyleOutput {
@@ -217,11 +228,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         <span className={`flex-1 truncate ${tabStyles.label}`}>
           {label}
         </span>
-        {badge !== undefined && badge > 0 && (
+        {(id === 'ai-assistant' || (badge !== undefined && badge > 0)) && (
           <span aria-hidden="true"
             className={`px-3 py-0.5 rounded-full text-xs font-mono tracking-wide ${tabStyles.badge}`}
           >
-            {badge}
+            {id === 'ai-assistant' ? 'AI' : badge}
           </span>
         )}
       </button>

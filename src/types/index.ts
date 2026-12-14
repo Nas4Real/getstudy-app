@@ -6,6 +6,7 @@ export type PageType =
   | 'tasks'
   | 'subjects'
   | 'flashcards'
+  | 'ai-assistant'
   | 'settings'
   | 'notifications'
   | 'auth'

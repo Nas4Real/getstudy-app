@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { canRolePerform } from '@/lib/ai/studio';
+import { ModelProviderBadge } from './ModelProviderIcon';
 
 export interface StudioAnalyticsModelRow {
   readonly endpointId: string;
@@ -128,6 +129,7 @@ interface AccountUsageDetailPayload {
 }
 
 interface Props {
+  readonly view?: 'all' | 'summary' | 'accounts';
   readonly actorRole: string;
   readonly initialSummary: StudioAnalyticsSummary | null;
 }
@@ -146,7 +148,7 @@ function formatMicroUsd(microUsd: number | null): string {
   return `$${(microUsd / 1_000_000).toFixed(6)}`;
 }
 
-export function AiStudioAnalyticsClient({ actorRole, initialSummary }: Props) {
+export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummary }: Props) {
   const [summary, setSummary] = useState<StudioAnalyticsSummary | null>(initialSummary);
   const [periodInput, setPeriodInput] = useState<string>(initialSummary?.periodKey ?? '');
   const [accounts, setAccounts] = useState<readonly AccountUsageListRow[] | null>(null);
@@ -345,21 +347,23 @@ export function AiStudioAnalyticsClient({ actorRole, initialSummary }: Props) {
     }
   }
 
+  const showSummary = view === 'all' || view === 'summary';
+  const showAccounts = (view === 'all' || view === 'accounts') && canReadAccounts;
+
   return (
-    <section aria-labelledby="analytics-heading" className="rounded-lg border border-zinc-800 bg-zinc-950 p-5 space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-800 pb-4">
-        <div>
-          <h2 id="analytics-heading" className="text-base font-medium text-white">
+    <div className="space-y-8">
+      {/* Block 1: Monthly Overview & Model Breakdown */}
+      {showSummary && (
+      <section
+        aria-labelledby="analytics-heading"
+        className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+      >
+        <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-4">
+          <h2 id="analytics-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
             Operations Analytics &amp; Per-Account Cost Control
           </h2>
-          <p className="mt-1 text-xs text-zinc-400">
-            Authoritative UTC billing ledger metrics · Zero raw prompts, PDF titles, or student PII
-            {summary ? ` · As of ${summary.asOf}` : ''}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label htmlFor="analytics-period-input" className="block text-xs text-zinc-400">
+          <div className="flex flex-wrap items-center gap-3">
+            <label htmlFor="analytics-period-input" className="sr-only">
               UTC Month (YYYY-MM)
             </label>
             <input
@@ -368,142 +372,169 @@ export function AiStudioAnalyticsClient({ actorRole, initialSummary }: Props) {
               value={periodInput}
               onChange={e => handlePeriodChange(e.target.value)}
               placeholder="2026-12"
-              className="mt-1 w-32 rounded border border-zinc-700 bg-black px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+              className="w-32 rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
             />
+            <button
+              type="button"
+              onClick={refreshSummary}
+              disabled={busy !== null}
+              className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-sm font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {busy === 'summary' ? 'Loading…' : 'Refresh Analytics'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={refreshSummary}
-            disabled={busy !== null}
-            className="rounded border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
-          >
-            {busy === 'summary' ? 'Loading…' : 'Refresh Analytics'}
-          </button>
         </div>
-      </div>
 
-      {statusMessage && (
-        <p role="status" aria-live="polite" className="rounded border border-zinc-800 bg-black px-3 py-2 text-xs text-zinc-200">
-          {statusMessage}
-        </p>
-      )}
+        <div className="p-6 space-y-6">
+          {statusMessage && (
+            <p
+              role="status"
+              aria-live="polite"
+              className="rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-3 text-sm font-semibold text-zinc-100"
+            >
+              {statusMessage}
+            </p>
+          )}
 
-      {!summary ? (
-        <p className="text-sm text-zinc-400">Analytics summary is currently unavailable.</p>
-      ) : (
-        <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded border border-zinc-800 bg-black p-4">
-              <p className="text-xs text-zinc-400">Committed Exposure ({summary.periodKey})</p>
-              <p className="mt-1 font-mono text-base font-semibold text-white">
-                {formatMicroUsd(summary.budget.committedExposureMicroUsd)}
-              </p>
-              <p className="mt-1 text-xs text-zinc-400">
-                Headroom:{' '}
-                <span className="font-mono text-zinc-200">
-                  {summary.budget.hasActivePolicy
-                    ? formatMicroUsd(summary.budget.availableHeadroomMicroUsd)
-                    : 'No active policy'}
-                </span>
-              </p>
-            </div>
+          {!summary ? (
+            <p className="text-base text-zinc-400">Analytics summary is currently unavailable.</p>
+          ) : (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                    Committed ({summary.periodKey})
+                  </p>
+                  <p className="mt-1.5 font-mono text-xl font-extrabold text-white tabular-nums">
+                    {formatMicroUsd(summary.budget.committedExposureMicroUsd)}
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Headroom:{' '}
+                    <span className="font-mono text-zinc-200">
+                      {summary.budget.hasActivePolicy
+                        ? formatMicroUsd(summary.budget.availableHeadroomMicroUsd)
+                        : 'No active cap'}
+                    </span>
+                  </p>
+                </div>
 
-            <div className="rounded border border-zinc-800 bg-black p-4">
-              <p className="text-xs text-zinc-400">Attempts &amp; Reconciliation Coverage</p>
-              <p className="mt-1 font-mono text-base font-semibold text-white">
-                {summary.attempts.total} attempts
-              </p>
-              <p className="mt-1 text-xs text-zinc-400">
-                Coverage:{' '}
-                <span className="font-mono text-zinc-200">
-                  {summary.attempts.reconciliationCoverageRatio !== null
-                    ? `${(summary.attempts.reconciliationCoverageRatio * 100).toFixed(1)}%`
-                    : 'Unavailable (0 attempts)'}
-                </span>
-              </p>
-            </div>
+                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Model Calls</p>
+                  <p className="mt-1.5 text-xl font-extrabold text-white tabular-nums">
+                    {summary.attempts.total} attempts
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Settled coverage:{' '}
+                    <span className="font-mono text-zinc-200">
+                      {summary.attempts.reconciliationCoverageRatio !== null
+                        ? `${(summary.attempts.reconciliationCoverageRatio * 100).toFixed(1)}%`
+                        : 'Unavailable'}
+                    </span>
+                  </p>
+                </div>
 
-            <div className="rounded border border-zinc-800 bg-black p-4">
-              <p className="text-xs text-zinc-400">Distinct Runs &amp; Cost / Answer</p>
-              <p className="mt-1 font-mono text-base font-semibold text-white">
-                {summary.runs.distinctRuns} runs ({summary.runs.outcomes.excerpts} excerpts)
-              </p>
-              <p className="mt-1 text-xs text-zinc-400">
-                Cost/answer:{' '}
-                <span className="font-mono text-zinc-200">
-                  {summary.runs.costPerSuccessfulAnswerMicroUsd !== null
-                    ? formatMicroUsd(summary.runs.costPerSuccessfulAnswerMicroUsd)
-                    : 'Unavailable (0 answers)'}
-                </span>
-              </p>
-            </div>
+                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Runs &amp; Unit Cost</p>
+                  <p className="mt-1.5 text-xl font-extrabold text-white tabular-nums">
+                    {summary.runs.distinctRuns} runs
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    Cost/answer:{' '}
+                    <span className="font-mono text-zinc-200">
+                      {summary.runs.costPerSuccessfulAnswerMicroUsd !== null
+                        ? formatMicroUsd(summary.runs.costPerSuccessfulAnswerMicroUsd)
+                        : 'Unavailable'}
+                    </span>
+                  </p>
+                </div>
 
-            <div className="rounded border border-zinc-800 bg-black p-4">
-              <p className="text-xs text-zinc-400">Active &amp; Paused AI Accounts</p>
-              <p className="mt-1 font-mono text-base font-semibold text-white">
-                {summary.runs.activeAiAccounts} active · {summary.runs.pausedAiAccounts} paused
-              </p>
-              <p className="mt-1 text-xs text-zinc-400">
-                Outcomes: {summary.runs.outcomes.clarify} clarify · {summary.runs.outcomes.no_evidence} no_evidence ·{' '}
-                {summary.runs.outcomes.unsupported} unsupported
-              </p>
-            </div>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-medium text-zinc-200">Model &amp; Endpoint Breakdown</h3>
-            {summary.modelBreakdown.length === 0 ? (
-              <p className="mt-2 text-xs text-zinc-400">No billable or reserved model attempts in {summary.periodKey}.</p>
-            ) : (
-              <div className="mt-2 overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <caption className="sr-only">Aggregate usage and spend grouped by endpoint without account IDs</caption>
-                  <thead className="border-b border-zinc-800 text-zinc-400">
-                    <tr>
-                      <th scope="col" className="py-2 pr-4">Endpoint</th>
-                      <th scope="col" className="py-2 pr-4">Provider / Model</th>
-                      <th scope="col" className="py-2 pr-4">Attempts</th>
-                      <th scope="col" className="py-2 pr-4">Settled</th>
-                      <th scope="col" className="py-2 pr-4">Reserved</th>
-                      <th scope="col" className="py-2">Uncertain</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-900 font-mono">
-                    {summary.modelBreakdown.map(row => (
-                      <tr key={row.endpointId}>
-                        <td className="py-2 pr-4 text-zinc-100">{row.endpointId}</td>
-                        <td className="py-2 pr-4 text-zinc-300">
-                          {row.provider ?? 'unknown'} · {row.modelRevision ?? '—'}
-                        </td>
-                        <td className="py-2 pr-4 text-zinc-200">{row.attemptCount}</td>
-                        <td className="py-2 pr-4 text-zinc-200">{formatMicroUsd(row.spentMicroUsd)}</td>
-                        <td className="py-2 pr-4 text-zinc-300">{formatMicroUsd(row.reservedMicroUsd)}</td>
-                        <td className="py-2 text-amber-300">{formatMicroUsd(row.uncertainMicroUsd)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">AI Accounts</p>
+                  <p className="mt-1.5 text-xl font-extrabold text-white tabular-nums">
+                    <span className="text-emerald-400">{summary.runs.activeAiAccounts} active</span>
+                    <span className="text-zinc-500"> · </span>
+                    <span className={summary.runs.pausedAiAccounts > 0 ? 'text-red-400' : 'text-zinc-300'}>
+                      {summary.runs.pausedAiAccounts} paused
+                    </span>
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    {summary.runs.outcomes.excerpts} excerpts · {summary.runs.outcomes.no_evidence} no evidence
+                  </p>
+                </div>
               </div>
-            )}
-          </div>
-        </>
+
+              <div className="border-t border-white/[0.08] pt-5">
+                <h3 className="text-sm font-extrabold uppercase tracking-[0.06em] text-zinc-300">
+                  Spend by Model
+                </h3>
+                {summary.modelBreakdown.length === 0 ? (
+                  <p className="mt-3 text-sm text-zinc-400">
+                    No model calls recorded in {summary.periodKey}.
+                  </p>
+                ) : (
+                  <div className="mt-3 divide-y divide-white/[0.08] rounded-xl border border-white/[0.10] bg-[#000000]">
+                    {summary.modelBreakdown.map(row => (
+                      <div
+                        key={row.endpointId}
+                        className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-4"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <ModelProviderBadge provider={row.provider} modelRevision={row.modelRevision} size="sm" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-white truncate">{row.endpointId}</p>
+                            <p className="text-xs text-zinc-400 truncate">
+                              {row.provider ?? 'unknown'} · {row.modelRevision ?? '—'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-5 font-mono text-sm tabular-nums">
+                          <span className="text-zinc-300">{row.attemptCount} calls</span>
+                          <span className="text-emerald-300">{formatMicroUsd(row.spentMicroUsd)}</span>
+                          {row.uncertainMicroUsd > 0 && (
+                            <span className="text-red-300">
+                              {formatMicroUsd(row.uncertainMicroUsd)} pending
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </section>
       )}
 
-      {canReadAccounts && (
-        <div className="border-t border-zinc-800 pt-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-medium text-white">Per-Account Usage &amp; Quota Ledger (Owner Only)</h3>
-              <p className="text-xs text-zinc-400">
-                Every read and export appends an immutable audit event. Local account UUIDs only.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
+      {/* Block 2: Owner-Only Per-Account Usage & Quota Control */}
+      {showAccounts && (
+        <section className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden">
+          <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+              Per-Account Usage &amp; Quotas
+            </h3>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {view === 'accounts' && (
+                <>
+                  <label htmlFor="analytics-accounts-period-input" className="sr-only">
+                    UTC Month (YYYY-MM)
+                  </label>
+                  <input
+                    id="analytics-accounts-period-input"
+                    type="text"
+                    value={periodInput}
+                    onChange={e => handlePeriodChange(e.target.value)}
+                    placeholder="2026-12"
+                    className="w-32 rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                  />
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => loadAccountUsage(null)}
                 disabled={busy !== null}
-                className="rounded border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
+                className="rounded-full bg-white hover:bg-zinc-200 px-4 py-2 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
               >
                 {busy === 'accounts' ? 'Loading…' : 'Load Account Usage (Audited)'}
               </button>
@@ -512,7 +543,7 @@ export function AiStudioAnalyticsClient({ actorRole, initialSummary }: Props) {
                   type="button"
                   onClick={exportAccountUsageCsv}
                   disabled={busy !== null}
-                  className="rounded border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
+                  className="rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
                 >
                   {busy === 'export' ? 'Exporting…' : 'Export Usage CSV'}
                 </button>
@@ -520,166 +551,177 @@ export function AiStudioAnalyticsClient({ actorRole, initialSummary }: Props) {
             </div>
           </div>
 
-          {accounts !== null && (
-            accounts.length === 0 ? (
-              <p className="text-xs text-zinc-400">No account AI usage or quota overrides recorded for this UTC month.</p>
+          <div className="p-6 space-y-5">
+            {view === 'accounts' && statusMessage && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-3 text-sm font-semibold text-zinc-100"
+              >
+                {statusMessage}
+              </p>
+            )}
+            {accounts === null ? (
+              <p className="text-sm sm:text-[15px] text-zinc-400">
+                Click <strong className="text-white">Load Account Usage (Audited)</strong> to inspect per-account spend and manage individual caps or AI-only pauses.
+              </p>
+            ) : accounts.length === 0 ? (
+              <p className="text-sm sm:text-[15px] text-zinc-400">
+                No account AI usage or quota overrides recorded for this month.
+              </p>
             ) : (
-              <div className="space-y-3">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <caption className="sr-only">Per-account AI cost exposure and quota status for selected UTC month</caption>
-                    <thead className="border-b border-zinc-800 text-zinc-400">
-                      <tr>
-                        <th scope="col" className="py-2 pr-4">Account ID</th>
-                        <th scope="col" className="py-2 pr-4">AI Status</th>
-                        <th scope="col" className="py-2 pr-4">Effective Cap</th>
-                        <th scope="col" className="py-2 pr-4">Committed Exposure</th>
-                        <th scope="col" className="py-2 pr-4">Attempts / Runs</th>
-                        <th scope="col" className="py-2">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-900 font-mono">
-                      {accounts.map(acc => (
-                        <tr key={acc.accountId}>
-                          <td className="py-2 pr-4 text-zinc-200">{acc.accountId}</td>
-                          <td className="py-2 pr-4 text-zinc-200">
+              <div className="space-y-4">
+                <div className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.10] bg-[#000000]">
+                  {accounts.map(acc => (
+                    <div
+                      key={acc.accountId}
+                      className="px-5 py-4 flex flex-wrap items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="font-mono text-sm font-bold text-white">{acc.accountId}</span>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                              acc.aiPaused
+                                ? 'border-red-500/40 bg-red-500/15 text-red-300'
+                                : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            }`}
+                          >
                             {acc.aiPaused ? 'AI Paused' : 'Active'}
-                          </td>
-                          <td className="py-2 pr-4 text-zinc-200">
+                          </span>
+                        </div>
+                        <p className="mt-1 text-sm text-zinc-400 tabular-nums">
+                          Exposure <strong className="text-white font-mono">{formatMicroUsd(acc.committedExposureMicroUsd)}</strong> · Cap{' '}
+                          <span className="font-mono text-zinc-200">
                             {acc.effectiveCapMicroUsd !== null
                               ? formatMicroUsd(acc.effectiveCapMicroUsd)
-                              : 'No active policy'}
-                          </td>
-                          <td className="py-2 pr-4 text-zinc-100">
-                            {formatMicroUsd(acc.committedExposureMicroUsd)}
-                          </td>
-                          <td className="py-2 pr-4 text-zinc-300">
-                            {acc.attemptCount} / {acc.runCount}
-                          </td>
-                          <td className="py-2">
-                            <button
-                              type="button"
-                              onClick={() => inspectAccount(acc.accountId)}
-                              disabled={busy !== null}
-                              className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
-                            >
-                              Inspect
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                              : 'None'}
+                          </span>{' '}
+                          · {acc.attemptCount} calls / {acc.runCount} runs
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => inspectAccount(acc.accountId)}
+                        disabled={busy !== null}
+                        className="rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        Inspect
+                      </button>
+                    </div>
+                  ))}
                 </div>
                 {nextCursor && (
                   <button
                     type="button"
                     onClick={() => loadAccountUsage(nextCursor)}
                     disabled={busy !== null}
-                    className="rounded border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
+                    className="rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
                   >
                     Load Next Page
                   </button>
                 )}
               </div>
-            )
-          )}
+            )}
 
-          {selectedDetail && (
-            <div className="rounded border border-zinc-800 bg-black p-4 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">
-                <div>
-                  <h4 className="text-sm font-medium text-white">
-                    Account Detail: <span className="font-mono">{selectedDetail.accountId}</span>
-                  </h4>
-                  <p className="text-xs text-zinc-400">
-                    UTC {selectedDetail.periodKey} · Exposure {formatMicroUsd(selectedDetail.totals.committedExposureMicroUsd)} ·
-                    Available:{' '}
-                    {selectedDetail.totals.availableMicroUsd !== null
-                      ? formatMicroUsd(selectedDetail.totals.availableMicroUsd)
-                      : 'No active policy'}
-                  </p>
+            {selectedDetail && (
+              <div className="rounded-xl border border-white/[0.14] bg-[#000000] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3.5">
+                  <div>
+                    <h4 className="text-base font-bold text-white">
+                      Account <span className="font-mono">{selectedDetail.accountId}</span>
+                    </h4>
+                    <p className="mt-0.5 text-sm text-zinc-400 tabular-nums">
+                      {selectedDetail.periodKey} · Exposure{' '}
+                      {formatMicroUsd(selectedDetail.totals.committedExposureMicroUsd)} · Available:{' '}
+                      {selectedDetail.totals.availableMicroUsd !== null
+                        ? formatMicroUsd(selectedDetail.totals.availableMicroUsd)
+                        : 'No active cap'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDetail(null)}
+                    className="rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-3.5 py-1.5 text-sm font-semibold text-white cursor-pointer"
+                  >
+                    Close
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedDetail(null)}
-                  className="rounded border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-900"
-                >
-                  Close Detail
-                </button>
-              </div>
 
-              {canManageBudgets && (
-                <form onSubmit={saveAccountQuota} className="grid gap-3 md:grid-cols-2">
-                  <div>
-                    <label htmlFor="quota-cap-input" className="block text-xs text-zinc-400">
-                      Scoped Cap (micro-USD)
+                {canManageBudgets && (
+                  <form onSubmit={saveAccountQuota} className="grid gap-4 md:grid-cols-2">
+                    <div>
+                      <label htmlFor="quota-cap-input" className="block text-sm font-bold text-zinc-200">
+                        Scoped Cap (micro-USD)
+                      </label>
+                      <input
+                        id="quota-cap-input"
+                        type="text"
+                        value={quotaCapMicroUsd}
+                        onChange={e => setQuotaCapMicroUsd(e.target.value)}
+                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 font-mono text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="quota-expiry-input" className="block text-sm font-bold text-zinc-200">
+                        Override Expiry (ISO UTC, optional)
+                      </label>
+                      <input
+                        id="quota-expiry-input"
+                        type="text"
+                        value={quotaExpiresAt}
+                        onChange={e => setQuotaExpiresAt(e.target.value)}
+                        placeholder="2026-12-31T23:59:59Z"
+                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 font-mono text-sm text-white"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label htmlFor="quota-reason-input" className="block text-sm font-bold text-zinc-200">
+                        Audit Reason (required)
+                      </label>
+                      <input
+                        id="quota-reason-input"
+                        type="text"
+                        value={quotaReason}
+                        onChange={e => setQuotaReason(e.target.value)}
+                        placeholder="Scoped pilot cap or AI-only pause reason"
+                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 text-sm text-white"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={quotaAiPaused}
+                        onChange={e => setQuotaAiPaused(e.target.checked)}
+                        className="h-4 w-4 accent-red-400"
+                      />
+                      Pause AI only (manual workspace stays active)
                     </label>
-                    <input
-                      id="quota-cap-input"
-                      type="text"
-                      value={quotaCapMicroUsd}
-                      onChange={e => setQuotaCapMicroUsd(e.target.value)}
-                      className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="quota-expiry-input" className="block text-xs text-zinc-400">
-                      Override Expiry (ISO UTC, optional)
+                    <label className="flex items-center gap-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={quotaStepUp}
+                        onChange={e => setQuotaStepUp(e.target.checked)}
+                        className="h-4 w-4 accent-emerald-400"
+                      />
+                      Confirm MFA (aal2)
                     </label>
-                    <input
-                      id="quota-expiry-input"
-                      type="text"
-                      value={quotaExpiresAt}
-                      onChange={e => setQuotaExpiresAt(e.target.value)}
-                      placeholder="2026-12-31T23:59:59Z"
-                      className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
-                    />
-                  </div>
-                  <div className="md:col-span-2">
-                    <label htmlFor="quota-reason-input" className="block text-xs text-zinc-400">
-                      Audit Reason (required)
-                    </label>
-                    <input
-                      id="quota-reason-input"
-                      type="text"
-                      value={quotaReason}
-                      onChange={e => setQuotaReason(e.target.value)}
-                      placeholder="Scoped pilot adjustment or AI-only pause reason"
-                      className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
-                    />
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-zinc-200">
-                    <input
-                      type="checkbox"
-                      checked={quotaAiPaused}
-                      onChange={e => setQuotaAiPaused(e.target.checked)}
-                    />
-                    Pause AI only (manual workspace stays accessible)
-                  </label>
-                  <label className="flex items-center gap-2 text-xs text-zinc-200">
-                    <input
-                      type="checkbox"
-                      checked={quotaStepUp}
-                      onChange={e => setQuotaStepUp(e.target.checked)}
-                    />
-                    Confirm MFA (aal2) step-up authorization
-                  </label>
-                  <div className="md:col-span-2">
-                    <button
-                      type="submit"
-                      disabled={busy !== null}
-                      className="rounded border border-zinc-600 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
-                    >
-                      {busy === 'quota' ? 'Saving…' : 'Save Scoped Account Quota'}
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          )}
-        </div>
+                    <div className="md:col-span-2">
+                      <button
+                        type="submit"
+                        disabled={busy !== null}
+                        className="rounded-full bg-white hover:bg-zinc-200 px-6 py-2.5 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
+                      >
+                        {busy === 'quota' ? 'Saving…' : 'Save Scoped Account Quota'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
       )}
-    </section>
+    </div>
   );
 }
