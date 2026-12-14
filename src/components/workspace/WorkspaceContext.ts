@@ -13,6 +13,7 @@ interface WorkspaceContextValue {
   refreshSubjects: () => void;
   refreshZone: () => void;
   refreshReminders: () => void;
+  invalidateCache: (prefixes: readonly string[]) => void;
   setPendingTasks: (count: number) => void;
   setDueCards: (count: number) => void;
   notify: (message: string) => void;

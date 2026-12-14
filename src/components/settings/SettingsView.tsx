@@ -19,7 +19,7 @@ const preferenceKeys = Object.keys(preferenceFields) as (keyof NotificationSetti
 
 export function SettingsView({ openNotificationPreferences = false }: { openNotificationPreferences?: boolean }) {
   const router = useRouter();
-  const { user, zone, refreshZone, notify, signOut } = useWorkspace();
+  const { user, zone, refreshZone, refreshReminders, invalidateCache, notify, signOut } = useWorkspace();
   const [showPreferences, setShowPreferences] = useState(openNotificationPreferences);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState('');
@@ -27,7 +27,11 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
   const [zoneError, setZoneError] = useState('');
   const load = useCallback(async () => check(await browserSupabase().from('notification_preferences')
     .select('*').eq('owner_id', user.id).maybeSingle()), [user.id]);
-  const savedPrefs = useResource(load, version);
+  const savedPrefs = useResource(load, version, {
+    ownerId: user.id,
+    key: 'settings:notificationPrefs',
+    staleTimeMs: 60_000,
+  });
 
   async function perform(action: string, operation: () => Promise<void>) {
     if (busy) return;
@@ -77,6 +81,8 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
     const client = browserSupabase();
     if (savedPrefs.value) check(await client.from('notification_preferences').update(update).eq('owner_id', user.id));
     else check(await client.from('notification_preferences').insert(update));
+    invalidateCache(['settings:notificationPrefs']);
+    refreshReminders();
     setVersion((current) => current + 1);
     notify('Notification preferences saved.');
   }

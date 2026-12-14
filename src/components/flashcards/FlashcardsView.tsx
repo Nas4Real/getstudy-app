@@ -1,24 +1,29 @@
 'use client';
 
 import { useWorkspace } from '../workspace/WorkspaceContext';
-import { useResource } from '../workspace/useResource';
 import { browserSupabase } from '@/lib/supabase/client';
+import { workspaceCache } from '@/lib/workspace/cache';
 import { workspaceToday } from '@/lib/workspace/dates';
 import {
   createFlashcard,
   deleteFlashcard,
-  readWorkspaceFlashcards,
+  FLASHCARD_PAGE_SIZE,
+  readFlashcardDeckSummary,
+  readFlashcardsPage,
+  readStudyFlashcards,
   recordFlashcardReviews,
   saveFlashcardNote,
   toFlashcardItem,
   updateFlashcard,
+  type FlashcardCursor,
+  type FlashcardDeckSummaryResult,
   type FlashcardDraftInput,
   type FlashcardRow,
 } from '@/lib/workspace/flashcards';
 import React, { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import { Plus, Play } from 'lucide-react';
-import type { FlashcardDeck, FlashcardItem, StudyFilterOptions } from '../../types';
-import { TableFlashcardsView } from './variants/TableFlashcardsView';
+import type { FlashcardItem, FlashcardMastery, StudyFilterOptions } from '../../types';
+import { TableFlashcardsView, type ReviewFilter, type MasteryFilter } from './variants/TableFlashcardsView';
 
 const FlashcardStudySession = lazy(() =>
   import('./FlashcardStudySession').then((m) => ({ default: m.FlashcardStudySession }))
@@ -38,57 +43,187 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
 const FOCUS_RING =
   'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
 
+const EMPTY_SUMMARY: FlashcardDeckSummaryResult = {
+  totalCards: 0,
+  totalDueCount: 0,
+  decks: [],
+};
+
 export function FlashcardsView() {
-  const { subjects, notify: onShowToast, zone, setDueCards } = useWorkspace();
+  const { user, subjects, notify: onShowToast, zone, setDueCards, invalidateCache } = useWorkspace();
   const today = workspaceToday(zone);
-  const loadCards = useCallback(() => readWorkspaceFlashcards(browserSupabase()), []);
-  const resource = useResource(loadCards);
+  const subjectsById = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+
+  // Controlled server-backed filters
+  const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('all');
+  const [masteryFilter, setMasteryFilter] = useState<MasteryFilter>('all');
+  const [hideMastered, setHideMastered] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+
+  // Server-backed summary + paginated rows
+  const [summary, setSummary] = useState<FlashcardDeckSummaryResult>(EMPTY_SUMMARY);
   const [rows, setRows] = useState<FlashcardRow[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<FlashcardCursor | null>(null);
+  const [initialLoaded, setInitialLoaded] = useState(false);
+  const [loadingPage, setLoadingPage] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [startingStudy, setStartingStudy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [session, setSession] = useState<{ cards: FlashcardItem[]; title: string }>();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCard, setEditingCard] = useState<FlashcardItem | null>(null);
   const [defaultDeckId, setDefaultDeckId] = useState<string | undefined>(undefined);
   const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
   const deletingIdsRef = useRef<Set<string>>(new Set());
+  const requestSeqRef = useRef(0);
+  const initialLoadedRef = useRef(false);
+  const startingStudyRef = useRef(false);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    if (resource.value) {
-      setRows(resource.value);
-    }
-  }, [resource.value]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-  const cards = useMemo(
-    () => rows.map((row) => toFlashcardItem(row, subjects, today)),
-    [rows, subjects, today],
+  const searchPending = searchQuery.trim() !== debouncedSearch;
+
+  // Debounce free-text search to avoid firing an RPC on every keystroke
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed === debouncedSearch) return;
+    const handle = window.setTimeout(() => setDebouncedSearch(trimmed), trimmed === '' ? 0 : 220);
+    return () => window.clearTimeout(handle);
+  }, [searchQuery, debouncedSearch]);
+
+  const currentFilters = useMemo(
+    () => ({
+      deckId: selectedDeckId,
+      reviewFilter,
+      masteryFilter: masteryFilter as 'all' | FlashcardMastery,
+      hideMastered,
+      search: debouncedSearch,
+    }),
+    [selectedDeckId, reviewFilter, masteryFilter, hideMastered, debouncedSearch],
   );
 
-  const decks = useMemo(() => {
-    const byId = new Map<string, FlashcardDeck>();
-    for (const card of cards) {
-      if (!byId.has(card.deckId)) {
-        byId.set(card.deckId, {
-          id: card.deckId,
-          title: card.subject,
-          subject: card.subject,
-          subjectColor: card.subjectColor,
-          icon: 'lucide:layers',
-          totalCards: 0,
-          dueCards: 0,
-          masteredPercentage: 0,
-          description: '',
-        });
+  const fetchSummaryAndFirstPage = useCallback(async (force = false) => {
+    const seq = ++requestSeqRef.current;
+    setLoadingMore(false);
+    setLoadError(null);
+
+    const summaryKey = `flashcards:summary:${today}`;
+    const page1Key = `flashcards:page1:${today}:${JSON.stringify(currentFilters)}`;
+
+    if (!force) {
+      const cachedSummary = workspaceCache.peek<FlashcardDeckSummaryResult>(user.id, summaryKey);
+      const cachedPage1 = workspaceCache.peek<Awaited<ReturnType<typeof readFlashcardsPage>>>(user.id, page1Key);
+      if (cachedSummary?.fresh && cachedPage1?.fresh) {
+        setSummary(cachedSummary.value);
+        setRows(cachedPage1.value.rows);
+        setHasMore(cachedPage1.value.hasMore);
+        setNextCursor(cachedPage1.value.nextCursor);
+        initialLoadedRef.current = true;
+        setInitialLoaded(true);
+        setDueCards(cachedSummary.value.totalDueCount);
+        setLoadingPage(false);
+        return;
       }
     }
-    return [...byId.values()];
-  }, [cards]);
 
-  const totalDueCount = useMemo(() => cards.filter((card) => card.due).length, [cards]);
+    setLoadingPage(true);
+    const dueCountKey = 'flashcards:dueCount:' + today;
+    const dueGuard = workspaceCache.captureGuard(user.id, [dueCountKey]);
+    try {
+      const client = browserSupabase();
+      const [nextSummary, firstPage] = await Promise.all([
+        workspaceCache.fetch(
+          user.id,
+          summaryKey,
+          () => readFlashcardDeckSummary(client, today, subjectsById),
+          { staleTimeMs: 30_000, force },
+        ),
+        workspaceCache.fetch(
+          user.id,
+          page1Key,
+          () => readFlashcardsPage(client, today, currentFilters, null, FLASHCARD_PAGE_SIZE),
+          { staleTimeMs: 30_000, force },
+        ),
+      ]);
+      if (!mountedRef.current || seq !== requestSeqRef.current) return;
+      workspaceCache.setIfFresh(user.id, dueCountKey, nextSummary.totalDueCount, dueGuard, {
+        staleTimeMs: 30_000,
+      });
+      setSummary(nextSummary);
+      setRows(firstPage.rows);
+      setHasMore(firstPage.hasMore);
+      setNextCursor(firstPage.nextCursor);
+      initialLoadedRef.current = true;
+      setInitialLoaded(true);
+      setDueCards(nextSummary.totalDueCount);
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      const message = err instanceof Error ? err.message : 'Unable to load flashcards.';
+      setLoadError(message);
+      if (initialLoadedRef.current) {
+        onShowToast('Could not refresh flashcards. Please try again.');
+      }
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoadingPage(false);
+      }
+    }
+  }, [user.id, today, subjectsById, currentFilters, setDueCards, onShowToast]);
 
   useEffect(() => {
-    if (resource.value) {
-      setDueCards(totalDueCount);
+    void fetchSummaryAndFirstPage();
+  }, [fetchSummaryAndFirstPage]);
+
+  useEffect(() => {
+    if (initialLoaded && selectedDeckId && !summary.decks.some((d) => d.id === selectedDeckId)) {
+      setSelectedDeckId(null);
     }
-  }, [resource.value, setDueCards, totalDueCount]);
+  }, [initialLoaded, selectedDeckId, summary.decks]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (!hasMore || !nextCursor || loadingMore || loadingPage || searchPending) return;
+    const seq = requestSeqRef.current;
+    setLoadingMore(true);
+    try {
+      const page = await readFlashcardsPage(
+        browserSupabase(),
+        today,
+        currentFilters,
+        nextCursor,
+        FLASHCARD_PAGE_SIZE,
+      );
+      if (seq !== requestSeqRef.current) return;
+      setRows((prev) => {
+        const seen = new Set(prev.map((row) => row.id));
+        const appended = page.rows.filter((row) => !seen.has(row.id));
+        return [...prev, ...appended];
+      });
+      setHasMore(page.hasMore);
+      setNextCursor(page.nextCursor);
+    } catch {
+      if (seq !== requestSeqRef.current) return;
+      onShowToast('Could not load more flashcards. Please try again.');
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }, [hasMore, nextCursor, loadingMore, loadingPage, searchPending, today, currentFilters, onShowToast]);
+
+  const cards = useMemo(
+    () => rows.map((row) => toFlashcardItem(row, subjectsById, today)),
+    [rows, subjectsById, today],
+  );
 
   function openCreateModal(defaultSubjectName?: string) {
     setEditingCard(null);
@@ -115,14 +250,14 @@ export function FlashcardsView() {
     try {
       const client = browserSupabase();
       if (editingCard) {
-        const updated = await updateFlashcard(client, editingCard.id, input);
-        setRows((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
+        await updateFlashcard(client, editingCard.id, input);
         onShowToast('Flashcard updated.');
       } else {
-        const created = await createFlashcard(client, input, today);
-        setRows((prev) => [created, ...prev]);
+        await createFlashcard(client, input, today);
         onShowToast('Flashcard saved.');
       }
+      invalidateCache(['flashcards:']);
+      await fetchSummaryAndFirstPage(true);
       return true;
     } catch {
       onShowToast(
@@ -140,8 +275,9 @@ export function FlashcardsView() {
     setDeletingCardId(card.id);
     try {
       await deleteFlashcard(browserSupabase(), card.id);
-      setRows((prev) => prev.filter((row) => row.id !== card.id));
       onShowToast('Flashcard deleted.');
+      invalidateCache(['flashcards:']);
+      await fetchSummaryAndFirstPage(true);
       return true;
     } catch {
       onShowToast('Could not delete flashcard. Please try again.');
@@ -155,45 +291,76 @@ export function FlashcardsView() {
   const handleSaveNote = useCallback(async (cardId: string, note: string): Promise<boolean> => {
     try {
       const updated = await saveFlashcardNote(browserSupabase(), cardId, note);
+      invalidateCache(['flashcards:']);
       setRows((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
       return true;
     } catch {
       return false;
     }
-  }, []);
+  }, [invalidateCache]);
 
-  function handleStartStudy(deckId?: string, options?: StudyFilterOptions) {
-    const dueOnly = options?.dueOnly ?? (!deckId && !options?.specificCardId);
-    const pool = cards.filter(
-      (card) =>
-        (!deckId || card.deckId === deckId) &&
-        (!options?.specificCardId || card.id === options.specificCardId) &&
-        (!options?.formulasOnly || card.formula) &&
-        (!options?.chapterNumber || card.chapterNumber === options.chapterNumber) &&
-        (!dueOnly || card.due),
-    );
-    if (pool.length) {
-      setSession({
-        cards: pool,
-        title: options?.customTitle ?? (deckId ? pool[0].subject : 'Daily Review Session'),
-      });
-    }
-  }
+  const handleStartStudy = useCallback(
+    async (deckId?: string, options?: StudyFilterOptions) => {
+      if (startingStudyRef.current) return;
+      startingStudyRef.current = true;
+      setStartingStudy(true);
+      try {
+        const studyRows = await readStudyFlashcards(browserSupabase(), today, deckId, options);
+        const pool = studyRows.map((row) => toFlashcardItem(row, subjectsById, today));
+        if (pool.length > 0) {
+          setSession({
+            cards: pool,
+            title: options?.customTitle ?? (deckId ? pool[0].subject : 'Daily Review Session'),
+          });
+        } else {
+          onShowToast('No matching flashcards are available to study.');
+        }
+      } catch {
+        onShowToast('Could not start study session. Please try again.');
+      } finally {
+        startingStudyRef.current = false;
+        setStartingStudy(false);
+      }
+    },
+    [today, subjectsById, onShowToast],
+  );
 
   const handleFinishSession = useCallback(
-    async (results: Record<string, 'correct' | 'incorrect'>): Promise<boolean> => {
+    async (
+      results: Record<string, 'correct' | 'incorrect'>,
+      submission: { id: string; date: string },
+    ): Promise<boolean> => {
       if (Object.keys(results).length === 0) return true;
       try {
-        const updatedRows = await recordFlashcardReviews(browserSupabase(), results, today);
+        const client = browserSupabase();
+        const updatedRows = await recordFlashcardReviews(client, results, submission);
+        invalidateCache(['flashcards:']);
         const byId = new Map(updatedRows.map((row) => [row.id, row]));
         setRows((prev) => prev.map((row) => byId.get(row.id) ?? row));
+        try {
+          const summaryKey = `flashcards:summary:${today}`;
+          const dueKey = 'flashcards:dueCount:' + today;
+          const summaryGuard = workspaceCache.captureGuard(user.id, [summaryKey, dueKey]);
+          const refreshedSummary = await readFlashcardDeckSummary(client, today, subjectsById);
+          if (!mountedRef.current) return true;
+          workspaceCache.setIfFresh(user.id, summaryKey, refreshedSummary, summaryGuard, {
+            staleTimeMs: 30_000,
+          });
+          workspaceCache.setIfFresh(user.id, dueKey, refreshedSummary.totalDueCount, summaryGuard, {
+            staleTimeMs: 30_000,
+          });
+          setSummary(refreshedSummary);
+          setDueCards(refreshedSummary.totalDueCount);
+        } catch {
+          // Reviews already committed; summary will refresh again on session exit.
+        }
         return true;
       } catch {
         onShowToast('Could not save review progress. Please try again.');
         return false;
       }
     },
-    [today, onShowToast],
+    [onShowToast, today, subjectsById, setDueCards, invalidateCache, user.id],
   );
 
   if (session) {
@@ -203,8 +370,12 @@ export function FlashcardsView() {
           cards={session.cards}
           deckName={session.title}
           onSaveNote={handleSaveNote}
+          today={today}
           onFinish={handleFinishSession}
-          onExit={() => setSession(undefined)}
+          onExit={() => {
+            setSession(undefined);
+            void fetchSummaryAndFirstPage(true);
+          }}
           onShowToast={onShowToast}
         />
       </Suspense>
@@ -217,7 +388,7 @@ export function FlashcardsView() {
       style={LANDING_SANS_STYLE}
       className="flex flex-col h-full w-full bg-black text-white relative overflow-hidden antialiased"
     >
-      {/* 1. Master Header — Obsidian Design System matched to Subjects, Documents & Tasks */}
+      {/* 1. Master Header */}
       <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20">
         <div className="min-w-0">
           <h1 className="text-[28px] sm:text-[34px] font-bold text-white tracking-tight leading-none mb-2">
@@ -228,7 +399,6 @@ export function FlashcardsView() {
           </p>
         </div>
 
-        {/* Right: Primary Actions (Matched exactly to Dashboard, Tasks & SubjectsView) */}
         <div className="flex items-center gap-2.5 sm:gap-3 w-full sm:w-auto justify-end shrink-0">
           <button
             type="button"
@@ -241,32 +411,32 @@ export function FlashcardsView() {
 
           <button
             type="button"
-            onClick={() => handleStartStudy()}
-            disabled={totalDueCount === 0}
+            onClick={() => void handleStartStudy()}
+            disabled={summary.totalDueCount === 0 || startingStudy}
             className={`flex-1 sm:flex-initial justify-center bg-white hover:bg-zinc-200 text-black px-5 sm:px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 transition-all shadow-sm active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0 ${FOCUS_RING}`}
           >
             <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
             <span>
-              Study Due{' '}
+              {startingStudy ? 'Preparing…' : 'Study Due'}{' '}
               <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">
-                ({totalDueCount})
+                ({summary.totalDueCount})
               </span>
             </span>
           </button>
         </div>
       </header>
 
-      {/* 2. Active Body — Loading / Error / Table Variant */}
-      {resource.pending && !resource.value ? (
+      {/* 2. Active Body */}
+      {!initialLoaded && loadingPage ? (
         <div role="status" className="flex-1 flex items-center justify-center p-8 text-white/55 text-sm">
           Loading flashcards…
         </div>
-      ) : resource.error && !resource.value ? (
+      ) : !initialLoaded && loadError ? (
         <div role="alert" className="flex-1 flex flex-col items-center justify-center gap-4 p-8 text-center">
-          <p className="text-sm text-rose-300">Could not load flashcards: {resource.error}</p>
+          <p className="text-sm text-rose-300">Could not load flashcards: {loadError}</p>
           <button
             type="button"
-            onClick={() => resource.refresh()}
+            onClick={() => void fetchSummaryAndFirstPage(true)}
             className={`px-5 py-2.5 rounded-full bg-white text-black text-sm font-bold cursor-pointer ${FOCUS_RING}`}
           >
             Retry
@@ -274,11 +444,26 @@ export function FlashcardsView() {
         </div>
       ) : (
         <TableFlashcardsView
-          decks={decks}
+          decks={summary.decks}
           cards={cards}
+          totalCardCount={summary.totalCards}
           today={today}
           isAllDone={false}
-          onStartStudy={handleStartStudy}
+          selectedDeckId={selectedDeckId}
+          onSelectDeck={setSelectedDeckId}
+          reviewFilter={reviewFilter}
+          onReviewFilterChange={setReviewFilter}
+          masteryFilter={masteryFilter}
+          onMasteryFilterChange={setMasteryFilter}
+          hideMastered={hideMastered}
+          onHideMasteredChange={setHideMastered}
+          searchQuery={searchQuery}
+          onSearchQueryChange={setSearchQuery}
+          hasMore={hasMore}
+          loadingMore={loadingMore}
+          loadingCards={loadingPage || searchPending}
+          onLoadMore={handleLoadMore}
+          onStartStudy={(deckId, options) => void handleStartStudy(deckId, options)}
           onOpenNewModal={openCreateModal}
           onEditCard={openEditModal}
           onDeleteCard={handleDeleteCard}

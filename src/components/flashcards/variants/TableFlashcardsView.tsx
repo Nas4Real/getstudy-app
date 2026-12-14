@@ -39,8 +39,8 @@ const MASTERY_META: Record<
   mastered: { label: 'Mastered', bars: 3, barColor: 'bg-emerald-400', textColor: 'text-emerald-400', rank: 3 },
 };
 
-type ReviewFilter = 'all' | 'due' | 'scheduled';
-type MasteryFilter = 'all' | FlashcardMastery;
+export type ReviewFilter = 'all' | 'due' | 'scheduled';
+export type MasteryFilter = 'all' | FlashcardMastery;
 type CardSortOption = 'due' | 'mastery' | 'subject' | 'prompt';
 
 function getDeckTopic(deckTitle?: string): string {
@@ -115,8 +115,23 @@ function getReviewScheduleTone(
 interface TableFlashcardsViewProps {
   decks: FlashcardDeck[];
   cards: FlashcardItem[];
+  totalCardCount?: number;
   today?: string;
   isAllDone?: boolean;
+  selectedDeckId?: string | null;
+  onSelectDeck?: (deckId: string | null) => void;
+  reviewFilter?: ReviewFilter;
+  onReviewFilterChange?: (filter: ReviewFilter) => void;
+  masteryFilter?: MasteryFilter;
+  onMasteryFilterChange?: (filter: MasteryFilter) => void;
+  hideMastered?: boolean;
+  onHideMasteredChange?: (hide: boolean) => void;
+  searchQuery?: string;
+  onSearchQueryChange?: (query: string) => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  loadingCards?: boolean;
+  onLoadMore?: () => void;
   onStartStudy: (deckId?: string, options?: StudyFilterOptions) => void;
   onOpenNewModal: (defaultSubject?: string) => void;
   onEditCard?: (card: FlashcardItem) => void;
@@ -127,23 +142,64 @@ interface TableFlashcardsViewProps {
 export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
   decks,
   cards,
+  totalCardCount,
   today,
   isAllDone = false,
+  selectedDeckId: controlledDeckId,
+  onSelectDeck,
+  reviewFilter: controlledReviewFilter,
+  onReviewFilterChange,
+  masteryFilter: controlledMasteryFilter,
+  onMasteryFilterChange,
+  hideMastered: controlledHideMastered,
+  onHideMasteredChange,
+  searchQuery: controlledSearchQuery,
+  onSearchQueryChange,
+  hasMore = false,
+  loadingMore = false,
+  loadingCards = false,
+  onLoadMore,
   onStartStudy,
   onOpenNewModal,
   onEditCard,
   onDeleteCard,
   deletingCardId = null,
 }) => {
-  const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
-  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('all');
-  const [masteryFilter, setMasteryFilter] = useState<MasteryFilter>('all');
-  const [hideMastered, setHideMastered] = useState<boolean>(false);
+  const [internalDeckId, setInternalDeckId] = useState<string | null>(null);
+  const [internalReviewFilter, setInternalReviewFilter] = useState<ReviewFilter>('all');
+  const [internalMasteryFilter, setInternalMasteryFilter] = useState<MasteryFilter>('all');
+  const [internalHideMastered, setInternalHideMastered] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<CardSortOption>('due');
   const [openFilterMenu, setOpenFilterMenu] = useState<'filter' | 'sort' | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [internalSearchQuery, setInternalSearchQuery] = useState('');
   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const selectedDeckId = controlledDeckId !== undefined ? controlledDeckId : internalDeckId;
+  const setSelectedDeckId = (next: string | null) => {
+    if (onSelectDeck) onSelectDeck(next);
+    else setInternalDeckId(next);
+  };
+  const reviewFilter = controlledReviewFilter !== undefined ? controlledReviewFilter : internalReviewFilter;
+  const setReviewFilter = (next: ReviewFilter) => {
+    if (onReviewFilterChange) onReviewFilterChange(next);
+    else setInternalReviewFilter(next);
+  };
+  const masteryFilter = controlledMasteryFilter !== undefined ? controlledMasteryFilter : internalMasteryFilter;
+  const setMasteryFilter = (next: MasteryFilter) => {
+    if (onMasteryFilterChange) onMasteryFilterChange(next);
+    else setInternalMasteryFilter(next);
+  };
+  const hideMastered = controlledHideMastered !== undefined ? controlledHideMastered : internalHideMastered;
+  const setHideMastered = (next: boolean) => {
+    if (onHideMasteredChange) onHideMasteredChange(next);
+    else setInternalHideMastered(next);
+  };
+  const searchQuery = controlledSearchQuery !== undefined ? controlledSearchQuery : internalSearchQuery;
+  const setSearchQuery = (next: string) => {
+    if (onSearchQueryChange) onSearchQueryChange(next);
+    else setInternalSearchQuery(next);
+  };
 
   const filterMenuRef = useRef<HTMLDivElement>(null);
 
@@ -179,20 +235,6 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
     setSearchQuery('');
   };
 
-  const deckSummaries = useMemo(() => {
-    return decks.map((deck) => {
-      const deckCards = cards.filter((c) => c.deckId === deck.id);
-      const dueCount = isAllDone ? 0 : deckCards.filter((c) => c.due).length;
-      const totalCount = deckCards.length > 0 ? deckCards.length : deck.totalCards;
-      const masteryPct = isAllDone
-        ? 100
-        : deckCards.length > 0
-        ? Math.round((deckCards.filter((c) => c.mastery === 'mastered').length / deckCards.length) * 100)
-        : deck.masteredPercentage;
-      return { deck, dueCount, totalCount, masteryPct };
-    });
-  }, [decks, cards, isAllDone]);
-
   const deckById = useMemo(() => {
     const map = new Map<string, FlashcardDeck>();
     for (const d of decks) map.set(d.id, d);
@@ -221,6 +263,7 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
         card.back.toLowerCase().includes(q) ||
         card.subject.toLowerCase().includes(q) ||
         (card.formula && card.formula.toLowerCase().includes(q)) ||
+        (card.tags && card.tags.join(' ').toLowerCase().includes(q)) ||
         Boolean(card.tags?.some((t) => t.toLowerCase().includes(q)))
       );
     });
@@ -244,7 +287,7 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
     });
   }, [cards, effectiveSelectedDeckId, reviewFilter, masteryFilter, hideMastered, isAllDone, searchQuery, sortBy]);
 
-  if (decks.length === 0 && cards.length === 0) {
+  if (decks.length === 0 && cards.length === 0 && !loadingCards && !searchQuery && activeFilterCount === 0) {
     return (
       <div
         style={LANDING_SANS_STYLE}
@@ -319,7 +362,9 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08]">
-          {deckSummaries.map(({ deck, dueCount, totalCount }) => {
+          {decks.map((deck) => {
+            const dueCount = isAllDone ? 0 : deck.dueCards;
+            const totalCount = deck.totalCards;
             const isSelected = effectiveSelectedDeckId === deck.id;
             const hasDue = dueCount > 0;
 
@@ -575,7 +620,7 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
                       role="switch"
                       aria-checked={hideMastered}
                       aria-label="Hide mastered cards"
-                      onClick={() => setHideMastered((v) => !v)}
+                      onClick={() => setHideMastered(!hideMastered)}
                       className={`w-10 h-6 rounded-full p-0.5 transition-colors cursor-pointer shrink-0 flex items-center border ${FOCUS_RING} ${
                         hideMastered
                           ? 'bg-white border-white justify-end'
@@ -1000,6 +1045,26 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {hasMore && onLoadMore && !loadingCards && (
+          <div className="px-5 sm:px-7 py-5 bg-[#000000] border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+            <span className="text-[13.5px] font-medium text-white/55 tabular-nums">
+              {activeFilterCount > 0 || searchQuery.trim()
+                ? `Showing ${filteredCards.length} loaded matching cards`
+                : activeDeck
+                  ? `Showing ${filteredCards.length} loaded of ${activeDeck.totalCards} cards in deck`
+                  : `Showing ${filteredCards.length} loaded${totalCardCount ? ` of ${totalCardCount} total cards` : ' cards'}`}
+            </span>
+            <button
+              type="button"
+              disabled={loadingMore}
+              onClick={onLoadMore}
+              className={`h-10 px-5 rounded-full bg-[#050507] hover:bg-white/[0.08] border border-white/[0.16] text-white text-[13.5px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+            >
+              {loadingMore ? 'Loading more…' : 'Load more cards'}
+            </button>
           </div>
         )}
       </section>

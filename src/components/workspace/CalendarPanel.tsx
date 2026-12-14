@@ -23,7 +23,7 @@ interface CalendarPanelProps {
 }
 
 export function CalendarPanel({ initialDate, initialEvent, initialAction, draft }: CalendarPanelProps) {
-  const { subjects, zone, notify, refreshReminders } = useWorkspace();
+  const { user, subjects, zone, notify, refreshReminders, invalidateCache } = useWorkspace();
   const router = useRouter();
   const today = workspaceToday(zone);
   const [view, setView] = useState<CalendarViewType>(initialDate ? 'day' : 'week');
@@ -43,17 +43,28 @@ export function CalendarPanel({ initialDate, initialEvent, initialAction, draft 
   // Day and week share the same seven-day header and exam indicators.
   const range = calendarRange(date, view === 'day' ? 'week' : view);
   const load = useCallback(() => getCalendarEvents(browserSupabase(), range.from, range.through), [range.from, range.through]);
-  const result = useResource(load);
+  const result = useResource(load, 0, {
+    ownerId: user.id,
+    key: `calendar:range:${range.from}:${range.through}`,
+    staleTimeMs: 30_000,
+  });
   const sessions = useMemo(() => (result.value ?? []).map((row) => toCalendarSession(row, subjects, zone)), [result.value, subjects, zone]);
   const loadNextExam = useCallback(async () => {
     if (view !== 'day') return null;
     return check(await browserSupabase().from('calendar_events').select('*').eq('kind', 'exam')
       .gt('starts_at', new Date().toISOString()).order('starts_at').order('id').limit(1).maybeSingle());
   }, [view]);
-  const upcoming = useResource(loadNextExam);
+  const upcoming = useResource(
+    loadNextExam,
+    0,
+    view === 'day'
+      ? { ownerId: user.id, key: 'calendar:nextExam', staleTimeMs: 30_000 }
+      : undefined,
+  );
   const nextExam = upcoming.value ? toCalendarSession(upcoming.value, subjects, zone) : undefined;
 
   function refresh() {
+    invalidateCache(['calendar:', 'dashboard:']);
     result.refresh();
     upcoming.refresh();
     refreshReminders();

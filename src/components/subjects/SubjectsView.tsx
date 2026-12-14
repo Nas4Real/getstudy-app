@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Plus,
   FilePlus2,
@@ -21,6 +22,7 @@ const ChapterDetailsModal = lazy(() => import('../modals/ChapterDetailsModal').t
 import { browserSupabase } from '@/lib/supabase/client';
 import { curriculumPageSize, readCurriculumSummaries } from '@/lib/workspace/curriculum';
 import { useResource } from '../workspace/useResource';
+import { useWorkspace } from '../workspace/WorkspaceContext';
 import { CurriculumChapters, CurriculumPagination } from './CurriculumChapters';
 
 interface SubjectsViewProps {
@@ -96,10 +98,10 @@ const DIFFICULTY_COLOR: Record<'Easy' | 'Medium' | 'Hard', string> = {
   Hard: 'text-rose-400',
 };
 
-const parseSubjectFilterFromUrl = (): string => {
-  if (typeof window === 'undefined') return 'all';
-  const p = new URLSearchParams(window.location.search);
-  const sub = (p.get('subject') || '').toLowerCase();
+type SearchParamReader = { get(name: string): string | null } | null;
+
+const parseSubjectFilterFromUrl = (p: SearchParamReader): string => {
+  const sub = (p?.get('subject') || '').toLowerCase();
   if (!sub || sub === 'all') return 'all';
   if (sub === 'analyse' || sub === 'sub-analyse') return 'sub-analyse';
   if (sub === 'algebre' || sub === 'alg' || sub === 'sub-algebre') return 'sub-algebre';
@@ -108,10 +110,8 @@ const parseSubjectFilterFromUrl = (): string => {
   return sub;
 };
 
-const parseLevelFilterFromUrl = (): string => {
-  if (typeof window === 'undefined') return 'all';
-  const p = new URLSearchParams(window.location.search);
-  const lvl = (p.get('level') || '').toLowerCase();
+const parseLevelFilterFromUrl = (p: SearchParamReader): string => {
+  const lvl = (p?.get('level') || '').toLowerCase();
   if (lvl === 'mastered') return 'mastered';
   if (lvl === 'intermediate') return 'intermediate';
   if (lvl === 'beginner') return 'beginner';
@@ -120,32 +120,30 @@ const parseLevelFilterFromUrl = (): string => {
   return 'all';
 };
 
-const parseDifficultyFilterFromUrl = (): 'all' | 'Easy' | 'Medium' | 'Hard' => {
-  if (typeof window === 'undefined') return 'all';
-  const p = new URLSearchParams(window.location.search);
-  const d = (p.get('difficulty') || p.get('diff') || '').toLowerCase();
+const parseDifficultyFilterFromUrl = (p: SearchParamReader): 'all' | 'Easy' | 'Medium' | 'Hard' => {
+  const d = (p?.get('difficulty') || p?.get('diff') || '').toLowerCase();
   if (d === 'hard') return 'Hard';
   if (d === 'medium') return 'Medium';
   if (d === 'easy') return 'Easy';
   return 'all';
 };
 
-const parseSearchQueryFromUrl = (): string => {
-  if (typeof window === 'undefined') return '';
-  const p = new URLSearchParams(window.location.search);
-  return p.get('q') || p.get('search') || '';
+const parseSearchQueryFromUrl = (p: SearchParamReader): string => {
+  return p?.get('q') || p?.get('search') || '';
 };
 
 export const SubjectsView: React.FC<SubjectsViewProps> = ({
   subjects, onAddSubject, onAddChapter, onUpdateLevel, startNewSubject, onOpenNewSession,
 }) => {
+  const { user } = useWorkspace();
+  const searchParams = useSearchParams();
   const [writeError, setWriteError] = useState('');
-  const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>(parseSubjectFilterFromUrl);
-  const [levelFilter, setLevelFilter] = useState(parseLevelFilterFromUrl);
+  const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>(() => parseSubjectFilterFromUrl(searchParams));
+  const [levelFilter, setLevelFilter] = useState(() => parseLevelFilterFromUrl(searchParams));
   const [hideMastered, setHideMastered] = useState(false);
   const selectedLevelFilter = hideMastered ? 'unmastered' : levelFilter;
-  const [difficultyFilter, setDifficultyFilter] = useState<ReturnType<typeof parseDifficultyFilterFromUrl>>(parseDifficultyFilterFromUrl);
-  const [searchQuery, setSearchQuery] = useState(parseSearchQueryFromUrl);
+  const [difficultyFilter, setDifficultyFilter] = useState<ReturnType<typeof parseDifficultyFilterFromUrl>>(() => parseDifficultyFilterFromUrl(searchParams));
+  const [searchQuery, setSearchQuery] = useState(() => parseSearchQueryFromUrl(searchParams));
   const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
   const [chapterVersions, setChapterVersions] = useState<Record<string, number>>({});
   const [settledSearch, setSettledSearch] = useState(() => searchQuery.trim());
@@ -160,14 +158,24 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     search: settledSearch, level: selectedLevelFilter, difficulty: difficultyFilter,
   }), [settledSearch, selectedLevelFilter, difficultyFilter]);
   const filterKey = JSON.stringify(filters);
+  const subjectIdsKey = subjects.map((subject) => subject.id).join(',');
+  const chapterVersionsKey = JSON.stringify(chapterVersions);
   const loadOverview = useCallback(async () => ({
     summaries: await readCurriculumSummaries(browserSupabase(), subjects.map((subject) => subject.id), filters),
-    filterKey, subjects, chapterVersions,
-  }), [subjects, filters, filterKey, chapterVersions]);
-  const overview = useResource(loadOverview);
-  const summaries = overview.value?.subjects === subjects ? overview.value.summaries : undefined;
+    filterKey, subjectIdsKey, chapterVersionsKey,
+  }), [subjects, filters, filterKey, subjectIdsKey, chapterVersionsKey]);
+  const overview = useResource(loadOverview, 0, {
+    ownerId: user.id,
+    key: `curriculum:overview:${filterKey}:${subjectIdsKey}:${chapterVersionsKey}`,
+    staleTimeMs: 30_000,
+  });
+  const summaries = overview.value?.subjectIdsKey === subjectIdsKey ? overview.value.summaries : undefined;
   const overviewLoading = searching || !summaries || overview.value?.filterKey !== filterKey;
-  const canAddChapter = subjects.length > 0 && !!summaries && !overview.error && overview.value?.chapterVersions === chapterVersions;
+  const canAddChapter =
+    subjects.length > 0 &&
+    !!summaries &&
+    !overview.error &&
+    overview.value?.chapterVersionsKey === chapterVersionsKey;
 
   function refreshCurriculum(subjectId: string) {
     setChapterVersions((current) => ({ ...current, [subjectId]: (current[subjectId] ?? 0) + 1 }));

@@ -12,7 +12,7 @@ const localEngine =
     : 'unix:///var/run/docker.sock';
 
 const FORBIDDEN_STUDENT_IMPORT_RE =
-  /(?:assistant(?:Generation|Model|Embeddings)|openrouter-gateway|studio-api|studio-http)\.ts$/;
+  /(?:assistant(?:Generation|Model|Embeddings)|openrouter-gateway|studio-api|studio-http|\/studio\/.+)\.ts$/;
 
 const ADMIN_ROUTE_RE = /^src\/app\/(?:api\/)?admin(?:\/|$)/;
 

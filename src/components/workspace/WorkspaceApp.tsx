@@ -12,16 +12,28 @@ import { Toast } from '@/components/common/Toast';
 import { ToastContext } from '@/components/common/ToastContext';
 import { useNotifications } from '@/components/notifications/useNotifications';
 import { browserSupabase } from '@/lib/supabase/client';
-import { check } from '@/lib/workspace/data';
+import { workspaceCache } from '@/lib/workspace/cache';
+import { check, type SubjectRow } from '@/lib/workspace/data';
 import { readWorkspaceSubjects } from '@/lib/workspace/curriculum';
 import type { WorkspaceUser } from '@/lib/workspace/requireWorkspaceUser';
+import { ChatProvider } from '../ai/ChatProvider';
 import { WorkspaceContext } from './WorkspaceContext';
 import { useResource } from './useResource';
 import type { PageType } from '@/types';
 
-const workspacePages: readonly PageType[] = ['dashboard', 'calendar', 'tasks', 'subjects', 'documents', 'flashcards', 'notifications', 'settings'];
+const workspacePages: readonly PageType[] = ['dashboard', 'calendar', 'tasks', 'subjects', 'documents', 'flashcards', 'ai-assistant', 'notifications', 'settings'];
 
-export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children: ReactNode }) {
+export function WorkspaceApp({
+  user,
+  initialSubjects,
+  initialZone,
+  children,
+}: {
+  user: WorkspaceUser;
+  initialSubjects?: SubjectRow[];
+  initialZone?: string;
+  children: ReactNode;
+}) {
   const router = useRouter();
   const segment = useSelectedLayoutSegment();
   const section = workspacePages.find((page) => page === segment) ?? 'dashboard';
@@ -33,7 +45,16 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [sessionChanged, setSessionChanged] = useState(false);
-  const refreshReminders = useCallback(() => setReminderVersion((value) => value + 1), []);
+  const invalidateCache = useCallback(
+    (prefixes: readonly string[]) => {
+      workspaceCache.invalidatePrefixes(user.id, prefixes);
+    },
+    [user.id],
+  );
+  const refreshReminders = useCallback(() => {
+    workspaceCache.invalidatePrefix(user.id, 'notifications:');
+    setReminderVersion((value) => value + 1);
+  }, [user.id]);
 
   useEffect(() => {
     const { data: { subscription } } = browserSupabase().auth.onAuthStateChange((_event, session) => {
@@ -41,6 +62,7 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
         setSessionChanged(false);
         return;
       }
+      workspaceCache.clearAccount(user.id);
       setSessionChanged(true);
       router.refresh();
     });
@@ -57,13 +79,51 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
     const profile = check(await browserSupabase().from('profiles').select('time_zone').eq('id', user.id).maybeSingle());
     return profile?.time_zone ?? 'UTC';
   }, [user.id]);
-  const subjects = useResource(loadSubjects);
-  const zone = useResource(loadZone);
+  const subjects = useResource(loadSubjects, 0, {
+    ownerId: user.id,
+    key: 'workspace:subjects',
+    staleTimeMs: 60_000,
+    initialData: initialSubjects,
+  });
+  const zone = useResource(loadZone, 0, {
+    ownerId: user.id,
+    key: 'workspace:zone',
+    staleTimeMs: 60_000,
+    initialData: initialZone,
+  });
+  const refreshSubjects = useCallback(() => {
+    workspaceCache.invalidatePrefixes(user.id, [
+      'workspace:subjects',
+      'curriculum:',
+      'dashboard:',
+      'calendar:',
+      'tasks:',
+      'flashcards:',
+    ]);
+    subjects.refresh();
+  }, [user.id, subjects.refresh]);
+  const refreshZone = useCallback(() => {
+    workspaceCache.invalidatePrefixes(user.id, [
+      'workspace:zone',
+      'dashboard:',
+      'calendar:',
+      'tasks:',
+      'flashcards:',
+      'notifications:',
+    ]);
+    zone.refresh();
+  }, [user.id, zone.refresh]);
   useEffect(() => {
     if (!zone.value) return;
     let active = true;
     const today = workspaceToday(zone.value);
-    void countDueFlashcards(browserSupabase(), today)
+    void workspaceCache
+      .fetch(
+        user.id,
+        'flashcards:dueCount:' + today,
+        () => countDueFlashcards(browserSupabase(), today),
+        { staleTimeMs: 30_000 },
+      )
       .then((count) => {
         if (active) setDueCards(count);
       })
@@ -94,6 +154,8 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
     try {
       const { error } = await browserSupabase().auth.signOut({ scope: 'local' });
       if (error) throw error;
+      workspaceCache.clearAccount(user.id);
+      workspaceCache.clearAll();
       router.replace('/login');
       router.refresh();
     } catch (cause) {
@@ -199,10 +261,10 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
             {!ready && (subjects.pending || zone.pending) && <p role="status" className="p-6 text-sm text-zinc-400">Loading workspace…</p>}
             {subjects.value && zone.value !== undefined && <WorkspaceContext.Provider value={{
               user, subjects: subjects.value, zone: zone.value, notifications,
-              refreshSubjects: subjects.refresh, refreshZone: zone.refresh, refreshReminders, notify, signOut,
+              refreshSubjects, refreshZone, refreshReminders, invalidateCache, notify, signOut,
               setPendingTasks, setDueCards,
             }}>
-              {children}
+              <ChatProvider>{children}</ChatProvider>
             </WorkspaceContext.Provider>}
           </div>
           {/* Mobile Bottom Navigation Bar (1-Tap Tab Switching) */}
@@ -212,6 +274,7 @@ export function WorkspaceApp({ user, children }: { user: WorkspaceUser; children
               { id: 'calendar', label: 'Calendar', icon: 'lucide:calendar-days' },
               { id: 'tasks', label: 'Tasks', icon: 'lucide:check-square' },
               { id: 'flashcards', label: 'Cards', icon: 'lucide:layers' },
+              { id: 'ai-assistant', label: 'AI', icon: 'lucide:bot' },
               { id: 'subjects', label: 'Subjects', icon: 'lucide:book-open' },
               { id: 'documents', label: 'Docs', icon: 'lucide:folder-open' },
             ].map((item) => {

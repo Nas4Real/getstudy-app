@@ -8,7 +8,7 @@ import { check, toSubject } from '@/lib/workspace/data';
 import { useWorkspace } from './WorkspaceContext';
 
 export function SubjectsPanel({ startNewSubject }: { startNewSubject?: boolean }) {
-  const { subjects, refreshSubjects, notify } = useWorkspace();
+  const { subjects, refreshSubjects, invalidateCache, notify } = useWorkspace();
   const router = useRouter();
   const curriculumSubjects = useMemo(() => subjects.map(toSubject), [subjects]);
   return (
@@ -27,12 +27,14 @@ export function SubjectsPanel({ startNewSubject }: { startNewSubject?: boolean }
             subject_id: subjectId, number: chapter.number, title: chapter.title,
             description: chapter.description, level: chapter.level, difficulty: chapter.difficulty?.toLowerCase(),
           }));
+          invalidateCache(['curriculum:']);
           notify('Chapter added.');
         }}
         onUpdateLevel={async (chapterId, level) => {
           const row = check(await browserSupabase().from('chapters').update({ level, last_studied_at: new Date().toISOString() })
             .eq('id', chapterId).select('id').maybeSingle());
           if (!row) throw new Error('That chapter is no longer available.');
+          invalidateCache(['curriculum:']);
           notify('Chapter mastery saved.');
         }}
         onOpenNewSession={({ title, subjectId }) => {

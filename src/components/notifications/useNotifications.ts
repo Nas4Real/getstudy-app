@@ -1,14 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { browserSupabase } from '@/lib/supabase/client';
+import { workspaceCache } from '@/lib/workspace/cache';
 import { check, type SubjectRow } from '@/lib/workspace/data';
-import { notificationDestination, notificationItem, readNotifications, readUnreadCount,
-  type NotificationFilter, type NotificationItem } from '@/lib/workspace/notifications';
+import {
+  notificationDestination,
+  notificationItem,
+  readNotifications,
+  readUnreadCount,
+  type NotificationFilter,
+  type NotificationItem,
+} from '@/lib/workspace/notifications';
 import { useResource } from '../workspace/useResource';
 import type { PageType } from '@/types';
 
-export function useNotifications({ section, ownerId, zone, subjects, version }: {
-  section: PageType; ownerId: string; zone: string; subjects: SubjectRow[]; version: number;
+const NOTIFICATION_CACHE_TTL_MS = 30_000;
+
+export function useNotifications({
+  section,
+  ownerId,
+  zone,
+  subjects,
+  version,
+}: {
+  section: PageType;
+  ownerId: string;
+  zone: string;
+  subjects: SubjectRow[];
+  version: number;
 }) {
   const router = useRouter();
   const inbox = section === 'notifications';
@@ -21,7 +40,10 @@ export function useNotifications({ section, ownerId, zone, subjects, version }: 
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const working = useRef(false);
-  const refresh = () => setRevision((value) => value + 1);
+  const refresh = useCallback(() => {
+    workspaceCache.invalidatePrefix(ownerId, 'notifications:');
+    setRevision((value) => value + 1);
+  }, [ownerId]);
   const [visible, setVisible] = useState(false);
 
   if (previousSection !== section) {
@@ -36,29 +58,85 @@ export function useNotifications({ section, ownerId, zone, subjects, version }: 
 
   useEffect(() => {
     if (search === settledSearch) return;
-    const timer = window.setTimeout(() => { setSettledSearch(search); setPage(0); }, 250);
+    const timer = window.setTimeout(() => {
+      setSettledSearch(search);
+      setPage(0);
+    }, 250);
     return () => window.clearTimeout(timer);
   }, [search, settledSearch]);
 
+  const shouldGenerate = section === 'dashboard' || section === 'notifications';
+  const countKey = shouldGenerate ? 'notifications:count:generated' : 'notifications:count';
+  const mutationVersion = version + revision;
+
   const loadCount = useCallback(async () => {
     const client = browserSupabase();
+    const mirrorGuard = workspaceCache.captureGuard(ownerId, ['notifications:count']);
     let generationFailed = false;
-    if (section === 'dashboard' || section === 'notifications') {
-      try { check(await client.rpc('refresh_notifications')); }
-      catch { generationFailed = true; }
+    if (shouldGenerate) {
+      try {
+        check(await client.rpc('refresh_notifications'));
+        workspaceCache.invalidatePrefix(ownerId, 'notifications:list:');
+      } catch {
+        generationFailed = true;
+      }
     }
-    return { section, version, revision, count: await readUnreadCount(client), generationFailed };
-  }, [section, version, revision]);
-  const count = useResource(loadCount, 0);
-  const ready = count.value?.section === section && count.value.version === version && count.value.revision === revision;
-  const listKey = JSON.stringify([section, filter, settledSearch, page, version, revision]);
+    const result = {
+      generated: shouldGenerate,
+      version,
+      revision,
+      generatedAt: Date.now(),
+      count: await readUnreadCount(client),
+      generationFailed,
+    };
+    if (shouldGenerate) {
+      // Guarded mirror write: blocked if sign-out/clearAccount or notifications invalidation happened mid-flight.
+      workspaceCache.setIfFresh(ownerId, 'notifications:count', result, mirrorGuard, {
+        staleTimeMs: NOTIFICATION_CACHE_TTL_MS,
+      });
+    }
+    return result;
+  }, [ownerId, shouldGenerate, version, revision]);
+
+  const count = useResource(loadCount, mutationVersion, {
+    ownerId,
+    key: countKey,
+    staleTimeMs: NOTIFICATION_CACHE_TTL_MS,
+    revalidateTrigger: section,
+  });
+
+  // Wait for count when reminder generation is active/revalidating so readNotifications
+  // never races ahead of refresh_notifications(); when count is already fresh, list runs immediately.
+  const ready =
+    !shouldGenerate ||
+    (!count.pending &&
+      count.value !== undefined &&
+      count.value.generated &&
+      count.value.version === version &&
+      count.value.revision === revision);
+
+  const generatedStamp = shouldGenerate ? (count.value?.generatedAt ?? 0) : 0;
+  const listKey = JSON.stringify([filter, settledSearch, page, version, revision, generatedStamp]);
   const loadList = useCallback(async () => {
     if ((!inbox && !visible) || !ready) return undefined;
-    return { ...await readNotifications(browserSupabase(), filter, settledSearch, page), listKey };
+    return { ...(await readNotifications(browserSupabase(), filter, settledSearch, page)), listKey };
   }, [inbox, visible, ready, filter, settledSearch, page, listKey]);
-  const list = useResource(loadList, 0);
+
+  const list = useResource(
+    loadList,
+    mutationVersion,
+    (inbox || visible) && ready
+      ? {
+          ownerId,
+          key: `notifications:list:${filter}:${settledSearch}:${page}:${generatedStamp}`,
+          staleTimeMs: NOTIFICATION_CACHE_TTL_MS,
+        }
+      : undefined,
+  );
+
   const feed = list.value?.listKey === listKey ? list.value : undefined;
-  const loading = !count.error && !list.error && (!ready || !feed || list.pending || search !== settledSearch);
+  const loading =
+    !count.error && !list.error && (!ready || !feed || list.pending || search !== settledSearch);
   const emptyPage = !list.pending && feed?.rows.length === 0 && page > 0;
   useEffect(() => {
     if (emptyPage) setPage((value) => Math.max(0, value - 1));
@@ -69,15 +147,27 @@ export function useNotifications({ section, ownerId, zone, subjects, version }: 
     working.current = true;
     setBusy(true);
     setActionError('');
-    try { await action(); }
-    catch { setActionError('Could not update notifications. Try again.'); }
-    finally { working.current = false; setBusy(false); }
+    try {
+      await action();
+    } catch {
+      setActionError('Could not update notifications. Try again.');
+    } finally {
+      working.current = false;
+      setBusy(false);
+    }
   }
 
   function update(item: NotificationItem, values: { is_read?: boolean; dismissed?: boolean }) {
     return perform(async () => {
       const client = browserSupabase();
-      check(await client.from('notifications').update(values).eq('id', item.id).eq('owner_id', ownerId).eq('dismissed', false));
+      check(
+        await client
+          .from('notifications')
+          .update(values)
+          .eq('id', item.id)
+          .eq('owner_id', ownerId)
+          .eq('dismissed', false),
+      );
       refresh();
     });
   }
@@ -92,8 +182,16 @@ export function useNotifications({ section, ownerId, zone, subjects, version }: 
         setActionError('The item linked to this notification is no longer available.');
         return;
       }
-      if (!item.read) check(await client.from('notifications').update({ is_read: true })
-        .eq('id', item.id).eq('owner_id', ownerId).eq('dismissed', false));
+      if (!item.read) {
+        check(
+          await client
+            .from('notifications')
+            .update({ is_read: true })
+            .eq('id', item.id)
+            .eq('owner_id', ownerId)
+            .eq('dismissed', false),
+        );
+      }
       router.push(href);
       setVisible(false);
       refresh();
@@ -101,23 +199,51 @@ export function useNotifications({ section, ownerId, zone, subjects, version }: 
   }
 
   return {
-    visible, setVisible, search, setSearch, filter, page, busy, loading, open,
-    items: (feed?.rows ?? []).map((row) => notificationItem(row, subjects.find(({ id }) => id === row.subject_id)?.name, zone)),
+    visible,
+    setVisible,
+    search,
+    setSearch,
+    filter,
+    page,
+    busy,
+    loading,
+    open,
+    items: (feed?.rows ?? []).map((row) =>
+      notificationItem(row, subjects.find(({ id }) => id === row.subject_id)?.name, zone),
+    ),
     unreadCount: count.value?.count ?? 0,
-    error: actionError || (count.error || list.error ? 'Could not load notifications. Try again.' :
-      ready && count.value?.generationFailed ? 'Could not refresh reminders. Try again.' : ''),
-    retry: () => { setActionError(''); refresh(); },
+    error:
+      actionError ||
+      (count.error || list.error
+        ? 'Could not load notifications. Try again.'
+        : ready && count.value?.generationFailed
+          ? 'Could not refresh reminders. Try again.'
+          : ''),
+    retry: () => {
+      setActionError('');
+      refresh();
+    },
     hasNext: feed?.hasNext ?? false,
     setPage,
-    changeFilter: (value: NotificationFilter) => { setFilter(value); setPage(0); },
+    changeFilter: (value: NotificationFilter) => {
+      setFilter(value);
+      setPage(0);
+    },
     toggle: (item: NotificationItem) => update(item, { is_read: !item.read }),
     dismiss: (item: NotificationItem) => update(item, { dismissed: true }),
-    markAll: () => perform(async () => {
-      check(await browserSupabase().from('notifications').update({ is_read: true })
-        .eq('owner_id', ownerId).eq('is_read', false).eq('dismissed', false));
-      setPage(0);
-      refresh();
-    }),
+    markAll: () =>
+      perform(async () => {
+        check(
+          await browserSupabase()
+            .from('notifications')
+            .update({ is_read: true })
+            .eq('owner_id', ownerId)
+            .eq('is_read', false)
+            .eq('dismissed', false),
+        );
+        setPage(0);
+        refresh();
+      }),
   };
 }
 

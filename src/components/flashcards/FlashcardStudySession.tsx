@@ -29,7 +29,8 @@ interface FlashcardStudySessionProps {
   cards: FlashcardItem[];
   deckName: string;
   onSaveNote: (cardId: string, note: string) => Promise<boolean>;
-  onFinish: (results: Record<string, 'correct' | 'incorrect'>) => Promise<boolean>;
+  today: string;
+  onFinish: (results: Record<string, 'correct' | 'incorrect'>, session: { id: string; date: string }) => Promise<boolean>;
   onExit: () => void;
   onShowToast?: (msg: string) => void;
   initialAllDone?: boolean;
@@ -39,6 +40,7 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
   cards,
   deckName,
   onSaveNote,
+  today,
   onFinish,
   onExit,
   onShowToast,
@@ -58,6 +60,7 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
   const [noteState, setNoteState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const mountedRef = useRef(true);
   const isAdvancingRef = useRef(false);
+  const submission = useRef<{ id: string; date: string } | null>(null);
   const currentCardIdRef = useRef<string | null>(cards[0]?.id ?? null);
   const noteTimerRef = useRef<number | null>(null);
   const pendingNotesRef = useRef<Map<string, string>>(new Map());
@@ -225,7 +228,9 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
         setRevealedHintsCount(0);
         setNoteState('idle');
       } else {
-        const saved = await onFinish(cardResultsById);
+        // Pin both the key and the review day across retries, including midnight.
+        submission.current ??= { id: crypto.randomUUID(), date: today };
+        const saved = await onFinish(cardResultsById, submission.current);
         if (!saved || !mountedRef.current) return;
         setIsCompleted(true);
         onShowToast?.(
@@ -238,7 +243,7 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
         setIsAdvancing(false);
       }
     }
-  }, [isAnswered, flushPendingNote, currentIndex, cards.length, onShowToast, onFinish, cardResultsById]);
+  }, [isAnswered, flushPendingNote, currentIndex, cards.length, onShowToast, onFinish, cardResultsById, today]);
 
   // Keyboard shortcuts: 1/2/3 or A/B/C pick option; H reveals next hint; Enter/Space advances; Esc exits
   useEffect(() => {
@@ -278,6 +283,7 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
   }, [isCompleted, isAnswered, quiz, handleSelectOption, handleRevealNextHint, handleNext, handleExit]);
 
   const handleRestart = () => {
+    submission.current = null;
     setCurrentIndex(0);
     setSelectedOptionId(null);
     setRevealedHintsCount(0);

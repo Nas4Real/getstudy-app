@@ -3,6 +3,7 @@ import { browserSupabase } from '@/lib/supabase/client';
 import { readSubjectChapters, type CurriculumFilters } from '@/lib/workspace/curriculum';
 import type { ChapterData } from '@/types';
 import { useResource } from '../workspace/useResource';
+import { useWorkspace } from '../workspace/WorkspaceContext';
 
 export function CurriculumPagination({ label, page, hasNext, onChange }: {
   label: string; page: number; hasNext: boolean; onChange: (page: number) => void;
@@ -22,12 +23,24 @@ export function CurriculumChapters({ subjectId, name, filters, version, children
   subjectId: string; name: string; filters: CurriculumFilters; version: number;
   children: (chapters: ChapterData[]) => ReactNode;
 }) {
+  const { user } = useWorkspace();
   const [page, setPage] = useState(0);
+  const filtersKey = JSON.stringify(filters);
   const load = useCallback(async () => ({
-    ...await readSubjectChapters(browserSupabase(), subjectId, filters, page), page, version,
-  }), [subjectId, filters, page, version]);
-  const { value, pending, error, refresh } = useResource(load);
-  const result = value?.page === page && value.version === version ? value : undefined;
+    ...await readSubjectChapters(browserSupabase(), subjectId, filters, page),
+    subjectId,
+    filtersKey,
+    page,
+  }), [subjectId, filters, filtersKey, page]);
+  const { value, pending, error, refresh } = useResource(load, version, {
+    ownerId: user.id,
+    key: `curriculum:chapters:${subjectId}:${filtersKey}:${page}`,
+    staleTimeMs: 30_000,
+  });
+  const result =
+    value?.subjectId === subjectId && value.filtersKey === filtersKey && value.page === page
+      ? value
+      : undefined;
   const emptyPage = !pending && result?.chapters.length === 0 && page > 0;
   useEffect(() => {
     if (emptyPage) setPage((current) => Math.max(0, current - 1));

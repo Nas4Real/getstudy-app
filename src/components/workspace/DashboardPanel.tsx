@@ -14,10 +14,14 @@ import { useResource } from './useResource';
 import { useWorkspace } from './WorkspaceContext';
 
 export function DashboardPanel() {
-  const { subjects, zone, notify, notifications, refreshReminders, setPendingTasks } = useWorkspace();
+  const { user, subjects, zone, notify, notifications, refreshReminders, invalidateCache, setPendingTasks } = useWorkspace();
   const router = useRouter();
   const load = useCallback(() => loadDashboard(browserSupabase(), subjects, zone), [subjects, zone]);
-  const data = useResource(load);
+  const data = useResource(load, 0, {
+    ownerId: user.id,
+    key: `dashboard:${zone}`,
+    staleTimeMs: 30_000,
+  });
   useEffect(() => {
     if (data.value) setPendingTasks(data.value.pending);
   }, [data.value, setPendingTasks]);
@@ -28,6 +32,7 @@ export function DashboardPanel() {
   const [error, setError] = useState('');
 
   function refresh() {
+    invalidateCache(['dashboard:', 'tasks:']);
     data.refresh();
     refreshReminders();
   }

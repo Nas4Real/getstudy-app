@@ -30,7 +30,7 @@ async function readPage(filter: TaskFilter, cursor?: TaskPage['nextCursor']) {
 }
 
 export function TasksPanel({ initialTask }: { initialTask?: string }) {
-  const { subjects, notify, refreshReminders, setPendingTasks } = useWorkspace();
+  const { user, subjects, notify, refreshReminders, invalidateCache, setPendingTasks } = useWorkspace();
   const searchParams = useSearchParams();
   const requestedFilter = searchParams?.get('filter');
   const filter: TaskFilter = requestedFilter === 'completed' || requestedFilter === 'all' ? requestedFilter : 'pending';
@@ -43,7 +43,11 @@ export function TasksPanel({ initialTask }: { initialTask?: string }) {
   const openedInitialTask = useRef<string | undefined>(undefined);
   const pageRevision = useRef(0);
   const load = useCallback(() => readPage(filter), [filter]);
-  const initial = useResource(load);
+  const initial = useResource(load, 0, {
+    ownerId: user.id,
+    key: `tasks:page:${filter}`,
+    staleTimeMs: 30_000,
+  });
   useEffect(() => {
     if (initial.value) setPendingTasks(initial.value.pendingCount);
   }, [initial.value, setPendingTasks]);
@@ -73,6 +77,7 @@ export function TasksPanel({ initialTask }: { initialTask?: string }) {
   function reload() {
     pageRevision.current += 1;
     setExtra([]);
+    invalidateCache(['tasks:', 'dashboard:']);
     initial.refresh();
     refreshReminders();
   }

@@ -11,7 +11,7 @@ test('student entry points cannot reach unapproved legacy transports', () => {
   function scan(file) {
     if (visited.has(file) || file.includes('node_modules')) return;
     visited.add(file);
-    assert.doesNotMatch(file,/(?:assistant(Generation|Model|Embeddings)|openrouter-gateway|studio-api|studio-http)\.ts$/);
+    assert.doesNotMatch(file,/(?:assistant(Generation|Model|Embeddings)|openrouter-gateway|studio-api|studio-http|\/studio\/.+)\.ts$/);
     const source = readFileSync(file,'utf8');
     const imports = ts.preProcessFile(source,true,true).importedFiles;
     for (const {fileName} of imports) {
