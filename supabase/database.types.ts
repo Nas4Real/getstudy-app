@@ -712,6 +712,17 @@ export type Database = {
           storage_version: string
         }[]
       }
+      claim_pdf_index_job_v2: {
+        Args: never
+        Returns: {
+          attempt: number
+          document_id: string
+          enqueued_at: string
+          job_id: number
+          storage_object_id: string
+          storage_version: string
+        }[]
+      }
       consume_assistant_query: { Args: never; Returns: number }
       course_ai_account_export: { Args: { p_after?: string | null }; Returns: Json }
       course_ai_admin_actor: { Args: never; Returns: Json }
@@ -721,10 +732,6 @@ export type Database = {
       }
       course_ai_admin_create_draft: {
         Args: { p_config_json: Json; p_environment: string; p_reason: string }
-        Returns: Json
-      }
-      course_ai_admin_list_release_governance: {
-        Args: { p_limit?: number; p_revision_id: string }
         Returns: Json
       }
       course_ai_admin_get_account_usage_detail: {
@@ -747,24 +754,16 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_admin_list_release_governance: {
+        Args: { p_limit?: number; p_revision_id: string }
+        Returns: Json
+      }
       course_ai_admin_list_revisions: {
         Args: { p_environment?: string; p_limit?: number }
         Returns: Json
       }
       course_ai_admin_list_uncertain_attempts: {
         Args: { p_limit?: number }
-        Returns: Json
-      }
-      course_ai_admin_set_account_quota: {
-        Args: {
-          p_account_id: string
-          p_ai_paused: boolean
-          p_cap_micro_usd: number
-          p_expires_at: string | null
-          p_period_key: string
-          p_reason: string
-          p_step_up_confirmed: boolean
-        }
         Returns: Json
       }
       course_ai_admin_overview: {
@@ -828,6 +827,18 @@ export type Database = {
           p_reason: string
           p_step_up_confirmed: boolean
           p_target_revision_id: string
+        }
+        Returns: Json
+      }
+      course_ai_admin_set_account_quota: {
+        Args: {
+          p_account_id: string
+          p_ai_paused: boolean
+          p_cap_micro_usd: number
+          p_expires_at: string | null
+          p_period_key: string
+          p_reason: string
+          p_step_up_confirmed: boolean
         }
         Returns: Json
       }
@@ -987,6 +998,7 @@ export type Database = {
         Args: { p_attempt: number; p_job_id: number; p_outcome: string }
         Returns: boolean
       }
+      flashcard_tags_valid: { Args: { p_tags: string[] }; Returns: boolean }
       get_assistant_index_status: {
         Args: { p_document_id: string }
         Returns: "not_found" | "not_indexed" | "indexing" | "index_failed" | "ready"
@@ -1035,6 +1047,20 @@ export type Database = {
           storage_version: string
         }[]
       }
+      get_documents_index_status: {
+        Args: { p_document_ids: string[] }
+        Returns: {
+          attempt_count: number
+          can_retry: boolean
+          document_id: string
+          enqueued_at: string
+          failed_at: string
+          retries_remaining: number
+          status: string
+        }[]
+      }
+      get_flashcard_deck_summary: { Args: { p_today: string }; Returns: Json }
+      get_pdf_index_health: { Args: never; Returns: Json }
       get_subject_progress: {
         Args: never
         Returns: {
@@ -1078,7 +1104,7 @@ export type Database = {
           p_limit?: number
           p_offset?: number
           p_search?: string
-          p_subject_id: string
+          p_subject_id: string | null
         }
         Returns: {
           description: string | null
@@ -1095,6 +1121,80 @@ export type Database = {
         SetofOptions: {
           from: "*"
           to: "chapters"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      list_flashcards_page: {
+        Args: {
+          p_cursor_created_at?: string
+          p_cursor_id?: string
+          p_general_only?: boolean
+          p_hide_mastered?: boolean
+          p_limit?: number
+          p_mastery_filter?: string
+          p_review_filter?: string
+          p_search?: string
+          p_subject_id?: string
+          p_today: string
+        }
+        Returns: {
+          back: string
+          chapter_number: number | null
+          correct_count: number
+          created_at: string
+          formula: string | null
+          front: string
+          id: string
+          mastery: string
+          next_review_date: string
+          note: string
+          owner_id: string
+          review_count: number
+          streak: number
+          subject_id: string | null
+          tags: string[]
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "flashcards"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      list_study_flashcards: {
+        Args: {
+          p_card_id?: string
+          p_chapter_number?: number
+          p_due_only?: boolean
+          p_formulas_only?: boolean
+          p_general_only?: boolean
+          p_limit?: number
+          p_subject_id?: string
+          p_today: string
+        }
+        Returns: {
+          back: string
+          chapter_number: number | null
+          correct_count: number
+          created_at: string
+          formula: string | null
+          front: string
+          id: string
+          mastery: string
+          next_review_date: string
+          note: string
+          owner_id: string
+          review_count: number
+          streak: number
+          subject_id: string | null
+          tags: string[]
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "flashcards"
           isOneToOne: false
           isSetofReturn: true
         }
@@ -1131,6 +1231,7 @@ export type Database = {
         }
         Returns: number
       }
+      purge_orphaned_pdf_index_jobs: { Args: never; Returns: number }
       record_flashcard_reviews: {
         Args: { p_results: Json; p_today: string }
         Returns: {
@@ -1158,6 +1259,59 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      record_flashcard_session: {
+        Args: { p_results: Json; p_session_id: string; p_today: string }
+        Returns: {
+          back: string
+          chapter_number: number | null
+          correct_count: number
+          created_at: string
+          formula: string | null
+          front: string
+          id: string
+          mastery: string
+          next_review_date: string
+          note: string
+          owner_id: string
+          review_count: number
+          streak: number
+          subject_id: string | null
+          tags: string[]
+          updated_at: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "flashcards"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      record_pdf_index_metric: {
+        Args: {
+          p_attempt: number
+          p_document_id: string
+          p_error_code?: string
+          p_job_id: number
+          p_outcome: string
+          p_passage_count?: number
+          p_process_ms?: number
+          p_queue_wait_ms?: number
+          p_worker_id?: string
+        }
+        Returns: number
+      }
+      record_pdf_worker_heartbeat: {
+        Args: {
+          p_failed_delta?: number
+          p_last_error_code?: string
+          p_pid?: number
+          p_processed_delta?: number
+          p_semantic_enabled?: boolean
+          p_status: string
+          p_worker_id: string
+        }
+        Returns: Json
+      }
       refresh_notifications: { Args: never; Returns: number }
       renew_pdf_index_job: {
         Args: { p_attempt: number; p_job_id: number }
@@ -1182,6 +1336,7 @@ export type Database = {
         }
         Returns: number
       }
+      retry_document_index: { Args: { p_document_id: string }; Returns: Json }
       save_task: {
         Args: {
           p_description?: string
