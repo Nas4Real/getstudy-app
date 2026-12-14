@@ -21,6 +21,7 @@ import { AiStudioAnalyticsClient, type StudioAnalyticsSummary } from './AiStudio
 import { ModelProviderBadge } from './ModelProviderIcon';
 import {
   formatMicroUsd,
+  normalizeStudioConfig,
   type AdminOverviewPayload,
   type AiStudioSectionId,
   type ModelsRoutingSubTab,
@@ -119,6 +120,10 @@ export function AiStudioShellClient({
 
   const currentHub = HUB_ITEMS.find(item => item.id === activeHub) ?? HUB_ITEMS[0];
   const approvedEndpoints = overview.endpoints.filter(e => e.approvalStatus === 'approved');
+  const activeRevision = overview.activeConfig.activeRevisionId
+    ? revisions.find(r => r.revisionId === overview.activeConfig.activeRevisionId) ?? null
+    : null;
+  const activeRouting = activeRevision ? normalizeStudioConfig(activeRevision.configJson).routing : null;
   const disabledControlsCount = overview.emergencyControls.filter(c => c.disabled).length;
   const externalBlocked = overview.emergencyControls.some(
     c => (c.controlKey === 'external_inference_disabled' || c.controlKey === 'global_ai_disabled') && c.disabled,
@@ -362,8 +367,14 @@ export function AiStudioShellClient({
                           ? `Version ${overview.activeConfig.versionNumber}`
                           : 'Not configured'}
                       </div>
-                      <div className="mt-1 text-sm text-zinc-400">
-                        {revisions.length} saved revision{revisions.length === 1 ? '' : 's'}
+                      <div className="mt-1 text-sm text-zinc-400 truncate">
+                        {activeRouting?.routineTutorEndpointId
+                          ? `${activeRouting.routineTutorEndpointId}${
+                              activeRouting.routineTutorBackupEndpointId
+                                ? ` → ${activeRouting.routineTutorBackupEndpointId}`
+                                : ''
+                            }`
+                          : `${revisions.length} saved revision${revisions.length === 1 ? '' : 's'}`}
                       </div>
                     </div>
                     <div className="flex items-center justify-between pt-3 border-t border-white/[0.08] text-sm font-bold text-zinc-200 group-hover:text-white">
@@ -626,6 +637,7 @@ export function AiStudioShellClient({
                     view="routing"
                     actorRole={overview.actorRole}
                     environment={overview.activeConfig.environment}
+                    fetchedAtUtc={overview.fetchedAtUtc}
                     activeGeneration={overview.activeConfig.generation}
                     emergencyControls={overview.emergencyControls}
                     revisions={revisions}
@@ -738,6 +750,7 @@ export function AiStudioShellClient({
                 view="safety"
                 actorRole={overview.actorRole}
                 environment={overview.activeConfig.environment}
+                fetchedAtUtc={overview.fetchedAtUtc}
                 activeGeneration={overview.activeConfig.generation}
                 emergencyControls={overview.emergencyControls}
                 revisions={revisions}

@@ -486,6 +486,39 @@ test('endpoint approval, budget policy, and uncertain reconciliation routes enfo
   );
   assert.equal(rFree.status, 422);
 
+  // Whitespace inside modelRevision slug fails closed with 422 before hitting SQL
+  const rSpaceSlug = await handleAdminStudioApi(
+    makeReq('/api/admin/ai/endpoints', {
+      method: 'POST',
+      body: {
+        endpointId: 'ep-space-slug',
+        provider: 'OpenAI',
+        modelRevision: 'openai/gpt-4.1 mini',
+        modality: 'text',
+        capabilityClass: 'routine_tutor',
+        region: 'eu-west',
+        retentionPolicy: 'zero_data_retention',
+        privateDataApproved: false,
+        inputNanoUsdPerToken: 400,
+        outputNanoUsdPerToken: 1600,
+        maxRpm: 60,
+        maxTpm: 60000,
+        maxConcurrency: 4,
+        approvalStatus: 'draft',
+        expiresAt: '2027-01-01T00:00:00Z',
+        stepUpConfirmed: false,
+        reason: 'whitespace slug test',
+      },
+    }),
+    { kind: 'upsert_endpoint' },
+    async () => owner(),
+  );
+  assert.equal(rSpaceSlug.status, 422);
+  assert.deepEqual(await rSpaceSlug.json(), {
+    error: 'validation_failed',
+    errors: ['invalid_model_revision_slug'],
+  });
+
   // F-03 & F-05: URL path-unsafe endpointId and impossible calendar date fail closed with 400
   for (const [label, overrides] of [
     ['slash-id', { endpointId: 'openrouter/deepseek' }],

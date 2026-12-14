@@ -1,4 +1,5 @@
 const APPROVED_BUILTIN_SKILL_IDS = new Set<string>(['course_explainer_v1']);
+const ROUTING_ENDPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export type AdminRole = 'owner' | 'config_editor' | 'evaluator' | 'observer';
 export type AdminPermission =
@@ -112,10 +113,10 @@ export function validateStudioConfig(raw: unknown): { readonly valid: boolean; r
     const r = routing as Record<string, unknown>;
     const primary = r.routineTutorEndpointId;
     const backup = r.routineTutorBackupEndpointId;
-    if (primary !== null && !isTrimmedNonEmpty(primary, 128)) {
+    if (primary !== null && (!isTrimmedNonEmpty(primary, 128) || !ROUTING_ENDPOINT_ID_RE.test(primary))) {
       errors.push('routing.routineTutorEndpointId must be null or a valid endpoint ID');
     }
-    if (backup !== null && !isTrimmedNonEmpty(backup, 128)) {
+    if (backup !== null && (!isTrimmedNonEmpty(backup, 128) || !ROUTING_ENDPOINT_ID_RE.test(backup))) {
       errors.push('routing.routineTutorBackupEndpointId must be null or a valid endpoint ID');
     }
     if (backup !== null && primary === null) {

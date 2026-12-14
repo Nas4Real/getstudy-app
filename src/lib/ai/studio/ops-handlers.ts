@@ -94,6 +94,12 @@ export async function handleOpsStudioAction(
       ) {
         return jsonNoStore(400, { error: 'invalid_request' });
       }
+      if (/\s/.test(modelRevision)) {
+        return jsonNoStore(422, {
+          error: 'validation_failed',
+          errors: ['invalid_model_revision_slug'],
+        });
+      }
       if (FORBIDDEN_MODEL_REVISION_RE.test(modelRevision)) {
         return jsonNoStore(422, {
           error: 'validation_failed',

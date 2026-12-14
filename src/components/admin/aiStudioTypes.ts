@@ -1,48 +1,17 @@
 import type { StudioConfigPayload } from '@/lib/ai/studio';
+import {
+  FORBIDDEN_OPENROUTER_MODEL_RE,
+  OPENROUTER_MODEL_PRESETS,
+  type OpenRouterModelPreset,
+  type StudioEndpointSummary,
+} from '../../lib/ai/studio-models.ts';
 
 export type AiStudioSectionId = 'overview' | 'models_routing' | 'spend_usage' | 'safety';
 export type ModelsRoutingSubTab = 'models' | 'routing' | 'review';
 export type SpendUsageSubTab = 'summary' | 'budgets' | 'accounts';
 
-export interface ModelEndpointPreset {
-  readonly label: string;
-  readonly endpointId: string;
-  readonly provider: string;
-  readonly modelRevision: string;
-  readonly inputNanoUsdPerToken: string;
-  readonly outputNanoUsdPerToken: string;
-  readonly region: string;
-}
-
-export const MODEL_ENDPOINT_PRESETS: readonly ModelEndpointPreset[] = [
-  {
-    label: 'GPT-4.1 Mini',
-    endpointId: 'openrouter-gpt-4-1-mini',
-    provider: 'openrouter',
-    modelRevision: 'openai/gpt-4.1-mini-2025-04-14',
-    inputNanoUsdPerToken: '400',
-    outputNanoUsdPerToken: '1600',
-    region: 'eu-west',
-  },
-  {
-    label: 'Claude 3.5 Haiku',
-    endpointId: 'openrouter-claude-3-5-haiku',
-    provider: 'openrouter',
-    modelRevision: 'anthropic/claude-3.5-haiku-20241022',
-    inputNanoUsdPerToken: '800',
-    outputNanoUsdPerToken: '4000',
-    region: 'eu-west',
-  },
-  {
-    label: 'Gemini 2.5 Flash',
-    endpointId: 'openrouter-gemini-2-5-flash',
-    provider: 'openrouter',
-    modelRevision: 'google/gemini-2.5-flash-preview-05-20',
-    inputNanoUsdPerToken: '150',
-    outputNanoUsdPerToken: '600',
-    region: 'eu-west',
-  },
-];
+export type ModelEndpointPreset = OpenRouterModelPreset;
+export const MODEL_ENDPOINT_PRESETS: readonly ModelEndpointPreset[] = OPENROUTER_MODEL_PRESETS;
 
 export interface ActiveConfigSummary {
   readonly environment: string;
@@ -88,19 +57,7 @@ export interface StudioRevisionItem {
   readonly configJson?: unknown;
 }
 
-export interface StudioEndpointItem {
-  readonly endpointId: string;
-  readonly provider: string;
-  readonly modelRevision: string;
-  readonly modality: string;
-  readonly capabilityClass?: string;
-  readonly region: string;
-  readonly retentionPolicy: string;
-  readonly approvalStatus: string;
-  readonly inputNanoUsdPerToken: number;
-  readonly outputNanoUsdPerToken: number;
-  readonly expiresAt: string;
-}
+export type StudioEndpointItem = StudioEndpointSummary;
 
 export interface StudioBudgetItem {
   readonly periodKeyUtc: string;
@@ -154,8 +111,7 @@ export const STUDIO_ENDPOINT_STATUSES = ['draft', 'approved', 'revoked', 'quaran
 export type StudioEndpointStatus = (typeof STUDIO_ENDPOINT_STATUSES)[number];
 
 export const ENDPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-export const FORBIDDEN_MODEL_REVISION_RE =
-  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended)(?::|$)/i;
+export const FORBIDDEN_MODEL_REVISION_RE = FORBIDDEN_OPENROUTER_MODEL_RE;
 export const STRICT_NON_NEG_INT_RE = /^(?:0|[1-9][0-9]*)$/;
 export const STRICT_POS_INT_RE = /^[1-9][0-9]*$/;
 export const PG_INT32_MAX = 2_147_483_647;

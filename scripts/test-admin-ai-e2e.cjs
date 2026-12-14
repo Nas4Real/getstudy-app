@@ -248,18 +248,29 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   const ownerRes = await ownerPage.goto(app + '/admin/ai');
   assert.equal(ownerRes.status(), 200);
 
-  // Models & Routing -> Models: forbidden :free slug blocked client-side; valid draft endpoint registers cleanly
+  // Models & Routing -> Models: OpenRouter preset prefill + forbidden :free slug block + valid draft endpoint registration
   await ownerPage.getByRole('button', { name: /Models & Routing/i }).first().click();
   await expect(ownerPage.getByRole('heading', { name: 'Register Model Endpoint', exact: true })).toBeVisible();
+  await ownerPage.getByRole('button', { name: /Gemini 2\.5 Flash/i }).click();
+  await expect(ownerPage.locator('#endpoint-provider-input')).toHaveValue('Google');
+  await expect(ownerPage.locator('#endpoint-model-revision-input')).toHaveValue('google/gemini-2.5-flash-preview-05-20');
+
   await ownerPage.locator('#endpoint-id-input').fill(tempEndpointId);
   await ownerPage.locator('#endpoint-model-revision-input').fill('openai/gpt-4.1-mini:free');
   await expect(ownerPage.getByText(/Forbidden OpenRouter alias/i)).toBeVisible();
   await expect(ownerPage.getByRole('button', { name: 'Register Model Endpoint', exact: true })).toBeDisabled();
 
+  await ownerPage.locator('#endpoint-provider-input').fill('OpenAI');
   await ownerPage.locator('#endpoint-model-revision-input').fill('openai/gpt-4.1-mini-2025-04-14');
   await ownerPage.locator('#studio-ops-reason').fill('E2E register draft ZDR endpoint');
   await ownerPage.getByRole('button', { name: 'Register Model Endpoint', exact: true }).click();
   await expect(ownerPage.getByText(tempEndpointId, { exact: true }).first()).toBeVisible({ timeout: 15000 });
+  await expect(ownerPage.getByText('Not Routable', { exact: true }).first()).toBeVisible();
+
+  // Models & Routing -> Routing & Drafts: selecting an unapproved draft model surfaces live validation preview
+  await ownerPage.getByRole('tab', { name: /Routing & Drafts/i }).click();
+  await ownerPage.locator('#draft-primary-endpoint').selectOption(tempEndpointId);
+  await expect(ownerPage.getByText(/Will fail validation: Status is draft/i)).toBeVisible();
 
   // Safety & Audit
   await ownerPage.getByRole('button', { name: /Safety & Audit/i }).first().click();

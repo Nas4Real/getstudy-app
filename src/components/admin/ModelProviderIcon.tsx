@@ -7,6 +7,8 @@ export type ModelVendor =
   | 'meta'
   | 'mistral'
   | 'deepseek'
+  | 'qwen'
+  | 'nvidia'
   | 'openrouter'
   | 'local';
 
@@ -21,7 +23,9 @@ export function detectModelVendor(provider?: string | null, modelRevision?: stri
   if (slug.includes('meta') || slug.includes('llama')) return 'meta';
   if (slug.includes('mistral') || slug.includes('mixtral') || slug.includes('pixtral')) return 'mistral';
   if (slug.includes('deepseek')) return 'deepseek';
-  if (slug.includes('openrouter')) return 'openrouter';
+  if (slug.includes('qwen')) return 'qwen';
+  if (slug.includes('nvidia') || slug.includes('nemotron')) return 'nvidia';
+  if (slug.includes('openrouter') || slug.includes('deepinfra') || slug.includes('together')) return 'openrouter';
   return 'local';
 }
 
@@ -57,6 +61,16 @@ const VENDOR_META: Readonly<
     label: 'DeepSeek',
     bg: 'bg-indigo-500/15 border-indigo-500/35',
     color: 'text-indigo-300',
+  },
+  qwen: {
+    label: 'Qwen',
+    bg: 'bg-violet-500/15 border-violet-500/35',
+    color: 'text-violet-300',
+  },
+  nvidia: {
+    label: 'NVIDIA',
+    bg: 'bg-lime-500/15 border-lime-500/35',
+    color: 'text-lime-300',
   },
   openrouter: {
     label: 'OpenRouter',
@@ -115,6 +129,21 @@ function renderVendorGlyph(vendor: ModelVendor) {
         <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="8" />
           <path d="M9 12c0-2 1.6-3.5 3.6-3.5 2.1 0 3.4 1.4 3.4 3.5s-1.3 3.5-3.4 3.5H9V12Z" />
+        </svg>
+      );
+    case 'qwen':
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polygon points="12 3.5 19.5 7.75 19.5 16.25 12 20.5 4.5 16.25 4.5 7.75" />
+          <path d="M12 12l5 4.5" />
+          <circle cx="12" cy="12" r="2.5" />
+        </svg>
+      );
+    case 'nvidia':
+      return (
+        <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3.5 12c2.3-4.2 5.4-6.3 9-6.3 3.8 0 6.8 2.2 8 6.3-1.2 4.1-4.2 6.3-8 6.3-3.6 0-6.7-2.1-9-6.3Z" />
+          <circle cx="12" cy="12" r="2.6" />
         </svg>
       );
     case 'openrouter':

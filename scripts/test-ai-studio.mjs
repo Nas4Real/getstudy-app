@@ -21,6 +21,20 @@ import {
   parseStrictNonNegInt,
   parseStrictPosInt,
 } from '../src/components/admin/aiStudioTypes.ts';
+import {
+  OPENROUTER_MODEL_PRESETS,
+  STANDARD_ROUTE_MAX_RESERVED_MICRO_USD,
+  UPSTREAM_PROVIDER_SUGGESTIONS,
+  checkStandardRouteCapWarning,
+  estimateTutorTurnCostMicroUsd,
+  evaluateBackupRoutingEligibility,
+  evaluateBackupSelectionEligibility,
+  evaluatePrimaryRoutingEligibility,
+  filterRegisteredEndpoints,
+  formatCostPerThousandTurns,
+  partitionRoutingEndpoints,
+  suggestUpstreamProviderForSlug,
+} from '../src/lib/ai/studio-models.ts';
 import { buildStructuredLogEvent } from '../src/lib/observability.ts';
 
 function validStudioConfig(overrides = {}) {
@@ -125,6 +139,23 @@ test('validateStudioConfig enforces privateResponseCacheEnabled=false, rejects d
     }),
   );
   assert.equal(orphanBackup.valid, false);
+
+  // Path-traversal / malformed routing endpoint IDs fail closed
+  const badPrimaryId = validateStudioConfig(
+    validStudioConfig({
+      routing: { routineTutorEndpointId: '../evil-ep', routineTutorBackupEndpointId: null },
+    }),
+  );
+  assert.equal(badPrimaryId.valid, false);
+  assert.ok(badPrimaryId.errors.some(e => e.includes('routineTutorEndpointId')));
+
+  const badBackupId = validateStudioConfig(
+    validStudioConfig({
+      routing: { routineTutorEndpointId: 'ep-1', routineTutorBackupEndpointId: 'ep 2' },
+    }),
+  );
+  assert.equal(badBackupId.valid, false);
+  assert.ok(badBackupId.errors.some(e => e.includes('routineTutorBackupEndpointId')));
 
   // Unapproved or duplicate skills fail validation (F-04)
   const badSkill = validateStudioConfig(
@@ -281,4 +312,174 @@ test('buildStructuredLogEvent enforces strict zero-PII allowlisted tokens and bo
     outcome: 'error',
     errorCode: 'error',
   });
+});
+
+test('OpenRouter model catalog, routing eligibility, backup parity, and turn cost estimates match DB validation policy', () => {
+  const NOW = '2026-12-15T12:00:00Z';
+
+  // Curated catalog pins concrete upstream ZDR hosts (never generic "openrouter") and valid pinned vendor/model slugs
+  assert.ok(OPENROUTER_MODEL_PRESETS.length >= 5);
+  assert.ok(UPSTREAM_PROVIDER_SUGGESTIONS.includes('OpenAI'));
+  const seenIds = new Set();
+  for (const preset of OPENROUTER_MODEL_PRESETS) {
+    assert.equal(seenIds.has(preset.endpointId), false, `duplicate preset ID: ${preset.endpointId}`);
+    seenIds.add(preset.endpointId);
+    assert.equal(ENDPOINT_ID_RE.test(preset.endpointId), true);
+    assert.notEqual(preset.provider.toLowerCase(), 'openrouter', `preset ${preset.endpointId} must pin upstream ZDR host`);
+    assert.equal(preset.modelRevision.includes('/'), true);
+    assert.equal(/\s/.test(preset.modelRevision), false);
+    assert.equal(FORBIDDEN_MODEL_REVISION_RE.test(preset.modelRevision), false);
+    const inN = parseStrictNonNegInt(preset.inputNanoUsdPerToken);
+    const outN = parseStrictNonNegInt(preset.outputNanoUsdPerToken);
+    assert.ok(inN !== null && outN !== null && (inN > 0 || outN > 0));
+    if (preset.category === 'routine_tutor') {
+      const turnMicro = estimateTutorTurnCostMicroUsd(inN, outN);
+      assert.ok(
+        turnMicro !== null && turnMicro <= STANDARD_ROUTE_MAX_RESERVED_MICRO_USD,
+        `routine_tutor preset ${preset.endpointId} exceeds standard route cap (${turnMicro} > ${STANDARD_ROUTE_MAX_RESERVED_MICRO_USD})`,
+      );
+    }
+    assert.notEqual(parseStrictPosInt(preset.recommendedRpm), null);
+    assert.notEqual(parseStrictPosInt(preset.recommendedTpm), null);
+    assert.notEqual(parseStrictPosInt(preset.recommendedConcurrency), null);
+  }
+
+  // Exact BigInt ceiling turn cost: 1800 * 400 + 450 * 1600 = 720,000 + 720,000 = 1,440,000 nano = 1440 micro-USD
+  assert.equal(estimateTutorTurnCostMicroUsd(400, 1600), 1440);
+  assert.equal(formatCostPerThousandTurns(400, 1600), '~$1.44 / 1k turns');
+  // 1800 * 150 + 450 * 600 = 270,000 + 270,000 = 540,000 nano = 540 micro-USD -> $0.540 / 1k turns
+  assert.equal(estimateTutorTurnCostMicroUsd(150, 600), 540);
+  assert.equal(formatCostPerThousandTurns(150, 600), '~$0.540 / 1k turns');
+  // Ceiling behavior on sub-micro remainder (1 nano -> 1 micro) and fail-closed on invalid/NaN/negative inputs
+  assert.equal(estimateTutorTurnCostMicroUsd(1, 0, 1, 0), 1);
+  assert.equal(estimateTutorTurnCostMicroUsd(Number.NaN, 100), null);
+  assert.equal(estimateTutorTurnCostMicroUsd(-1, 100), null);
+  assert.equal(formatCostPerThousandTurns(Number.NaN, -1), '—');
+  assert.equal(checkStandardRouteCapWarning(400, 1600), null);
+  assert.match(checkStandardRouteCapWarning(800, 4000) ?? '', /route_cost_cap_exceeded/);
+
+  assert.equal(suggestUpstreamProviderForSlug('openai/gpt-4.1-mini-2025-04-14'), 'OpenAI');
+  assert.equal(suggestUpstreamProviderForSlug('google/gemini-2.5-flash-preview-05-20'), 'Google');
+  assert.equal(suggestUpstreamProviderForSlug('anthropic/claude-3.5-haiku-20241022'), 'Anthropic');
+  assert.equal(suggestUpstreamProviderForSlug('mistralai/mistral-small-3.1-24b-instruct-2503'), 'Mistral');
+  assert.equal(suggestUpstreamProviderForSlug('deepseek/deepseek-chat-v3-0324'), 'DeepInfra');
+  assert.equal(suggestUpstreamProviderForSlug('custom-slug'), null);
+
+  const mkEp = (overrides = {}) => ({
+    endpointId: 'ep-primary-eu',
+    provider: 'Google',
+    modelRevision: 'google/gemini-2.5-flash-preview-05-20',
+    modality: 'text',
+    capabilityClass: 'routine_tutor',
+    region: 'eu-west',
+    retentionPolicy: 'zero_data_retention',
+    approvalStatus: 'approved',
+    inputNanoUsdPerToken: 150,
+    outputNanoUsdPerToken: 600,
+    expiresAt: '2027-03-01T00:00:00Z',
+    ...overrides,
+  });
+
+  const epPrimary = mkEp();
+  const epBackupOk = mkEp({
+    endpointId: 'ep-backup-eu',
+    provider: 'OpenAI',
+    modelRevision: 'openai/gpt-4.1-mini-2025-04-14',
+    inputNanoUsdPerToken: 400,
+    outputNanoUsdPerToken: 1600,
+  });
+  const epBackupWrongRegion = mkEp({ endpointId: 'ep-backup-us', region: 'us-east' });
+  const epBackupWrongRetention = mkEp({ endpointId: 'ep-backup-ret', retentionPolicy: '30d_logs' });
+  const epDraft = mkEp({ endpointId: 'ep-draft', approvalStatus: 'draft' });
+  const epExpired = mkEp({ endpointId: 'ep-expired', expiresAt: '2026-12-15T11:59:59Z' });
+  const epEmbed = mkEp({
+    endpointId: 'ep-embed',
+    modality: 'embedding',
+    capabilityClass: 'embedding',
+    inputNanoUsdPerToken: 10,
+    outputNanoUsdPerToken: 0,
+  });
+  const epGenericHost = mkEp({
+    endpointId: 'ep-generic-host',
+    provider: 'openrouter',
+    expiresAt: '2026-12-20T12:00:00Z',
+  });
+  const epExpensive = mkEp({
+    endpointId: 'ep-expensive',
+    provider: 'Anthropic',
+    modelRevision: 'anthropic/claude-3.5-haiku-20241022',
+    inputNanoUsdPerToken: 800,
+    outputNanoUsdPerToken: 4000,
+  });
+  const epNegativePrice = mkEp({
+    endpointId: 'ep-neg-price',
+    inputNanoUsdPerToken: -10,
+    outputNanoUsdPerToken: 600,
+  });
+
+  // Primary eligibility checks
+  assert.equal(evaluatePrimaryRoutingEligibility(epPrimary, NOW).eligible, true);
+  assert.equal(evaluatePrimaryRoutingEligibility(epDraft, NOW).eligible, false);
+  assert.equal(evaluatePrimaryRoutingEligibility(epExpired, NOW).eligible, false);
+  assert.equal(evaluatePrimaryRoutingEligibility(epEmbed, NOW).eligible, false);
+  assert.equal(evaluatePrimaryRoutingEligibility(epNegativePrice, NOW).eligible, false);
+  const expensiveEval = evaluatePrimaryRoutingEligibility(epExpensive, NOW);
+  assert.equal(expensiveEval.eligible, true);
+  assert.ok(expensiveEval.warnings.some(w => w.includes('route_cost_cap_exceeded')));
+  const genericEval = evaluatePrimaryRoutingEligibility(epGenericHost, NOW);
+  assert.equal(genericEval.eligible, true);
+  assert.ok(genericEval.warnings.some(w => w.includes('provider.order')));
+  assert.ok(genericEval.warnings.some(w => w.includes('expires in 5 days')));
+
+  // Backup parity checks (mirrors SQL anti-downgrade guard & unregistered primary fail-closed)
+  assert.equal(evaluateBackupRoutingEligibility(epPrimary, epBackupOk, NOW).eligible, true);
+  assert.equal(evaluateBackupRoutingEligibility(epPrimary, epPrimary, NOW).eligible, false);
+  const unregPrimaryBackup = evaluateBackupSelectionEligibility('missing-primary-id', null, epBackupOk, NOW);
+  assert.equal(unregPrimaryBackup.eligible, false);
+  assert.ok(unregPrimaryBackup.reasons.some(r => r.includes('Primary endpoint is not registered')));
+  const partUnregPrimary = partitionRoutingEndpoints([epPrimary, epBackupOk], NOW, 'missing-primary-id');
+  assert.deepEqual(partUnregPrimary.eligibleBackup, []);
+  assert.equal(partUnregPrimary.ineligibleBackup.length, 2);
+  const regFail = evaluateBackupRoutingEligibility(epPrimary, epBackupWrongRegion, NOW);
+  assert.equal(regFail.eligible, false);
+  assert.ok(regFail.reasons.some(r => r.includes('Region mismatch')));
+  const retFail = evaluateBackupRoutingEligibility(epPrimary, epBackupWrongRetention, NOW);
+  assert.equal(retFail.eligible, false);
+  assert.ok(retFail.reasons.some(r => r.includes('Retention mismatch')));
+
+  // Partitioning sorts cheapest routing-ready primary first and enforces backup parity against selected primary
+  const all = [epBackupOk, epPrimary, epBackupWrongRegion, epBackupWrongRetention, epDraft, epExpired, epEmbed];
+  const part = partitionRoutingEndpoints(all, NOW, epPrimary.endpointId);
+  assert.deepEqual(
+    part.eligiblePrimary.map(i => i.endpoint.endpointId),
+    ['ep-backup-ret', 'ep-backup-us', 'ep-primary-eu', 'ep-backup-eu'],
+  );
+  assert.deepEqual(
+    part.ineligiblePrimary.map(i => i.endpoint.endpointId),
+    ['ep-draft', 'ep-embed', 'ep-expired'],
+  );
+  assert.deepEqual(
+    part.eligibleBackup.map(i => i.endpoint.endpointId),
+    ['ep-backup-eu'],
+  );
+  assert.equal(part.ineligibleBackup.some(i => i.endpoint.endpointId === 'ep-backup-us'), true);
+  assert.equal(part.ineligibleBackup.some(i => i.endpoint.endpointId === 'ep-backup-ret'), true);
+
+  // Registered endpoint filtering
+  assert.deepEqual(
+    filterRegisteredEndpoints(all, '', 'routing_ready', NOW).map(e => e.endpointId),
+    ['ep-backup-eu', 'ep-primary-eu', 'ep-backup-us', 'ep-backup-ret'],
+  );
+  assert.deepEqual(
+    filterRegisteredEndpoints(all, '', 'draft', NOW).map(e => e.endpointId),
+    ['ep-draft'],
+  );
+  assert.deepEqual(
+    filterRegisteredEndpoints(all, '', 'blocked', NOW).map(e => e.endpointId),
+    ['ep-expired'],
+  );
+  assert.deepEqual(
+    filterRegisteredEndpoints(all, 'gpt-4.1', 'all', NOW).map(e => e.endpointId),
+    ['ep-backup-eu'],
+  );
 });

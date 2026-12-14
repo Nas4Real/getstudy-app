@@ -14,9 +14,16 @@ import {
   X,
 } from 'lucide-react';
 import { canRolePerform, validateStudioConfig, type StudioConfigPayload } from '@/lib/ai/studio';
+import {
+  evaluateBackupSelectionEligibility,
+  evaluatePrimaryRoutingEligibility,
+  formatCostPerThousandTurns,
+  partitionRoutingEndpoints,
+} from '@/lib/ai/studio-models';
 import { ModelProviderBadge } from './ModelProviderIcon';
 import {
   DEFAULT_LOCAL_DRAFT_CONFIG,
+  formatNanoUsdPerMillion,
   normalizeStudioConfig,
   parseStrictPosInt,
   type AuditSummary,
@@ -31,6 +38,7 @@ interface AiStudioControlsClientProps {
   readonly view: 'routing' | 'safety';
   readonly actorRole: string;
   readonly environment: string;
+  readonly fetchedAtUtc: string;
   readonly activeGeneration: number;
   readonly emergencyControls: readonly StudioEmergencyControlItem[];
   readonly revisions: readonly StudioRevisionItem[];
@@ -70,6 +78,7 @@ export function AiStudioControlsClient({
   view,
   actorRole,
   environment,
+  fetchedAtUtc,
   activeGeneration,
   emergencyControls,
   revisions,
@@ -342,6 +351,26 @@ export function AiStudioControlsClient({
 
   const selectedPrimaryEndpoint = primaryEndpointId ? endpointMap.get(primaryEndpointId) : undefined;
   const selectedBackupEndpoint = backupEndpointId ? endpointMap.get(backupEndpointId) : undefined;
+  const partitionedRouting = useMemo(
+    () => partitionRoutingEndpoints(endpoints, fetchedAtUtc, primaryEndpointId.trim() || null),
+    [endpoints, fetchedAtUtc, primaryEndpointId],
+  );
+  const primaryEligibility = useMemo(
+    () => (selectedPrimaryEndpoint ? evaluatePrimaryRoutingEligibility(selectedPrimaryEndpoint, fetchedAtUtc) : null),
+    [selectedPrimaryEndpoint, fetchedAtUtc],
+  );
+  const backupEligibility = useMemo(
+    () =>
+      selectedBackupEndpoint
+        ? evaluateBackupSelectionEligibility(
+            primaryEndpointId.trim() || null,
+            selectedPrimaryEndpoint ?? null,
+            selectedBackupEndpoint,
+            fetchedAtUtc,
+          )
+        : null,
+    [primaryEndpointId, selectedPrimaryEndpoint, selectedBackupEndpoint, fetchedAtUtc],
+  );
   const disabledSwitchesCount = emergencyControls.filter(c => c.disabled).length;
 
   return (
@@ -417,12 +446,17 @@ export function AiStudioControlsClient({
               </div>
 
               <form onSubmit={handleSubmitDraftEditor} className="p-6 space-y-6">
-                {/* Primary & Backup Model Selectors with Live Vendor Icons */}
+                {/* Primary & Backup OpenRouter Model Selectors with Eligibility & Cost Preview */}
                 <div className="grid gap-5 md:grid-cols-2">
-                  <div className="space-y-2">
-                    <label htmlFor="draft-primary-endpoint" className="block text-sm font-bold text-zinc-200">
-                      Primary Tutor Model
-                    </label>
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="draft-primary-endpoint" className="block text-sm font-bold text-zinc-200">
+                        Primary Tutor Model (OpenRouter)
+                      </label>
+                      <span className="text-xs font-semibold text-zinc-400 tabular-nums">
+                        {partitionedRouting.eligiblePrimary.length} routing-ready
+                      </span>
+                    </div>
                     <div className="flex items-center gap-3">
                       <ModelProviderBadge
                         provider={selectedPrimaryEndpoint?.provider}
@@ -436,21 +470,81 @@ export function AiStudioControlsClient({
                       >
                         <option value="">None — Local Retrieval Only ($0)</option>
                         {primaryEndpointId && !endpointMap.has(primaryEndpointId) && (
-                          <option value={primaryEndpointId}>{primaryEndpointId} (custom)</option>
+                          <option value={primaryEndpointId}>{primaryEndpointId} (not registered)</option>
                         )}
-                        {endpoints.map(ep => (
-                          <option key={ep.endpointId} value={ep.endpointId}>
-                            {ep.endpointId} · {ep.modelRevision} ({ep.approvalStatus})
-                          </option>
-                        ))}
+                        {partitionedRouting.eligiblePrimary.length > 0 && (
+                          <optgroup label="Routing-Ready (Approved ZDR)">
+                            {partitionedRouting.eligiblePrimary.map(({ endpoint: ep }) => (
+                              <option key={ep.endpointId} value={ep.endpointId}>
+                                {ep.endpointId} · {ep.modelRevision} ({formatCostPerThousandTurns(ep.inputNanoUsdPerToken, ep.outputNanoUsdPerToken)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {partitionedRouting.ineligiblePrimary.length > 0 && (
+                          <optgroup label="Not Eligible (Will Fail Validation)">
+                            {partitionedRouting.ineligiblePrimary.map(({ endpoint: ep }) => (
+                              <option key={ep.endpointId} value={ep.endpointId}>
+                                {ep.endpointId} · {ep.modelRevision} ({ep.approvalStatus})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                     </div>
+
+                    {primaryEndpointId && !selectedPrimaryEndpoint && (
+                      <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-red-200">
+                        Endpoint &ldquo;{primaryEndpointId}&rdquo; is not registered in AI Studio — server validation will reject this draft.
+                      </div>
+                    )}
+
+                    {selectedPrimaryEndpoint && primaryEligibility && (
+                      <div
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+                          primaryEligibility.eligible
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                            : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                          <span>
+                            {selectedPrimaryEndpoint.provider} · {selectedPrimaryEndpoint.region} ·{' '}
+                            {selectedPrimaryEndpoint.retentionPolicy}
+                          </span>
+                          <span className="tabular-nums">
+                            {formatNanoUsdPerMillion(selectedPrimaryEndpoint.inputNanoUsdPerToken)} /{' '}
+                            {formatNanoUsdPerMillion(selectedPrimaryEndpoint.outputNanoUsdPerToken)} (
+                            {formatCostPerThousandTurns(
+                              selectedPrimaryEndpoint.inputNanoUsdPerToken,
+                              selectedPrimaryEndpoint.outputNanoUsdPerToken,
+                            )}
+                            )
+                          </span>
+                        </div>
+                        <p className="font-medium">
+                          {primaryEligibility.eligible
+                            ? 'Eligible for server validation.'
+                            : `Will fail validation: ${primaryEligibility.reasons.join('; ')}`}
+                        </p>
+                        {primaryEligibility.warnings.length > 0 && (
+                          <p className="text-amber-300/90">{primaryEligibility.warnings[0]}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="space-y-2">
-                    <label htmlFor="draft-backup-endpoint" className="block text-sm font-bold text-zinc-200">
-                      Backup Fallback Model
-                    </label>
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="draft-backup-endpoint" className="block text-sm font-bold text-zinc-200">
+                        Backup Fallback Model (OpenRouter)
+                      </label>
+                      {primaryEndpointId && (
+                        <span className="text-xs font-semibold text-zinc-400 tabular-nums">
+                          {partitionedRouting.eligibleBackup.length} compatible
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-3">
                       <ModelProviderBadge
                         provider={selectedBackupEndpoint?.provider}
@@ -467,17 +561,68 @@ export function AiStudioControlsClient({
                         {backupEndpointId &&
                           backupEndpointId !== primaryEndpointId &&
                           !endpointMap.has(backupEndpointId) && (
-                            <option value={backupEndpointId}>{backupEndpointId} (custom)</option>
+                            <option value={backupEndpointId}>{backupEndpointId} (not registered)</option>
                           )}
-                        {endpoints
-                          .filter(ep => ep.endpointId !== primaryEndpointId)
-                          .map(ep => (
-                            <option key={ep.endpointId} value={ep.endpointId}>
-                              {ep.endpointId} · {ep.modelRevision} ({ep.approvalStatus})
-                            </option>
-                          ))}
+                        {partitionedRouting.eligibleBackup.length > 0 && (
+                          <optgroup label="Compatible Approved Fallbacks">
+                            {partitionedRouting.eligibleBackup.map(({ endpoint: ep }) => (
+                              <option key={ep.endpointId} value={ep.endpointId}>
+                                {ep.endpointId} · {ep.modelRevision} ({formatCostPerThousandTurns(ep.inputNanoUsdPerToken, ep.outputNanoUsdPerToken)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {partitionedRouting.ineligibleBackup.length > 0 && (
+                          <optgroup label="Incompatible / Unapproved">
+                            {partitionedRouting.ineligibleBackup.map(({ endpoint: ep }) => (
+                              <option key={ep.endpointId} value={ep.endpointId}>
+                                {ep.endpointId} · {ep.modelRevision} ({ep.approvalStatus})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                     </div>
+
+                    {backupEndpointId && !selectedBackupEndpoint && (
+                      <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-red-200">
+                        Endpoint &ldquo;{backupEndpointId}&rdquo; is not registered in AI Studio — server validation will reject this draft.
+                      </div>
+                    )}
+
+                    {selectedBackupEndpoint && backupEligibility && (
+                      <div
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+                          backupEligibility.eligible
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                            : 'border-red-500/35 bg-red-500/10 text-red-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                          <span>
+                            {selectedBackupEndpoint.provider} · {selectedBackupEndpoint.region} ·{' '}
+                            {selectedBackupEndpoint.retentionPolicy}
+                          </span>
+                          <span className="tabular-nums">
+                            {formatNanoUsdPerMillion(selectedBackupEndpoint.inputNanoUsdPerToken)} /{' '}
+                            {formatNanoUsdPerMillion(selectedBackupEndpoint.outputNanoUsdPerToken)} (
+                            {formatCostPerThousandTurns(
+                              selectedBackupEndpoint.inputNanoUsdPerToken,
+                              selectedBackupEndpoint.outputNanoUsdPerToken,
+                            )}
+                            )
+                          </span>
+                        </div>
+                        <p className="font-medium">
+                          {backupEligibility.eligible
+                            ? 'Parity verified (region, retention & capability match primary).'
+                            : `Will fail validation: ${backupEligibility.reasons.join('; ')}`}
+                        </p>
+                        {backupEligibility.warnings.length > 0 && (
+                          <p className="text-amber-300/90">{backupEligibility.warnings[0]}</p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 

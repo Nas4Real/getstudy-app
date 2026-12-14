@@ -8,8 +8,19 @@ import {
   ChevronDown,
   Edit3,
   RotateCcw,
+  Search,
 } from 'lucide-react';
 import { canRolePerform } from '@/lib/ai/studio';
+import {
+  checkStandardRouteCapWarning,
+  evaluatePrimaryRoutingEligibility,
+  filterRegisteredEndpoints,
+  formatCostPerThousandTurns,
+  suggestUpstreamProviderForSlug,
+  UPSTREAM_PROVIDER_SUGGESTIONS,
+  type EndpointListStatusFilter,
+  type PresetCategory,
+} from '@/lib/ai/studio-models';
 import { ModelProviderBadge } from './ModelProviderIcon';
 import {
   addDaysUtcIso,
@@ -73,19 +84,24 @@ export function AiStudioOperationsClient({
   const [reason, setReason] = useState('');
   const [stepUpConfirmed, setStepUpConfirmed] = useState(false);
 
+  // Registered Models filter state
+  const [endpointSearch, setEndpointSearch] = useState('');
+  const [endpointFilter, setEndpointFilter] = useState<EndpointListStatusFilter>('all');
+  const [presetCategoryFilter, setPresetCategoryFilter] = useState<PresetCategory | 'all'>('routine_tutor');
+
   // Endpoint Form state
   const defaultExpiryIso = useMemo(() => addDaysUtcIso(fetchedAtUtc, 90), [fetchedAtUtc]);
   const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
   const [epEndpointId, setEpEndpointId] = useState('');
-  const [epProvider, setEpProvider] = useState('openrouter');
+  const [epProvider, setEpProvider] = useState('OpenAI');
   const [epModelRevision, setEpModelRevision] = useState('');
   const [epModality, setEpModality] = useState<StudioModality>('text');
   const [epCapabilityClass, setEpCapabilityClass] = useState<StudioCapabilityClass>('routine_tutor');
   const [epRegion, setEpRegion] = useState('eu-west');
   const [epRetentionPolicy, setEpRetentionPolicy] = useState('zero_data_retention');
   const [epPrivateDataApproved, setEpPrivateDataApproved] = useState(false);
-  const [epInputNanoUsd, setEpInputNanoUsd] = useState('150');
-  const [epOutputNanoUsd, setEpOutputNanoUsd] = useState('600');
+  const [epInputNanoUsd, setEpInputNanoUsd] = useState('400');
+  const [epOutputNanoUsd, setEpOutputNanoUsd] = useState('1600');
   const [epMaxRpm, setEpMaxRpm] = useState('60');
   const [epMaxTpm, setEpMaxTpm] = useState('60000');
   const [epMaxConcurrency, setEpMaxConcurrency] = useState('4');
@@ -142,6 +158,8 @@ export function AiStudioOperationsClient({
     }
     if (!modelRev || modelRev.length > 160 || CONTROL_CHAR_RE.test(modelRev)) {
       errors.push('Enter a pinned model revision slug');
+    } else if (/\s/.test(modelRev)) {
+      errors.push('Model revision slug must not contain whitespace');
     } else if (FORBIDDEN_MODEL_REVISION_RE.test(modelRev)) {
       errors.push('Forbidden OpenRouter alias/suffix (:free, :online, :nitro, :floor, :exacto, :extended, openrouter/free, openrouter/auto)');
     }
@@ -169,40 +187,87 @@ export function AiStudioOperationsClient({
     epExpiresAt,
   ]);
 
+  const endpointFormWarnings = useMemo(() => {
+    const warnings: string[] = [];
+    const providerTrim = epProvider.trim();
+    const slugTrim = epModelRevision.trim();
+    if (providerTrim.toLowerCase() === 'openrouter') {
+      const hint = suggestUpstreamProviderForSlug(slugTrim);
+      warnings.push(
+        hint
+          ? `Pin upstream ZDR host "${hint}" instead of generic "openrouter" for OpenRouter provider.order.`
+          : 'Pin a concrete upstream ZDR host (e.g. OpenAI, Google, Anthropic, Mistral) for OpenRouter provider.order.',
+      );
+    }
+    if (slugTrim.length > 0 && !slugTrim.includes('/')) {
+      warnings.push('OpenRouter model slugs normally use vendor/model-revision format.');
+    }
+    if (
+      epModality === 'text' &&
+      endpointFormValidation.inPrice !== null &&
+      endpointFormValidation.outPrice !== null
+    ) {
+      const capWarn = checkStandardRouteCapWarning(
+        endpointFormValidation.inPrice,
+        endpointFormValidation.outPrice,
+      );
+      if (capWarn) warnings.push(capWarn);
+    }
+    return warnings;
+  }, [epProvider, epModelRevision, epModality, endpointFormValidation.inPrice, endpointFormValidation.outPrice]);
+
+  const filteredEndpoints = useMemo(
+    () => filterRegisteredEndpoints(endpoints, endpointSearch, endpointFilter, fetchedAtUtc),
+    [endpoints, endpointSearch, endpointFilter, fetchedAtUtc],
+  );
+
+  const routingReadyCount = useMemo(
+    () => endpoints.filter(ep => evaluatePrimaryRoutingEligibility(ep, fetchedAtUtc).eligible).length,
+    [endpoints, fetchedAtUtc],
+  );
+
+  const visiblePresets = useMemo(
+    () =>
+      presetCategoryFilter === 'all'
+        ? MODEL_ENDPOINT_PRESETS
+        : MODEL_ENDPOINT_PRESETS.filter(p => p.category === presetCategoryFilter),
+    [presetCategoryFilter],
+  );
+
   function applyPreset(preset: ModelEndpointPreset) {
     setEpEndpointId(preset.endpointId);
     setEpProvider(preset.provider);
     setEpModelRevision(preset.modelRevision);
-    setEpModality('text');
-    setEpCapabilityClass('routine_tutor');
+    setEpModality(preset.modality);
+    setEpCapabilityClass(preset.capabilityClass);
     setEpRegion(preset.region);
-    setEpRetentionPolicy('zero_data_retention');
+    setEpRetentionPolicy(preset.retentionPolicy);
     setEpPrivateDataApproved(false);
     setEpInputNanoUsd(preset.inputNanoUsdPerToken);
     setEpOutputNanoUsd(preset.outputNanoUsdPerToken);
-    setEpMaxRpm('60');
-    setEpMaxTpm('60000');
-    setEpMaxConcurrency('4');
+    setEpMaxRpm(preset.recommendedRpm);
+    setEpMaxTpm(preset.recommendedTpm);
+    setEpMaxConcurrency(preset.recommendedConcurrency);
     setEpApprovalStatus('draft');
     setEpExpiresAt(defaultExpiryIso);
     setIsEditingExistingEndpoint(false);
     setStatusMessage({
       kind: 'ok',
-      text: `Loaded ${preset.label} preset as a safe Draft. Review pricing, enter a reason, and click Register.`,
+      text: `Loaded ${preset.label} (${preset.provider} · ${preset.capabilityClass}) as a safe Draft. Review pricing, enter a reason, and click Register.`,
     });
   }
 
   function resetEndpointForm() {
     setEpEndpointId('');
-    setEpProvider('openrouter');
+    setEpProvider('OpenAI');
     setEpModelRevision('');
     setEpModality('text');
     setEpCapabilityClass('routine_tutor');
     setEpRegion('eu-west');
     setEpRetentionPolicy('zero_data_retention');
     setEpPrivateDataApproved(false);
-    setEpInputNanoUsd('150');
-    setEpOutputNanoUsd('600');
+    setEpInputNanoUsd('400');
+    setEpOutputNanoUsd('1600');
     setEpMaxRpm('60');
     setEpMaxTpm('60000');
     setEpMaxConcurrency('4');
@@ -373,18 +438,68 @@ export function AiStudioOperationsClient({
               <h2 id="endpoints-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
                 Registered Models ({endpoints.length})
               </h2>
-              <span className="text-sm font-medium text-zinc-400">
-                {endpoints.filter(e => e.approvalStatus === 'approved').length} approved
-              </span>
+              <div className="flex flex-wrap items-center gap-3 text-sm font-medium text-zinc-400">
+                <span className={routingReadyCount > 0 ? 'text-emerald-300 font-semibold' : ''}>
+                  {routingReadyCount} routing-ready
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{endpoints.filter(e => e.approvalStatus === 'approved').length} approved</span>
+              </div>
             </div>
+
+            {endpoints.length > 0 && (
+              <div className="px-6 py-3.5 bg-black/40 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[200px] max-w-sm">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    aria-label="Filter registered models"
+                    value={endpointSearch}
+                    onChange={e => setEndpointSearch(e.target.value)}
+                    placeholder="Filter by ID, provider, or slug..."
+                    className="w-full rounded-xl border border-white/[0.14] bg-[#000000] pl-10 pr-3.5 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter models by status">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'routing_ready', label: 'Routing Ready' },
+                      { id: 'draft', label: 'Draft' },
+                      { id: 'blocked', label: 'Blocked' },
+                    ] as const
+                  ).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setEndpointFilter(opt.id)}
+                      aria-pressed={endpointFilter === opt.id}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                        endpointFilter === opt.id
+                          ? 'border-white/40 bg-white text-black'
+                          : 'border-white/[0.12] bg-[#000000] text-zinc-300 hover:border-white/25 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {endpoints.length === 0 ? (
               <p className="px-6 py-8 text-base text-zinc-400">
                 No external models registered yet. AI runs in local retrieval-only mode ($0 spend).
               </p>
+            ) : filteredEndpoints.length === 0 ? (
+              <p className="px-6 py-8 text-sm text-zinc-400">
+                No registered models match the current filter.
+              </p>
             ) : (
               <div className="divide-y divide-white/[0.08]">
-                {endpoints.map(ep => (
+                {filteredEndpoints.map(ep => {
+                  const routingEval = evaluatePrimaryRoutingEligibility(ep, fetchedAtUtc);
+                  return (
                   <div
                     key={ep.endpointId}
                     className="px-6 py-5 flex flex-wrap items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
@@ -392,7 +507,7 @@ export function AiStudioOperationsClient({
                     <div className="flex items-center gap-4 min-w-0">
                       <ModelProviderBadge provider={ep.provider} modelRevision={ep.modelRevision} />
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-base sm:text-[17px] font-bold text-white">
                             {ep.endpointId}
                           </span>
@@ -401,14 +516,39 @@ export function AiStudioOperationsClient({
                           >
                             {ep.approvalStatus}
                           </span>
+                          {routingEval.eligible ? (
+                            <span className="inline-flex rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-bold text-emerald-300">
+                              Routing Ready
+                            </span>
+                          ) : (
+                            <span
+                              title={routingEval.reasons.join('; ')}
+                              className="inline-flex rounded-full border border-white/[0.12] bg-white/[0.04] px-2.5 py-0.5 text-xs font-semibold text-zinc-400"
+                            >
+                              Not Routable
+                            </span>
+                          )}
                         </div>
                         <p className="mt-1 text-sm text-zinc-300 truncate">
                           {ep.provider} · <span className="font-mono text-zinc-200">{ep.modelRevision}</span>
                         </p>
                         <p className="mt-0.5 text-xs sm:text-sm text-zinc-400 tabular-nums">
                           In {formatNanoUsdPerMillion(ep.inputNanoUsdPerToken)} · Out{' '}
-                          {formatNanoUsdPerMillion(ep.outputNanoUsdPerToken)} · {ep.region} · {ep.modality}
+                          {formatNanoUsdPerMillion(ep.outputNanoUsdPerToken)} ·{' '}
+                          <span className="text-zinc-200 font-semibold">
+                            {formatCostPerThousandTurns(ep.inputNanoUsdPerToken, ep.outputNanoUsdPerToken)}
+                          </span>{' '}
+                          · {ep.region} · {ep.modality}/{ep.capabilityClass ?? 'routine_tutor'}
                         </p>
+                        {!routingEval.eligible ? (
+                          <p className="mt-1 text-xs text-zinc-500">
+                            {routingEval.reasons[0]}
+                          </p>
+                        ) : routingEval.warnings.length > 0 ? (
+                          <p className="mt-1 text-xs text-amber-300/90">
+                            {routingEval.warnings[0]}
+                          </p>
+                        ) : null}
                       </div>
                     </div>
 
@@ -482,7 +622,8 @@ export function AiStudioOperationsClient({
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -518,21 +659,90 @@ export function AiStudioOperationsClient({
               </div>
 
               <form onSubmit={handleSubmitEndpoint} className="p-6 space-y-5">
-                {/* Quick Presets (Safe Drafts — zero auto-submit) */}
+                {/* Curated OpenRouter Pinned Presets (Safe Drafts — zero auto-submit) */}
                 {!isEditingExistingEndpoint && (
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="text-sm font-semibold text-zinc-400">Quick fill:</span>
-                    {MODEL_ENDPOINT_PRESETS.map(preset => (
-                      <button
-                        key={preset.endpointId}
-                        type="button"
-                        onClick={() => applyPreset(preset)}
-                        className="inline-flex items-center gap-2 rounded-xl border border-white/[0.14] bg-[#000000] hover:border-white/35 hover:bg-white/[0.04] px-3 py-1.5 text-sm font-semibold text-zinc-100 transition-colors cursor-pointer"
-                      >
-                        <ModelProviderBadge provider={preset.provider} modelRevision={preset.modelRevision} size="sm" />
-                        <span>{preset.label}</span>
-                      </button>
-                    ))}
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-sm font-bold text-zinc-200">OpenRouter Pinned Model Catalog</span>
+                        <span className="ml-2 text-xs text-zinc-400">
+                          Click any model to prefill as a safe Draft ($0 until approved &amp; published)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5" role="group" aria-label="Preset category">
+                        {(
+                          [
+                            { id: 'routine_tutor', label: 'Tutor Models' },
+                            { id: 'all', label: 'All Presets' },
+                          ] as const
+                        ).map(cat => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setPresetCategoryFilter(cat.id)}
+                            aria-pressed={presetCategoryFilter === cat.id}
+                            className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                              presetCategoryFilter === cat.id
+                                ? 'border-white/40 bg-white text-black'
+                                : 'border-white/[0.12] bg-[#000000] text-zinc-300 hover:text-white'
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {visiblePresets.map(preset => {
+                        const isSelected =
+                          epEndpointId === preset.endpointId && epModelRevision === preset.modelRevision;
+                        const inNum = Number(preset.inputNanoUsdPerToken);
+                        const outNum = Number(preset.outputNanoUsdPerToken);
+                        return (
+                          <button
+                            key={preset.endpointId}
+                            type="button"
+                            onClick={() => applyPreset(preset)}
+                            className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer flex flex-col justify-between gap-2.5 ${
+                              isSelected
+                                ? 'border-emerald-400/60 bg-emerald-500/10'
+                                : 'border-white/[0.14] bg-[#000000] hover:border-white/35 hover:bg-white/[0.03]'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3 min-w-0">
+                              <ModelProviderBadge
+                                provider={preset.provider}
+                                modelRevision={preset.modelRevision}
+                                size="sm"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-sm font-bold text-white truncate">{preset.label}</span>
+                                  <span className="rounded-md border border-white/[0.12] bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-bold text-zinc-300 shrink-0">
+                                    {preset.provider}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 font-mono text-[11px] text-zinc-400 truncate">
+                                  {preset.modelRevision}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/[0.08] text-[11px] tabular-nums">
+                              <span className="text-zinc-400">
+                                {formatNanoUsdPerMillion(inNum)} / {formatNanoUsdPerMillion(outNum)}
+                              </span>
+                              <span className="font-bold text-emerald-300">
+                                {preset.modality === 'text'
+                                  ? formatCostPerThousandTurns(inNum, outNum)
+                                  : preset.tierLabel}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -548,27 +758,33 @@ export function AiStudioOperationsClient({
                       required
                       value={epEndpointId}
                       onChange={e => setEpEndpointId(e.target.value)}
-                      placeholder="openrouter-routine-v1"
+                      placeholder="openrouter-gpt-4-1-mini"
                       className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 font-mono text-sm text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
                     />
                   </div>
                   <div>
                     <label htmlFor="endpoint-provider-input" className="block text-sm font-bold text-zinc-200">
-                      Provider
+                      Upstream Provider (OpenRouter ZDR)
                     </label>
                     <input
                       id="endpoint-provider-input"
                       type="text"
+                      list="openrouter-provider-suggestions"
                       required
                       value={epProvider}
                       onChange={e => setEpProvider(e.target.value)}
-                      placeholder="openrouter"
+                      placeholder="OpenAI"
                       className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 text-sm sm:text-[15px] text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
                     />
+                    <datalist id="openrouter-provider-suggestions">
+                      {UPSTREAM_PROVIDER_SUGGESTIONS.map(host => (
+                        <option key={host} value={host} />
+                      ))}
+                    </datalist>
                   </div>
                   <div>
                     <label htmlFor="endpoint-model-revision-input" className="block text-sm font-bold text-zinc-200">
-                      Pinned Model Slug
+                      Pinned OpenRouter Model Slug
                     </label>
                     <input
                       id="endpoint-model-revision-input"
@@ -581,6 +797,12 @@ export function AiStudioOperationsClient({
                     />
                   </div>
                 </div>
+
+                {endpointFormWarnings.length > 0 && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs sm:text-sm text-amber-200">
+                    {endpointFormWarnings.join(' ')}
+                  </div>
+                )}
 
                 {/* Core Row 2: Pricing & Status */}
                 <div className="grid gap-4 md:grid-cols-3">
@@ -617,7 +839,11 @@ export function AiStudioOperationsClient({
                     />
                     <span className="mt-1 block text-xs font-medium text-zinc-400">
                       {endpointFormValidation.outPrice !== null
-                        ? formatNanoUsdPerMillion(endpointFormValidation.outPrice)
+                        ? `${formatNanoUsdPerMillion(endpointFormValidation.outPrice)}${
+                            endpointFormValidation.inPrice !== null && epModality === 'text'
+                              ? ` · ${formatCostPerThousandTurns(endpointFormValidation.inPrice, endpointFormValidation.outPrice)}`
+                              : ''
+                          }`
                         : 'Invalid number'}
                     </span>
                   </div>
