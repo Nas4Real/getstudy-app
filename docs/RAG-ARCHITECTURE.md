@@ -1,5 +1,7 @@
 # GetStudy document assistant architecture
 
+> **Current Status Note (14 December 2026):** This target RAG architecture note predates the V3.1.1 launch-contract & AI Studio rebuild. See [AI-PROGRESS.md](AI-PROGRESS.md) and [AI-IMPLEMENTATION.md](AI-IMPLEMENTATION.md) for the implemented `course_ai` architecture, security/budget invariants, L2 E5–E8 retrieval experiments, and local verification status (`$0` spend, `external_inference_disabled = true`).
+
 This is the target design for the French-first document assistant. It covers private course uploads, search within the student's library or open chapter, and answers with page citations. It preserves the existing Next.js and Supabase stack. The implementation sequence is in the [project plan](../tasks/plan.md).
 
 ## Decisions

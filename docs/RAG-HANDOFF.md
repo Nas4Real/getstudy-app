@@ -1,5 +1,7 @@
 # GetStudy RAG architecture and workflow
 
+> **Current Status Note (14 December 2026):** This document captures the December 11, 2026 pre-rebuild RAG snapshot. For the current **V3.1.1 selective AI backend rebuild** (`course_ai` durable runs, retention/export/journal safeguards, L2 Karpathy E5–E8 real-PDF/OCR + compound `TD`/`TP` retrieval & `B4` hybrid abstention gate, L3 OpenRouter ZDR gateway + `/admin/ai` Studio + Section 9 analytics, and L4 preflight), see [AI-PROGRESS.md](AI-PROGRESS.md) and [AI-IMPLEMENTATION.md](AI-IMPLEMENTATION.md).
+
 **Repository snapshot dated December 11, 2026.** GetStudy’s document assistant is French-first, with English support to be evaluated separately. Its job is to answer from a student’s selected file, a named document, or the current chapter, and cite the relevant page of the exact upload. The current checkout provides a local retrieval and generation pilot. Hosted generation and production capacity are unverified.
 
 This handoff describes the behavior in the current source. The [target architecture](RAG-ARCHITECTURE.md), [research and alternatives](RAG-RESEARCH.md), and [implementation plan](../tasks/plan.md) give the design rationale, prior experiments, and remaining work.

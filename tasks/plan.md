@@ -1,5 +1,7 @@
 # GetStudy document assistant implementation plan
 
+> **Current Status Note (14 December 2026):** Historical Phase 1–5 RAG checklist below is superseded for launch by the V3.1.1 Launch Contract (`L0–L4`) and AI Studio Contract tracked in [AI-PROGRESS.md](../docs/AI-PROGRESS.md) and [AI-IMPLEMENTATION.md](../docs/AI-IMPLEMENTATION.md). Local pre-launch MVP engineering (`L0–L3` + local `L4` preflight) is 100% complete (`910/910` local checks, Hosted CI run `49177730342` green, `$0` spend); cloud/legal/budget `L4` manual gates await owner authorization.
+
 The [document assistant architecture](../docs/RAG-ARCHITECTURE.md) defines the target worker boundaries, indexing lifecycle, and text and vision routing.
 
 ## Outcome and scope

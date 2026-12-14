@@ -23,11 +23,11 @@ npm.cmd ci --ignore-scripts
 npm.cmd run dev
 ```
 
-Open `http://127.0.0.1:3000`. If another service uses port 3000, run `npm.cmd run dev -- --port 3100` and use `http://127.0.0.1:3100` throughout sign-up and recovery. Both callback origins are allow-listed locally. Open the test confirmation email in [Mailpit](http://127.0.0.1:55424). Tasks can stand alone. Create a subject before adding a calendar event. The temporary sign-in screen uses real Supabase Auth. Run `npm.cmd run typecheck` and `npm.cmd run build` to verify the app.
+Open `http://127.0.0.1:3000`. If another service uses port 3000, run `npm.cmd run dev -- --port 3100` and use `http://127.0.0.1:3100` throughout sign-up and recovery. Both callback origins are allow-listed locally. Open the test confirmation email in [Mailpit](http://127.0.0.1:55424). Tasks can stand alone. Create a subject before adding a calendar event. The Alula landing page (`/`), Supabase Auth sign-in/signup/recovery (`/login`), private onboarding upload (`/onboarding`), and `/splash` flow are integrated with the real backend. Run `npm.cmd run typecheck` and `npm.cmd run build` to verify the app.
 
-The signed-in workspace uses the layout, theme and components from `GetStudy-Web-Clean`. Dashboard, Calendar, Tasks, Subjects, Documents, Notifications and Settings use the existing Supabase services. The assistant has no workspace entry. Google Drive sync and timetable imports remain unavailable.
+The signed-in workspace uses the layout, theme and components from `GetStudy-Web-Clean`. Dashboard, Calendar, Tasks, Subjects, Documents, Flashcards, Notifications and Settings use Supabase services. The signed-in [AI Assistant](/ai-assistant) searches documents and chapters for cited excerpts. Generated answers and voice are disabled. Conversation history is in memory until reload or sign-out. Google Drive sync and timetable imports remain unavailable.
 
-Manual flashcards, review progress, study notes and daily reminders use account-specific browser storage. They stay on this browser and origin. Clearing site data removes them. Use the same URL and port when returning to a session.
+Flashcards, deck tags, study notes, and spaced-repetition review state are persisted in PostgreSQL (`public.flashcards` + `public.record_flashcard_reviews`, forced owner RLS) so progress syncs across devices for the signed-in account. Legacy browser-only reminder settings remain isolated per origin. Use the same URL and port when returning to a session.
 
 ## Subjects and tasks contract
 
@@ -203,3 +203,14 @@ Vercel builds branch previews and deploys `main` to Production. Review both the 
 For a production release, verify the target Supabase project, review pending migrations and apply approved schema changes before any app build that needs them. Configure `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in Vercel's Production environment. Verify the production domain, Supabase Auth redirect URLs and SMTP, and any production Sentry or PostHog settings.
 
 After deployment, check the sign-in page, the signed-out workspace redirect, and a sign-in with a designated test account. Check Sentry for new errors. If the release needs rollback, use the previous Ready production deployment in Vercel and check that its app version works with the current Supabase schema. Treat database recovery as a separate operation.
+
+## AI Control Plane, Local Pilot & Documentation Status (14 December 2026)
+
+- **Student isolation & zero-spend posture:** External inference stays disabled by default (`external_inference_disabled = true`, `0` approved endpoints, `$0` active budget cap). No student route renders or calls external AI generation.
+- **Internal `/admin/ai` control plane & Section 9 Analytics:** Server-gated (`404` fail-closed for non-admins per ADM-01) control plane with immutable audit log export, draft config validation, MFA-gated publish/rollback, kill-switches, endpoint approvals, UTC budget policies, uncertain attempt reconciliation, four-eyes release governance, and Section 9 operations analytics + per-account quota/pause controls + formula-safe CSV export (`/api/admin/ai/analytics/*`).
+- **Operator CLI & verification (`$0` spend):**
+  - `node scripts/getstudy-ai.mjs doctor` — local stack & containment diagnostics
+  - `node scripts/getstudy-ai.mjs rag-eval` — rolled-back Postgres L2 retrieval benchmark (including E5 multi-label passages & E8 compound `TD`/`TP` sheet+item resolution)
+  - `node scripts/getstudy-ai.mjs eval-digest` — deterministic Studio governance evaluation digest
+  - `node scripts/getstudy-ai.mjs l4-readiness` — read-only local L4 launch preflight audit (`goNoGo: NO_GO` until manual cloud/legal/budget gates are cleared)
+- See [AI Progress Summary](docs/AI-PROGRESS.md) and [AI Implementation Journal](docs/AI-IMPLEMENTATION.md) for verified test counts (`754/754` pgTAP across `29` suites, `24` CI Node suites, `11` Python worker tests, `10` Chrome Playwright E2E tests, Hosted CI run `49177730342`), experiment results (`L2 E5–E8`), and remaining L4 rollout prerequisites.

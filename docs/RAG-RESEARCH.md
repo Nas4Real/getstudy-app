@@ -1,5 +1,7 @@
 # GetStudy self-hosted RAG research
 
+> **Current Status Note (14 December 2026):** Historical research baseline (December 2, 2026). See [AI-IMPLEMENTATION.md](AI-IMPLEMENTATION.md) for live experimental results under the V3.1.1 launch contract, including Karpathy E1–E8 benchmarks across real French engineering PDFs, CamScanner OCR, and the `B4` hybrid abstention gate (`0` negative false positives across 160 queries).
+
 Reviewed 2 December 2026 against GetStudy's `main` at `b10ee6d`. This is a technology recommendation and proposed validation plan. It uses GetStudy's current Supabase and Vercel projects plus one compute host you control. Research covered official documentation, upstream repositories, model metadata, and the local document code. No model, parser, or load test was run for this report.
 
 ## Recommended stack
