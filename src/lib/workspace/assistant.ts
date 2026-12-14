@@ -1,5 +1,23 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '@backend/database.types';
+import {
+  decideDiscoveryOutcome,
+  narrowExercisePassages,
+  toDocumentChoice,
+  type DiscoveryCandidate,
+  type DocumentChoice,
+} from '../ai/document-discovery.ts';
+import {
+  rankAndFilterHybridPassages,
+  type ScoredPassageRow,
+} from '../ai/hybrid-retrieval.ts';
+import {
+  attachPassageContinuations,
+  buildCorrectiveFoldedTerms,
+  filterCorrectivePassages,
+  selectExpansionAnchors,
+  type PassageContinuation,
+} from '../ai/corrective-retrieval.ts';
 
 type Client = SupabaseClient<Database>;
 type Passage = Database['public']['Functions']['search_chapter_document_passages']['Returns'][number];
@@ -13,7 +31,6 @@ export type AskInput = {
 };
 
 type Scope = { documentId: string } | { chapterId: string };
-type DocumentChoice = { documentId: string; title: string; fileName: string };
 export type Citation = {
   documentId: string;
   title: string;
@@ -22,12 +39,20 @@ export type Citation = {
   excerpt: string;
   mimeType: string;
   extractionMethod: string;
+  continuations?: PassageContinuation[];
 };
 
 export type AskResult =
   | { status: 'needs_scope' | 'not_found' | 'not_indexed' | 'indexing' | 'index_failed' | 'no_evidence' }
   | { status: 'choose_document'; documents: DocumentChoice[] }
-  | { status: 'evidence'; citations: Citation[] };
+  | {
+      status: 'evidence';
+      citations: Citation[];
+      autoDiscovered?: boolean;
+      discoveredDocuments?: DocumentChoice[];
+      retrievalMode?: 'hybrid' | 'lexical';
+      correctiveApplied?: boolean;
+    };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const namedReference = /\b(?:document|fichier|pdf|file|dans|in)\s+(?:(?:intitulée?|nommée?|called|named)\s+)?(?:«([^«»]+)»|“([^“”]+)”|"([^"]+)")/iu;
@@ -52,15 +77,33 @@ export function parseAskInput(value: unknown): AskInput | null {
   return { question, chapterId, documentId, documentName: name, generate };
 }
 
+function extractWords(text: string): string[] {
+  const words = new Set(text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []);
+  return [...words].filter((word) => !stopWords.has(word) && word.length <= 24).slice(0, 10);
+}
+
 function searchTerms(question: string, exercise: RegExpExecArray | null) {
   if (exercise) {
     const [, word, label] = exercise;
     const markers = ['', ' n', ' no', ' numéro', ' number'];
     return markers.map((marker) => `"${word}${marker} ${label}"`).join(' OR ');
   }
-  const words = new Set(question.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []);
-  const terms = [...words].filter((word) => !stopWords.has(word) && word.length <= 24).slice(0, 10);
-  return terms.map((term) => `"${term}"`).join(' OR ');
+  return extractWords(question).map((term) => `"${term}"`).join(' OR ');
+}
+
+function buildExerciseTopicTerms(question: string, exercise: RegExpExecArray | null): string | null {
+  if (!exercise) return null;
+  const remainder = question.replace(exercise[0], ' ');
+  const contextWords = extractWords(remainder);
+  if (!contextWords.length) return null;
+  let combined = '';
+  for (const word of contextWords) {
+    const piece = `"${word}"`;
+    const next = combined ? `${combined} OR ${piece}` : piece;
+    if (next.length > 300) break;
+    combined = next;
+  }
+  return combined || null;
 }
 
 async function resolveScope(client: Client, { documentId, chapterId }: AskInput, name?: string): Promise<Scope | AskResult> {
@@ -92,51 +135,262 @@ async function resolveScope(client: Client, { documentId, chapterId }: AskInput,
   return data ? { chapterId } : { status: 'not_found' };
 }
 
+function filterExactExercise<T extends Pick<Passage, 'passage'>>(
+  passages: T[],
+  exercise: RegExpExecArray | null,
+  maxResults: number | null = 10,
+): T[] {
+  if (!exercise) return passages;
+  const label = exercise[2].toLowerCase();
+  // Postgres can tokenize a compound label as its numeric prefix plus a suffix.
+  const references = new RegExp(exerciseReference, 'giu');
+  const matched = passages.filter(({ passage }) => {
+    for (const match of passage.matchAll(references)) {
+      if (match[2].toLowerCase() === label) return true;
+    }
+    return false;
+  });
+  return maxResults === null ? matched : matched.slice(0, maxResults);
+}
+
+function mapCitations(passages: readonly Pick<Passage, 'document_id' | 'title' | 'page_number' | 'passage_number' | 'passage' | 'mime_type' | 'extraction_method'>[]): Citation[] {
+  return passages.map((row) => ({
+    documentId: row.document_id, title: row.title, page: row.page_number, passageNumber: row.passage_number,
+    excerpt: row.passage, mimeType: row.mime_type, extractionMethod: row.extraction_method,
+  }));
+}
+
+async function expandCitationsWithNeighbors(
+  client: Client,
+  citations: Citation[],
+  options: { readonly isExerciseQuery: boolean; readonly chapterId?: string },
+): Promise<Citation[]> {
+  const anchors = selectExpansionAnchors(citations, { isExerciseQuery: options.isExerciseQuery });
+  if (anchors.length === 0) return citations;
+  const { data: neighbors } = await client.rpc('get_assistant_passage_neighbors', {
+    p_anchors: anchors,
+    ...(options.chapterId ? { p_chapter_id: options.chapterId } : {}),
+  }).throwOnError();
+  return attachPassageContinuations(citations, neighbors, { isExerciseQuery: options.isExerciseQuery });
+}
+
+async function searchScoredPassages(
+  client: Client,
+  params: {
+    question: string;
+    terms: string;
+    exercise: RegExpExecArray | null;
+    documentId?: string;
+    chapterId?: string;
+    embedding?: string;
+  },
+): Promise<{ passages: ScoredPassageRow[]; retrievalMode: 'hybrid' | 'lexical'; correctiveApplied: boolean }> {
+  const { data } = await client.rpc('search_assistant_passages_scored', {
+    p_query: params.terms,
+    ...(params.documentId ? { p_document_id: params.documentId } : {}),
+    ...(params.chapterId ? { p_chapter_id: params.chapterId } : {}),
+    ...(params.embedding ? { p_embedding: params.embedding } : {}),
+    p_limit: 20,
+  }).throwOnError();
+
+  const ranked = rankAndFilterHybridPassages(params.question, data, {
+    isExerciseQuery: Boolean(params.exercise),
+    policy: { limit: params.exercise ? 20 : 10 },
+  });
+  const passages = filterExactExercise(ranked.passages, params.exercise, 10);
+  if (passages.length > 0 || params.exercise) {
+    return { passages, retrievalMode: ranked.retrievalMode, correctiveApplied: false };
+  }
+
+  // Bounded corrective lexical pass (accent-folded French stems) only when primary search yields 0 passages.
+  const foldedTerms = buildCorrectiveFoldedTerms(params.question);
+  if (foldedTerms.length === 0) {
+    return { passages: [], retrievalMode: ranked.retrievalMode, correctiveApplied: false };
+  }
+  const { data: correctiveRows } = await client.rpc('search_assistant_passages_corrective', {
+    p_folded_terms: foldedTerms,
+    ...(params.documentId ? { p_document_id: params.documentId } : {}),
+    ...(params.chapterId ? { p_chapter_id: params.chapterId } : {}),
+    p_limit: 20,
+  }).throwOnError();
+  const correctivePassages = filterCorrectivePassages(params.question, correctiveRows, { limit: 10 });
+  return {
+    passages: correctivePassages,
+    retrievalMode: 'lexical',
+    correctiveApplied: correctivePassages.length > 0,
+  };
+}
+
+async function discoverAndRetrieve(
+  client: Client,
+  question: string,
+  embed?: (question: string) => Promise<string | undefined>,
+): Promise<AskResult> {
+  const exercise = exerciseReference.exec(question);
+  const terms = searchTerms(question, exercise);
+  if (!terms) return { status: 'needs_scope' };
+
+  const topicTerms = buildExerciseTopicTerms(question, exercise);
+  const embedding = !exercise && embed ? await embed(question.trim()) : undefined;
+  let { data: rows } = await client.rpc('discover_assistant_documents', {
+    p_query: terms,
+    ...(embedding ? { p_embedding: embedding } : {}),
+    p_limit: 6,
+    p_boost_all_terms: !exercise,
+  }).throwOnError();
+
+  let discoveryCorrective = false;
+  if (rows.length === 0 && !exercise) {
+    const foldedTerms = buildCorrectiveFoldedTerms(question);
+    if (foldedTerms.length > 0) {
+      const correctiveDiscovery = await client.rpc('discover_assistant_documents_corrective', {
+        p_folded_terms: foldedTerms,
+        p_limit: 6,
+      }).throwOnError();
+      rows = correctiveDiscovery.data;
+      discoveryCorrective = rows.length > 0;
+    }
+  }
+
+  const candidates: DiscoveryCandidate[] = rows.map((row) => ({
+    documentId: row.document_id,
+    title: row.title,
+    fileName: row.file_name,
+    subjectName: row.subject_name,
+    matchScore: row.match_score,
+    passageHits: row.passage_hits,
+    metadataMatch: row.metadata_match,
+    hasPassages: row.has_passages,
+  }));
+
+  const decision = decideDiscoveryOutcome(candidates, { isExerciseQuery: Boolean(exercise) });
+
+  if (decision.kind === 'needs_scope') return { status: 'needs_scope' };
+  if (decision.kind === 'choose_document') {
+    return { status: 'choose_document', documents: decision.documents };
+  }
+  if (decision.kind === 'check_unindexed') {
+    const { data: status } = await client.rpc('get_assistant_index_status', {
+      p_document_id: decision.documentId,
+    }).throwOnError();
+    if (status !== 'ready') return { status };
+    return { status: 'no_evidence' };
+  }
+
+  if (decision.kind === 'narrow_exercise') {
+    const { data: rawPassages } = await client.rpc('search_assistant_library', {
+      p_query: terms,
+      p_document_ids: decision.documentIds,
+      p_limit: 20,
+    }).throwOnError();
+    const filtered = filterExactExercise(rawPassages, exercise, null);
+    const survivingDocIds = new Set(filtered.map((p) => p.document_id));
+    let topicScores: Map<string, number> | undefined;
+    if (survivingDocIds.size >= 2 && topicTerms) {
+      const { data: topicRows } = await client.rpc('discover_assistant_documents', {
+        p_query: topicTerms,
+        p_document_ids: [...survivingDocIds],
+        p_limit: survivingDocIds.size,
+        p_boost_all_terms: true,
+      }).throwOnError();
+      topicScores = new Map(
+        topicRows
+          .filter((row) => survivingDocIds.has(row.document_id))
+          .map((row) => [row.document_id, row.match_score]),
+      );
+    }
+    const narrowed = narrowExercisePassages(filtered, decision.candidates, { topicScores });
+    if (narrowed.kind === 'no_evidence') return { status: 'no_evidence' };
+    if (narrowed.kind === 'choose_document') {
+      return { status: 'choose_document', documents: narrowed.documents };
+    }
+    const citations = await expandCitationsWithNeighbors(
+      client,
+      mapCitations(narrowed.passages.slice(0, 10)),
+      { isExerciseQuery: true },
+    );
+    return {
+      status: 'evidence',
+      citations,
+      autoDiscovered: true,
+      discoveredDocuments: narrowed.candidate ? [toDocumentChoice(narrowed.candidate)] : undefined,
+      retrievalMode: 'lexical',
+    };
+  }
+
+  const { passages, retrievalMode, correctiveApplied } = await searchScoredPassages(client, {
+    question,
+    terms,
+    exercise,
+    documentId: decision.documentId,
+    embedding,
+  });
+
+  if (passages.length) {
+    const citations = await expandCitationsWithNeighbors(
+      client,
+      mapCitations(passages),
+      { isExerciseQuery: Boolean(exercise) },
+    );
+    return {
+      status: 'evidence',
+      citations,
+      autoDiscovered: true,
+      discoveredDocuments: [toDocumentChoice(decision.candidate)],
+      retrievalMode,
+      ...(discoveryCorrective || correctiveApplied ? { correctiveApplied: true } : {}),
+    };
+  }
+
+  const { data: status } = await client.rpc('get_assistant_index_status', {
+    p_document_id: decision.documentId,
+  }).throwOnError();
+  if (status !== 'ready') return { status };
+  return { status: 'no_evidence' };
+}
+
 export async function retrieveAssistantEvidence(
   client: Client, input: AskInput, embed?: (question: string) => Promise<string | undefined>,
 ): Promise<AskResult> {
   const reference = namedReference.exec(input.question);
   const namedInQuestion = (reference?.[1] ?? reference?.[2] ?? reference?.[3])?.trim();
-  const scope = await resolveScope(client, input, input.documentName ?? namedInQuestion);
+  const explicitName = input.documentName ?? namedInQuestion;
+
+  if (!input.documentId && !input.chapterId && !explicitName) {
+    return discoverAndRetrieve(client, input.question, embed);
+  }
+
+  const scope = await resolveScope(client, input, explicitName);
   if ('status' in scope) return scope;
 
   const question = reference ? input.question.replace(reference[0], ' ') : input.question;
   const exercise = exerciseReference.exec(question);
   const terms = searchTerms(question, exercise);
   const embedding = !exercise && terms && embed ? await embed(question.trim()) : undefined;
-  const query = { p_query: terms, p_limit: exercise ? 20 : 10 };
-  let passages: Passage[];
-  if ('documentId' in scope) {
-    const params = { ...query, p_document_id: scope.documentId };
-    const result = embedding
-      ? await client.rpc('search_assistant_document_hybrid', { ...params, p_embedding: embedding }).throwOnError()
-      : await client.rpc('search_assistant_document', params).throwOnError();
-    passages = result.data;
-  } else {
-    const { data } = await client.rpc('search_chapter_document_passages', {
-      ...query, p_chapter_id: scope.chapterId, p_embedding: embedding,
-    }).throwOnError();
-    passages = data;
-  }
-  if (exercise) {
-    const label = exercise[2].toLowerCase();
-    // Postgres can tokenize a compound label as its numeric prefix plus a suffix.
-    const references = new RegExp(exerciseReference, 'giu');
-    passages = passages.filter(({ passage }) => {
-      for (const match of passage.matchAll(references)) {
-        if (match[2].toLowerCase() === label) return true;
-      }
-      return false;
-    }).slice(0, 10);
-  }
+  const { passages, retrievalMode, correctiveApplied } = terms
+    ? await searchScoredPassages(client, {
+        question,
+        terms,
+        exercise,
+        ...('documentId' in scope ? { documentId: scope.documentId } : { chapterId: scope.chapterId }),
+        embedding,
+      })
+    : { passages: [] as ScoredPassageRow[], retrievalMode: 'lexical' as const, correctiveApplied: false };
 
   if (passages.length) {
+    const citations = await expandCitationsWithNeighbors(
+      client,
+      mapCitations(passages),
+      {
+        isExerciseQuery: Boolean(exercise),
+        chapterId: 'chapterId' in scope ? scope.chapterId : undefined,
+      },
+    );
     return {
       status: 'evidence',
-      citations: passages.map((row) => ({
-        documentId: row.document_id, title: row.title, page: row.page_number, passageNumber: row.passage_number,
-        excerpt: row.passage, mimeType: row.mime_type, extractionMethod: row.extraction_method,
-      })),
+      citations,
+      retrievalMode,
+      ...(correctiveApplied ? { correctiveApplied: true } : {}),
     };
   }
   if ('documentId' in scope) {

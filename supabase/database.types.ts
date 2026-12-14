@@ -985,6 +985,38 @@ export type Database = {
         Args: { p_cleanup: boolean; p_document: string }
         Returns: Json
       }
+      discover_assistant_documents: {
+        Args: {
+          p_boost_all_terms?: boolean
+          p_document_ids?: string[]
+          p_embedding?: string
+          p_limit?: number
+          p_query: string
+        }
+        Returns: {
+          document_id: string
+          file_name: string
+          has_passages: boolean
+          match_score: number
+          metadata_match: boolean
+          passage_hits: number
+          subject_name: string
+          title: string
+        }[]
+      }
+      discover_assistant_documents_corrective: {
+        Args: { p_folded_terms: string[]; p_limit?: number }
+        Returns: {
+          document_id: string
+          file_name: string
+          has_passages: boolean
+          match_score: number
+          metadata_match: boolean
+          passage_hits: number
+          subject_name: string
+          title: string
+        }[]
+      }
       find_assistant_documents: {
         Args: { p_chapter_id?: string; p_name: string }
         Returns: {
@@ -1002,6 +1034,20 @@ export type Database = {
       get_assistant_index_status: {
         Args: { p_document_id: string }
         Returns: "not_found" | "not_indexed" | "indexing" | "index_failed" | "ready"
+      }
+      get_assistant_passage_neighbors: {
+        Args: { p_anchors: Json; p_chapter_id?: string }
+        Returns: {
+          anchor_document_id: string
+          anchor_page_number: number
+          anchor_passage_number: number
+          document_id: string
+          extraction_method: string
+          page_number: number
+          passage: string
+          passage_number: number
+          relation: string
+        }[]
       }
       get_calendar_dashboard: { Args: never; Returns: Json }
       get_curriculum_subjects: {
@@ -1371,6 +1417,68 @@ export type Database = {
         Returns: {
           document_id: string
           extraction_method: string
+          mime_type: string
+          page_number: number
+          passage: string
+          passage_number: number
+          title: string
+        }[]
+      }
+      search_assistant_library: {
+        Args: {
+          p_document_ids: string[]
+          p_embedding?: string
+          p_limit?: number
+          p_query: string
+        }
+        Returns: {
+          document_id: string
+          extraction_method: string
+          mime_type: string
+          page_number: number
+          passage: string
+          passage_number: number
+          title: string
+        }[]
+      }
+      search_assistant_passages_corrective: {
+        Args: {
+          p_chapter_id?: string
+          p_document_id?: string
+          p_document_ids?: string[]
+          p_folded_terms: string[]
+          p_limit?: number
+        }
+        Returns: {
+          dense_rank: number | null
+          dense_score: number | null
+          document_id: string
+          extraction_method: string
+          lexical_rank: number | null
+          lexical_score: number
+          mime_type: string
+          page_number: number
+          passage: string
+          passage_number: number
+          title: string
+        }[]
+      }
+      search_assistant_passages_scored: {
+        Args: {
+          p_chapter_id?: string
+          p_document_id?: string
+          p_document_ids?: string[]
+          p_embedding?: string
+          p_limit?: number
+          p_query: string
+        }
+        Returns: {
+          dense_rank: number | null
+          dense_score: number | null
+          document_id: string
+          extraction_method: string
+          lexical_rank: number | null
+          lexical_score: number
           mime_type: string
           page_number: number
           passage: string

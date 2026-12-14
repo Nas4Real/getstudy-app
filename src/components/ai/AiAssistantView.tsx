@@ -71,7 +71,11 @@ export function AiAssistantView() {
 
   async function handleCopyMessage(msg: Message) {
     try {
-      const excerpts = msg.citations?.map(c => c.title + ' · p. ' + c.page + '\n' + c.excerpt) ?? [];
+      const excerpts = msg.citations?.map(c => {
+        const before = c.continuations?.filter(k => k.position === 'before').map(k => k.excerpt) ?? [];
+        const after = c.continuations?.filter(k => k.position === 'after').map(k => k.excerpt) ?? [];
+        return c.title + ' · p. ' + c.page + '\n' + [...before, c.excerpt, ...after].join('\n');
+      }) ?? [];
       await navigator.clipboard.writeText([msg.text, ...excerpts].join('\n\n'));
       setCopiedMessageId(msg.id);
       window.setTimeout(() => setCopiedMessageId(id => id === msg.id ? '' : id), 2000);
@@ -381,13 +385,26 @@ export function AiAssistantView() {
                               onClick={() => void openCitation(citation).catch(() => notify('Could not open this source. Check Documents.'))}>
                               {citation.title} · p. {citation.page} ↗
                             </button>
+                            {citation.continuations?.filter(c => c.position === 'before').map(cont => (
+                              <p key={`before:${cont.page}:${cont.passageNumber}`} className="mt-2 text-xs text-zinc-400 border-l-2 border-white/10 pl-3 whitespace-pre-wrap break-words">
+                                {cont.excerpt}
+                              </p>
+                            ))}
                             <blockquote className="mt-2 text-zinc-200 whitespace-pre-wrap break-words">{citation.excerpt}</blockquote>
+                            {citation.continuations?.filter(c => c.position === 'after').map(cont => (
+                              <p key={`after:${cont.page}:${cont.passageNumber}`} className="mt-2 text-sm text-zinc-300 border-l-2 border-amber-400/30 pl-3 whitespace-pre-wrap break-words">
+                                <span className="block text-[11px] uppercase tracking-wider text-zinc-500 mb-0.5">
+                                  Continued · p. {cont.page}
+                                </span>
+                                {cont.excerpt}
+                              </p>
+                            ))}
                           </article>
                         ))}
                         {msg.choices?.map(doc => (
                           <button key={doc.documentId} className="mt-2 block rounded-xl border border-white/10 p-3 text-left hover:bg-white/5"
                             disabled={isThinking} onClick={() => handleSend(msg.question, { id: doc.documentId, kind: 'document', name: doc.title })}>
-                            {doc.title} · {doc.fileName}
+                            {doc.title} · {doc.fileName}{doc.subjectName ? ` · ${doc.subjectName}` : ''}
                           </button>
                         ))}
                         {msg.retry && <button disabled={isThinking} className="mt-2 underline" onClick={() => handleSend(msg.question, msg.source ?? source)}>Retry</button>}

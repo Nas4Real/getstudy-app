@@ -4,7 +4,7 @@ import { downloadDocument } from '@/lib/workspace/documents';
 import type { Message, Source } from './ChatProvider';
 
 const statusText = {
-  needs_scope: 'Choose a document or chapter with the paperclip, or name a document in quotes, e.g. dans «Algèbre».',
+  needs_scope: 'I couldn’t match an indexed document automatically. Choose a document or chapter with the paperclip, or name one in quotes, e.g. dans «Algèbre».',
   not_found: 'I couldn’t find that source. Check the title or choose another document.',
   not_indexed: 'This document has not been indexed yet. Choose an indexed course document.',
   indexing: 'This document is still being indexed. Try again shortly.',
@@ -25,8 +25,16 @@ export async function ask(question: string, source: Source | undefined, signal: 
   if (response.status === 429) return { text: 'Too many questions. Wait a moment and try again.', retry: true };
   if (!response.ok) throw new Error('Search unavailable');
   const result: AskResult = await response.json();
-  if (result.status === 'evidence') return { text: 'Matching passages from your course', citations: result.citations };
-  if (result.status === 'choose_document') return { text: 'Which document did you mean?', choices: result.documents };
+  if (result.status === 'evidence') {
+    const discovered = result.autoDiscovered && result.discoveredDocuments?.length === 1
+      ? result.discoveredDocuments[0].title
+      : null;
+    return {
+      text: discovered ? `Found matching passages in «${discovered}»` : 'Matching passages from your course',
+      citations: result.citations,
+    };
+  }
+  if (result.status === 'choose_document') return { text: 'Multiple documents matched — which one did you mean?', choices: result.documents };
   if (!Object.hasOwn(statusText, result.status)) throw new Error('Unknown search response');
   return { text: statusText[result.status], retry: result.status === 'indexing' || result.status === 'needs_scope' || result.status === 'not_indexed' };
 }

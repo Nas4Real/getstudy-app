@@ -1,4 +1,5 @@
 import { serverSupabase } from '@/lib/supabase/server';
+import { getLocalAssistantEmbedding } from '@/lib/ai/local-embeddings';
 import { parseAskInput, retrieveAssistantEvidence } from '@/lib/workspace/assistant';
 
 export const maxDuration = 10;
@@ -61,9 +62,13 @@ export async function POST(request: Request) {
 
     const { data: wait } = await client.rpc('consume_assistant_query').throwOnError();
     if (wait > 0) return problem('rate_limited', 429, { 'Retry-After': String(wait) });
-    // Compatibility endpoint is evidence-only. Legacy model, embedding and crop
-    // environment variables cannot authorize a transfer of student content.
-    const response = await retrieveAssistantEvidence(client, input);
+    // Evidence-only retrieval endpoint: local loopback embeddings may opt in to
+    // hybrid semantic+lexical search without transferring student content off-host.
+    const response = await retrieveAssistantEvidence(
+      client,
+      input,
+      (question) => getLocalAssistantEmbedding(question, signal),
+    );
     return Response.json(response, { headers: cacheHeaders });
   } catch {
     return signal.aborted ? problem('request_timeout', 504) : problem('temporarily_unavailable', 503);

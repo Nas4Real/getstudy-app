@@ -522,16 +522,21 @@ test('assistant searches a private upload and chapter, cites the page, and clear
   await button('Search').click();
   await page.getByRole('button', { name: /Énergie.*energie.pdf/ }).click();
   await button('Remove attachment').click();
+  // Unscoped question automatically discovers Énergie without paperclip or quotes.
+  await input.fill('joule');
+  await input.press('Enter');
+  await expect(page.getByText('Found matching passages in «Énergie»')).toBeVisible();
+  await expect(page.getByText(excerpt)).toBeVisible();
   await input.fill('joule dans «Énergie»');
   await input.press('Enter');
-  await expect(page.getByText(excerpt)).toBeVisible();
+  await expect(page.getByText(excerpt)).toHaveCount(2);
   const rateLimited = route => route.fulfill({ status: 429, json: { error: { code: 'rate_limited' } } });
   await page.route('**/api/assistant/ask', rateLimited, { times: 1 });
   await input.fill('joule dans «Énergie»');
   await input.press('Enter');
   await expect(page.getByText(/Too many questions/)).toBeVisible();
   await button('Retry').click();
-  await expect(page.getByText(excerpt)).toHaveCount(2);
+  await expect(page.getByText(excerpt)).toHaveCount(3);
   assert.deepEqual(errors, []);
 });
 

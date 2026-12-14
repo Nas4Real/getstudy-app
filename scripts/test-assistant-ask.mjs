@@ -147,7 +147,60 @@ try {
   const pendingUpload = documents.find(({ id }) => id === pending);
   checked(await student.client.storage.from(bucket).remove([pendingUpload.storage_path]));
   assert.equal((await ask({ question: 'Joule ?', documentId: pending }, student.cookie)).status, 'not_found');
-  assert.equal((await ask({ question: 'Joule ?' }, student.cookie)).status, 'needs_scope');
+
+  // Phase 5 Slice 1: Automatic document discovery when no explicit scope is supplied.
+  const autoJoule = await ask({ question: 'Joule ?' }, student.cookie);
+  assert.equal(autoJoule.status, 'evidence');
+  assert.equal(autoJoule.autoDiscovered, true);
+  assert.equal(autoJoule.citations[0].documentId, lesson);
+  assert.equal(autoJoule.discoveredDocuments?.[0].documentId, lesson);
+  const autoExactExercise = await ask({ question: 'Où se trouve l’exercice 12.1a ?' }, student.cookie);
+  assert.equal(autoExactExercise.status, 'evidence');
+  assert.equal(autoExactExercise.autoDiscovered, true);
+  assert.deepEqual(autoExactExercise.citations.map((c) => c.documentId), [exerciseSuffix]);
+  const autoAmbiguousExercise = await ask({ question: 'Où est l’exercice 2 ?' }, student.cookie);
+  assert.equal(autoAmbiguousExercise.status, 'choose_document');
+  assert.deepEqual(new Set(autoAmbiguousExercise.documents.map((d) => d.documentId)), new Set([lesson, exam]));
+  const autoTopicExercise = await ask({ question: 'Explique l’exercice 2 sur examen puissance' }, student.cookie);
+  assert.equal(autoTopicExercise.status, 'evidence');
+  assert.equal(autoTopicExercise.autoDiscovered, true);
+  assert.deepEqual(autoTopicExercise.citations.map((c) => c.documentId), [exam]);
+
+  // Phase 5 Slice 3: Unaccented French corrective retrieval + split exercise neighbor continuation.
+  const multiDocRow = checked(await student.client.from('documents')
+    .insert({ title: 'Cours Biologie & TD', file_name: 'bio_td.pdf', category: 'course_notes' })
+    .select('id,storage_path').single());
+  documents.push({ client: student.client, ...multiDocRow });
+  checked(await student.client.storage.from(bucket).upload(multiDocRow.storage_path, new Blob(['%PDF-1.4\n'], { type: 'application/pdf' })));
+  const [multiSource] = checked(await admin.rpc('get_document_index_source', { p_document_id: multiDocRow.id }));
+  assert.equal(checked(await admin.rpc('replace_document_pdf_passages', {
+    p_document_id: multiDocRow.id,
+    p_storage_object_id: multiSource.storage_object_id,
+    p_storage_version: multiSource.storage_version,
+    p_passages: [
+      { page_number: 1, passage_number: 1, passage: 'La photosynthèse transforme l’énergie lumineuse en glucose.' },
+      { page_number: 2, passage_number: 1, passage: 'Exercice 5 : Calculer la série de Fourier :' },
+      { page_number: 2, passage_number: 2, passage: 'a) Déterminer les coefficients a_n et b_n.' },
+      { page_number: 3, passage_number: 1, passage: 'Exercice 6 : Calculer une intégrale différente.' },
+    ],
+  })), 4);
+  const correctiveRes = await ask({ question: 'comment fonctionne la photosynthese ?' }, student.cookie);
+  assert.equal(correctiveRes.status, 'evidence');
+  assert.equal(correctiveRes.correctiveApplied, true);
+  assert.equal(correctiveRes.citations[0].documentId, multiDocRow.id);
+  const splitEx = await ask({ question: 'Où est l’exercice 5 ?' }, student.cookie);
+  assert.equal(splitEx.status, 'evidence');
+  assert.equal(splitEx.citations[0].documentId, multiDocRow.id);
+  assert.equal(splitEx.citations[0].continuations?.length, 1);
+  assert.match(splitEx.citations[0].continuations[0].excerpt, /Déterminer les coefficients/);
+  assert.doesNotMatch(splitEx.citations[0].continuations[0].excerpt, /Exercice 6/);
+  assert.equal((await ask({ question: 'comment fonctionne la photosynthese ?' }, other.cookie)).status, 'needs_scope');
+
+  assert.equal((await ask({ question: 'Comment ?' }, student.cookie)).status, 'needs_scope');
+  assert.equal((await ask({ question: 'Saturne ?' }, student.cookie)).status, 'needs_scope');
+  // Cross-account isolation: another account cannot auto-discover student's documents.
+  assert.equal((await ask({ question: 'Joule ?' }, other.cookie)).status, 'needs_scope');
+
   assert.equal((await ask({ question: 'lumivoltaïque', documentId: foreign }, other.cookie)).citations[0].documentId, foreign);
   assert.equal((await ask({ question: 'lumivoltaïque', documentId: foreign }, student.cookie)).status, 'not_found');
   assert.equal((await ask({ question: 'Joule ?', chapterId: chapter.id }, other.cookie)).status, 'not_found');
