@@ -8,3 +8,6 @@
 /next-env.d.ts
 /*.tsbuildinfo
 /.vercel/
+__pycache__/
+*.pyc
+

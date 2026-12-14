@@ -1,5 +1,16 @@
 import type { Tables } from '@backend/database.types';
 import { check, type Client } from './data';
+import { buildSafeSignedDownloadUrl } from './downloadUrl';
+import {
+  mapDocumentIndexStatusRows,
+  normalizeDocumentIdBatch,
+  parseRetryDocumentIndexResult,
+  type DocumentIndexState,
+  type DocumentIndexStatus,
+  type RetryDocumentIndexResult,
+} from './documentIndexStatus';
+
+export type { DocumentIndexState, DocumentIndexStatus, RetryDocumentIndexResult };
 
 export const documentCategories = {
   problem_set: 'Devoir / TD', course_notes: 'Course Notes', past_exam: 'Past Exam', summary: 'Summary Sheet',
@@ -13,6 +24,24 @@ export interface DocumentUploadData {
   file: File;
 }
 export interface DocumentReservation { id: string; storagePath: string }
+
+export async function readDocumentsIndexStatus(
+  client: Client,
+  documentIds: readonly string[],
+): Promise<Record<string, DocumentIndexState>> {
+  const uniqueIds = normalizeDocumentIdBatch(documentIds, 50);
+  if (uniqueIds.length === 0) return {};
+  const rows = check(await client.rpc('get_documents_index_status', { p_document_ids: uniqueIds })) ?? [];
+  return mapDocumentIndexStatusRows(rows);
+}
+
+export async function retryDocumentIndex(
+  client: Client,
+  documentId: string,
+): Promise<RetryDocumentIndexResult> {
+  const data = check(await client.rpc('retry_document_index', { p_document_id: documentId }));
+  return parseRetryDocumentIndexResult(data);
+}
 
 const bucket = 'study-documents';
 const uploadTypes: Record<string, readonly string[]> = {
@@ -123,15 +152,54 @@ export async function removeDocument(client: Client, document: DocumentReservati
   check(await client.from('documents').delete().eq('id', document.id));
 }
 
-export async function downloadDocument(client: Client, storagePath: string, fileName: string) {
-  const file = check(await client.storage.from(bucket).download(storagePath));
-  if (!file) throw new Error('That file is no longer available.');
-  const url = URL.createObjectURL(file);
+function triggerDownloadLink(href: string, fileName: string) {
   const link = document.createElement('a');
-  link.href = url;
+  link.href = href;
   link.download = fileName;
+  link.rel = 'noopener noreferrer';
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+export async function downloadDocument(client: Client, storagePath: string, fileName: string) {
+  // Prefer a short-lived signed download URL so browsers stream large PDFs
+  // directly from Storage without buffering the entire file in JS heap memory.
+  // Request without `{ download }` and append `?download=` once cleanly to avoid
+  // `@supabase/storage-js` double-encoding non-ASCII / special filenames.
+  const signed = await client.storage.from(bucket).createSignedUrl(storagePath, 60);
+  const safeUrl =
+    !signed.error && signed.data?.signedUrl
+      ? buildSafeSignedDownloadUrl(signed.data.signedUrl, fileName, process.env.NEXT_PUBLIC_SUPABASE_URL)
+      : null;
+
+  if (safeUrl) {
+    // Lightweight 0-byte HEAD preflight prevents cross-origin error pages from
+    // navigating the workspace tab away on a delete race or Storage 4xx/5xx.
+    let headOk = false;
+    try {
+      const preflight = await fetch(safeUrl, { method: 'HEAD', credentials: 'omit' });
+      if (preflight.ok) {
+        headOk = true;
+      } else if (preflight.status === 404 || preflight.status === 400 || preflight.status === 403) {
+        throw new Error('That file is no longer available.');
+      }
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === 'That file is no longer available.') {
+        throw cause;
+      }
+      // CORS/network preflight error: fall through cleanly to Blob download fallback.
+    }
+    if (headOk) {
+      triggerDownloadLink(safeUrl, fileName);
+      return;
+    }
+  }
+
+  // Fallback when signed URLs or HEAD preflight are unavailable.
+  const file = check(await client.storage.from(bucket).download(storagePath));
+  if (!file) throw new Error('That file is no longer available.');
+  const url = URL.createObjectURL(file);
+  triggerDownloadLink(url, fileName);
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }

@@ -456,3 +456,242 @@ class DocumentCropTests(unittest.TestCase):
                     renderer.assert_called_once_with(source, "application/pdf", 2, (0.1, 0.2, 0.8, 0.9))
                 if lookups == [None]:
                     supervisor.read.assert_called_once()
+
+
+class WorkerReliabilityTests(unittest.TestCase):
+    def test_compute_backoff_doubles_and_caps(self):
+        from index_pdf import compute_backoff_seconds
+
+        self.assertEqual(compute_backoff_seconds(0, base=5.0, cap=60.0), 5.0)
+        self.assertEqual(compute_backoff_seconds(1, base=5.0, cap=60.0), 5.0)
+        self.assertEqual(compute_backoff_seconds(2, base=5.0, cap=60.0), 10.0)
+        self.assertEqual(compute_backoff_seconds(3, base=5.0, cap=60.0), 20.0)
+        self.assertEqual(compute_backoff_seconds(4, base=5.0, cap=60.0), 40.0)
+        self.assertEqual(compute_backoff_seconds(5, base=5.0, cap=60.0), 60.0)
+        self.assertEqual(compute_backoff_seconds(10, base=5.0, cap=60.0), 60.0)
+
+    def test_compute_queue_wait_ms_parses_iso_and_clamps_negative(self):
+        from datetime import datetime, timezone
+        from index_pdf import compute_queue_wait_ms
+
+        now = datetime(2026, 12, 14, 18, 0, 5, tzinfo=timezone.utc)
+        self.assertEqual(compute_queue_wait_ms("2026-12-14T18:00:02.500Z", now_utc=now), 2500)
+        self.assertEqual(compute_queue_wait_ms("2026-12-14T18:00:09+00:00", now_utc=now), 0)
+        self.assertIsNone(compute_queue_wait_ms(None, now_utc=now))
+        self.assertIsNone(compute_queue_wait_ms("not-a-timestamp", now_utc=now))
+
+    def test_process_next_job_records_metrics_and_survives_metric_error(self):
+        from index_pdf import process_next_job
+
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock())
+        indexer.claim_next_job = Mock(return_value={
+            "job_id": 42,
+            "attempt": 1,
+            "document_id": "18200000-0000-4000-8000-000000000001",
+            "storage_object_id": "18300000-0000-4000-8000-000000000001",
+            "storage_version": "v1",
+            "enqueued_at": "2026-12-14T18:00:00+00:00",
+        })
+        indexer.index_document = Mock(return_value=7)
+        indexer.record_heartbeat = Mock()
+        indexer.record_metric = Mock()
+
+        result = process_next_job(indexer, worker_id="w-1")
+        self.assertEqual(result["outcome"], "published")
+        self.assertEqual(result["passage_count"], 7)
+        indexer.record_metric.assert_called_once()
+        kwargs = indexer.record_metric.call_args.kwargs
+        self.assertEqual(kwargs["passage_count"], 7)
+        self.assertEqual(kwargs["worker_id"], "w-1")
+
+    def test_run_worker_backs_off_on_errors_and_stops_gracefully(self):
+        import threading
+        from index_pdf import run_worker
+
+        stop_event = threading.Event()
+        sleeps = []
+        calls = {"n": 0}
+
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock())
+        indexer.record_heartbeat = Mock()
+
+        def fake_claim():
+            calls["n"] += 1
+            if calls["n"] in (1, 2):
+                raise OSError("temporary network outage")
+            return None
+
+        indexer.claim_next_job = fake_claim
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) >= 3:
+                stop_event.set()
+
+        run_worker(
+            indexer,
+            once=False,
+            worker_id="w-backoff",
+            poll_seconds=5.0,
+            max_backoff_seconds=60.0,
+            stop_event=stop_event,
+            sleep_fn=fake_sleep,
+        )
+        # Error 1 -> 5.0s, Error 2 -> 10.0s, Recovery (empty poll) -> reset to 5.0s
+        self.assertEqual(sleeps, [5.0, 10.0, 5.0])
+        statuses = [call.args[1] for call in indexer.record_heartbeat.call_args_list]
+        self.assertEqual(statuses[0], "idle")
+        self.assertIn("error", statuses)
+        self.assertEqual(statuses[-1], "stopping")
+
+    def test_run_worker_respects_max_jobs_and_tracks_failure_counts(self):
+        from index_pdf import run_worker
+
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock())
+        indexer.record_heartbeat = Mock()
+        indexer.record_metric = Mock()
+        indexer.claim_next_job = Mock(side_effect=[
+            {
+                "job_id": 101, "attempt": 1, "document_id": "18200000-0000-4000-8000-000000000001",
+                "storage_object_id": "obj1", "storage_version": "v1", "enqueued_at": None,
+            },
+            {
+                "job_id": 102, "attempt": 1, "document_id": "18200000-0000-4000-8000-000000000002",
+                "storage_object_id": "obj2", "storage_version": "v1", "enqueued_at": None,
+            },
+        ])
+        indexer.index_document = Mock(side_effect=[3, PdfContentError("corrupt pdf")])
+        indexer.request = Mock(return_value=b"true")
+
+        run_worker(indexer, once=False, worker_id="w-batch", max_jobs=2, sleep_fn=lambda _s: None)
+        self.assertEqual(indexer.claim_next_job.call_count, 2)
+        processed_deltas = sum(c.kwargs.get("processed_delta", 0) for c in indexer.record_heartbeat.call_args_list)
+        failed_deltas = sum(c.kwargs.get("failed_delta", 0) for c in indexer.record_heartbeat.call_args_list)
+        self.assertEqual(processed_deltas, 1)
+        self.assertEqual(failed_deltas, 1)
+
+    def test_heartbeat_and_metric_rpc_failures_do_not_crash_worker(self):
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock())
+        indexer.request = Mock(side_effect=OSError("telemetry endpoint unreachable"))
+        # Neither telemetry call may propagate network failures
+        indexer.record_heartbeat("w-err", "idle")
+        indexer.record_metric(1, "18200000-0000-4000-8000-000000000001", 1, "published", process_ms=50)
+        self.assertEqual(indexer.request.call_count, 2)
+
+    def test_http_client_exceptions_normalize_to_oserror_and_are_isolated(self):
+        import http.client
+        from unittest.mock import MagicMock
+
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock())
+        indexer.opener = MagicMock()
+        indexer.opener.open.side_effect = http.client.IncompleteRead(b"partial")
+        with self.assertRaises(OSError):
+            indexer.request("/rest/v1/rpc/claim_pdf_index_job_v2", payload={})
+
+        indexer.opener.open.side_effect = http.client.BadStatusLine("HTTP/1.1")
+        # Telemetry must swallow normalized HTTPException cleanly without propagating
+        indexer.record_heartbeat("w-http", "idle")
+        indexer.record_metric(1, "18200000-0000-4000-8000-000000000001", 1, "retry", process_ms=10)
+
+    def test_busy_heartbeat_refreshes_during_long_jobs_and_long_poll_sleeps(self):
+        import threading
+        import time
+        from index_pdf import process_next_job, run_worker
+
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock())
+        indexer.record_heartbeat = Mock()
+        indexer.record_metric = Mock()
+        indexer.claim_next_job = Mock(return_value={
+            "job_id": 77,
+            "attempt": 1,
+            "document_id": "18200000-0000-4000-8000-000000000001",
+            "storage_object_id": "obj",
+            "storage_version": "v1",
+            "enqueued_at": None,
+        })
+
+        def slow_index(_doc_id, job=None):
+            time.sleep(0.18)
+            return 2
+
+        indexer.index_document = slow_index
+        result = process_next_job(indexer, worker_id="w-long", heartbeat_interval=0.05)
+        self.assertEqual(result["outcome"], "published")
+        busy_calls = [c for c in indexer.record_heartbeat.call_args_list if c.args[1] == "busy"]
+        self.assertGreaterEqual(len(busy_calls), 2, "busy heartbeat must refresh during long-running jobs")
+
+        # Chunked sleep keeps heartbeats fresh even when poll_seconds > heartbeat_interval
+        indexer.record_heartbeat.reset_mock()
+        indexer.claim_next_job = Mock(return_value=None)
+        stop = threading.Event()
+        chunks = []
+
+        def fake_wait(step):
+            chunks.append(step)
+            if len(chunks) >= 3:
+                stop.set()
+
+        run_worker(
+            indexer,
+            once=False,
+            worker_id="w-poll",
+            poll_seconds=90.0,
+            heartbeat_interval=30.0,
+            stop_event=stop,
+            sleep_fn=fake_wait,
+        )
+        self.assertEqual(chunks, [30.0, 30.0, 30.0])
+        idle_calls = [c for c in indexer.record_heartbeat.call_args_list if c.args[1] == "idle"]
+        self.assertGreaterEqual(len(idle_calls), 3)
+
+    def test_idle_worker_with_short_poll_still_emits_periodic_heartbeats(self):
+        import threading
+        from index_pdf import run_worker
+
+        clock = {"now": 100.0}
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock())
+        indexer.record_heartbeat = Mock()
+        indexer.claim_next_job = Mock(return_value=None)
+        stop = threading.Event()
+        sleeps = []
+
+        def fake_wait(step):
+            sleeps.append(step)
+            clock["now"] += step
+            if len(sleeps) >= 7:
+                stop.set()
+
+        with patch("index_pdf.time.monotonic", side_effect=lambda: clock["now"]):
+            run_worker(
+                indexer,
+                once=False,
+                worker_id="w-idle-short",
+                poll_seconds=5.0,
+                heartbeat_interval=15.0,
+                stop_event=stop,
+                sleep_fn=fake_wait,
+            )
+
+        # Startup + t=115 + t=130 => at least 3 idle heartbeats across 7 x 5s empty polls
+        idle_calls = [c for c in indexer.record_heartbeat.call_args_list if c.args[1] == "idle"]
+        self.assertGreaterEqual(len(idle_calls), 3)
+
+    def test_validate_worker_id_and_cli_reject_invalid_values(self):
+        from index_pdf import main, validate_worker_id
+
+        self.assertEqual(validate_worker_id("worker-01"), "worker-01")
+        for bad in ("", "a" * 129, "bad\nid", "bad\x00id"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_worker_id(bad)
+
+        for argv in (
+            ["index_pdf.py", "--worker", "--poll-seconds", "nan"],
+            ["index_pdf.py", "--worker", "--poll-seconds", "inf"],
+            ["index_pdf.py", "--worker", "--worker-id", ""],
+        ):
+            with self.subTest(argv=argv), patch("sys.argv", argv), self.assertRaises(SystemExit) as cm:
+                main()
+            self.assertEqual(cm.exception.code, 2)
+
+
+

@@ -1,15 +1,15 @@
 import { Dialog } from '../common/Dialog';
 import { useRef, useState } from 'react';
-import { documentCategories, type DocumentCategory } from '@/lib/workspace/documents';
+import { documentCategories, type DocumentCategory, type DocumentIndexState } from '@/lib/workspace/documents';
 
 import type React from 'react';
 import {
   X,
   Calendar,
   FileText,
-  Folder,
   Trash2,
   Download,
+  RotateCw,
 } from 'lucide-react';
 const LANDING_SANS_STYLE: React.CSSProperties = {
   fontFamily: '"Plus Jakarta Sans", sans-serif',
@@ -33,6 +33,7 @@ export interface DocumentItem {
   size: string;
   type: string;
   category: string;
+  indexState?: DocumentIndexState;
 }
 
 interface DocumentDetailsModalProps {
@@ -40,10 +41,59 @@ interface DocumentDetailsModalProps {
   onClose: () => void;
   onDownload: () => Promise<void>;
   onDelete: () => Promise<void>;
+  onRetryIndex?: () => Promise<void>;
 }
 
-export function DocumentDetailsModal({ document, onClose, onDownload, onDelete }: DocumentDetailsModalProps) {
-  const [operation, setOperation] = useState<'download' | 'delete'>();
+const INDEX_STATUS_COPY: Record<
+  DocumentIndexState['status'],
+  { label: string; detail: string; dotClass: string; textClass: string }
+> = {
+  ready: {
+    label: 'Indexed',
+    detail: 'Ready for course search and citations.',
+    dotClass: 'bg-emerald-400',
+    textClass: 'text-emerald-300',
+  },
+  queued: {
+    label: 'Queued',
+    detail: 'Waiting for the background indexing worker.',
+    dotClass: 'bg-amber-400',
+    textClass: 'text-amber-300',
+  },
+  indexing: {
+    label: 'Indexing…',
+    detail: 'Extracting pages and building search index.',
+    dotClass: 'bg-sky-400 animate-pulse',
+    textClass: 'text-sky-300',
+  },
+  failed: {
+    label: 'Index failed',
+    detail: 'Automatic indexing did not complete for this file.',
+    dotClass: 'bg-red-400',
+    textClass: 'text-red-300',
+  },
+  not_indexed: {
+    label: 'Not indexed',
+    detail: 'This file has not been indexed yet.',
+    dotClass: 'bg-zinc-400',
+    textClass: 'text-zinc-300',
+  },
+  unsupported: {
+    label: 'Stored only',
+    detail: 'Automatic indexing applies to PDF, PNG, and JPEG files.',
+    dotClass: 'bg-zinc-500',
+    textClass: 'text-zinc-400',
+  },
+};
+
+export function DocumentDetailsModal({
+  document,
+  onClose,
+  onDownload,
+  onDelete,
+  onRetryIndex,
+}: DocumentDetailsModalProps) {
+  const [operation, setOperation] = useState<'download' | 'delete' | 'retry'>();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
   const busy = useRef(false);
@@ -52,7 +102,7 @@ export function DocumentDetailsModal({ document, onClose, onDownload, onDelete }
     if (!busy.current) onClose();
   }
 
-  async function perform(action: 'download' | 'delete', run: () => Promise<void>) {
+  async function perform(action: 'download' | 'delete' | 'retry', run: () => Promise<void>) {
     if (busy.current) return;
     busy.current = true;
     setOperation(action);
@@ -60,10 +110,16 @@ export function DocumentDetailsModal({ document, onClose, onDownload, onDelete }
     try {
       await run();
       if (action === 'delete') onClose();
-    } catch {
-      setError(action === 'delete'
-        ? 'Could not finish deleting this document. Try again.'
-        : 'Could not download this file. Try again.');
+    } catch (cause) {
+      if (action === 'retry') {
+        setError(cause instanceof Error && cause.message
+          ? cause.message
+          : 'Could not queue indexing retry. Try again.');
+      } else {
+        setError(action === 'delete'
+          ? 'Could not finish deleting this document. Try again.'
+          : 'Could not download this file. Try again.');
+      }
     } finally {
       busy.current = false;
       setOperation(undefined);
@@ -137,9 +193,48 @@ export function DocumentDetailsModal({ document, onClose, onDownload, onDelete }
 
           {/* Clean Body */}
           <div className="flex-1 overflow-y-auto overscroll-contain scrollbar-hide px-6 sm:px-7 py-5 flex flex-col gap-5">
-          <p className="text-white/90 break-all">{document.fileName}</p>
-          <p className="text-sm text-zinc-400">{documentCategories[document.category as DocumentCategory]}</p>
-          {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
+            <div className="space-y-1">
+              <p className="text-white/90 break-all">{document.fileName}</p>
+              <p className="text-sm text-zinc-400">{documentCategories[document.category as DocumentCategory]}</p>
+            </div>
+            {document.indexState && document.indexState.status !== 'unsupported' && (() => {
+              const meta = INDEX_STATUS_COPY[document.indexState.status];
+              const showRetry = Boolean(
+                onRetryIndex &&
+                (document.indexState.status === 'failed' || document.indexState.status === 'not_indexed') &&
+                document.indexState.canRetry,
+              );
+              const exhausted =
+                document.indexState.status === 'failed' && !document.indexState.canRetry;
+              return (
+                <div
+                  data-testid="document-index-status"
+                  className="rounded-xl bg-[#000000] border border-white/[0.1] px-4 py-3.5 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${meta.dotClass}`} aria-hidden="true" />
+                      <span className={`text-[14px] font-bold ${meta.textClass}`}>{meta.label}</span>
+                    </div>
+                    <p className="text-[13px] text-white/55 mt-1">
+                      {exhausted ? 'Manual retry limit reached for this file version.' : meta.detail}
+                    </p>
+                  </div>
+                  {showRetry && onRetryIndex && (
+                    <button
+                      type="button"
+                      disabled={!!operation}
+                      onClick={() => void perform('retry', onRetryIndex)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.16] text-[13px] font-bold text-white transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${FOCUS_RING}`}
+                    >
+                      <RotateCw className={`w-3.5 h-3.5 ${operation === 'retry' ? 'animate-spin' : ''}`} aria-hidden="true" />
+                      <span>{operation === 'retry' ? 'Retrying…' : 'Retry indexing'}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+            {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
           </div>
 
           {/* Solid #000000 Framed Footer (1:1 match with TaskDetailsModal) */}

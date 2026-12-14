@@ -1,24 +1,77 @@
 import argparse
+from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
+import http.client
 import json
+import math
 import os
+import re
+import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, build_opener
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from document_http import RejectRedirects, supabase_origin
 from document_types import MAX_FILE_BYTES, PDF_MIME
 from parser_sandbox import DockerDocumentParser, EXTRACTION_TIMEOUT_SECONDS, PdfContentError, read_passages
 
 
-POLL_SECONDS = 5
+POLL_SECONDS = 5.0
+MAX_BACKOFF_SECONDS = 60.0
+HEARTBEAT_INTERVAL_SECONDS = 30.0
 E5_MODEL = "intfloat/multilingual-e5-small"
 E5_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def make_worker_id():
+    host = _CONTROL_RE.sub("", socket.gethostname() or "worker")[:64] or "worker"
+    return f"{host}-{os.getpid()}-{uuid4().hex[:8]}"[:128]
+
+
+def validate_worker_id(value):
+    if not isinstance(value, str) or not (1 <= len(value) <= 128) or _CONTROL_RE.search(value):
+        raise ValueError("worker_id must be 1..128 printable characters without control characters")
+    return value
+
+
+def compute_backoff_seconds(consecutive_errors, *, base=POLL_SECONDS, cap=MAX_BACKOFF_SECONDS):
+    if consecutive_errors <= 0:
+        return float(base)
+    exponent = min(int(consecutive_errors) - 1, 6)
+    return float(min(cap, base * (2 ** exponent)))
+
+
+def compute_queue_wait_ms(enqueued_at_iso, *, now_utc=None):
+    if not isinstance(enqueued_at_iso, str) or not enqueued_at_iso.strip():
+        return None
+    try:
+        raw = enqueued_at_iso.strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        enqueued = datetime.fromisoformat(raw)
+        if enqueued.tzinfo is None:
+            enqueued = enqueued.replace(tzinfo=timezone.utc)
+        now = now_utc or datetime.now(timezone.utc)
+        return max(0, int((now - enqueued).total_seconds() * 1000))
+    except ValueError:
+        return None
+
+
+def log_worker_event(event, *, stream=None, **fields):
+    record = {"ts": datetime.now(timezone.utc).isoformat(), "event": event}
+    for key, value in fields.items():
+        if value is not None:
+            record[key] = value
+    target = stream if stream is not None else sys.stdout
+    print(json.dumps(record, ensure_ascii=False, separators=(",", ":")), file=target, flush=True)
 
 
 class PdfSourceUnavailable(ValueError):
@@ -109,6 +162,8 @@ class SupabaseIndexer:
         except HTTPError as exc:
             exc.close()
             raise ValueError(f"Supabase returned HTTP {exc.code} for {request.get_method()} {path}") from None
+        except http.client.HTTPException as exc:
+            raise OSError(f"HTTP transport error for {request.get_method()} {path}: {exc}") from None
         if len(result) > max_bytes:
             raise ValueError("Supabase response exceeds the configured size limit")
         return result
@@ -186,53 +241,332 @@ class SupabaseIndexer:
         return json.loads(self.request("/rest/v1/rpc/replace_document_pdf_passages_with_embeddings",
                                        payload=payload, max_payload=10_000_000))
 
+    def claim_next_job(self):
+        jobs = json.loads(self.request("/rest/v1/rpc/claim_pdf_index_job_v2", payload={}))
+        return jobs[0] if jobs else None
 
-def process_next_job(indexer):
-    jobs = json.loads(indexer.request("/rest/v1/rpc/claim_pdf_index_job", payload={}))
-    if not jobs:
+    def record_heartbeat(self, worker_id, status, *, processed_delta=0, failed_delta=0, last_error_code=None):
+        try:
+            self.request("/rest/v1/rpc/record_pdf_worker_heartbeat", payload={
+                "p_worker_id": worker_id,
+                "p_status": status,
+                "p_processed_delta": int(processed_delta),
+                "p_failed_delta": int(failed_delta),
+                "p_last_error_code": last_error_code,
+                "p_semantic_enabled": self.embedding_model is not None,
+                "p_pid": os.getpid(),
+            })
+        except (ValueError, OSError) as exc:
+            log_worker_event("worker_heartbeat_error", stream=sys.stderr, worker_id=worker_id, detail=str(exc)[:160])
+
+    def record_metric(
+        self,
+        job_id,
+        document_id,
+        attempt,
+        outcome,
+        *,
+        queue_wait_ms=None,
+        process_ms=None,
+        passage_count=None,
+        error_code=None,
+        worker_id=None,
+    ):
+        try:
+            self.request("/rest/v1/rpc/record_pdf_index_metric", payload={
+                "p_job_id": job_id,
+                "p_document_id": document_id,
+                "p_attempt": attempt,
+                "p_outcome": outcome,
+                "p_queue_wait_ms": queue_wait_ms,
+                "p_process_ms": process_ms,
+                "p_passage_count": passage_count,
+                "p_error_code": error_code,
+                "p_worker_id": worker_id,
+            })
+        except (ValueError, OSError) as exc:
+            log_worker_event("worker_metric_error", stream=sys.stderr, job_id=job_id, detail=str(exc)[:160])
+
+    def get_health(self):
+        return json.loads(self.request("/rest/v1/rpc/get_pdf_index_health", payload={}, max_bytes=262144))
+
+
+class _BusyHeartbeatKeeper:
+    """Periodically refreshes a worker's 'busy' heartbeat while a long job executes."""
+
+    def __init__(self, indexer, worker_id, interval_seconds):
+        self._indexer = indexer
+        self._worker_id = worker_id
+        self._interval = max(0.05, float(interval_seconds))
+        self._stop = threading.Event()
+        self._thread = None
+
+    def __enter__(self):
+        if not self._worker_id:
+            return self
+        self._indexer.record_heartbeat(self._worker_id, "busy")
+        self._thread = threading.Thread(target=self._run, name="pdf-worker-heartbeat", daemon=True)
+        self._thread.start()
+        return self
+
+    def _run(self):
+        while not self._stop.wait(self._interval):
+            self._indexer.record_heartbeat(self._worker_id, "busy")
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
         return False
 
-    job = jobs[0]
-    outcome = "failed"
-    if job["attempt"] <= 3:
+
+def process_next_job(indexer, *, worker_id=None, heartbeat_interval=HEARTBEAT_INTERVAL_SECONDS):
+    job = indexer.claim_next_job()
+    if not job:
+        return None
+
+    queue_wait_ms = compute_queue_wait_ms(job.get("enqueued_at"))
+    started_monotonic = time.monotonic()
+
+    finish_outcome = None
+    metric_outcome = "failed"
+    passage_count = None
+    error_code = None
+
+    with _BusyHeartbeatKeeper(indexer, worker_id, heartbeat_interval):
+        if job["attempt"] <= 3:
+            try:
+                passage_count = indexer.index_document(job["document_id"], job=job)
+                metric_outcome = "published"
+            except PdfLeaseLost:
+                metric_outcome = "lease_lost"
+                error_code = "lease_lost"
+            except PdfSourceUnavailable:
+                metric_outcome = "source_unavailable"
+                error_code = "source_unavailable"
+                finish_outcome = "done"
+            except PdfContentError:
+                metric_outcome = "failed"
+                error_code = "invalid_content"
+                finish_outcome = "failed"
+            except subprocess.TimeoutExpired:
+                metric_outcome = "failed" if job["attempt"] >= 3 else "retry"
+                error_code = "extract_timeout"
+                finish_outcome = "retry"
+            except (ValueError, OSError, RuntimeError):
+                metric_outcome = "failed" if job["attempt"] >= 3 else "retry"
+                error_code = "transient_error"
+                finish_outcome = "retry"
+        else:
+            metric_outcome = "failed"
+            error_code = "max_attempts_exceeded"
+            finish_outcome = "failed"
+
+        if finish_outcome is not None:
+            finished = json.loads(indexer.request("/rest/v1/rpc/finish_pdf_index_job", payload={
+                "p_job_id": job["job_id"],
+                "p_attempt": job["attempt"],
+                "p_outcome": finish_outcome,
+            }))
+            if not finished:
+                metric_outcome = "lease_lost"
+                error_code = "lease_lost"
+
+    process_ms = max(0, int((time.monotonic() - started_monotonic) * 1000))
+    stream = sys.stdout if metric_outcome in ("published", "source_unavailable") else sys.stderr
+    log_worker_event(
+        "pdf_job_completed",
+        stream=stream,
+        worker_id=worker_id,
+        job_id=job["job_id"],
+        document_id=job["document_id"],
+        attempt=job["attempt"],
+        outcome=metric_outcome,
+        queue_wait_ms=queue_wait_ms,
+        process_ms=process_ms,
+        passage_count=passage_count,
+        error_code=error_code,
+    )
+    indexer.record_metric(
+        job["job_id"],
+        job["document_id"],
+        job["attempt"],
+        metric_outcome,
+        queue_wait_ms=queue_wait_ms,
+        process_ms=process_ms,
+        passage_count=passage_count,
+        error_code=error_code,
+        worker_id=worker_id,
+    )
+    return {
+        "job_id": job["job_id"],
+        "document_id": job["document_id"],
+        "attempt": job["attempt"],
+        "outcome": metric_outcome,
+        "queue_wait_ms": queue_wait_ms,
+        "process_ms": process_ms,
+        "passage_count": passage_count,
+        "error_code": error_code,
+    }
+
+
+def _install_signal_handlers(stop_event):
+    previous = {}
+    if threading.current_thread() is not threading.main_thread():
+        return previous
+
+    def handle_stop(_signum, _frame):
+        # Keep the signal handler reentrant-safe: no stdout/stderr writes here.
+        stop_event.set()
+
+    for sig_name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, sig_name, None)
+        if sig is None:
+            continue
         try:
-            count = indexer.index_document(job["document_id"], job=job)
-            print(f"PDF job {job['job_id']}: indexed {count} passages.", flush=True)
-            return True
-        except PdfLeaseLost:
-            print(f"PDF job {job['job_id']}: lease no longer held.", file=sys.stderr, flush=True)
-            return True
-        except PdfSourceUnavailable:
-            print(f"PDF job {job['job_id']}: source was removed or replaced.", flush=True)
-            outcome = "done"
-        except PdfContentError as exc:
-            print(f"PDF job {job['job_id']}: {exc}", file=sys.stderr, flush=True)
-        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
-            print(f"PDF job {job['job_id']}, attempt {job['attempt']}: {exc}", file=sys.stderr, flush=True)
-            outcome = "retry"
-
-    finished = json.loads(indexer.request("/rest/v1/rpc/finish_pdf_index_job", payload={
-        "p_job_id": job["job_id"],
-        "p_attempt": job["attempt"],
-        "p_outcome": outcome,
-    }))
-    if not finished:
-        print(f"PDF job {job['job_id']}: lease no longer held.", file=sys.stderr, flush=True)
-    return True
+            previous[sig] = signal.getsignal(sig)
+            signal.signal(sig, handle_stop)
+        except (ValueError, OSError):
+            pass
+    return previous
 
 
-def run_worker(indexer, once):
-    if once:
-        process_next_job(indexer)
-        return
-
-    while True:
+def _restore_signal_handlers(previous):
+    for sig, handler in previous.items():
         try:
-            if process_next_job(indexer):
-                continue
-        except (ValueError, OSError) as exc:
-            print(f"PDF worker: {exc}", file=sys.stderr, flush=True)
-        time.sleep(POLL_SECONDS)
+            signal.signal(sig, handler)
+        except (ValueError, OSError):
+            pass
+
+
+def _sleep_with_heartbeats(
+    total_seconds,
+    *,
+    indexer,
+    worker_id,
+    status,
+    heartbeat_interval,
+    last_heartbeat,
+    stop,
+    wait,
+    last_error_code=None,
+):
+    remaining = float(total_seconds)
+    chunk_limit = max(0.05, float(heartbeat_interval))
+    while remaining > 0 and not stop.is_set():
+        step = min(remaining, chunk_limit)
+        wait(step)
+        remaining -= step
+        if remaining > 0 and not stop.is_set():
+            indexer.record_heartbeat(worker_id, status, last_error_code=last_error_code)
+            last_heartbeat = time.monotonic()
+    return last_heartbeat
+
+
+def run_worker(
+    indexer,
+    once,
+    *,
+    worker_id=None,
+    max_jobs=None,
+    poll_seconds=POLL_SECONDS,
+    max_backoff_seconds=MAX_BACKOFF_SECONDS,
+    heartbeat_interval=HEARTBEAT_INTERVAL_SECONDS,
+    stop_event=None,
+    sleep_fn=None,
+):
+    effective_worker_id = validate_worker_id(worker_id) if worker_id is not None else make_worker_id()
+    stop = stop_event if stop_event is not None else threading.Event()
+    wait = sleep_fn if sleep_fn is not None else stop.wait
+    previous_signals = _install_signal_handlers(stop) if stop_event is None else {}
+
+    consecutive_errors = 0
+    jobs_handled = 0
+    last_heartbeat = time.monotonic()
+
+    try:
+        indexer.record_heartbeat(effective_worker_id, "idle")
+        last_heartbeat = time.monotonic()
+        if once:
+            result = process_next_job(indexer, worker_id=effective_worker_id, heartbeat_interval=heartbeat_interval)
+            if result:
+                failed = 1 if result["outcome"] == "failed" else 0
+                indexer.record_heartbeat(
+                    effective_worker_id,
+                    "idle",
+                    processed_delta=1 - failed,
+                    failed_delta=failed,
+                    last_error_code=result["error_code"] if failed else None,
+                )
+            return
+
+        while not stop.is_set():
+            if max_jobs is not None and jobs_handled >= max_jobs:
+                break
+            try:
+                result = process_next_job(indexer, worker_id=effective_worker_id, heartbeat_interval=heartbeat_interval)
+                consecutive_errors = 0
+                if result:
+                    jobs_handled += 1
+                    failed = 1 if result["outcome"] == "failed" else 0
+                    indexer.record_heartbeat(
+                        effective_worker_id,
+                        "idle",
+                        processed_delta=1 - failed,
+                        failed_delta=failed,
+                        last_error_code=result["error_code"] if failed else None,
+                    )
+                    last_heartbeat = time.monotonic()
+                    continue
+                now = time.monotonic()
+                if now - last_heartbeat >= heartbeat_interval:
+                    indexer.record_heartbeat(effective_worker_id, "idle")
+                    last_heartbeat = now
+                last_heartbeat = _sleep_with_heartbeats(
+                    poll_seconds,
+                    indexer=indexer,
+                    worker_id=effective_worker_id,
+                    status="idle",
+                    heartbeat_interval=heartbeat_interval,
+                    last_heartbeat=last_heartbeat,
+                    stop=stop,
+                    wait=wait,
+                )
+            except (ValueError, OSError) as exc:
+                consecutive_errors += 1
+                delay = compute_backoff_seconds(
+                    consecutive_errors, base=poll_seconds, cap=max_backoff_seconds
+                )
+                log_worker_event(
+                    "pdf_worker_poll_error",
+                    stream=sys.stderr,
+                    worker_id=effective_worker_id,
+                    consecutive_errors=consecutive_errors,
+                    backoff_seconds=delay,
+                    detail=str(exc)[:160],
+                )
+                indexer.record_heartbeat(
+                    effective_worker_id,
+                    "error",
+                    last_error_code="poll_error",
+                )
+                last_heartbeat = time.monotonic()
+                last_heartbeat = _sleep_with_heartbeats(
+                    delay,
+                    indexer=indexer,
+                    worker_id=effective_worker_id,
+                    status="error",
+                    heartbeat_interval=heartbeat_interval,
+                    last_heartbeat=last_heartbeat,
+                    stop=stop,
+                    wait=wait,
+                    last_error_code="poll_error",
+                )
+        if stop.is_set():
+            log_worker_event("worker_stopping", worker_id=effective_worker_id)
+    finally:
+        indexer.record_heartbeat(effective_worker_id, "stopping")
+        _restore_signal_handlers(previous_signals)
 
 
 def main():
@@ -241,10 +575,23 @@ def main():
     mode.add_argument("document_id", nargs="?", type=UUID)
     mode.add_argument("--worker", action="store_true", help="Consume the document indexing queue.")
     mode.add_argument("--embed-query", action="store_true", help="Read a query from stdin and write its embedding.")
+    mode.add_argument("--health", action="store_true", help="Print JSON queue and worker health summary.")
     parser.add_argument("--once", action="store_true", help="In worker mode, process at most one job.")
+    parser.add_argument("--max-jobs", type=int, default=None, help="In worker mode, stop after N processed jobs.")
+    parser.add_argument("--poll-seconds", type=float, default=POLL_SECONDS, help="Idle poll interval in seconds.")
+    parser.add_argument("--worker-id", type=str, default=None, help="Stable identifier for heartbeat reporting.")
     args = parser.parse_args()
-    if args.once and not args.worker:
-        parser.error("--once requires --worker")
+    if (args.once or args.max_jobs is not None) and not args.worker:
+        parser.error("--once and --max-jobs require --worker")
+    if args.max_jobs is not None and args.max_jobs < 1:
+        parser.error("--max-jobs must be >= 1")
+    if not math.isfinite(args.poll_seconds) or args.poll_seconds <= 0 or args.poll_seconds > 300:
+        parser.error("--poll-seconds must be a finite number between 0 and 300")
+    if args.worker_id is not None:
+        try:
+            validate_worker_id(args.worker_id)
+        except ValueError as exc:
+            parser.error(f"--worker-id: {exc}")
     try:
         if args.embed_query:
             query = sys.stdin.buffer.read(1201).decode("utf-8").strip()
@@ -253,10 +600,24 @@ def main():
             print(json.dumps(embed_text(load_embedding_model(), [query], "query: ")[0],
                              separators=(",", ":"), allow_nan=False))
             return 0
+        if args.health:
+            indexer = SupabaseIndexer(
+                os.environ.get("SUPABASE_URL", ""),
+                os.environ.get("SUPABASE_INDEXER_KEY", ""),
+                extractor=lambda *_a: [],
+            )
+            print(json.dumps(indexer.get_health(), indent=2, ensure_ascii=False))
+            return 0
         model = load_embedding_model() if os.environ.get("GETSTUDY_PDF_SEMANTIC") == "1" else None
         indexer = SupabaseIndexer(os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_INDEXER_KEY", ""), model)
         if args.worker:
-            run_worker(indexer, args.once)
+            run_worker(
+                indexer,
+                args.once,
+                worker_id=args.worker_id,
+                max_jobs=args.max_jobs,
+                poll_seconds=args.poll_seconds,
+            )
             return 0
         count = indexer.index_document(str(args.document_id))
     except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired) as exc:

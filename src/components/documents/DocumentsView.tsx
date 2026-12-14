@@ -8,7 +8,8 @@ import { useWorkspace } from '../workspace/WorkspaceContext';
 import { browserSupabase } from '@/lib/supabase/client';
 import { check, type Client } from '@/lib/workspace/data';
 import { discardPendingDocument, downloadDocument, fileSizeLabel, readDirectoryFiles, readDirectoryFolders,
-  readPendingUploads, removeDocument, uploadDocument, type DirectoryQuery, type DocumentFolder } from '@/lib/workspace/documents';
+  readDocumentsIndexStatus, readPendingUploads, removeDocument, retryDocumentIndex, uploadDocument,
+  type DirectoryQuery, type DocumentFolder, type DocumentIndexState } from '@/lib/workspace/documents';
 
 import {
   Plus,
@@ -42,7 +43,40 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
 const FOCUS_RING =
   'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
 
+const ROW_INDEX_BADGE: Record<
+  Exclude<DocumentIndexState['status'], 'unsupported'>,
+  { label: string; dotClass: string; badgeClass: string }
+> = {
+  ready: {
+    label: 'Indexed',
+    dotClass: 'bg-emerald-400',
+    badgeClass: 'text-emerald-300/90 bg-emerald-500/[0.08] border border-emerald-500/20',
+  },
+  queued: {
+    label: 'Queued',
+    dotClass: 'bg-amber-400',
+    badgeClass: 'text-amber-300/90 bg-amber-500/[0.08] border border-amber-500/20',
+  },
+  indexing: {
+    label: 'Indexing',
+    dotClass: 'bg-sky-400 animate-pulse',
+    badgeClass: 'text-sky-300/90 bg-sky-500/[0.08] border border-sky-500/20',
+  },
+  failed: {
+    label: 'Index failed',
+    dotClass: 'bg-red-400',
+    badgeClass: 'text-red-300/95 bg-red-500/[0.1] border border-red-500/25',
+  },
+  not_indexed: {
+    label: 'Not indexed',
+    dotClass: 'bg-zinc-400',
+    badgeClass: 'text-zinc-300/80 bg-white/[0.05] border border-white/[0.1]',
+  },
+};
+
 function useDirectoryPage<T>(
+  namespace: string,
+  ownerId: string,
   read: (client: Client, query: DirectoryQuery) => Promise<{ rows: T[]; hasNext: boolean }>,
   folderId: string | null, search = '',
 ) {
@@ -53,7 +87,11 @@ function useDirectoryPage<T>(
   const load = useCallback(async () => ({
     ...await read(browserSupabase(), { folderId, search, page }), scope, page,
   }), [read, folderId, search, page, scope]);
-  const resource = useResource(load);
+  const resource = useResource(load, 0, {
+    ownerId,
+    key: `documents:${namespace}:${scope}:${page}`,
+    staleTimeMs: 30_000,
+  });
   const data = resource.value?.scope === scope && resource.value.page === page ? resource.value : undefined;
   const emptyPage = page > 0 && data?.rows.length === 0 && !resource.pending;
   useEffect(() => {
@@ -85,7 +123,7 @@ function DirectoryPagination({ label, page, hasNext, pending, goTo }: {
 }
 
 export function DocumentsView() {
-  const { subjects, notify: onShowToast } = useWorkspace();
+  const { user, subjects, invalidateCache, notify: onShowToast } = useWorkspace();
   const [path, setPath] = useState<DocumentFolder[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [settledSearch, setSettledSearch] = useState('');
@@ -107,14 +145,9 @@ export function DocumentsView() {
     return () => window.clearTimeout(timer);
   }, [searching, term]);
 
-  const folderPage = useDirectoryPage(readDirectoryFolders, folderId, settledSearch);
-  const filePage = useDirectoryPage(readDirectoryFiles, folderId, settledSearch);
-  const pendingPage = useDirectoryPage(readPendingUploads, folderId);
-
-  function refreshUploads() {
-    filePage.refresh();
-    pendingPage.refresh();
-  }
+  const folderPage = useDirectoryPage('folders', user.id, readDirectoryFolders, folderId, settledSearch);
+  const filePage = useDirectoryPage('files', user.id, readDirectoryFiles, folderId, settledSearch);
+  const pendingPage = useDirectoryPage('pending', user.id, readPendingUploads, folderId);
 
   function navigate(next: DocumentFolder[]) {
     setSearchQuery('');
@@ -133,7 +166,7 @@ export function DocumentsView() {
     } catch {
       setDiscardError('Could not discard the upload. If it finished, it will appear in the file list.');
     } finally {
-      refreshUploads();
+      refreshAllDocuments();
       setDiscarding(undefined);
     }
   }
@@ -168,6 +201,7 @@ export function DocumentsView() {
         onShowToast('Folder deleted.');
       }
       setFolderAction(undefined);
+      invalidateCache(['documents:']);
       folderPage.refresh();
     } catch (cause) {
       setFolderError(cause instanceof Error ? cause.message : 'Could not save the folder.');
@@ -189,6 +223,63 @@ export function DocumentsView() {
       category: row.category,
     }];
   });
+
+  const visibleIdsKey = currentFolderDocs.map((d) => d.id).join(',');
+  const loadIndexStatuses = useCallback(async () => {
+    const ids = visibleIdsKey ? visibleIdsKey.split(',') : [];
+    const statuses = ids.length > 0 ? await readDocumentsIndexStatus(browserSupabase(), ids) : {};
+    return { idsKey: visibleIdsKey, statuses };
+  }, [visibleIdsKey]);
+  const indexStatusResource = useResource(loadIndexStatuses, 0, {
+    ownerId: user.id,
+    key: `documents:index-status:${visibleIdsKey}`,
+    staleTimeMs: 10_000,
+  });
+  const indexStatuses =
+    indexStatusResource.value?.idsKey === visibleIdsKey ? indexStatusResource.value.statuses : {};
+  const hasActiveIndexing = Object.values(indexStatuses).some(
+    (entry) => entry.status === 'queued' || entry.status === 'indexing',
+  );
+  const refreshIndexStatuses = indexStatusResource.refresh;
+  useEffect(() => {
+    if (!hasActiveIndexing) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        invalidateCache(['documents:index-status:']);
+        refreshIndexStatuses();
+      }
+    }, 8_000);
+    return () => window.clearInterval(interval);
+  }, [hasActiveIndexing, invalidateCache, refreshIndexStatuses]);
+
+  function refreshAllDocuments() {
+    invalidateCache(['documents:']);
+    filePage.refresh();
+    pendingPage.refresh();
+    refreshIndexStatuses();
+  }
+
+  async function handleRetryDocumentIndex(docId: string) {
+    const result = await retryDocumentIndex(browserSupabase(), docId);
+    invalidateCache(['documents:index-status:']);
+    refreshIndexStatuses();
+    if (result.ok) {
+      onShowToast('Indexing queued.');
+      return;
+    }
+    if (result.error === 'already_ready') {
+      onShowToast('Document is already indexed.');
+      return;
+    }
+    if (result.error === 'already_queued') {
+      onShowToast('Indexing is already in progress.');
+      return;
+    }
+    if (result.error === 'retry_limit_reached') {
+      throw new Error('Manual retry limit reached for this file version.');
+    }
+    throw new Error('Could not queue indexing retry. Try again.');
+  }
 
   const foldersScrollRef = useRef<HTMLDivElement>(null);
 
@@ -523,6 +614,11 @@ export function DocumentsView() {
                 <div className="divide-y divide-white/[0.06]">
                   {currentFolderDocs.map((doc) => {
                     const subFolder = activeFolder?.name;
+                    const indexState = indexStatuses[doc.id];
+                    const badge =
+                      indexState && indexState.status !== 'unsupported'
+                        ? ROW_INDEX_BADGE[indexState.status]
+                        : null;
                     return (
                       <button
                         key={doc.id}
@@ -536,7 +632,7 @@ export function DocumentsView() {
                             aria-hidden="true"
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap">
                               <span className="text-[17.5px] sm:text-[19px] font-bold text-white tracking-tight truncate">
                                 {doc.title}
                               </span>
@@ -546,6 +642,16 @@ export function DocumentsView() {
                               >
                                 {doc.type}
                               </span>
+                              {badge && (
+                                <span
+                                  data-testid="doc-index-badge"
+                                  data-status={indexState.status}
+                                  className={`inline-flex items-center gap-1.5 text-[11.5px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${badge.badgeClass}`}
+                                >
+                                  <span className={`w-1.5 h-1.5 rounded-full ${badge.dotClass}`} aria-hidden="true" />
+                                  <span>{badge.label}</span>
+                                </span>
+                              )}
                             </div>
                             {subFolder && (
                               <span className="text-[14.5px] sm:text-[15px] font-medium text-white/55 block truncate mt-1">
@@ -595,22 +701,28 @@ export function DocumentsView() {
         <Suspense fallback={null}>
       {isUploadModalOpen && <UploadDocumentModal subjects={subjects} onClose={() => setIsUploadModalOpen(false)}
         onUpload={async (input, reservation, onReserved) => {
-          await uploadDocument(browserSupabase(), folderId, input, reservation, onReserved);
+          await uploadDocument(browserSupabase(), folderId, input, reservation, (item) => {
+            invalidateCache(['documents:pending:']);
+            onReserved(item);
+          });
           filePage.goTo(0);
-          refreshUploads();
+          refreshAllDocuments();
           onShowToast('Document uploaded.');
         }}
         onDiscard={async (reservation) => {
           const discarded = await discardPendingDocument(browserSupabase(), reservation.id);
           if (!discarded) onShowToast('The upload finished and is in your library.');
-          refreshUploads();
+          refreshAllDocuments();
         }} />}
 
-      {selectedDoc && <DocumentDetailsModal document={selectedDoc} onClose={() => setSelectedDoc(null)}
+      {selectedDoc && <DocumentDetailsModal
+        document={{ ...selectedDoc, indexState: indexStatuses[selectedDoc.id] }}
+        onClose={() => setSelectedDoc(null)}
         onDownload={() => downloadDocument(browserSupabase(), selectedDoc.storagePath, selectedDoc.fileName)}
+        onRetryIndex={() => handleRetryDocumentIndex(selectedDoc.id)}
         onDelete={async () => {
           await removeDocument(browserSupabase(), selectedDoc);
-          refreshUploads();
+          refreshAllDocuments();
           onShowToast('Document deleted.');
         }} />}
       </Suspense>
