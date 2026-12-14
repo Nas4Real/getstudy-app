@@ -59,19 +59,67 @@ async function openBrowserPage(t) {
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
+  const syntheticViolations = [];
+  let allowSyntheticProbe = false;
+  await page.exposeFunction('__reportCspViolation', (detail) => {
+    if (allowSyntheticProbe) syntheticViolations.push(detail);
+    else errors.push('CSP violation: ' + detail);
+  });
+  await page.addInitScript(() => {
+    window.addEventListener('securitypolicyviolation', (event) => {
+      if (typeof window.__reportCspViolation === 'function') {
+        window.__reportCspViolation(`${event.violatedDirective}:${event.blockedURI || 'inline'}`);
+      }
+    });
+  });
   page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error' && /Content Security Policy|Refused to/i.test(msg.text())) {
+      if (!allowSyntheticProbe) errors.push('CSP console error: ' + msg.text());
+    }
+  });
   page.on('request', request => {
     const url = new URL(request.url());
     if (url.pathname.startsWith('/api/assistant')) errors.push('Unexpected assistant request: ' + url.pathname);
     if (url.pathname.startsWith('/rest/v1/')) assert.equal(url.origin, api);
   });
   page.setDefaultTimeout(15000);
-  return { browser, page, errors };
+  return {
+    browser,
+    page,
+    errors,
+    syntheticViolations,
+    setSyntheticProbe: (enabled) => { allowSyntheticProbe = enabled; },
+  };
 }
 
 test('landing page renders Alula sections, billing toggle, auth modal, and has no overflow or broken anchors', async (t) => {
-  const { page, errors } = await openBrowserPage(t);
-  await page.goto(app + '/');
+  const { page, errors, syntheticViolations, setSyntheticProbe } = await openBrowserPage(t);
+  const homeRes = await page.goto(app + '/');
+  const cspHeader = homeRes.headers()['content-security-policy'] || '';
+  assert.ok(cspHeader.includes("'nonce-") && cspHeader.includes("'strict-dynamic'"), 'landing page must enforce nonce CSP');
+  assert.equal(homeRes.headers()['content-security-policy-report-only'], undefined, 'report-only CSP header must be removed');
+  assert.equal(/script-src[^;]*'unsafe-inline'/.test(cspHeader), false);
+
+  // Verify initial landing page load itself triggered zero errors or CSP violations before running the synthetic XSS probe
+  assert.deepEqual(errors, []);
+
+  // Confirm enforced CSP actively blocks inline event-handler XSS and emits a real violation
+  setSyntheticProbe(true);
+  const inlineEventRan = await page.evaluate(async () => {
+    const host = document.createElement('div');
+    host.innerHTML = '<img src="data:image/gif;base64,invalid" onerror="window.__cspXssRan = true">';
+    document.body.appendChild(host);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    host.remove();
+    return Boolean(window.__cspXssRan);
+  });
+  setSyntheticProbe(false);
+  assert.equal(inlineEventRan, false, 'inline onerror XSS handler must be blocked by enforced CSP');
+  assert.ok(
+    syntheticViolations.some((v) => v.startsWith('script-src')),
+    'enforced CSP must emit a script-src securitypolicyviolation for blocked inline handler',
+  );
 
   await expect(page.getByRole('heading', { name: /One workspace/i })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Log In', exact: true })).toBeVisible();
@@ -222,8 +270,9 @@ test('signed-in onboarding saves a real private PDF to Documents and transitions
   await expect(page.locator('#view-splash')).toBeVisible();
   await page.waitForURL(app + '/calendar', { timeout: 15000 });
 
-  // Verify zero AI assistant entry in student workspace
-  await expect(page.getByRole('button', { name: /assistant|^AI$|ask AI|AI suggest/i })).toHaveCount(0);
+  // The assistant has a dedicated entry and no inline actions.
+  await expect(page.getByRole('button', { name: /^(AI Assistant|AI)$/ }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /ask AI|AI suggest/i })).toHaveCount(0);
 
   // Verify uploaded PDF is persisted in both Supabase DB and /documents UI
   const savedRows = data(await admin.from('documents').select('id, title, storage_path').eq('owner_id', user.id));

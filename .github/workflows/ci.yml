@@ -39,8 +39,8 @@ jobs:
 
       - name: Check TypeScript
         run: npm run typecheck
-      - name: Check operator CLI, offline recovery journal, L2 evaluator, Adaptive RAG core, L3 gateway/tutor/studio core, L4 preflight, and workspace layout
-        run: node --test scripts/test-ai-cli.mjs scripts/test-ai-journal.mjs scripts/test-ai-l2-eval.mjs scripts/test-ai-retrieval.mjs scripts/test-ai-packing.mjs scripts/test-ai-gateway-policy.mjs scripts/test-ai-tutor.mjs scripts/test-ai-studio.mjs scripts/test-ai-studio-api.mjs scripts/test-ai-studio-governance.mjs scripts/test-ai-l4-readiness.mjs scripts/test-ai-containment.mjs scripts/test-ai-request.mjs scripts/test-ai-pdf.mjs scripts/test-ai-hardening.mjs scripts/test-ai-openrouter.mjs scripts/test-workspace-layout.mjs
+      - name: Check operator CLI, offline recovery journal, L2 evaluator, Adaptive RAG core, L3 gateway/tutor/studio core, L4 preflight, security hardening, and workspace layout
+        run: node --test scripts/test-ai-cli.mjs scripts/test-ai-journal.mjs scripts/test-ai-l2-eval.mjs scripts/test-ai-retrieval.mjs scripts/test-ai-packing.mjs scripts/test-ai-gateway-policy.mjs scripts/test-ai-tutor.mjs scripts/test-ai-studio.mjs scripts/test-ai-studio-api.mjs scripts/test-ai-studio-governance.mjs scripts/test-ai-l4-readiness.mjs scripts/test-ai-containment.mjs scripts/test-ai-request.mjs scripts/test-ai-pdf.mjs scripts/test-ai-hardening.mjs scripts/test-ai-openrouter.mjs scripts/test-security-hardening.mjs scripts/test-workspace-layout.mjs
 
       - name: Test assistant routing, model responses, and crop grants
         run: |
@@ -67,6 +67,8 @@ jobs:
         run: node --test scripts/test-ai-l2-local.mjs
       - name: Verify parallel Postgres ledger contention and failure recovery
         run: node --test scripts/test-ai-ledger-contention.mjs
+      - name: Run concurrent two-account workspace load and isolation benchmark
+        run: node --test scripts/test-workspace-benchmark.mjs
 
       - name: Verify isolated French PDF fixture and pinned extraction
         run: |
@@ -99,7 +101,7 @@ jobs:
       - name: Build with local Supabase
         run: npm run build
 
-      - name: Smoke test the production build
+      - name: Smoke test the production build, CSP/MFA hardening, and Chrome browser E2E suites
         run: |
           log="$RUNNER_TEMP/getstudy-next.log"
           node_modules/.bin/next start --hostname 127.0.0.1 --port 3100 > "$log" 2>&1 &
@@ -115,3 +117,10 @@ jobs:
           status=$(supabase status -o json)
           worker_key=$(jq -er '.SERVICE_ROLE_KEY | strings | select(test("^[A-Za-z0-9_.-]+$"))' <<< "$status")
           SUPABASE_INDEXER_KEY="$worker_key" GETSTUDY_TEST_APP_URL=http://127.0.0.1:3100 node scripts/test-assistant-ask.mjs
+          GETSTUDY_TEST_APP_URL=http://127.0.0.1:3100 node --test scripts/test-security-hardening.mjs
+          python3 -m venv "$RUNNER_TEMP/worker-venv"
+          "$RUNNER_TEMP/worker-venv/bin/pip" install --only-binary=:all: -r scripts/pdf-indexer-requirements.txt
+          mkdir -p "$RUNNER_TEMP/pw"
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm --prefix "$RUNNER_TEMP/pw" install --ignore-scripts --no-save --no-audit playwright@1.59.1
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" GETSTUDY_TEST_PORT=3100 GETSTUDY_PYTHON="$RUNNER_TEMP/worker-venv/bin/python" \
+            node --test --test-concurrency=1 scripts/test-ui-entry.cjs scripts/test-curriculum.cjs scripts/test-admin-ai-e2e.cjs scripts/test-clean-workspace.cjs

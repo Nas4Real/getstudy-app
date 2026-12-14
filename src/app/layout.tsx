@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { connection } from 'next/server';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -7,7 +8,10 @@ export const metadata: Metadata = {
   description: 'Your academic workspace.',
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  // Opt into per-request dynamic rendering so Next.js injects the request CSP nonce
+  // from src/proxy.ts onto all framework and RSC hydration scripts.
+  await connection();
   return (
     <html lang="en" data-scroll-behavior="smooth" className="dark">
       <head>

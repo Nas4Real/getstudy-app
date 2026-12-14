@@ -12,7 +12,7 @@ function data({ data, error }) {
   return data;
 }
 
-async function workspace(t) {
+async function workspace(t, allowSearch = false) {
   const status = JSON.parse(execFileSync(process.env.SUPABASE_CLI || 'supabase', ['status', '-o', 'json'], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
   }));
@@ -24,36 +24,57 @@ async function workspace(t) {
   t.after(async () => {
     const rows = data(await admin.from('documents').select('storage_path').eq('owner_id', user.id));
     if (rows.length) data(await admin.storage.from('study-documents').remove(rows.map(row => row.storage_path)));
+    if (rows.length) data(await admin.from('documents').delete().eq('owner_id', user.id));
     data(await admin.auth.admin.deleteUser(user.id));
   });
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const errors = [];
+  await page.exposeFunction('__reportCspViolation', (detail) => {
+    errors.push('CSP violation: ' + detail);
+  });
+  await page.addInitScript(() => {
+    window.addEventListener('securitypolicyviolation', (event) => {
+      if (typeof window.__reportCspViolation === 'function') {
+        window.__reportCspViolation(`${event.violatedDirective}:${event.blockedURI || 'inline'}`);
+      }
+    });
+  });
   page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error' && /Content Security Policy|Refused to/i.test(msg.text())) {
+      errors.push('CSP console error: ' + msg.text());
+    }
+  });
   page.on('request', request => {
     const url = new URL(request.url());
-    if (url.pathname.startsWith('/api/assistant')) errors.push('Unexpected assistant request');
+    if (url.pathname.startsWith('/api/assistant') &&
+        !(allowSearch && url.origin === app && url.pathname === '/api/assistant/ask' &&
+          request.method() === 'POST' && request.postDataJSON().generate === false)) {
+      errors.push('Unexpected assistant request');
+    }
     if (url.pathname.startsWith('/rest/v1/')) assert.equal(url.origin, api);
   });
   const button = name => page.getByRole('button', { name, exact: true });
-  const noAssistant = async () => {
-    await expect(page.getByRole('button', { name: /assistant|^AI$|ask AI|AI suggest/i })).toHaveCount(0);
+  const checkAssistantNav = async () => {
+    await expect(page.getByRole('button', { name: /^(AI Assistant|AI)$/ }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /ask AI|AI suggest/i })).toHaveCount(0);
   };
   page.setDefaultTimeout(15000);
-  await page.goto(app + '/dashboard');
+  await page.goto(app + (allowSearch ? '/ai-assistant' : '/dashboard'));
   await page.waitForURL(app + '/login');
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password').fill(password);
   await button('Sign in').click();
   await page.waitForURL(app + '/dashboard');
   await expect(button('Subjects')).toBeVisible({ timeout: 20000 });
-  await noAssistant();
-  return { page, admin, user, button, errors, noAssistant };
+  await checkAssistantNav();
+  return { page, admin, user, button, errors, checkAssistantNav, serviceKey: status.SERVICE_ROLE_KEY };
 }
 
 test('signed-in navigation, personal data and mobile controls', async (t) => {
-  const { page, button, errors, noAssistant } = await workspace(t);
+  const { page, button, errors, checkAssistantNav } = await workspace(t);
   await button('New Task').first().click();
   const dialog = page.getByRole('dialog', { name: 'Add New Task' });
   const title = 'Réviser la démonstration';
@@ -94,16 +115,16 @@ test('signed-in navigation, personal data and mobile controls', async (t) => {
     await button(label).first().click();
     await page.waitForURL(app + '/' + label.toLowerCase());
     await expect(page.locator('main h1, main h2').first()).toBeVisible();
-    await noAssistant();
+    await checkAssistantNav();
   }
   for (const width of [1024, 768, 320]) {
     await page.setViewportSize({ width, height: 800 });
-    await noAssistant();
+    await checkAssistantNav();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   }
   await button('Open navigation menu').click();
   await expect(page.getByRole('dialog', { name: 'Navigation' })).toBeVisible();
-  await noAssistant();
+  await checkAssistantNav();
   await page.keyboard.press('Escape');
   await button('Overview').click();
   await page.waitForURL(app + '/dashboard');
@@ -238,7 +259,7 @@ test('desktop documents retry, download original bytes, and remove the file', as
 });
 
 test('manual flashcards retain review progress, edits, notes, and cross-device sync only for the signed-in account', async (t) => {
-  const { page, button, admin, errors } = await workspace(t);
+  const { page, button, admin, errors, user: reviewer } = await workspace(t);
   await button('Flashcards').click();
   await button('New Card').first().click();
   const title = 'Dérivée de sinus';
@@ -268,8 +289,36 @@ test('manual flashcards retain review progress, edits, notes, and cross-device s
   await expect(page.getByText('Saved', { exact: true })).toBeVisible();
   await page.getByText('I remember the answer').click();
   await expect(page.getByText('cosinus', { exact: true }).first()).toBeVisible();
+  // Lose the first response after the server commits. Retrying must not score twice.
+  const reviewRoute = '**/rest/v1/rpc/record_flashcard_session';
+  const submitted = [];
+  await page.route(reviewRoute, async route => {
+    submitted.push(route.request().postDataJSON().p_session_id);
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    if (submitted.length === 1) {
+      await route.fulfill({ status: 503, json: { message: 'Response lost' } });
+    } else {
+      await route.fulfill({ response });
+    }
+  });
+  await button('Finish Session').click();
+  await expect(page.getByText('Could not save review progress. Please try again.')).toBeVisible();
   await button('Finish Session').click();
   await expect(page.getByText('Session complete', { exact: true })).toBeVisible();
+  assert.ok(submitted[0]);
+  assert.deepEqual(submitted, [submitted[0], submitted[0]]);
+  const reviewed = data(await admin.from('flashcards').select('review_count,correct_count,streak')
+    .eq('owner_id', reviewer.id).single());
+  assert.deepEqual(reviewed, { review_count: 1, correct_count: 1, streak: 1 });
+  await button('Practice Again').click();
+  await page.getByText('I remember the answer').click();
+  await button('Finish Session').click();
+  await expect(page.getByText('Session complete', { exact: true })).toBeVisible();
+  assert.equal(submitted.length, 3);
+  assert.notEqual(submitted[2], submitted[0]);
+  const repeated = data(await admin.from('flashcards').select('review_count').eq('owner_id', reviewer.id).single());
+  assert.equal(repeated.review_count, 2);
   await page.reload();
   await expect(page.getByRole('button', { name: /Study Due.*0/ })).toBeDisabled();
 
@@ -310,20 +359,352 @@ test('manual flashcards retain review progress, edits, notes, and cross-device s
   assert.deepEqual(errors, []);
 });
 
-test('dashboard notifications open saved account preferences without an assistant entry', async (t) => {
-  const { page, button, noAssistant, errors } = await workspace(t);
+test('flashcards paginate across 65 due cards, search page 2 on the server, and study beyond page 1', async (t) => {
+  const { page, admin, user, button, errors } = await workspace(t);
+  const subject = data(await admin.from('subjects').insert({
+    owner_id: user.id, name: 'Analyse', color: '#38bdf8',
+  }).select('id').single());
+
+  const baseTime = Date.UTC(2026, 11, 1, 10, 0, 0);
+  const seededCards = Array.from({ length: 65 }, (_, idx) => {
+    const num = idx + 1;
+    const isOldestPage2 = num === 1;
+    return {
+      owner_id: user.id,
+      subject_id: num <= 40 ? subject.id : null,
+      front: isOldestPage2 ? 'Théorème Bolzano 50%_ unique' : `Carte pagination ${String(num).padStart(2, '0')}`,
+      back: `Réponse ${num}`,
+      next_review_date: '2020-01-01',
+      created_at: new Date(baseTime + num * 1000).toISOString(),
+    };
+  });
+  data(await admin.from('flashcards').insert(seededCards));
+
+  await button('Flashcards').click();
+  await page.waitForURL(app + '/flashcards');
+
+  // Initial page loads 50 rows while server-side deck summary reflects all 65 due cards
+  await expect(page.getByRole('button', { name: /Study Due.*65/ })).toBeEnabled();
+  await expect(page.getByText('Showing 50 loaded of 65 total cards', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(50);
+  await expect(page.getByText('Théorème Bolzano 50%_ unique', { exact: true })).toHaveCount(0);
+
+  // Study Due launches a 65-card session from the server before loading page 2
+  await page.getByRole('button', { name: /Study Due.*65/ }).click();
+  await expect(page.getByText('01 / 65', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Exit study session' }).click();
+
+  // Server-side search finds the oldest page-2 card with literal LIKE wildcard chars (% and _)
+  const searchInput = page.getByPlaceholder('Search across all prompts, subjects, and formulas...');
+  await searchInput.fill('Bolzano 50%_');
+  await expect(page.getByText('Théorème Bolzano 50%_ unique', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(1);
+
+  // Clear search, interrupt an in-flight Load more with a search change to verify no loadingMore deadlock,
+  // then load page 2 via keyset pagination cleanly
+  await searchInput.fill('');
+  await expect(page.getByText('Showing 50 loaded of 65 total cards', { exact: true })).toBeVisible();
+  let releaseDelayedPage2;
+  let markPage2Handled;
+  const delayedPage2 = new Promise((resolve) => { releaseDelayedPage2 = resolve; });
+  const page2Handled = new Promise((resolve) => { markPage2Handled = resolve; });
+  let intercepted = false;
+  await page.route('**/rest/v1/rpc/list_flashcards_page', async (route) => {
+    const body = route.request().method() === 'POST' ? route.request().postDataJSON() : null;
+    if (!intercepted && body && body.p_cursor_id) {
+      intercepted = true;
+      await delayedPage2;
+      await route.fulfill({ status: 503, json: { message: 'Interrupted page 2' } });
+      markPage2Handled();
+      return;
+    }
+    await route.continue();
+  });
+  await button('Load more cards').click();
+  await searchInput.fill('Bolzano 50%_');
+  await expect(page.getByText('Théorème Bolzano 50%_ unique', { exact: true })).toBeVisible();
+  releaseDelayedPage2();
+  await page2Handled;
+  await page.unroute('**/rest/v1/rpc/list_flashcards_page');
+  await searchInput.fill('');
+  await expect(page.getByText('Showing 50 loaded of 65 total cards', { exact: true })).toBeVisible();
+  await expect(button('Load more cards')).toBeEnabled();
+  await button('Load more cards').click();
+  await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(65);
+  await expect(page.getByText('Théorème Bolzano 50%_ unique', { exact: true })).toBeVisible();
+  await expect(button('Load more cards')).toHaveCount(0);
+  assert.deepEqual(errors, []);
+});
+
+test('dashboard notifications open saved account preferences without triggering assistant requests', async (t) => {
+  const { page, button, checkAssistantNav, errors } = await workspace(t);
   await button('Notifications').click();
   await button('Open Full Notifications Screen').click();
   await page.waitForURL(app + '/notifications');
-  await noAssistant();
+  await checkAssistantNav();
   await button('Notification settings').click();
   const option = page.getByRole('switch', { name: 'Morning of Exam' });
   await expect(option).toHaveAttribute('aria-checked', 'true');
-  await noAssistant();
+  await checkAssistantNav();
   await option.click();
   await button('Save Preferences').click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.reload();
   await expect(option).toHaveAttribute('aria-checked', 'false');
+  assert.deepEqual(errors, []);
+});
+
+test('assistant searches a private upload and chapter, cites the page, and clears session history', async t => {
+  const { page, admin, user, button, errors } = await workspace(t, true);
+  await button('AI Assistant').click();
+  await page.waitForURL(app + '/ai-assistant');
+  const input = page.getByLabel('Ask about your course');
+  await expect(input).toBeVisible();
+  await expect(button('Voice input')).toBeDisabled();
+  await input.fill('énergie');
+  await input.press('Enter');
+  await expect(page.getByText(/Choose a document or chapter/)).toBeVisible({ timeout: 12000 });
+  await button('New Chat').click();
+  await button('Upload to Documents').click();
+  const dialog = page.getByRole('dialog', { name: 'Upload Documents' });
+  const sheet = await page.context().browser().newPage();
+  const excerpt = 'Le joule mesure une énergie.';
+  await sheet.setContent('<p>' + excerpt + '</p>');
+  const file = { name: 'energie.pdf', mimeType: 'application/pdf', buffer: await sheet.pdf() };
+  await sheet.close();
+  await dialog.locator('input[type=file]').setInputFiles(file);
+  await dialog.getByLabel('Title for energie.pdf').fill('Énergie');
+  await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const doc = data(await admin.from('documents').select('id').eq('owner_id', user.id).single());
+  const [source] = data(await admin.rpc('get_document_index_source', { p_document_id: doc.id }));
+  data(await admin.rpc('replace_document_pdf_passages', {
+    p_document_id: doc.id, p_storage_object_id: source.storage_object_id, p_storage_version: source.storage_version,
+    p_passages: [{ page_number: 1, passage_number: 1, passage: excerpt }],
+  }));
+  const subject = data(await admin.from('subjects').insert({
+    owner_id: user.id, name: 'Sciences', color: '#06b6d4',
+  }).select('id').single());
+  const chapter = data(await admin.from('chapters').insert({
+    owner_id: user.id, subject_id: subject.id, title: 'Physique', number: 1,
+  }).select('id').single());
+  data(await admin.from('chapter_documents').insert({ owner_id: user.id, chapter_id: chapter.id, document_id: doc.id }));
+  await input.fill('joule');
+  const response = page.waitForResponse(app + '/api/assistant/ask');
+  await button('Send message').click();
+  assert.equal((await response).request().postDataJSON().documentId, doc.id);
+  await expect(page.getByText(excerpt)).toBeVisible();
+  const opened = page.context().waitForEvent('page');
+  await page.getByRole('button', { name: /Énergie · p. 1/ }).click();
+  const pdf = await opened;
+  await pdf.waitForURL(/#page=1$/);
+  await pdf.close();
+  await button('New Chat').click();
+  await button('Browse Chapters').click();
+  await page.getByRole('button', { name: /Physique/ }).click();
+  await input.fill('joule');
+  await input.press('Enter');
+  await expect(page.getByText(excerpt)).toBeVisible();
+  await button('Dashboard').click();
+  await page.waitForURL(app + '/dashboard');
+  await button('AI Assistant').click();
+  await button('Open conversation history').click();
+  await page.getByPlaceholder('Search history...').fill('joule');
+  await expect(button('Delete joule')).toHaveCount(2);
+  await button('Delete joule').last().click();
+  await expect(button('Delete joule')).toHaveCount(1);
+  await page.reload();
+  await button('Open conversation history').click();
+  await expect(page.getByText('No conversations yet.')).toBeVisible();
+  await button('Close conversation history').click();
+  await button('Search Documents').click();
+  await page.getByLabel('Search by title').fill('Énerg');
+  await button('Search').click();
+  await page.getByRole('button', { name: /Énergie.*energie.pdf/ }).click();
+  await button('Remove attachment').click();
+  await input.fill('joule dans «Énergie»');
+  await input.press('Enter');
+  await expect(page.getByText(excerpt)).toBeVisible();
+  const rateLimited = route => route.fulfill({ status: 429, json: { error: { code: 'rate_limited' } } });
+  await page.route('**/api/assistant/ask', rateLimited, { times: 1 });
+  await input.fill('joule dans «Énergie»');
+  await input.press('Enter');
+  await expect(page.getByText(/Too many questions/)).toBeVisible();
+  await button('Retry').click();
+  await expect(page.getByText(excerpt)).toHaveCount(2);
+  assert.deepEqual(errors, []);
+});
+
+test('workspace caches tab switches, invalidates cross-panel mutations, and isolates accounts on sign-out', async (t) => {
+  const { page, admin, user, button, errors } = await workspace(t);
+  const taskTitle = 'Cache test ' + randomUUID().slice(0, 8);
+  data(await admin.from('tasks').insert({
+    owner_id: user.id,
+    title: taskTitle,
+    due_date: new Date().toISOString().slice(0, 10),
+    priority: 'medium',
+  }));
+
+  // Reload so the seeded task is present on initial dashboard load
+  await page.reload();
+  await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
+
+  // Track Supabase RPC/table reads across tab navigation
+  let dashboardRpcCount = 0;
+  let tasksRpcCount = 0;
+  let unreadHeadCount = 0;
+  page.on('request', (req) => {
+    const url = req.url();
+    if (url.includes('/rest/v1/rpc/get_task_dashboard')) dashboardRpcCount += 1;
+    if (url.includes('/rest/v1/rpc/list_tasks')) tasksRpcCount += 1;
+    if (url.includes('/rest/v1/notifications') && req.method() === 'HEAD') unreadHeadCount += 1;
+  });
+
+  // Switch Dashboard -> Tasks (1st visit fetches) -> Calendar -> Dashboard (cached!) -> Tasks (cached!)
+  await button('Tasks').click();
+  await page.waitForURL(app + '/tasks');
+  await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
+  assert.equal(tasksRpcCount, 1);
+
+  await button('Calendar').click();
+  await page.waitForURL(app + '/calendar');
+  await expect(page.locator('main h1, main h2').first()).toBeVisible();
+
+  await button('Dashboard').click();
+  await page.waitForURL(app + '/dashboard');
+  await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
+  assert.equal(dashboardRpcCount, 0, 'returning to Dashboard within TTL should serve from account-scoped cache');
+
+  await button('Tasks').click();
+  await page.waitForURL(app + '/tasks');
+  await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
+  assert.equal(tasksRpcCount, 1, 'returning to Tasks within TTL should serve from account-scoped cache');
+  assert.equal(unreadHeadCount, 0, 'navigating between cached tabs should not poll unread notifications');
+
+  // Mutating a task on Tasks invalidates Dashboard cache so Overview sees updated state immediately
+  await button('Mark ' + taskTitle + ' as completed').click();
+  await expect(page.getByRole('tab', { name: /^Completed 1$/ })).toBeVisible();
+  await button('Dashboard').click();
+  await page.waitForURL(app + '/dashboard');
+  await expect(page.getByText(taskTitle, { exact: true })).toHaveCount(0);
+  assert.ok(dashboardRpcCount >= 1, 'completing a task must invalidate Dashboard cache');
+
+  // Sign out as Account A and sign in as Account B in the same browser tab: zero cached bleed
+  await button('Settings').first().click();
+  await page.getByRole('button', { name: /sign out/i }).last().click();
+  await page.waitForURL(app + '/login');
+  const emailB = 'cache-b-' + randomUUID() + '@example.com';
+  const passwordB = randomUUID() + '!9Q';
+  const { user: userB } = data(await admin.auth.admin.createUser({ email: emailB, password: passwordB, email_confirm: true }));
+  t.after(async () => data(await admin.auth.admin.deleteUser(userB.id)));
+  await page.getByLabel('Email').fill(emailB);
+  await page.getByLabel('Password').fill(passwordB);
+  await button('Sign in').click();
+  await page.waitForURL(app + '/dashboard');
+  await button('Tasks').click();
+  await page.waitForURL(app + '/tasks');
+  await expect(page.getByRole('tab', { name: /^Pending 0$/ })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /^Completed 0$/ })).toBeVisible();
+  await expect(page.getByText(taskTitle, { exact: true })).toHaveCount(0);
+  assert.deepEqual(errors, []);
+});
+
+test('documents display live indexing status, support worker completion and manual retry, and purge queue jobs on delete', async (t) => {
+  const { page, admin, button, errors, serviceKey } = await workspace(t);
+  data(await admin.rpc('purge_orphaned_pdf_index_jobs'));
+
+  const makePdf = async (bodyText) => {
+    const sheet = await page.context().browser().newPage();
+    await sheet.setContent(`<p style="font-size:18px">${bodyText}</p>`);
+    const buffer = await sheet.pdf();
+    await sheet.close();
+    return buffer;
+  };
+
+  await button('Documents').click();
+  await page.waitForURL(app + '/documents');
+
+  // 1. Upload a PDF -> starts as Queued
+  await button('Upload').click();
+  const dialog = page.getByRole('dialog', { name: 'Upload Documents' });
+  const pdf1 = await makePdf('Chapitre 3 : Théorème de Cauchy et systèmes linéaires.');
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'analyse-p3.pdf', mimeType: 'application/pdf', buffer: pdf1,
+  });
+  await dialog.getByLabel('Title for analyse-p3.pdf').fill('Analyse Phase 3');
+  await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const row1 = page.getByRole('button', { name: /Analyse Phase 3/ });
+  await expect(row1.locator('[data-testid="doc-index-badge"]')).toHaveAttribute('data-status', 'queued');
+
+  // 2. Run the continuous indexing worker (--once) and verify --health telemetry
+  const pyBin = process.env.GETSTUDY_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const workerEnv = {
+    ...process.env,
+    SUPABASE_URL: api,
+    SUPABASE_INDEXER_KEY: serviceKey,
+    GETSTUDY_PDF_SEMANTIC: '0',
+  };
+  execFileSync(
+    pyBin,
+    ['scripts/index_pdf.py', '--worker', '--once', '--worker-id', 'e2e-phase3-worker'],
+    { env: workerEnv, stdio: 'pipe' },
+  );
+  const healthRaw = execFileSync(pyBin, ['scripts/index_pdf.py', '--health'], {
+    env: workerEnv,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const health = JSON.parse(healthRaw);
+  assert.ok(health.recent_24h.published_count >= 1, 'health summary should record published job');
+  assert.ok(
+    health.workers.list.some((w) => w.worker_id === 'e2e-phase3-worker'),
+    'health summary should include the worker heartbeat',
+  );
+
+  // 3. Reload -> badge transitions to Indexed and modal hides Retry button
+  await page.reload();
+  await expect(row1.locator('[data-testid="doc-index-badge"]')).toHaveAttribute('data-status', 'ready');
+  await row1.click();
+  const statusBox1 = page.locator('[data-testid="document-index-status"]');
+  await expect(statusBox1).toContainText('Indexed');
+  await expect(page.getByRole('button', { name: 'Retry indexing' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close document details' }).click();
+
+  // 4. Upload a second PDF, simulate a failed job, retry from modal, then delete -> 0 orphaned jobs
+  await button('Upload').click();
+  const dialog2 = page.getByRole('dialog', { name: 'Upload Documents' });
+  const pdf2 = await makePdf('Annexe : Méthode de variation de la constante.');
+  await dialog2.locator('input[type=file]').setInputFiles({
+    name: 'retry-p3.pdf', mimeType: 'application/pdf', buffer: pdf2,
+  });
+  await dialog2.getByLabel('Title for retry-p3.pdf').fill('Retry Test PDF');
+  await dialog2.getByRole('button', { name: 'Upload', exact: true }).click();
+  await expect(dialog2).toHaveCount(0);
+
+  const claimed = data(await admin.rpc('claim_pdf_index_job_v2'));
+  assert.equal(claimed.length, 1);
+  data(await admin.rpc('finish_pdf_index_job', {
+    p_job_id: claimed[0].job_id,
+    p_attempt: claimed[0].attempt,
+    p_outcome: 'failed',
+  }));
+
+  await page.reload();
+  const row2 = page.getByRole('button', { name: /Retry Test PDF/ });
+  await expect(row2.locator('[data-testid="doc-index-badge"]')).toHaveAttribute('data-status', 'failed');
+  await row2.click();
+  await expect(page.locator('[data-testid="document-index-status"]')).toContainText('Index failed');
+  await page.getByRole('button', { name: 'Retry indexing' }).click();
+  await expect(page.locator('[data-testid="document-index-status"]')).toContainText('Queued');
+
+  // Deleting the queued document must purge its PGMQ job immediately
+  await button('Delete').click();
+  await button('Confirm delete').click();
+  await expect(row2).toHaveCount(0);
+
+  const postDeleteHealth = data(await admin.rpc('get_pdf_index_health'));
+  assert.equal(postDeleteHealth.queue.queued_count, 0, 'deleting a queued PDF must leave zero orphaned PGMQ jobs');
   assert.deepEqual(errors, []);
 });
