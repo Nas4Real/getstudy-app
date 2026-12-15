@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import type { AskResult, Citation } from '@/lib/workspace/assistant';
+import type { AskGenerationResult } from '@/lib/ai/tutor-types';
 
 export type Source = { id: string; name: string; kind: 'chapter' | 'document' };
 export type Message = {
@@ -11,9 +12,11 @@ export type Message = {
   timestamp: string;
   attachments?: Source[];
   citations?: Citation[];
+  generation?: AskGenerationResult;
   choices?: Extract<AskResult, { status: 'choose_document' }>['documents'];
   question?: string;
   retry?: boolean;
+  requestIdempotencyKey?: string;
   source?: Source;
 };
 

@@ -1476,6 +1476,50 @@ export type Database = {
         Args: { p_expected_payload_sha256: string; p_proposal_id: string }
         Returns: Json
       }
+      course_ai_claim_dispatch: {
+        Args: { p_attempt_id: string; p_user_id: string }
+        Returns: Json
+      }
+      course_ai_get_active_routing_state: {
+        Args: {
+          p_environment?: string
+          p_period_key?: string | null
+          p_user_id?: string | null
+        }
+        Returns: Json
+      }
+      course_ai_reserve_attempt: {
+        Args: {
+          p_capability: string
+          p_endpoint_id: string
+          p_est_input_tokens: number
+          p_est_output_tokens: number
+          p_idempotency_key: string
+          p_job_id: string | null
+          p_payload_sha256: string
+          p_period_key: string
+          p_quota_group: string
+          p_run_id: string | null
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      course_ai_settle_attempt: {
+        Args: {
+          p_attempt_id: string
+          p_cached_input_tokens?: number | null
+          p_http_status?: number | null
+          p_input_tokens: number
+          p_outcome: string
+          p_output_tokens: number
+          p_reasoning_output_tokens?: number | null
+          p_receipt_id: string | null
+          p_reported_micro_usd?: number | null
+          p_retry_after_sec?: number | null
+          p_served_model_revision?: string | null
+        }
+        Returns: Json
+      }
       create_ai_action_proposal: {
         Args: {
           p_action_kind: string
@@ -1488,6 +1532,16 @@ export type Database = {
       get_ai_tutor_preferences: {
         Args: Record<PropertyKey, never>
         Returns: Json
+      }
+      get_assistant_document_provenance: {
+        Args: {
+          p_document_ids: string[]
+        }
+        Returns: {
+          document_id: string
+          source_sha256: string
+          storage_version: string
+        }[]
       }
       list_ai_action_proposals: {
         Args: { p_limit?: number }

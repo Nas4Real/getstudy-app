@@ -1,6 +1,7 @@
 import { requireAuthenticatedStudent } from '@/lib/ai/assistant-tools-auth';
 import {
   NO_STORE_HEADERS,
+  mapProposalRpcErrorStatus,
   readBoundedJsonBody,
   toolProblem,
   verifySameOriginMutation,
@@ -70,7 +71,8 @@ export async function PUT(request: Request) {
     if (error) return toolProblem('temporarily_unavailable', 503);
     if (data === null) return toolProblem('sign_in_required', 401);
     if (typeof data === 'object' && data !== null && 'error' in data && typeof (data as Record<string, unknown>).error === 'string') {
-      return toolProblem(String((data as Record<string, unknown>).error), 400);
+      const errCode = String((data as Record<string, unknown>).error);
+      return toolProblem(errCode, mapProposalRpcErrorStatus(errCode));
     }
 
     return Response.json(

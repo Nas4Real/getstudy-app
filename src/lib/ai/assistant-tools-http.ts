@@ -119,6 +119,8 @@ export async function readBoundedJsonBody(
 
 export function mapProposalRpcErrorStatus(code: string): number {
   switch (code) {
+    case 'account_ai_paused':
+      return 403;
     case 'proposal_not_found':
     case 'subject_not_found':
       return 404;
@@ -130,6 +132,8 @@ export function mapProposalRpcErrorStatus(code: string): number {
       return 409;
     case 'too_many_pending_proposals':
       return 429;
+    case 'global_ai_disabled':
+      return 503;
     default:
       return 400;
   }

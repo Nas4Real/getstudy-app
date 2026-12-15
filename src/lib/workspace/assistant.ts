@@ -18,6 +18,7 @@ import {
   selectExpansionAnchors,
   type PassageContinuation,
 } from '../ai/corrective-retrieval.ts';
+import type { AskGenerationResult } from '../ai/tutor-types.ts';
 
 type Client = SupabaseClient<Database>;
 type Passage = Database['public']['Functions']['search_chapter_document_passages']['Returns'][number];
@@ -28,6 +29,7 @@ export type AskInput = {
   documentId?: string;
   documentName?: string;
   generate?: boolean;
+  clientRequestId?: string;
 };
 
 type Scope = { documentId: string } | { chapterId: string };
@@ -39,11 +41,17 @@ export type Citation = {
   excerpt: string;
   mimeType: string;
   extractionMethod: string;
+  sourceVersion?: string;
+  sourceSha256?: string;
+  parserRevision?: string;
+  charStart?: number;
+  charEnd?: number;
   continuations?: PassageContinuation[];
 };
 
 export type AskResult =
   | { status: 'needs_scope' | 'not_found' | 'not_indexed' | 'indexing' | 'index_failed' | 'no_evidence' }
+  | { status: 'chat'; reply: string }
   | { status: 'choose_document'; documents: DocumentChoice[] }
   | {
       status: 'evidence';
@@ -52,9 +60,11 @@ export type AskResult =
       discoveredDocuments?: DocumentChoice[];
       retrievalMode?: 'hybrid' | 'lexical';
       correctiveApplied?: boolean;
+      generation?: AskGenerationResult;
     };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const clientRequestIdRe = /^[A-Za-z0-9._:-]{8,128}$/;
 const namedReference = /\b(?:document|fichier|pdf|file|dans|in)\s+(?:(?:intitulée?|nommée?|called|named)\s+)?(?:«([^«»]+)»|“([^“”]+)”|"([^"]+)")/iu;
 const exerciseReference = /\b(exercice|exercise)\s+(?:(?:n[°ºo]\.?|numéro|number)\s*|#\s*)?(\d{1,8}(?:\.\d{1,8}){0,2}\p{L}{0,3})(?![\p{L}\p{M}\p{N}]|\.\d)/iu;
 const stopWords = new Set(('a à ai au aux avec ce ces cet cette comment dans de des du d elle est et il ils je l la le les leur lui ' +
@@ -67,14 +77,28 @@ export function parseAskInput(value: unknown): AskInput | null {
   if (typeof body.question !== 'string') return null;
   const question = body.question.trim().normalize('NFC');
   if (!question || [...question].length > 300 || question.includes('\0')) return null;
-  const { chapterId, documentId, documentName, generate } = body;
+  const { chapterId, documentId, documentName, generate, clientRequestId } = body;
   if (chapterId !== undefined && (typeof chapterId !== 'string' || !uuid.test(chapterId))) return null;
   if (documentId !== undefined && (typeof documentId !== 'string' || !uuid.test(documentId))) return null;
   if (documentName !== undefined && typeof documentName !== 'string') return null;
   if (generate !== undefined && typeof generate !== 'boolean') return null;
+  if (
+    clientRequestId !== undefined &&
+    (typeof clientRequestId !== 'string' || !clientRequestIdRe.test(clientRequestId.trim()))
+  ) {
+    return null;
+  }
   const name = documentName?.trim().normalize('NFC');
   if (name !== undefined && (!name || [...name].length > 255 || name.includes('\0'))) return null;
-  return { question, chapterId, documentId, documentName: name, generate };
+  const trimmedReqId = clientRequestId?.trim();
+  return {
+    question,
+    chapterId,
+    documentId,
+    documentName: name,
+    generate,
+    ...(trimmedReqId ? { clientRequestId: trimmedReqId } : {}),
+  };
 }
 
 function extractWords(text: string): string[] {
@@ -160,18 +184,62 @@ function mapCitations(passages: readonly Pick<Passage, 'document_id' | 'title' |
   }));
 }
 
+export async function hydrateCitationProvenance(
+  client: Client,
+  citations: Citation[],
+): Promise<Citation[]> {
+  if (citations.length === 0) return citations;
+  const docIds = [...new Set(citations.map((c) => c.documentId))];
+  try {
+    const rpcClient = client as unknown as {
+      rpc: (
+        fn: string,
+        args: Record<string, unknown>,
+      ) => Promise<{
+        data: ReadonlyArray<{
+          document_id: string;
+          storage_version: string;
+          source_sha256: string;
+        }> | null;
+        error: unknown;
+      }>;
+    };
+    const res = await rpcClient.rpc('get_assistant_document_provenance', {
+      p_document_ids: docIds,
+    });
+    if (!res || res.error || !Array.isArray(res.data) || res.data.length === 0) {
+      return citations;
+    }
+    const byDoc = new Map(res.data.map((r) => [r.document_id, r]));
+    return citations.map((c) => {
+      const prov = byDoc.get(c.documentId);
+      if (!prov) return c;
+      return {
+        ...c,
+        sourceVersion: prov.storage_version,
+        sourceSha256: prov.source_sha256,
+      };
+    });
+  } catch {
+    return citations;
+  }
+}
+
 async function expandCitationsWithNeighbors(
   client: Client,
   citations: Citation[],
-  options: { readonly isExerciseQuery: boolean; readonly chapterId?: string },
+  options: { readonly isExerciseQuery: boolean; readonly chapterId?: string; readonly includeProvenance?: boolean },
 ): Promise<Citation[]> {
   const anchors = selectExpansionAnchors(citations, { isExerciseQuery: options.isExerciseQuery });
-  if (anchors.length === 0) return citations;
-  const { data: neighbors } = await client.rpc('get_assistant_passage_neighbors', {
-    p_anchors: anchors,
-    ...(options.chapterId ? { p_chapter_id: options.chapterId } : {}),
-  }).throwOnError();
-  return attachPassageContinuations(citations, neighbors, { isExerciseQuery: options.isExerciseQuery });
+  let enriched = citations;
+  if (anchors.length > 0) {
+    const { data: neighbors } = await client.rpc('get_assistant_passage_neighbors', {
+      p_anchors: anchors,
+      ...(options.chapterId ? { p_chapter_id: options.chapterId } : {}),
+    }).throwOnError();
+    enriched = attachPassageContinuations(citations, neighbors, { isExerciseQuery: options.isExerciseQuery });
+  }
+  return options.includeProvenance ? hydrateCitationProvenance(client, enriched) : enriched;
 }
 
 async function searchScoredPassages(
@@ -225,6 +293,7 @@ async function discoverAndRetrieve(
   client: Client,
   question: string,
   embed?: (question: string) => Promise<string | undefined>,
+  includeProvenance = false,
 ): Promise<AskResult> {
   const exercise = exerciseReference.exec(question);
   const terms = searchTerms(question, exercise);
@@ -307,7 +376,7 @@ async function discoverAndRetrieve(
     const citations = await expandCitationsWithNeighbors(
       client,
       mapCitations(narrowed.passages.slice(0, 10)),
-      { isExerciseQuery: true },
+      { isExerciseQuery: true, includeProvenance },
     );
     return {
       status: 'evidence',
@@ -330,7 +399,7 @@ async function discoverAndRetrieve(
     const citations = await expandCitationsWithNeighbors(
       client,
       mapCitations(passages),
-      { isExerciseQuery: Boolean(exercise) },
+      { isExerciseQuery: Boolean(exercise), includeProvenance },
     );
     return {
       status: 'evidence',
@@ -357,7 +426,7 @@ export async function retrieveAssistantEvidence(
   const explicitName = input.documentName ?? namedInQuestion;
 
   if (!input.documentId && !input.chapterId && !explicitName) {
-    return discoverAndRetrieve(client, input.question, embed);
+    return discoverAndRetrieve(client, input.question, embed, input.generate === true);
   }
 
   const scope = await resolveScope(client, input, explicitName);
@@ -384,6 +453,7 @@ export async function retrieveAssistantEvidence(
       {
         isExerciseQuery: Boolean(exercise),
         chapterId: 'chapterId' in scope ? scope.chapterId : undefined,
+        includeProvenance: input.generate === true,
       },
     );
     return {

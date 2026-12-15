@@ -145,6 +145,21 @@ test('checkStudentUiContainment fails closed on transitive forbidden imports fro
   const good = checkStudentUiContainment(tmp);
   assert.equal(good.ok, true, JSON.stringify(good));
 
+  // BUG-10: client component under src/components/** importing server-only live-tutor.ts must fail containment
+  mkdirSync(path.join(tmp, 'src/components/ai'), { recursive: true });
+  writeFileSync(path.join(tmp, 'src/lib/ai/live-tutor.ts'), 'export const serverOnly = true;\n');
+  writeFileSync(
+    path.join(tmp, 'src/components/ai/LeakyWidget.tsx'),
+    "'use client';\nimport { serverOnly } from '../../lib/ai/live-tutor';\nexport const x = serverOnly;\n",
+  );
+  const leaky = checkStudentUiContainment(tmp);
+  assert.equal(leaky.ok, false);
+  assert.ok(
+    leaky.violations.some((v) => v.includes('src/lib/ai/live-tutor.ts')),
+    `expected live-tutor violation, got ${JSON.stringify(leaky.violations)}`,
+  );
+  rmSync(path.join(tmp, 'src/components/ai/LeakyWidget.tsx'));
+
   // Missing required assistant entry fails closed even with zero forbidden imports
   rmSync(path.join(tmp, 'src/app/api/assistant/ask/route.ts'));
   const missingEntry = checkStudentUiContainment(tmp);

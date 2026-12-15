@@ -3,7 +3,9 @@
 // Presentation imported from Desktop/web/src/components/ai/AiAssistantView.tsx.
 // Only live workspace actions are connected. No showcase chats or simulated replies.
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { formatScopedVerificationLabel } from '@/lib/ai/tutor-types';
 import { Dialog } from '../common/Dialog';
+import { LatexMath, RichMathText } from '../common/LatexMath';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { useChats, type Message, type Source } from './ChatProvider';
 import { ask, openCitation } from './ask';
@@ -27,6 +29,7 @@ export function AiAssistantView() {
   const [isHistorySidebarOpen, setIsHistorySidebarOpen] = useState(false);
   const [isMemoryDrawerOpen, setIsMemoryDrawerOpen] = useState(false);
   const [isActionDrawerOpen, setIsActionDrawerOpen] = useState(false);
+  const [generateAnswers, setGenerateAnswers] = useState(false);
   const [searchHistory, setSearchHistory] = useState('');
   const [inputText, setInputText] = useState('');
   const [picker, setPicker] = useState<Source['kind'] | 'upload'>();
@@ -75,20 +78,33 @@ export function AiAssistantView() {
 
   async function handleCopyMessage(msg: Message) {
     try {
+      const generatedLines = msg.generation?.mode === 'generated'
+        ? msg.generation.blocks.length > 0
+          ? msg.generation.blocks.map((block) => {
+              if (block.type === 'text_block') return block.text;
+              if (block.type === 'formula_block') return block.units ? `${block.latex} (${block.units})` : block.latex;
+              if (block.type === 'steps_block') return block.steps.map((s, i) => `${i + 1}. ${s}`).join('\n');
+              return `${block.title}: ${block.text}`;
+            })
+          : msg.generation.abstentionReason
+            ? [msg.generation.abstentionReason]
+            : []
+        : [];
       const excerpts = msg.citations?.map(c => {
         const before = c.continuations?.filter(k => k.position === 'before').map(k => k.excerpt) ?? [];
         const after = c.continuations?.filter(k => k.position === 'after').map(k => k.excerpt) ?? [];
         return c.title + ' · p. ' + c.page + '\n' + [...before, c.excerpt, ...after].join('\n');
       }) ?? [];
-      await navigator.clipboard.writeText([msg.text, ...excerpts].join('\n\n'));
+      await navigator.clipboard.writeText([msg.text, ...generatedLines, ...excerpts].filter(Boolean).join('\n\n'));
       setCopiedMessageId(msg.id);
       window.setTimeout(() => setCopiedMessageId(id => id === msg.id ? '' : id), 2000);
     } catch { notify('Copy unavailable. Select the passage to copy it manually.'); }
   }
 
-  async function handleSend(previous?: string, scope = source) {
+  async function handleSend(previous?: string, scope = source, retryIdempotencyKey?: string) {
     const question = (previous ?? inputText).trim();
     if (!question || request.current) return;
+    const attemptIdempotencyKey = retryIdempotencyKey ?? crypto.randomUUID();
     const controller = new AbortController();
     request.current = controller;
     const id = active?.id ?? crypto.randomUUID();
@@ -104,7 +120,14 @@ export function AiAssistantView() {
 
     let result: Awaited<ReturnType<typeof ask>>;
     try {
-      result = await ask(question, scope, AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
+      const timeoutMs = generateAnswers ? 16000 : 12000;
+      result = await ask(
+        question,
+        scope,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
+        generateAnswers,
+        attemptIdempotencyKey,
+      );
     } catch {
       result = { text: 'Search unavailable. Please try again.', retry: true };
     }
@@ -115,7 +138,7 @@ export function AiAssistantView() {
       setIsThinking(false);
     }
     const reply: Message = { id: crypto.randomUUID(), sender: 'assistant', timestamp: time(), question,
-      source: scope, ...result };
+      source: scope, requestIdempotencyKey: result.retry ? attemptIdempotencyKey : undefined, ...result };
     setConversations(list => list.map(c => c.id === id ? { ...c, messages: [...c.messages, reply] } : c));
   }
 
@@ -214,9 +237,24 @@ export function AiAssistantView() {
             </div>
 
             <div className="flex items-center gap-2.5">
-            <span className="text-[13px] font-space font-semibold text-zinc-300" title="Search returns original passages. AI generation is disabled.">
-              Document search only
-            </span>
+            <button
+              type="button"
+              onClick={() => setGenerateAnswers((prev) => !prev)}
+              aria-pressed={generateAnswers}
+              className={`h-9 inline-flex items-center gap-1.5 px-3 rounded-full border text-[12.5px] font-space font-semibold transition-colors cursor-pointer ${
+                generateAnswers
+                  ? 'bg-emerald-500/12 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/20'
+                  : 'bg-white/[0.03] border-white/[0.10] text-zinc-300 hover:border-white/[0.20]'
+              }`}
+              title={
+                generateAnswers
+                  ? 'AI Tutor draft mode: generates course-cited drafts from your passages when enabled in AI Studio.'
+                  : 'Search only mode: returns verbatim course passages without calling any AI model.'
+              }
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${generateAnswers ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
+              <span>{generateAnswers ? 'AI Tutor' : 'Search only'}</span>
+            </button>
             {isThinking ? <button onClick={stopSearch} aria-label="Stop search" className="rounded-full bg-white text-black p-3">
               <iconify-icon icon="lucide:square" width="20" />
             </button> : (
@@ -403,6 +441,94 @@ export function AiAssistantView() {
                         <p className="text-[15.5px] sm:text-[16.5px] font-jakarta font-normal leading-[1.72] tracking-[-0.004em] text-zinc-200 whitespace-pre-line">
                           {msg.text}
                         </p>
+                        {msg.generation?.mode === 'generated' && (
+                          (msg.generation.status === 'no_evidence' ||
+                            msg.generation.status === 'insufficient_evidence' ||
+                            msg.generation.blocks.length === 0) ? (
+                            <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-amber-400/[0.06] p-4 space-y-1.5">
+                              <div className="text-xs font-space font-semibold text-amber-200">
+                                {msg.generation.modelRevision} · Insufficient course evidence
+                              </div>
+                              <p className="text-sm text-zinc-200 leading-relaxed">
+                                {msg.generation.abstentionReason ||
+                                  'The matched course passages do not contain enough information to answer completely. Review the original excerpts below.'}
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="mt-3.5 space-y-3 rounded-2xl border border-white/[0.14] bg-[#060809] p-4">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="inline-flex items-center gap-1.5 font-space font-semibold text-sky-300">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+                                  <span>
+                                    {msg.generation.modelRevision}
+                                    {msg.generation.usedBackup ? ' (backup)' : ''}
+                                  </span>
+                                </span>
+                                <span className="text-zinc-400 font-space">
+                                  {formatScopedVerificationLabel(msg.generation.verification)}
+                                </span>
+                              </div>
+                              {msg.generation.blocks.map((block, idx) => {
+                                if (block.type === 'text_block') {
+                                  return (
+                                    <div key={idx} dir="auto" className="text-[15.5px] leading-[1.72] text-zinc-100 whitespace-pre-line">
+                                      <RichMathText text={block.text} />
+                                    </div>
+                                  );
+                                }
+                                if (block.type === 'formula_block') {
+                                  return (
+                                    <div key={idx} className="rounded-xl border border-white/[0.10] bg-black px-4 py-3 overflow-x-auto">
+                                      <LatexMath math={block.latex} displayMode />
+                                      {block.units && (
+                                        <p className="mt-1.5 text-xs text-zinc-400 font-mono">Units: {block.units}</p>
+                                      )}
+                                    </div>
+                                  );
+                                }
+                                if (block.type === 'steps_block') {
+                                  return (
+                                    <ol key={idx} className="list-decimal list-inside space-y-1.5 text-[15px] text-zinc-100">
+                                      {block.steps.map((step, sIdx) => (
+                                        <li key={sIdx} className="leading-relaxed">
+                                          <RichMathText text={step} />
+                                        </li>
+                                      ))}
+                                    </ol>
+                                  );
+                                }
+                                return (
+                                  <div
+                                    key={idx}
+                                    className={`rounded-xl border px-3.5 py-2.5 text-sm ${
+                                      block.variant === 'warning'
+                                        ? 'border-amber-400/35 bg-amber-400/[0.07] text-amber-100'
+                                        : block.variant === 'tip'
+                                          ? 'border-emerald-400/30 bg-emerald-500/[0.07] text-emerald-100'
+                                          : 'border-white/[0.12] bg-white/[0.03] text-zinc-200'
+                                    }`}
+                                  >
+                                    <strong className="block font-semibold mb-0.5">{block.title}</strong>
+                                    <RichMathText text={block.text} />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )
+                        )}
+                        {msg.generation?.mode === 'fallback_excerpts_only' && (
+                          <p className="mt-2 text-xs text-zinc-400 font-space">
+                            {msg.generation.reason === 'ai_disabled'
+                              ? 'Excerpts only · Live AI answers are currently disabled.'
+                              : msg.generation.reason === 'budget_limit'
+                                ? 'Excerpts only · AI usage limit reached for this period.'
+                                : msg.generation.reason === 'verification_fallback'
+                                  ? 'Excerpts only · Showing verified course passages.'
+                                  : msg.generation.reason === 'no_evidence'
+                                    ? 'Excerpts only · Not enough course evidence for a generated answer.'
+                                    : 'Excerpts only · Live AI answers are temporarily unavailable.'}
+                          </p>
+                        )}
                         {msg.citations?.map(citation => (
                           <article className="mt-4 rounded-2xl border border-white/10 bg-[#08080b] p-4" key={citation.documentId + ':' + citation.page + ':' + citation.passageNumber}>
                             <button className="text-amber-300 font-semibold text-left hover:underline break-words"
@@ -431,7 +557,7 @@ export function AiAssistantView() {
                             {doc.title} · {doc.fileName}{doc.subjectName ? ` · ${doc.subjectName}` : ''}
                           </button>
                         ))}
-                        {msg.retry && <button disabled={isThinking} className="mt-2 underline" onClick={() => handleSend(msg.question, msg.source ?? source)}>Retry</button>}
+                        {msg.retry && <button disabled={isThinking} className="mt-2 underline" onClick={() => handleSend(msg.question, msg.source ?? source, msg.requestIdempotencyKey)}>Retry</button>}
                       </div>
                     )}
                   </div>

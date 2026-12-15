@@ -1,24 +1,39 @@
 # GetStudy AI V8.3 — Canonical Sprint Checkpoint
 
 - **Change:** Implement GetStudy AI V8.3 Phase 0A (Sprints 0–2) on isolated branch `feat/ai-v83` per canonical master plan (`v83_implementation_plan.md`, SHA-256 `4670ba8d82a3eac9718a82dabba98551124d3cc7d4897802db011dd77fce942f`) and V8.3 spec (`GetStudy_AI_V8.3_Final_Complete_System.md`, SHA-256 `795fb8f5f66a8dd2db5c88982326324016a1dfbd20fb8ed7c1e0e3481a747a03`).
-- **Task type / risk / stage:** Multi-Sprint Architecture & Feature Engineering · **Rigorous** · **Sprint 0 Complete → Starting Sprint 1 (Phase 0A)**
+- **Task type / risk / stage:** Multi-Sprint Architecture & Feature Engineering · **Rigorous** · **Sprint 1 Implemented & Verified → Native Gate A Review**
 - **Base / head / dirty-tree:**
   - `main`: `8e893d2b65677c62f3104fd94e459f2ab067a110` (untouched)
-  - `feat/ai-v83`: branched at `8e893d2b65677c62f3104fd94e459f2ab067a110`
+  - `feat/ai-v83`: Sprint 0 checkpoint commit `2794075a0162a31cdee6d334c5f7c971889f725a`
   - Pre-existing working tree carried onto `feat/ai-v83`: 12 modified + 5 untracked files (historical `tasks/plan.md` untouched; `getstudy-ai-docs.zip` & `getstudy-markdown-docs.zip` remain untracked and excluded from commits).
 - **Release & Spend Posture:** **Production AI `NO_GO`** · **`$0` active spend** · zero external API calls.
 - **Completed:**
-  - `T0.1`: Created branch `feat/ai-v83` off `main` (`8e893d2`), preserving pre-existing working tree.
-  - `T0.2`: Created this single canonical checkpoint file (leaving `tasks/plan.md` byte-unchanged).
-  - `T0.3`: Patched & verified V8.3 native-Windows replay bugs in scratch (`scratch/v83_audit/win_fixed/`): `WIN-02` (`portable_replays.py` POSIX key sort → 0 `SHA256SUMS` mismatches on `portable_replay/**`), `WIN-01` (`economics.py:51` isolated to exact 1-ULP MSVC vs glibc float drift on `n=100,200,300,598`, replaced with OS-independent `Decimal`).
-  - `T0.4`: Executed full Sprint 0 baseline before source edits:
-    - `npm run typecheck`: **PASS** (`exit 0`, Node `v24.18.1`, TS `6.0.3`)
-    - 25 offline CI Node suites: **PASS** (`149/149`, `0 fail`, `exit 0`)
+  - **Sprint 0 (`T0.1–T0.4`, committed at `2794075`):**
+    - `T0.1`: Created branch `feat/ai-v83` off `main` (`8e893d2`), preserving pre-existing working tree.
+    - `T0.2`: Created this single canonical checkpoint file (leaving `tasks/plan.md` byte-unchanged).
+    - `T0.3`: Patched & verified V8.3 native-Windows replay bugs in scratch (`scratch/v83_audit/win_fixed/`): `WIN-02` (`portable_replays.py` POSIX key sort → 0 `SHA256SUMS` mismatches on `portable_replay/**`), `WIN-01` (`economics.py:51` isolated to exact 1-ULP MSVC vs glibc float drift on `n=100,200,300,598`, replaced with OS-independent `Decimal`).
+    - `T0.4`: Executed full pre-edit Sprint 0 baseline (`typecheck` exit 0, 25 CI Node suites `149/149`, 3 assistant suites `33/33`, Python `test_crop_transport.py` `3/3`).
+  - **Sprint 1 (`T1.1–T1.10`, implemented TDD RED→GREEN & verified locally):**
+    - `T1.1` (`BUG-07`, `BUG-10`): Extracted pure zero-dep leaf `src/lib/ai/tutor-types.ts`; removed `live-tutor.ts ↔ assistant.ts` cycle and `ChatProvider.tsx` server-AI import; added `src/components/**` containment & cycle check in `scripts/test-ai-containment.mjs`. Verified via Graphify AST (`0` client→server AI edges, `0` reverse `assistant → live-tutor` edges).
+    - `T1.2` + `T1.3` (`BUG-01`, `BUG-04`): Isolated free-form `studyGoal`/`studyNotes` out of `sections[2]` (`explicit_preferences`, closed server enums only) into JSON-escaped `<untrusted_student_notes>` in `sections[1]` (`current_user_intent`, `role: 'user'`); replaced destructive regex with reversible `\u003c`/`\u003e` JSON escaping; added defense-in-depth guard in `src/lib/ai/openrouter-gateway.ts` and all 12 V8.3 `S1–S12` round-trip tests in `scripts/test-ai-tutor.mjs`.
+    - `T1.4` (`BUG-04`): Upgraded `src/lib/ai/packing.ts` with optional `representationId`/`representationDigest` validation, representation-aware `spanContains`, final post-packing recomputation of `missingRequiredGroups`/`complete`, deterministic `replacedSpanMap`, and all 16 V8.3 `P01–P16` cases in `scripts/test-ai-packing.mjs`.
+    - `T1.5` (`BUG-02`, `BUG-09`): Added additive migration `supabase/migrations/20261215025000_document_provenance_projection.sql` (`public.get_assistant_document_provenance(uuid[])` `SECURITY DEFINER`, `live_account_actor()`, joining `public.documents` + `document_internal.page_evidence`); hydrated real provenance strictly when `generate === true` in `src/lib/workspace/assistant.ts`; replaced synthetic provenance in `src/lib/ai/live-tutor.ts` with fail-closed `buildCanonicalEvidenceSpans` (`representationId` + `representationDigest`, real `charStart`/`charEnd`, explicit truncation reporting).
+    - `T1.6` (`BUG-05`, `BUG-08`, `BUG-09`): Fixed Vercel preview env resolution (`preview -> staging`, ambiguous `VERCEL=1 -> null` fail-closed); bound client `Idempotency-Key` directly (`ask:<key>`, separate `payload_sha256`, `422` on mismatch); propagated real `elapsedSeconds` end-to-end clamped to 15s hard envelope; added zero-PII `request_id` structured error logs in `src/app/api/assistant/ask/route.ts`; updated `src/components/ai/ask.ts` to send `Idempotency-Key` & default `generate = false`.
+    - `T1.7` (`BUG-03`, `BUG-06`): Defaulted `generateAnswers = false` and `timeoutMs = 16000` in `src/components/ai/AiAssistantView.tsx`; replaced blanket green `"Verified"` badge with `formatScopedVerificationLabel(...)` (scoped V1 arithmetic / no-check neutral styling, `dir="auto"`); mapped `global_ai_disabled -> 503` and `account_ai_paused -> 403` in `src/lib/ai/assistant-tools-http.ts`.
+    - `T1.8` (`BUG-06`): Parsed & forwarded OpenRouter receipt telemetry (`reportedMicroUsd`, `servedModelRevision`, `cachedInputTokens`, `reasoningOutputTokens`, `modelRevisionDrift`, `suspiciousZeroCost`) into `ledger.settle` with additive migration `supabase/migrations/20261215030000_course_ai_receipt_telemetry.sql` (preserving backwards-compatible 7-arg + ambiguity-free 11-arg overload pair).
+    - `T1.9` (`BUG-06`): Added additive migration `supabase/migrations/20261215035000_ai_proposals_db_kill_switch.sql` enforcing fail-closed DB-level `global_ai_disabled` / `account_ai_paused` kill switches inside `create_ai_action_proposal`, `confirm_ai_action_proposal`, `save_ai_tutor_preferences`, and direct `public.ai_tutor_preferences` `INSERT`/`UPDATE` triggers while preserving `clear_ai_tutor_preferences()` (privacy revocation), manual account settings, and manual `public.tasks` CRUD.
+    - `T1.10` (`BUG-10`): Hardened `checkStudentUiContainment()` in `scripts/ai-l4-readiness.mjs` to scan `src/components/**` for server-only AI runtime imports & `node:crypto`, with negative regression test in `scripts/test-ai-l4-readiness.mjs`.
+    - **Gate A Round-1 Remediation (`F1–F8` from independent reviewer `49cf1e1a`):** Fixed `23502` NULL 3-valued logic crash on `suspicious_zero_cost` (`F1`), deterministic RFC 4122 `runId` + real `idempotency_conflict` → HTTP 422 mapping (`F2`), `workspace_visible` + live `storage.objects` parity & functional pgTAP coverage on `get_assistant_document_provenance` (`F3`), fail-closed evidence truncation check in `runLiveRoutedTutorForAsk` (`F4`), live `elapsedNow` & clamped backup timeout in `model-router.ts` (`F5`), `PUT /api/assistant/preferences` + DB preference kill-switch guard (`F6`), Retry `requestIdempotencyKey` reuse in `AiAssistantView.tsx` (`F7`), and `VerifiedCitation` representation propagation + `database.types.ts` sync (`F8`).
+  - **Sprint 1 Verification Results (Gate A Round 2):**
+    - `npm run typecheck`: **PASS** (`exit 0`)
+    - 25 offline CI Node suites: **PASS** (`156/156`, `0 fail`, `exit 0`)
     - 3 assistant offline Node suites: **PASS** (`33/33`, `0 fail`, `exit 0`)
-    - Python `test_crop_transport.py`: **PASS** (`3/3`, `exit 0`, Python `3.13.7`)
-    - Local Docker Postgres `supabase_db_GetStudy` (`PostgreSQL 17.11`, Docker `29.8.1`): reachable via `docker exec`. Running `course_ai_routing_failover.test.sql` returned `23/24 PASS, 1 FAIL` (Test 3 failed because local dev container currently has `external_inference_disabled=false` and `global_cap_micro_usd=500000` from prior local experiments; noted without mutating user DB state). `supabase` CLI binary is not on default PATH.
+    - Python `test_crop_transport.py`: **PASS** (`3/3`, `exit 0`)
+    - `npm run build`: **PASS** (`exit 0`, 29/29 static pages + all dynamic routes)
+    - Live PostgreSQL 17.11 pgTAP inside atomic rolled-back transactions (`scratch/run_sprint1_pgtap.py` with all 3 new Sprint 1 migrations applied): **157/157 PASS** (`ai_memory_and_proposals` 56/56, `course_ai_ledger` 77/77, `course_ai_routing_failover` 24/24).
+    - Graphify AST seam check (`src/`, 218 files, 1,611 nodes, 3,918 edges): `client_to_server_ai_edges = []`, `assistant_to_live_tutor = []`.
 - **Pending:**
-  - **Sprint 1 (`T1.1–T1.10`):** Fix all 10 confirmed live defects (`BUG-01–BUG-10`), Phase 0A P0s, additive SQL migrations, TDD RED→GREEN, full verification, and native Antigravity Gate A independent review.
+  - **Sprint 1 Native Gate A Review & Atomic Commit(s)** on `feat/ai-v83`.
   - **Sprint 2 (`T2.1–T2.6`):** Offline Phase 0A scientific pilot harness (`eval-science-pilot.mjs`), math-glyph corruption & parser bounds, immutable `publication-gate.ts` + obligation-recall check, `context-budget.ts`, V1 math witnesses, `.github/workflows/ci.yml` registration, and Gate A review.
   - **Owner Gate 0B:** Unassigned STEM Reviewers A/B, rights-cleared corpus, verified endpoints/ZDR, `$30–50` research cap.
 - **Blockers / Limits:**

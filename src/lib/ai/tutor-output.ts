@@ -1,62 +1,26 @@
 import { createHash } from 'node:crypto';
 import { validateSpan, type CanonicalEvidenceSpan } from './packing.ts';
+import type {
+  CalloutVariant,
+  ClaimProvenance,
+  ValidatedCalloutBlock,
+  ValidatedFormulaBlock,
+  ValidatedStepsBlock,
+  ValidatedTextBlock,
+  ValidatedTutorBlock,
+  VerifiedCitation,
+} from './tutor-types.ts';
 
-export type ClaimProvenance = 'source' | 'general' | 'derived' | 'account_receipt';
-export type CalloutVariant = 'tip' | 'warning' | 'note';
-
-export interface VerifiedCitation {
-  readonly spanId: string;
-  readonly documentId: string;
-  readonly sourceVersion: string;
-  readonly page: number;
-  readonly quote: string;
-  readonly start: number;
-  readonly end: number;
-  readonly sourceSha256: string;
-  readonly quoteSha256: string;
-  readonly parser: string;
-}
-
-export interface ValidatedTextBlock {
-  readonly type: 'text_block';
-  readonly provenance: ClaimProvenance;
-  readonly text: string;
-  readonly citations: readonly VerifiedCitation[];
-  readonly snapshotSha256?: string;
-}
-
-export interface ValidatedFormulaBlock {
-  readonly type: 'formula_block';
-  readonly provenance: Exclude<ClaimProvenance, 'account_receipt'>;
-  readonly latex: string;
-  readonly units?: string;
-  readonly verified: false;
-  readonly citations: readonly VerifiedCitation[];
-}
-
-export interface ValidatedStepsBlock {
-  readonly type: 'steps_block';
-  readonly provenance: Exclude<ClaimProvenance, 'account_receipt'>;
-  readonly steps: readonly string[];
-  readonly verified: false;
-  readonly citations: readonly VerifiedCitation[];
-}
-
-export interface ValidatedCalloutBlock {
-  readonly type: 'callout_block';
-  readonly provenance: ClaimProvenance;
-  readonly variant: CalloutVariant;
-  readonly title: string;
-  readonly text: string;
-  readonly citations: readonly VerifiedCitation[];
-  readonly snapshotSha256?: string;
-}
-
-export type ValidatedTutorBlock =
-  | ValidatedTextBlock
-  | ValidatedFormulaBlock
-  | ValidatedStepsBlock
-  | ValidatedCalloutBlock;
+export type {
+  CalloutVariant,
+  ClaimProvenance,
+  ValidatedCalloutBlock,
+  ValidatedFormulaBlock,
+  ValidatedStepsBlock,
+  ValidatedTextBlock,
+  ValidatedTutorBlock,
+  VerifiedCitation,
+};
 
 export interface ValidateTutorDraftContext {
   readonly canonicalSpans: readonly CanonicalEvidenceSpan[];
@@ -148,6 +112,8 @@ function verifyCitations(
       spanId: canonical.id,
       documentId: canonical.documentId,
       sourceVersion: canonical.sourceVersion,
+      ...(canonical.representationId ? { representationId: canonical.representationId } : {}),
+      ...(canonical.representationDigest ? { representationDigest: canonical.representationDigest } : {}),
       page: canonical.page,
       start, end:start + [...quote].length,
       quoteSha256:createHash('sha256').update(quote).digest('hex'),

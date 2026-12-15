@@ -876,3 +876,43 @@ test('executeRoutedTutorTurn degrades to fallback_excerpts_only without backup w
     },
   );
 });
+
+test('executeRoutedTutorTurn aborts backup failover when primary latency leaves insufficient envelope time (F5 / BUG-05)', async () => {
+  const span = makeSpan();
+  const ledger = makeInMemoryLedger();
+  // Simulate primary call taking 13.8s out of 15s standard hard cap (leaving 1.2s < 1.5s minimum backup budget)
+  let clockCalls = 0;
+  const steppingNow = () => {
+    clockCalls += 1;
+    // First calls during primary dispatch are at t=0; post-primary backup evaluation is at t=+13.8s
+    return clockCalls <= 2 ? NOW : new Date(NOW.getTime() + 13_800);
+  };
+
+  await withMockOpenRouter(
+    (_req, res) => {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'primary unavailable' } }));
+    },
+    async (origin, requests) => {
+      const res = await executeRoutedTutorTurn({
+        question: "Explique la loi d'Ohm",
+        route: 'standard',
+        routingState: makeRoutingState(),
+        openRouterOrigin: origin,
+        openRouterApiKey: 'sk-test-backup-deadline',
+        allowLoopbackMock: true,
+        ledger: ledger.port,
+        actor: baseActor('turn-backup-deadline'),
+        canonicalSpans: [span],
+        timeoutMs: 14_000,
+        elapsedSecondsBeforeGeneration: 0,
+        now: steppingNow,
+      });
+      assert.equal(res.mode, 'fallback_excerpts_only');
+      assert.equal(res.reason, 'backup_route_deadline_exceeded');
+      assert.equal(res.usedBackup, false);
+      assert.equal(requests.length, 1);
+      assert.equal(ledger.reserves.length, 1);
+    },
+  );
+});

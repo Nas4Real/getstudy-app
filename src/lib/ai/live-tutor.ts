@@ -1,0 +1,468 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { createClient } from '@supabase/supabase-js';
+import type { Database } from '@backend/database.types';
+import { executeRoutedTutorTurn } from './model-router.ts';
+import {
+  createCourseAiLedgerPort,
+  loadActiveRoutingState,
+  type ServiceRoleRpcClient,
+} from './runtime-ledger.ts';
+import type { CanonicalEvidenceSpan } from './packing.ts';
+import type { TutorLanguage, TutorPreferences } from './tutor-context.ts';
+import type {
+  AskGenerationResult,
+  PublicFallbackReason,
+  ScopedVerificationSummary,
+  ValidatedTutorBlock,
+} from './tutor-types.ts';
+import type { Citation } from '../workspace/assistant.ts';
+
+export type {
+  AskGenerationResult,
+  PublicFallbackReason,
+  ScopedVerificationSummary,
+  ValidatedTutorBlock,
+};
+
+export function sanitizePublicFallbackReason(rawReason: string): PublicFallbackReason {
+  if (
+    rawReason === 'external_inference_disabled' ||
+    rawReason === 'global_ai_disabled' ||
+    rawReason === 'local_retrieval_only' ||
+    rawReason === 'missing_openrouter_api_key' ||
+    rawReason === 'missing_service_role_key' ||
+    rawReason === 'active_config_not_publish_valid' ||
+    rawReason === 'primary_endpoint_missing'
+  ) {
+    return 'ai_disabled';
+  }
+  if (
+    rawReason === 'budget_unavailable' ||
+    rawReason === 'account_ai_paused' ||
+    rawReason === 'budget_period_mismatch' ||
+    rawReason.startsWith('budget_') ||
+    rawReason.startsWith('ledger_reserve_denied')
+  ) {
+    return 'budget_limit';
+  }
+  if (rawReason.startsWith('academic_verification_failed')) {
+    return 'verification_fallback';
+  }
+  if (rawReason === 'no_evidence' || rawReason === 'required_evidence_incomplete') {
+    return 'no_evidence';
+  }
+  return 'temporarily_unavailable';
+}
+
+export interface LiveTutorRuntimeConfig {
+  readonly supabaseUrl: string;
+  readonly serviceRoleKey: string | null;
+  readonly openRouterApiKey: string | null;
+  readonly openRouterOrigin: string;
+  readonly allowLoopbackMock?: boolean;
+  readonly environment: 'local' | 'staging' | 'production' | null;
+}
+
+export interface CanonicalEvidenceBuildResult {
+  readonly spans: CanonicalEvidenceSpan[];
+  readonly truncated: boolean;
+  readonly droppedCount: number;
+  readonly incompleteReason: 'missing_canonical_provenance' | null;
+}
+
+const GREETING_RE =
+  /^(?:(?:hello|hi|hey|yo|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|marhaba|ahlan|merci|thanks|thank\s+you)(?:\s+(?:getstudy|ai|assistant|bot|tutor|there|ami|tuteur))?[!.?,\s]*|(?:who\s+are\s+you|what\s+can\s+you\s+do|help|aide|tu\s+(?:es\s+qui|peux\s+faire\s+quoi)|comment\s+tu\s+marches?)[?!.\s]*)$/i;
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function deriveDeterministicRunUuid(userId: string, idempotencyKey: string): string {
+  const bytes = createHash('sha256')
+    .update(`getstudy:ask-run-v1:${userId}:${idempotencyKey}`, 'utf8')
+    .digest()
+    .subarray(0, 16);
+  // Format as canonical RFC 4122 v5 UUID so Postgres uuid column and identical-retry reuse align.
+  bytes[6] = (bytes[6]! & 0x0f) | 0x50;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Deterministic, zero-spend greeting & capability responder so simple greetings like "hello"
+ * or "bonjour" answer immediately without wasting LLM tokens or failing with needs_scope.
+ */
+export function matchConversationalGreeting(
+  question: string,
+  language: TutorLanguage = 'fr',
+): string | null {
+  const trimmed = question.trim();
+  if (!trimmed || trimmed.length > 80) return null;
+  if (!GREETING_RE.test(trimmed)) return null;
+
+  if (language === 'en') {
+    return (
+      "Hello! I'm GetStudy AI, your course-grounded study tutor.\n\n" +
+      '• Ask a question about any uploaded PDF (I auto-discover matching course documents and cite exact pages).\n' +
+      '• Open Memory (top right) to set your language, explanation depth, and study goals.\n' +
+      '• Open Actions (top right) to preview and confirm new tasks, revision sessions, or flashcards.'
+    );
+  }
+  if (language === 'ar') {
+    return (
+      'مرحباً! أنا GetStudy AI، مساعدك الدراسي المعتمد على ملفاتك الجامعية.\n\n' +
+      '• اسأل عن أي ملف PDF مرفوع وسأستخرج المقاطع والصفحات الدقيقة تلقائياً.\n' +
+      '• افتح Memory لتخصيص اللغة ومستوى الشرح وأهداف المراجعة.\n' +
+      '• افتح Actions لمعاينة وتأكيد إنشاء المهام أو حصص المراجعة أو البطاقات التعليمية.'
+    );
+  }
+  return (
+    'Bonjour ! Je suis GetStudy AI, ton tuteur basé sur tes cours.\n\n' +
+    '• Pose une question sur n’importe quel PDF importé (je retrouve automatiquement le bon cours et les pages exactes).\n' +
+    '• Ouvre Memory (en haut à droite) pour régler la langue, le niveau de détail et tes objectifs.\n' +
+    '• Ouvre Actions (en haut à droite) pour prévisualiser et confirmer la création d’une tâche, d’une séance ou d’une flashcard.'
+  );
+}
+
+const DEFAULT_MAX_TOTAL_EVIDENCE_CHARS = 11_000;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
+const STANDARD_ROUTE_HARD_SECONDS = 15;
+
+/**
+ * Projects retrieved workspace citations into canonical evidence spans with authoritative
+ * immutable representation identity (`sourceVersion`, `sourceSha256`, `representationId`,
+ * `representationDigest`) and exact codepoint bounds. Fails closed if authoritative
+ * provenance is missing or synthetic (`workspace-current`), and reports truncation explicitly.
+ */
+export function buildCanonicalEvidenceSpans(
+  citations: readonly Citation[],
+  maxTotalChars = DEFAULT_MAX_TOTAL_EVIDENCE_CHARS,
+): CanonicalEvidenceBuildResult {
+  const spans: CanonicalEvidenceSpan[] = [];
+  const seenIds = new Set<string>();
+  let usedChars = 0;
+  let droppedCount = 0;
+  let continuationDropped = false;
+
+  for (const c of citations) {
+    const sourceVersion = typeof c.sourceVersion === 'string' ? c.sourceVersion.trim() : '';
+    const sourceSha256 = typeof c.sourceSha256 === 'string' ? c.sourceSha256.trim() : '';
+    if (
+      !sourceVersion ||
+      sourceVersion === 'workspace-current' ||
+      !SHA256_HEX_RE.test(sourceSha256)
+    ) {
+      return {
+        spans: [],
+        truncated: false,
+        droppedCount: citations.length,
+        incompleteReason: 'missing_canonical_provenance',
+      };
+    }
+
+    const before = c.continuations?.filter((k) => k.position === 'before').map((k) => k.excerpt) ?? [];
+    const after = c.continuations?.filter((k) => k.position === 'after').map((k) => k.excerpt) ?? [];
+    const hasContinuations = before.length > 0 || after.length > 0;
+    const expanded = [...before, c.excerpt, ...after]
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+      .join('\n')
+      .trim();
+    const coreOnly = c.excerpt.trim();
+    if (!expanded && !coreOnly) continue;
+
+    const spanId = `${c.documentId}:p${c.page}:n${c.passageNumber}`;
+    if (seenIds.has(spanId)) continue;
+
+    let quote = expanded || coreOnly;
+    let usedCoreFallback = false;
+    if (usedChars + quote.length > maxTotalChars) {
+      if (coreOnly && usedChars + coreOnly.length <= maxTotalChars) {
+        quote = coreOnly;
+        usedCoreFallback = true;
+        if (hasContinuations) continuationDropped = true;
+      } else if (spans.length === 0 && coreOnly && coreOnly.length <= maxTotalChars) {
+        quote = coreOnly;
+        usedCoreFallback = true;
+        if (hasContinuations) continuationDropped = true;
+      } else {
+        droppedCount += 1;
+        continue;
+      }
+    }
+
+    seenIds.add(spanId);
+    usedChars += quote.length;
+
+    const codepointLen = [...quote].length;
+    const hasRealOffsets =
+      (!hasContinuations || usedCoreFallback) &&
+      typeof c.charStart === 'number' &&
+      typeof c.charEnd === 'number' &&
+      Number.isSafeInteger(c.charStart) &&
+      Number.isSafeInteger(c.charEnd) &&
+      c.charStart >= 0 &&
+      c.charEnd - c.charStart === codepointLen;
+    const start = hasRealOffsets ? c.charStart! : 0;
+    const end = hasRealOffsets ? c.charEnd! : codepointLen;
+
+    const parser = (c.extractionMethod || 'embedded_text').trim();
+    const parserRevision = (c.parserRevision || parser).trim();
+    const quoteSha256 = sha256Hex(quote);
+    const representationId = `${c.documentId}:${sourceVersion}:p${c.page}:${parserRevision}`;
+    const representationDigest = sha256Hex(
+      `${sourceSha256}|${sourceVersion}|p${c.page}|n${c.passageNumber}|${parserRevision}|${start}:${end}|${quoteSha256}`,
+    );
+
+    spans.push({
+      id: spanId,
+      documentId: c.documentId,
+      sourceVersion,
+      sourceSha256,
+      parser,
+      representationId,
+      representationDigest,
+      page: c.page,
+      start,
+      end,
+      quote,
+      quoteSha256,
+    });
+  }
+
+  return {
+    spans,
+    truncated: droppedCount > 0 || continuationDropped,
+    droppedCount,
+    incompleteReason: null,
+  };
+}
+
+export function citationsToCanonicalSpans(
+  citations: readonly Citation[],
+  maxTotalChars = DEFAULT_MAX_TOTAL_EVIDENCE_CHARS,
+): CanonicalEvidenceSpan[] {
+  return buildCanonicalEvidenceSpans(citations, maxTotalChars).spans;
+}
+
+const PUBLIC_RUNTIME_RPC_MAP: Readonly<Record<string, string>> = Object.freeze({
+  get_active_routing_state: 'course_ai_get_active_routing_state',
+  reserve_attempt: 'course_ai_reserve_attempt',
+  claim_dispatch: 'course_ai_claim_dispatch',
+  settle_attempt: 'course_ai_settle_attempt',
+});
+
+/**
+ * Wraps a service-role Supabase client (default `public` schema) so `loadActiveRoutingState`
+ * and `createCourseAiLedgerPort` invoke the service_role-only `public.course_ai_*` wrappers.
+ */
+export function createPublicServiceRoleRpcAdapter(
+  rpcFn: (
+    fn: string,
+    args?: Record<string, unknown>,
+  ) => Promise<{ readonly data: unknown; readonly error: { readonly message?: string } | null }>,
+): ServiceRoleRpcClient {
+  return {
+    rpc(fn: string, args?: Record<string, unknown>) {
+      const mapped = Object.hasOwn(PUBLIC_RUNTIME_RPC_MAP, fn) ? PUBLIC_RUNTIME_RPC_MAP[fn] : fn;
+      return rpcFn(mapped, args);
+    },
+  };
+}
+
+export function resolveLiveTutorRuntimeConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): LiveTutorRuntimeConfig {
+  const supabaseUrl = (env.NEXT_PUBLIC_SUPABASE_URL ?? '').trim();
+  const serviceRoleKey =
+    (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_INDEXER_KEY || '').trim() || null;
+  const openRouterApiKey = (env.OPENROUTER_API_KEY ?? '').trim() || null;
+  const rawEnv = (env.GETSTUDY_AI_ENVIRONMENT ?? '').trim();
+  let environment: 'local' | 'staging' | 'production' | null;
+  if (rawEnv === 'local' || rawEnv === 'staging' || rawEnv === 'production') {
+    environment = rawEnv;
+  } else if (env.VERCEL === '1') {
+    const vercelEnv = (env.VERCEL_ENV ?? '').trim();
+    if (vercelEnv === 'production') {
+      environment = 'production';
+    } else if (vercelEnv === 'preview') {
+      environment = 'staging';
+    } else if (vercelEnv === 'development') {
+      environment = 'local';
+    } else {
+      // Fail closed on Vercel if neither GETSTUDY_AI_ENVIRONMENT nor VERCEL_ENV is explicitly known.
+      environment = null;
+    }
+  } else {
+    environment = 'local';
+  }
+
+  return {
+    supabaseUrl,
+    serviceRoleKey,
+    openRouterApiKey,
+    openRouterOrigin: 'https://openrouter.ai',
+    allowLoopbackMock: false,
+    environment,
+  };
+}
+
+function currentUtcPeriodKey(now: Date = new Date()): string {
+  const y = String(now.getUTCFullYear()).padStart(4, '0');
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export async function runLiveRoutedTutorForAsk(input: {
+  readonly question: string;
+  readonly userId: string;
+  readonly citations: readonly Citation[];
+  readonly preferences: TutorPreferences;
+  readonly idempotencyKey?: string | null;
+  readonly elapsedSecondsBeforeGeneration?: number;
+  readonly signal?: AbortSignal;
+  readonly runtimeConfig?: LiveTutorRuntimeConfig;
+  readonly serviceRpcClient?: ServiceRoleRpcClient;
+  readonly now?: () => Date;
+}): Promise<AskGenerationResult> {
+  const cfg = input.runtimeConfig ?? resolveLiveTutorRuntimeConfig();
+  if (!cfg.environment) {
+    return { mode: 'fallback_excerpts_only', reason: 'ai_disabled' };
+  }
+  if (!cfg.openRouterApiKey) {
+    return { mode: 'fallback_excerpts_only', reason: sanitizePublicFallbackReason('missing_openrouter_api_key') };
+  }
+  if (!input.serviceRpcClient && (!cfg.supabaseUrl || !cfg.serviceRoleKey)) {
+    return { mode: 'fallback_excerpts_only', reason: sanitizePublicFallbackReason('missing_service_role_key') };
+  }
+
+  const elapsedSec =
+    typeof input.elapsedSecondsBeforeGeneration === 'number' &&
+    Number.isFinite(input.elapsedSecondsBeforeGeneration) &&
+    input.elapsedSecondsBeforeGeneration >= 0
+      ? input.elapsedSecondsBeforeGeneration
+      : 0;
+  if (elapsedSec >= STANDARD_ROUTE_HARD_SECONDS) {
+    return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
+  }
+
+  const builtEvidence = buildCanonicalEvidenceSpans(input.citations);
+  if (builtEvidence.incompleteReason) {
+    return { mode: 'fallback_excerpts_only', reason: 'no_evidence' };
+  }
+  if (builtEvidence.truncated || builtEvidence.droppedCount > 0) {
+    return {
+      mode: 'fallback_excerpts_only',
+      reason: sanitizePublicFallbackReason('required_evidence_incomplete'),
+      evidenceTruncated: true,
+      droppedCitationCount: builtEvidence.droppedCount,
+    };
+  }
+  const canonicalSpans = builtEvidence.spans;
+  if (canonicalSpans.length === 0) {
+    return { mode: 'fallback_excerpts_only', reason: 'no_evidence' };
+  }
+
+  const rawClientKey = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
+  const cleanIdempotencyKey = IDEMPOTENCY_KEY_RE.test(rawClientKey) ? rawClientKey : randomUUID();
+
+  let rpcClient: ServiceRoleRpcClient;
+  if (input.serviceRpcClient) {
+    rpcClient = input.serviceRpcClient;
+  } else {
+    // Hoist a single service-role client per turn without attaching request abort signal
+    // so uncertain settlement RPCs still complete cleanly if the caller aborts.
+    const admin = createClient<Database>(cfg.supabaseUrl, cfg.serviceRoleKey!, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    rpcClient = createPublicServiceRoleRpcAdapter(async (fn, args) => {
+      const res = await admin.rpc(fn as never, (args ?? {}) as never);
+      return {
+        data: res.data,
+        error: res.error ? { message: res.error.message } : null,
+      };
+    });
+  }
+
+  const nowFn = input.now ?? (() => new Date());
+  const periodKey = currentUtcPeriodKey(nowFn());
+
+  const routingState = await loadActiveRoutingState(rpcClient, {
+    environment: cfg.environment,
+    userId: input.userId,
+    periodKey,
+  });
+
+  if (!routingState) {
+    return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
+  }
+
+  const ledger = createCourseAiLedgerPort(rpcClient);
+  const runId = deriveDeterministicRunUuid(input.userId, cleanIdempotencyKey);
+  const remainingMs = Math.floor((STANDARD_ROUTE_HARD_SECONDS - elapsedSec) * 1000);
+  if (remainingMs < 1_000) {
+    return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
+  }
+  const timeoutMs = Math.min(14_000, remainingMs);
+
+  const routed = await executeRoutedTutorTurn({
+    question: input.question,
+    route: 'standard',
+    routingState,
+    openRouterOrigin: cfg.openRouterOrigin,
+    openRouterApiKey: cfg.openRouterApiKey,
+    allowLoopbackMock: cfg.allowLoopbackMock === true,
+    ledger,
+    actor: {
+      userId: input.userId,
+      runId,
+      periodKey,
+      baseIdempotencyKey: `ask:${cleanIdempotencyKey}`,
+    },
+    canonicalSpans,
+    preferences: input.preferences,
+    maxOutputTokens: 800,
+    timeoutMs,
+    elapsedSecondsBeforeGeneration: elapsedSec,
+    signal: input.signal,
+    now: nowFn,
+  });
+
+  if (routed.mode === 'generated') {
+    const formulaCount = routed.verification.verifiedFormulaCount;
+    const stepCount = routed.verification.verifiedStepCount;
+    return {
+      mode: 'generated',
+      status: routed.status,
+      modelRevision: routed.modelRevision,
+      provider: routed.provider,
+      usedBackup: routed.usedBackup,
+      blocks: routed.projection.blocks,
+      abstentionReason: routed.projection.reason ?? null,
+      verification: {
+        passed: routed.verification.passed,
+        scope: formulaCount + stepCount > 0 ? 'v1_arithmetic_only' : 'none',
+        verifiedFormulaCount: formulaCount,
+        verifiedStepCount: stepCount,
+      },
+    };
+  }
+
+  if (
+    routed.reason.includes('idempotency_conflict') ||
+    routed.reason.includes('idempotency_payload_mismatch')
+  ) {
+    return {
+      mode: 'fallback_excerpts_only',
+      reason: 'temporarily_unavailable',
+      idempotencyConflict: true,
+    };
+  }
+
+  return {
+    mode: 'fallback_excerpts_only',
+    reason: sanitizePublicFallbackReason(routed.reason),
+  };
+}

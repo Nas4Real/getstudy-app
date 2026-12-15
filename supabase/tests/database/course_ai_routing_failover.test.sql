@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(23);
+select plan(24);
 
 -- 1. Privileges: admit_for_run is private; get_active_routing_state is service_role-only
 select ok(
@@ -400,6 +400,27 @@ select ok(
        and indexname = 'course_ai_ledger_user_run_idx'
   ),
   'course_ai_ledger_user_run_idx partial index exists'
+);
+
+-- 15. Public PostgREST runtime wrappers are strictly service_role-only (deny public, anon, and authenticated on all 4)
+select ok(
+  not has_function_privilege('public', 'public.course_ai_get_active_routing_state(text,uuid,text)', 'EXECUTE')
+  and not has_function_privilege('anon', 'public.course_ai_get_active_routing_state(text,uuid,text)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'public.course_ai_get_active_routing_state(text,uuid,text)', 'EXECUTE')
+  and has_function_privilege('service_role', 'public.course_ai_get_active_routing_state(text,uuid,text)', 'EXECUTE')
+  and not has_function_privilege('public', 'public.course_ai_reserve_attempt(uuid,uuid,uuid,text,text,text,text,text,text,integer,integer)', 'EXECUTE')
+  and not has_function_privilege('anon', 'public.course_ai_reserve_attempt(uuid,uuid,uuid,text,text,text,text,text,text,integer,integer)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'public.course_ai_reserve_attempt(uuid,uuid,uuid,text,text,text,text,text,text,integer,integer)', 'EXECUTE')
+  and has_function_privilege('service_role', 'public.course_ai_reserve_attempt(uuid,uuid,uuid,text,text,text,text,text,text,integer,integer)', 'EXECUTE')
+  and not has_function_privilege('public', 'public.course_ai_claim_dispatch(uuid,uuid)', 'EXECUTE')
+  and not has_function_privilege('anon', 'public.course_ai_claim_dispatch(uuid,uuid)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'public.course_ai_claim_dispatch(uuid,uuid)', 'EXECUTE')
+  and has_function_privilege('service_role', 'public.course_ai_claim_dispatch(uuid,uuid)', 'EXECUTE')
+  and not has_function_privilege('public', 'public.course_ai_settle_attempt(uuid,text,integer,integer,text,integer,integer)', 'EXECUTE')
+  and not has_function_privilege('anon', 'public.course_ai_settle_attempt(uuid,text,integer,integer,text,integer,integer)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'public.course_ai_settle_attempt(uuid,text,integer,integer,text,integer,integer)', 'EXECUTE')
+  and has_function_privilege('service_role', 'public.course_ai_settle_attempt(uuid,text,integer,integer,text,integer,integer)', 'EXECUTE'),
+  'public.course_ai_* runtime wrappers deny public/anon/authenticated and grant execute only to service_role'
 );
 
 select * from finish();

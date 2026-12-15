@@ -299,6 +299,11 @@ export function createCourseAiLedgerPort(client: ServiceRoleRpcClient): LedgerPo
 
     async settle(input: LedgerSettleInput) {
       try {
+        const hasTelemetry =
+          input.reportedMicroUsd !== undefined ||
+          input.servedModelRevision !== undefined ||
+          input.cachedInputTokens !== undefined ||
+          input.reasoningOutputTokens !== undefined;
         const { data, error } = await client.rpc('settle_attempt', {
           p_attempt_id: input.attemptId,
           p_receipt_id: input.receiptId,
@@ -307,6 +312,17 @@ export function createCourseAiLedgerPort(client: ServiceRoleRpcClient): LedgerPo
           p_outcome: input.outcome,
           p_http_status: input.httpStatus,
           p_retry_after_sec: input.retryAfterSec,
+          ...(hasTelemetry
+            ? {
+                p_reported_micro_usd:
+                  input.reportedMicroUsd !== undefined && input.reportedMicroUsd !== null
+                    ? input.reportedMicroUsd.toString()
+                    : null,
+                p_served_model_revision: input.servedModelRevision ?? null,
+                p_cached_input_tokens: input.cachedInputTokens ?? null,
+                p_reasoning_output_tokens: input.reasoningOutputTokens ?? null,
+              }
+            : {}),
         });
         if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
           return { error: 'ledger_unavailable' };

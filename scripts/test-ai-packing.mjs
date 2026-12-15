@@ -126,3 +126,70 @@ test('packEvidence fails closed on empty/whitespace allowedScope and blank prove
   const blankDoc = span({ id: 'blank-doc', documentId: '   ' });
   assert.throws(() => packEvidence([blankDoc], { maxChars: 500 }), EvidenceContractError);
 });
+
+test('packEvidence passes all 16 V8.3 P01-P16 representation-aware containment & final coverage cases plus replacedSpanMap (V8.3 F13/F25 / BUG-04)', () => {
+  const sp = (id, start, quote, required = true, extra = {}) => ({
+    id,
+    documentId: 'd1',
+    sourceVersion: 'v1',
+    sourceSha256: 'a'.repeat(64),
+    parser: 'native-v1',
+    page: 1,
+    start,
+    end: start + [...quote].length,
+    quote,
+    quoteSha256: sha(quote),
+    required,
+    ...extra,
+  });
+  const opts = (maxChars = 100, maxSpans = 10) => ({
+    maxChars,
+    maxSpans,
+    allowedScope: { documentId: 'd1', sourceVersion: 'v1' },
+  });
+
+  const cases = [
+    { id: 'P01', desc: 'optional superset covers initially missed group', spans: [sp('A', 0, 'ab'), sp('B', 4, 'ef'), sp('C', 0, 'abcdef', false)], opts: opts(6, 1), expected: { complete: true, ids: ['C'], missing: [] } },
+    { id: 'P02', desc: 'same offsets differing OCR parser and sign', spans: [sp('A', 0, 'x+1'), sp('B', 0, 'x-1', true, { parser: 'ocr-v2' })], opts: opts(6, 2), expected: { complete: true, ids: ['A', 'B'], missing: [] } },
+    { id: 'P03', desc: 'same parser conflicting quote cannot cover required group', spans: [sp('A', 0, 'x+1'), sp('B', 0, 'x-1')], opts: opts(3, 1), expected: { complete: false, ids: ['A'], missing: ['B'] } },
+    { id: 'P04', desc: 'equal content different original digest not interchangeable', spans: [sp('A', 0, 'xy'), sp('B', 0, 'xy', true, { sourceSha256: 'b'.repeat(64) })], opts: opts(4, 2), expected: { complete: true, ids: ['A', 'B'], missing: [] } },
+    { id: 'P05', desc: 'compatible superset evicts inner span', spans: [sp('A', 1, 'bc'), sp('B', 0, 'abcd', false)], opts: opts(4, 1), expected: { complete: true, ids: ['B'], missing: [] } },
+    { id: 'P06', desc: 'nonoverlap required group cannot fit', spans: [sp('A', 0, 'ab'), sp('B', 3, 'de')], opts: opts(2, 1), expected: { complete: false, ids: ['A'], missing: ['B'] } },
+    { id: 'P07', desc: 'conjunctive group is atomic', spans: [sp('A', 0, 'ab', true, { groupId: 'G' }), sp('B', 3, 'de', true, { groupId: 'G' })], opts: opts(2, 2), expected: { complete: false, ids: [], missing: ['G'] } },
+    { id: 'P08', desc: 'cross-page offsets not equivalent', spans: [sp('A', 0, 'xy'), sp('B', 0, 'xy', true, { page: 2 })], opts: opts(4, 2), expected: { complete: true, ids: ['A', 'B'], missing: [] } },
+    { id: 'P09', desc: 'cross-document rejected by scope', spans: [sp('A', 0, 'xy', true, { documentId: 'd2' })], opts: opts(), expected: { error: true } },
+    { id: 'P10', desc: 'corrupted digest rejected', spans: [sp('A', 0, 'xy', true, { quoteSha256: 'b'.repeat(64) })], opts: opts(), expected: { error: true } },
+    { id: 'P11', desc: 'unicode codepoint offsets inside wider quote', spans: [sp('A', 1, 'x'), sp('B', 0, '😀xé', false)], opts: opts(4, 1), expected: { complete: true, ids: ['B'], missing: [] } },
+    { id: 'P12', desc: 'same representation and same exact quote deduplicate', spans: [sp('A', 0, 'xy'), sp('B', 0, 'xy')], opts: opts(2, 1), expected: { complete: true, ids: ['A'], missing: [] } },
+    { id: 'P13', desc: 'optional unrelated evidence must not cover missing group', spans: [sp('A', 0, 'abc'), sp('B', 4, 'de'), sp('C', 9, 'f', false)], opts: opts(2, 2), expected: { complete: false, ids: ['B'], missing: ['A'] } },
+    { id: 'P14', desc: 'bad offset rejects', spans: [sp('A', 0, 'xy', true, { end: 3 })], opts: opts(), expected: { error: true } },
+    { id: 'P15', desc: 'same group contains conflicting representation', spans: [sp('A', 0, 'x+1', true, { groupId: 'G' }), sp('B', 0, 'x-1', true, { groupId: 'G', parser: 'ocr-v2' })], opts: opts(3, 1), expected: { complete: false, ids: [], missing: ['G'] } },
+    { id: 'P16', desc: 'negative span cap rejects', spans: [sp('A', 0, 'xy')], opts: opts(10, -1), expected: { error: true } },
+  ];
+
+  for (const c of cases) {
+    let actual;
+    try {
+      const r = packEvidence(c.spans, c.opts);
+      actual = { complete: r.complete, ids: r.packed.map((x) => x.id), missing: r.missingRequiredGroups };
+    } catch {
+      actual = { error: true };
+    }
+    assert.deepEqual(actual, c.expected, `${c.id} (${c.desc})`);
+  }
+
+  // Distinct representationId with identical parser/offsets/quote must NOT be collapsed
+  const repDiff = packEvidence(
+    [
+      sp('R1', 0, 'xy', true, { representationId: 'rep-pdfium-v1' }),
+      sp('R2', 0, 'xy', true, { representationId: 'rep-mathpix-v2' }),
+    ],
+    opts(4, 2),
+  );
+  assert.equal(repDiff.complete, true);
+  assert.deepEqual(repDiff.packed.map((s) => s.id), ['R1', 'R2']);
+
+  // replacedSpanMap records deterministic transitive remap from superseded span IDs to final surviving span ID
+  const p01 = packEvidence([sp('A', 0, 'ab'), sp('B', 4, 'ef'), sp('C', 0, 'abcdef', false)], opts(6, 1));
+  assert.deepEqual(p01.replacedSpanMap, { A: 'C', B: 'C' });
+});

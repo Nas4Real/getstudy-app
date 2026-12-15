@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  MVP_ROUTE_ENVELOPES,
   computeReserveMicroUsd,
   evaluateBackupEligibility,
   validateEndpointApproval,
@@ -747,6 +748,7 @@ export async function executeRoutedTutorTurn(
       estInputTokens,
       temperature: input.temperature,
       timeoutMs: input.timeoutMs,
+      elapsedSeconds: elapsedBefore,
       maxResponseBytes: input.maxResponseBytes,
       signal: input.signal,
       now: nowPrimary,
@@ -839,6 +841,7 @@ export async function executeRoutedTutorTurn(
   let backupReserveMicroUsd: bigint;
   let backupDecision: { readonly allowed: true } | { readonly allowed: false; readonly reason: string };
   let backupEnvCheck: { readonly ok: true } | { readonly ok: false; readonly reason: string };
+  let backupElapsedSec = elapsedBefore;
   try {
     backupReserveMicroUsd = computeReserveMicroUsd(estInputTokens, maxOutputTokens, backupEndpoint);
     backupDecision = evaluateBackupEligibility(
@@ -856,9 +859,9 @@ export async function executeRoutedTutorTurn(
         now: nowBackup,
       },
     );
-    const elapsedNow = elapsedBefore + Math.max(0, (nowBackup.getTime() - startMs) / 1000);
+    backupElapsedSec = elapsedBefore + Math.max(0, (nowBackup.getTime() - startMs) / 1000);
     backupEnvCheck = validateRouteEnvelope(mvpRoute, {
-      elapsedSeconds: elapsedNow,
+      elapsedSeconds: backupElapsedSec,
       plansPerRound,
       newSubquestions,
       remoteAttempts: 2,
@@ -895,6 +898,24 @@ export async function executeRoutedTutorTurn(
     };
   }
 
+  const routeHardMs = MVP_ROUTE_ENVELOPES[mvpRoute].hardSeconds * 1000;
+  const remainingBackupBudgetMs = Math.floor(routeHardMs - backupElapsedSec * 1000);
+  if (remainingBackupBudgetMs < 1_500) {
+    return {
+      mode: 'fallback_excerpts_only',
+      reason: 'backup_route_deadline_exceeded',
+      route: mvpRoute,
+      usedBackup: false,
+      fallbackSpans: canonicalSpans,
+      attempts,
+    };
+  }
+  const safeBackupBudgetMs = Math.max(1_000, remainingBackupBudgetMs - 500);
+  const backupTimeoutMs =
+    typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+      ? Math.min(input.timeoutMs, safeBackupBudgetMs)
+      : safeBackupBudgetMs;
+
   // 9. Dispatch BACKUP attempt (fresh reserve -> claim -> fetch -> settle -> validate, hard max 1 backup).
   let backupResult: DispatchTutorResult;
   try {
@@ -917,7 +938,8 @@ export async function executeRoutedTutorTurn(
       maxOutputTokens,
       estInputTokens,
       temperature: input.temperature,
-      timeoutMs: input.timeoutMs,
+      timeoutMs: backupTimeoutMs,
+      elapsedSeconds: backupElapsedSec,
       maxResponseBytes: input.maxResponseBytes,
       signal: input.signal,
       now: nowBackup,

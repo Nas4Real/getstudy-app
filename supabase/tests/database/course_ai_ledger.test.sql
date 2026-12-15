@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(70);
+select plan(77);
 
 -- 1. Zero default approvals and zero default budget policies ($0 external spend at deploy)
 select is((select count(*)::int from course_ai.endpoint_approvals where approval_status = 'approved'), 0, 'zero approved endpoints by default');
@@ -474,6 +474,109 @@ select ok(
   and not has_function_privilege('authenticated', 'course_ai.reserve_attempt(uuid,uuid,uuid,text,text,text,text,text,text,integer,integer)', 'EXECUTE')
   and has_function_privilege('service_role', 'course_ai.reserve_attempt(uuid,uuid,uuid,text,text,text,text,text,text,integer,integer)', 'EXECUTE'),
   'ledger tables and RPCs stay private to service_role and deny anon/authenticated'
+);
+
+-- 13. Sprint 1 (T1.8 / BUG-06): 11-arg telemetry settle_attempt records reported_micro_usd, served_model_revision, cached/reasoning tokens & drift flags
+select course_ai.reconcile_uncertain_attempt(
+  (select (val->>'attemptId')::uuid from _t_res where k = 'unknown'),
+  'gen-reconcile-unknown-1',
+  'failed_unbilled',
+  0,
+  0,
+  'pgtap'
+);
+update course_ai.budget_policies
+   set global_cap_micro_usd = 5000,
+       student_pool_micro_usd = 4000,
+       default_account_cap_micro_usd = 3000
+ where period_key = to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM');
+update course_ai.endpoint_approvals set approval_status = 'approved', updated_at = clock_timestamp() where endpoint_id = 'ep-tutor-eu';
+select pg_temp.review_fixture();
+insert into _t_res values ('tel1', pg_temp.reserve_one());
+select is(pg_temp.claim_one('tel1')->>'state', 'sending', 'claim telemetry test attempt');
+select ok(
+  (select
+     (res->>'state') = 'settled'
+     and (res->>'reportedMicroUsd')::bigint = 512
+     and (res->>'servedModelRevision') = 'deepseek/deepseek-v4.1-flash-0102'
+     and (res->>'cachedInputTokens')::int = 4
+     and (res->>'reasoningOutputTokens')::int = 1
+     and (res->>'modelRevisionDrift')::boolean = true
+     and (res->>'suspiciousZeroCost')::boolean = false
+   from (
+     select course_ai.settle_attempt(
+       (select (val->>'attemptId')::uuid from _t_res where k = 'tel1'),
+       'gen-t18-telemetry-1',
+       8,
+       1,
+       'settled',
+       200,
+       null,
+       512::bigint,
+       'deepseek/deepseek-v4.1-flash-0102',
+       4,
+       1
+     ) as res
+   ) q),
+  '11-arg settle_attempt persists reported_micro_usd, served_model_revision, cached/reasoning tokens, and flags revision drift'
+);
+select ok(
+  not has_function_privilege('anon', 'public.course_ai_settle_attempt(uuid,text,integer,integer,text,integer,integer,bigint,text,integer,integer)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'public.course_ai_settle_attempt(uuid,text,integer,integer,text,integer,integer,bigint,text,integer,integer)', 'EXECUTE')
+  and has_function_privilege('service_role', 'public.course_ai_settle_attempt(uuid,text,integer,integer,text,integer,integer,bigint,text,integer,integer)', 'EXECUTE'),
+  '11-arg public.course_ai_settle_attempt wrapper denies anon/authenticated and grants only to service_role'
+);
+
+-- F1 regression: 11-arg settle_attempt with NULL reported_micro_usd (standard OpenRouter response omitting usage.cost)
+-- MUST NOT crash with SQLSTATE 23502 on suspicious_zero_cost NOT NULL, and explicit 0 micro-USD MUST flag suspicious_zero_cost=true
+insert into _t_res values ('tel_null', pg_temp.reserve_one());
+select is(pg_temp.claim_one('tel_null')->>'state', 'sending', 'claim null-cost telemetry attempt');
+select ok(
+  (select
+     (res->>'state') = 'settled'
+     and (res->'reportedMicroUsd') = 'null'::jsonb
+     and (res->>'suspiciousZeroCost')::boolean = false
+   from (
+     select course_ai.settle_attempt(
+       (select (val->>'attemptId')::uuid from _t_res where k = 'tel_null'),
+       'gen-t18-null-cost-1',
+       8,
+       1,
+       'settled',
+       200,
+       null,
+       null::bigint,
+       'rev-1',
+       0,
+       0
+     ) as res
+   ) q),
+  '11-arg settle_attempt with NULL reported_micro_usd settles cleanly with suspicious_zero_cost=false'
+);
+
+insert into _t_res values ('tel_zero', pg_temp.reserve_one());
+select is(pg_temp.claim_one('tel_zero')->>'state', 'sending', 'claim zero-cost telemetry attempt');
+select ok(
+  (select
+     (res->>'state') = 'settled'
+     and (res->>'reportedMicroUsd')::bigint = 0
+     and (res->>'suspiciousZeroCost')::boolean = true
+   from (
+     select course_ai.settle_attempt(
+       (select (val->>'attemptId')::uuid from _t_res where k = 'tel_zero'),
+       'gen-t18-zero-cost-1',
+       8,
+       1,
+       'settled',
+       200,
+       null,
+       0::bigint,
+       'rev-1',
+       0,
+       0
+     ) as res
+   ) q),
+  '11-arg settle_attempt with explicit 0 reported_micro_usd and non-zero tokens flags suspicious_zero_cost=true'
 );
 
 select * from finish();

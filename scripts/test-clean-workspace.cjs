@@ -51,7 +51,7 @@ async function workspace(t, allowSearch = false, allowTools = false) {
     const url = new URL(request.url());
     const isAllowedSearch =
       allowSearch && url.origin === app && url.pathname === '/api/assistant/ask' &&
-      request.method() === 'POST' && request.postDataJSON().generate === false;
+      request.method() === 'POST' && typeof request.postDataJSON().generate === 'boolean';
     const isAllowedTools =
       allowTools && url.origin === app && (
         url.pathname === '/api/assistant/preferences' ||

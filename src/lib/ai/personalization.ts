@@ -160,18 +160,19 @@ export function toTutorPreferences(memory: StudentTutorMemory): TutorPreferences
 }
 
 /**
- * Formats optional student memory notes for inclusion in the explicit_preferences prompt layer,
- * neutralizing `<untrusted_evidence>` delimiter tags so stored notes cannot escape prompt hierarchy.
+ * Formats optional student memory notes for untrusted user-layer context (`<untrusted_student_notes>`),
+ * reversibly escaping `<` and `>` as JSON Unicode escapes (`\u003c`, `\u003e`) so stored notes
+ * cannot inject XML/delimiter tags or escape prompt hierarchy.
  */
 export function formatStudentMemoryContext(memory: Pick<StudentTutorMemory, 'studyGoal' | 'studyNotes'>): string | null {
   const parts: string[] = [];
-  const neutralize = (text: string) =>
-    text.replace(/<\s*(\/?)\s*untrusted_evidence\b([^>]*)>/gi, '<\\$1untrusted_evidence$2>');
+  const serializeSafe = (text: string) =>
+    JSON.stringify(text).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
   if (memory.studyGoal.trim().length > 0) {
-    parts.push(`study_goal=${JSON.stringify(neutralize(memory.studyGoal.trim()))}`);
+    parts.push(`study_goal=${serializeSafe(memory.studyGoal.trim())}`);
   }
   if (memory.studyNotes.trim().length > 0) {
-    parts.push(`study_notes=${JSON.stringify(neutralize(memory.studyNotes.trim()))}`);
+    parts.push(`study_notes=${serializeSafe(memory.studyNotes.trim())}`);
   }
   return parts.length > 0 ? parts.join('; ') : null;
 }

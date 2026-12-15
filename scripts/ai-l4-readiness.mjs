@@ -12,7 +12,9 @@ const localEngine =
     : 'unix:///var/run/docker.sock';
 
 const FORBIDDEN_STUDENT_IMPORT_RE =
-  /(?:assistant(?:Generation|Model|Embeddings)|openrouter-gateway|studio-api|studio-http|\/studio\/.+)\.ts$/;
+  /(?:assistant(?:Generation|Model|Embeddings)|studio-api|studio-http|\/studio\/.+)\.ts$/;
+const GATEWAY_FILE_RE = /(?:^|\/)openrouter-gateway\.ts$/;
+const APPROVED_GATEWAY_ROUTER_RE = /^src\/lib\/ai\/(?:model-router|runtime-ledger)\.ts$/;
 
 const ADMIN_ROUTE_RE = /^src\/app\/(?:api\/)?admin(?:\/|$)/;
 
@@ -114,11 +116,17 @@ export function checkStudentUiContainment(rootDir = defaultRoot) {
   const visitedRel = new Set();
   const violations = [];
 
-  function scan(filePath) {
+  function scan(filePath, importerRel = null) {
     const normalized = path.resolve(filePath);
+    const rel = path.relative(rootDir, normalized).replaceAll('\\', '/');
+    if (GATEWAY_FILE_RE.test(rel)) {
+      if (!importerRel || !APPROVED_GATEWAY_ROUTER_RE.test(importerRel)) {
+        violations.push(rel);
+      }
+      return;
+    }
     if (visited.has(normalized) || normalized.includes(`${path.sep}node_modules${path.sep}`)) return;
     visited.add(normalized);
-    const rel = path.relative(rootDir, normalized).replaceAll('\\', '/');
     visitedRel.add(rel);
     if (FORBIDDEN_STUDENT_IMPORT_RE.test(rel)) {
       violations.push(rel);
@@ -129,7 +137,7 @@ export function checkStudentUiContainment(rootDir = defaultRoot) {
     const imports = ts.preProcessFile(source, true, true).importedFiles;
     for (const { fileName } of imports) {
       const target = ts.resolveModuleName(fileName, normalized, options, ts.sys).resolvedModule?.resolvedFileName;
-      if (target && !target.endsWith('.d.ts')) scan(target);
+      if (target && !target.endsWith('.d.ts')) scan(target, rel);
     }
   }
 
@@ -148,6 +156,39 @@ export function checkStudentUiContainment(rootDir = defaultRoot) {
 
   for (const file of candidateFiles) {
     scan(file);
+  }
+
+  // BUG-10: Scan client components under src/components/** to forbid importing server-only AI runtime modules.
+  const FORBIDDEN_CLIENT_SERVER_AI_RE =
+    /^src\/lib\/ai\/(?:live-tutor|model-router|openrouter-gateway|runtime-ledger|tutor-output|http|evidence|events|studio-api|studio-http|studio\/.+)\.ts$/;
+  const componentsDir = path.join(rootDir, 'src/components');
+  if (existsSync(componentsDir)) {
+    const clientVisited = new Set();
+    const scanComponent = (filePath) => {
+      const normalized = path.resolve(filePath);
+      const rel = path.relative(rootDir, normalized).replaceAll('\\', '/');
+      if (normalized.includes(`${path.sep}node_modules${path.sep}`)) return;
+      if (FORBIDDEN_CLIENT_SERVER_AI_RE.test(rel)) {
+        violations.push(`client_server_ai_leak:${rel}`);
+        return;
+      }
+      if (clientVisited.has(normalized) || !existsSync(normalized)) return;
+      clientVisited.add(normalized);
+      visitedRel.add(rel);
+      const source = readFileSync(normalized, 'utf8');
+      const imports = ts.preProcessFile(source, true, true).importedFiles;
+      for (const { fileName } of imports) {
+        if (fileName === 'node:crypto') {
+          violations.push(`client_node_crypto_leak:${rel}`);
+          continue;
+        }
+        const target = ts.resolveModuleName(fileName, normalized, options, ts.sys).resolvedModule?.resolvedFileName;
+        if (target && !target.endsWith('.d.ts')) scanComponent(target);
+      }
+    };
+    for (const file of ts.sys.readDirectory(componentsDir, ['.ts', '.tsx'], [], ['**/*.ts', '**/*.tsx'])) {
+      scanComponent(file);
+    }
   }
 
   const missingRequiredEntries = REQUIRED_ASSISTANT_ENTRIES.filter((entry) => !visitedRel.has(entry));

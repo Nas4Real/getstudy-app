@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(40);
+select plan(56);
 
 -- Seed two isolated students, an anonymous user, live/expired sessions, and owned subjects
 insert into auth.users (id, created_at, is_anonymous) values
@@ -404,6 +404,179 @@ select throws_ok(
   '22023',
   'proposal_already_terminal',
   'guard trigger blocks reopening a terminal proposal even as table owner'
+);
+
+-- 7. Sprint 1 (T1.9 / BUG-06): Direct-RPC DB kill switches block AI proposals while preserving privacy deletion & manual CRUD
+-- Create a pending proposal as Student A while AI is enabled
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+with created as (
+  select public.create_ai_action_proposal(
+    'create_task',
+    '{"title":"Pending before stop","dueDate":"2026-12-22","priority":"medium"}'::jsonb,
+    'Pending before stop',
+    'req-kill-target-01'
+  ) as res
+)
+insert into _p_refs (k, id, sha)
+select 'kill_target', (res->>'proposalId')::uuid, res->>'payloadSha256' from created;
+
+-- Enable global_ai_disabled as owner
+reset role;
+insert into course_ai.emergency_controls (control_key, disabled, reason, updated_by)
+values ('global_ai_disabled', true, 'pgtap_kill_switch_test', 'pgtap')
+on conflict (control_key) do update set disabled = true;
+
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+select is(
+  public.create_ai_action_proposal(
+    'create_task',
+    '{"title":"Blocked task","dueDate":"2026-12-22","priority":"low"}'::jsonb,
+    'Blocked',
+    'req-blocked-global-01'
+  )->>'error',
+  'global_ai_disabled',
+  'direct RPC create_ai_action_proposal fails closed under global_ai_disabled'
+);
+select is(
+  public.confirm_ai_action_proposal(
+    (select id from _p_refs where k = 'kill_target'),
+    (select sha from _p_refs where k = 'kill_target')
+  )->>'error',
+  'global_ai_disabled',
+  'direct RPC confirm_ai_action_proposal fails closed under global_ai_disabled'
+);
+select is(
+  (public.clear_ai_tutor_preferences()->>'cleared')::boolean,
+  true,
+  'student privacy deletion clear_ai_tutor_preferences still succeeds under global_ai_disabled'
+);
+select is(
+  public.save_ai_tutor_preferences('en', 'standard', true, '', '')->>'error',
+  'global_ai_disabled',
+  'save_ai_tutor_preferences fails closed under global_ai_disabled'
+);
+select throws_ok(
+  $$insert into public.ai_tutor_preferences (language, depth, course_first) values ('en', 'standard', true)$$,
+  '42501',
+  'global_ai_disabled',
+  'direct PostgREST INSERT into ai_tutor_preferences fails closed under global_ai_disabled'
+);
+select lives_ok(
+  $$insert into public.tasks (title, due_date, priority) values ('Manual task during AI stop', '2026-12-23', 'low')$$,
+  'manual Workspace tasks CRUD still succeeds under global_ai_disabled'
+);
+
+-- Disable global_ai_disabled, pause Student A account specifically, and verify account_ai_paused blocks direct RPCs
+reset role;
+update course_ai.emergency_controls set disabled = false where control_key = 'global_ai_disabled';
+insert into course_ai.account_quotas (user_id, period_key, cap_micro_usd, ai_paused, updated_by)
+values ('1a111111-1111-4111-8111-111111111111', to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM'), 0, true, '1a111111-1111-4111-8111-111111111111'::uuid)
+on conflict (user_id, period_key) do update set ai_paused = true;
+
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+select is(
+  public.create_ai_action_proposal(
+    'create_task',
+    '{"title":"Blocked paused","dueDate":"2026-12-22","priority":"low"}'::jsonb,
+    'Blocked paused',
+    'req-blocked-paused-01'
+  )->>'error',
+  'account_ai_paused',
+  'direct RPC create_ai_action_proposal fails closed under account_ai_paused'
+);
+select is(
+  public.confirm_ai_action_proposal(
+    (select id from _p_refs where k = 'kill_target'),
+    (select sha from _p_refs where k = 'kill_target')
+  )->>'error',
+  'account_ai_paused',
+  'direct RPC confirm_ai_action_proposal fails closed under account_ai_paused'
+);
+select is(
+  public.save_ai_tutor_preferences('en', 'standard', true, '', '')->>'error',
+  'account_ai_paused',
+  'save_ai_tutor_preferences fails closed under account_ai_paused'
+);
+select is(
+  (public.clear_ai_tutor_preferences()->>'cleared')::boolean,
+  true,
+  'student privacy deletion clear_ai_tutor_preferences still succeeds under account_ai_paused'
+);
+
+-- 8. Sprint 1 (T1.5 / F3): Functional execution tests for public.get_assistant_document_provenance(uuid[])
+-- Enforces live_account_actor(), owner_id, course_ai.workspace_visible(), and live storage.objects version parity.
+reset role;
+reset request.jwt.claims;
+insert into public.documents (id, owner_id, title, file_name, category) values
+  ('5a111111-1111-4111-8111-111111111101', '1a111111-1111-4111-8111-111111111111', 'Visible Course', 'visible.pdf', 'course_notes'),
+  ('5a111111-1111-4111-8111-111111111102', '1a111111-1111-4111-8111-111111111111', 'Hidden Temp Upload', 'temp.pdf', 'course_notes'),
+  ('5b222222-2222-4222-8222-222222222201', '2b222222-2222-4222-8222-222222222222', 'Foreign Course', 'foreign.pdf', 'course_notes');
+
+set local role service_role;
+insert into storage.objects (id, bucket_id, name, version, metadata) values
+  ('6a111111-1111-4111-8111-111111111101', 'study-documents', '1a111111-1111-4111-8111-111111111111/5a111111-1111-4111-8111-111111111101', 'ver-live-1', '{"mimetype":"application/pdf"}'),
+  ('6a111111-1111-4111-8111-111111111102', 'study-documents', '1a111111-1111-4111-8111-111111111111/5a111111-1111-4111-8111-111111111102', 'ver-temp-1', '{"mimetype":"application/pdf"}'),
+  ('6b222222-2222-4222-8222-222222222201', 'study-documents', '2b222222-2222-4222-8222-222222222222/5b222222-2222-4222-8222-222222222201', 'ver-for-1', '{"mimetype":"application/pdf"}');
+reset role;
+
+insert into document_internal.page_evidence (document_id, owner_id, storage_object_id, storage_version, source_sha256, pages) values
+  ('5a111111-1111-4111-8111-111111111101', '1a111111-1111-4111-8111-111111111111', '6a111111-1111-4111-8111-111111111101', 'ver-live-1', repeat('a', 64), '[]'::jsonb),
+  ('5a111111-1111-4111-8111-111111111102', '1a111111-1111-4111-8111-111111111111', '6a111111-1111-4111-8111-111111111102', 'ver-temp-1', repeat('b', 64), '[]'::jsonb),
+  ('5b222222-2222-4222-8222-222222222201', '2b222222-2222-4222-8222-222222222222', '6b222222-2222-4222-8222-222222222201', 'ver-for-1', repeat('c', 64), '[]'::jsonb);
+
+insert into course_ai.uploads (owner_id, request_id, document_id, mode, state, session_id, expires_at) values
+  ('1a111111-1111-4111-8111-111111111111', '7a111111-1111-4111-8111-111111111102', '5a111111-1111-4111-8111-111111111102', 'temporary', 'ready', 'aaaaaaaa-1111-4111-8111-111111111111', clock_timestamp() + interval '1 hour');
+
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+
+select is(
+  (select storage_version || ':' || source_sha256 from public.get_assistant_document_provenance(array['5a111111-1111-4111-8111-111111111101'::uuid])),
+  'ver-live-1:' || repeat('a', 64),
+  'get_assistant_document_provenance returns live storage_version and source_sha256 for owned visible doc'
+);
+select is_empty(
+  $$select * from public.get_assistant_document_provenance(array['5b222222-2222-4222-8222-222222222201'::uuid])$$,
+  'get_assistant_document_provenance hides foreign documents'
+);
+select is_empty(
+  $$select * from public.get_assistant_document_provenance(array['5a111111-1111-4111-8111-111111111102'::uuid])$$,
+  'get_assistant_document_provenance hides temporary non-workspace_visible uploads'
+);
+
+-- Mutate live storage version to simulate file replacement before re-index
+reset role;
+update storage.objects set version = 'ver-live-2' where id = '6a111111-1111-4111-8111-111111111101';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+select is_empty(
+  $$select * from public.get_assistant_document_provenance(array['5a111111-1111-4111-8111-111111111101'::uuid])$$,
+  'get_assistant_document_provenance hides stale provenance after storage object replacement'
+);
+
+-- Restore version and verify expired session still sees zero rows
+reset role;
+update storage.objects set version = 'ver-live-1' where id = '6a111111-1111-4111-8111-111111111101';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111112","is_anonymous":false}';
+select is_empty(
+  $$select * from public.get_assistant_document_provenance(array['5a111111-1111-4111-8111-111111111101'::uuid])$$,
+  'get_assistant_document_provenance returns zero rows for expired session'
+);
+
+-- Verify internal helper & impl functions are denied to authenticated/anon and provenance projection denies anon
+reset role;
+select ok(
+  not has_function_privilege('authenticated', 'course_ai.is_ai_action_blocked(uuid)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'course_ai.guard_ai_tutor_preferences_kill_switch()', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'course_ai._create_ai_action_proposal_impl(text,jsonb,text,text)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'course_ai._confirm_ai_action_proposal_impl(uuid,text)', 'EXECUTE')
+  and not has_function_privilege('anon', 'public.get_assistant_document_provenance(uuid[])', 'EXECUTE')
+  and has_function_privilege('authenticated', 'public.get_assistant_document_provenance(uuid[])', 'EXECUTE'),
+  'private kill-switch helpers remain unexposed and provenance projection grants execute only to authenticated'
 );
 
 select * from finish();

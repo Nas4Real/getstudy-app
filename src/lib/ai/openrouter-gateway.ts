@@ -71,6 +71,12 @@ export interface LedgerSettleInput {
   readonly outcome: 'settled' | 'failed_unbilled' | 'uncertain';
   readonly httpStatus: number | null;
   readonly retryAfterSec: number | null;
+  readonly reportedMicroUsd?: bigint | null;
+  readonly servedModelRevision?: string | null;
+  readonly cachedInputTokens?: number | null;
+  readonly reasoningOutputTokens?: number | null;
+  readonly modelRevisionDrift?: boolean;
+  readonly suspiciousZeroCost?: boolean;
 }
 
 export interface LedgerPort {
@@ -105,6 +111,7 @@ export interface DispatchTutorInput {
   readonly estInputTokens: number;
   readonly temperature?: number;
   readonly timeoutMs?: number;
+  readonly elapsedSeconds?: number;
   readonly maxResponseBytes?: number;
   readonly signal?: AbortSignal;
   readonly now: Date;
@@ -348,6 +355,13 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
     throw new OpenRouterGatewayError('compiledPrompt must follow the 5-layer V3.1.1 hierarchy with non-empty sections');
   }
   if (
+    !/^PREFERENCES: language=(?:fr|en|ar); depth=(?:concise|standard|detailed); course_first=(?:true|false)$/.test(
+      sections[2].content,
+    )
+  ) {
+    throw new OpenRouterGatewayError('explicit_preferences section may contain only closed validated enum values');
+  }
+  if (
     !sections[4].content.startsWith('<untrusted_evidence>\n') ||
     !sections[4].content.endsWith('\n</untrusted_evidence>')
   ) {
@@ -519,7 +533,10 @@ export async function dispatchTutorViaOpenRouter(
     input.endpoint,
   );
   const envCheck = validateRouteEnvelope(input.route, {
-    elapsedSeconds: 0,
+    elapsedSeconds:
+      typeof input.elapsedSeconds === 'number' && Number.isFinite(input.elapsedSeconds) && input.elapsedSeconds >= 0
+        ? input.elapsedSeconds
+        : 0,
     plansPerRound: [1],
     newSubquestions: 0,
     remoteAttempts: 1,
@@ -794,7 +811,30 @@ export async function dispatchTutorViaOpenRouter(
     }
   }
 
-  // 3. ALWAYS settle billed tokens BEFORE validating model prose (billed failed answers still incur cost!).
+  const servedModelRevision =
+    typeof parsed.model === 'string' && parsed.model.trim().length > 0 && parsed.model.trim().length <= 160
+      ? parsed.model.trim()
+      : null;
+  const promptDetails =
+    usage?.prompt_tokens_details && typeof usage.prompt_tokens_details === 'object'
+      ? (usage.prompt_tokens_details as Record<string, unknown>)
+      : null;
+  const completionDetails =
+    usage?.completion_tokens_details && typeof usage.completion_tokens_details === 'object'
+      ? (usage.completion_tokens_details as Record<string, unknown>)
+      : null;
+  const cachedInputTokens = isValidPgNonNegativeInt(promptDetails?.cached_tokens)
+    ? promptDetails!.cached_tokens
+    : null;
+  const reasoningOutputTokens = isValidPgNonNegativeInt(completionDetails?.reasoning_tokens)
+    ? completionDetails!.reasoning_tokens
+    : null;
+  const modelRevisionDrift = Boolean(
+    servedModelRevision && servedModelRevision !== input.endpoint.modelRevision,
+  );
+  const suspiciousZeroCost = reportedMicroUsd === 0n && promptTokens + completionTokens > 0;
+
+  // 3. ALWAYS settle billed tokens + receipt telemetry BEFORE validating model prose (billed failed answers still incur cost!).
   const settled = await settleLedgerOrFail(input.ledger, {
     attemptId: reserved.attemptId,
     receiptId: generationId,
@@ -803,6 +843,12 @@ export async function dispatchTutorViaOpenRouter(
     outcome: 'settled',
     httpStatus: 200,
     retryAfterSec: null,
+    reportedMicroUsd,
+    servedModelRevision,
+    cachedInputTokens,
+    reasoningOutputTokens,
+    modelRevisionDrift,
+    suspiciousZeroCost,
   });
   if (!settled.ok) {
     return {

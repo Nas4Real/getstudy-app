@@ -6,6 +6,8 @@ export interface CanonicalEvidenceSpan {
   readonly sourceVersion: string;
   readonly sourceSha256: string;
   readonly parser: string;
+  readonly representationId?: string;
+  readonly representationDigest?: string;
   readonly page: number;
   readonly printedLabel?: string | null;
   readonly start: number;
@@ -31,6 +33,7 @@ export interface PackedEvidenceResult {
   readonly complete: boolean;
   readonly packed: CanonicalEvidenceSpan[];
   readonly missingRequiredGroups: string[];
+  readonly replacedSpanMap: Readonly<Record<string, string>>;
   readonly dedupedCount: number;
   readonly usedChars: number;
   readonly budgetChars: number;
@@ -86,6 +89,15 @@ export function validateSpan(span: CanonicalEvidenceSpan, allowedScope?: Allowed
   if (typeof span.sourceSha256 !== 'string' || !SHA256_HEX_RE.test(span.sourceSha256)) {
     throw new EvidenceContractError(`invalid sourceSha256 on span ${span.id}`);
   }
+  if (span.representationId !== undefined && !isTrimmedNonEmpty(span.representationId)) {
+    throw new EvidenceContractError(`invalid representationId on span ${span.id}`);
+  }
+  if (
+    span.representationDigest !== undefined &&
+    (typeof span.representationDigest !== 'string' || !SHA256_HEX_RE.test(span.representationDigest))
+  ) {
+    throw new EvidenceContractError(`invalid representationDigest on span ${span.id}`);
+  }
   if (!Number.isSafeInteger(span.page) || span.page < 1) {
     throw new EvidenceContractError(`invalid page number on span ${span.id}`);
   }
@@ -108,14 +120,27 @@ export function validateSpan(span: CanonicalEvidenceSpan, allowedScope?: Allowed
   }
 }
 
+function sliceCodepoints(text: string, start: number, end: number): string {
+  const cps = Array.from(text);
+  return cps.slice(start, end).join('');
+}
+
 function spanContains(outer: CanonicalEvidenceSpan, inner: CanonicalEvidenceSpan): boolean {
-  return (
-    outer.documentId === inner.documentId &&
-    outer.sourceVersion === inner.sourceVersion &&
-    outer.page === inner.page &&
-    outer.start <= inner.start &&
-    outer.end >= inner.end
-  );
+  if (
+    outer.documentId !== inner.documentId ||
+    outer.sourceVersion !== inner.sourceVersion ||
+    outer.sourceSha256 !== inner.sourceSha256 ||
+    outer.parser !== inner.parser ||
+    (outer.representationId ?? '') !== (inner.representationId ?? '') ||
+    outer.page !== inner.page ||
+    outer.start > inner.start ||
+    outer.end < inner.end
+  ) {
+    return false;
+  }
+  const relStart = inner.start - outer.start;
+  const relEnd = inner.end - outer.start;
+  return sliceCodepoints(outer.quote, relStart, relEnd) === inner.quote;
 }
 
 function isContainedIn(candidate: CanonicalEvidenceSpan, existing: readonly CanonicalEvidenceSpan[]): boolean {
@@ -185,7 +210,6 @@ export function packEvidence(
   preparedGroups.sort((a, b) => a.size - b.size);
 
   const packed: CanonicalEvidenceSpan[] = [];
-  const missingRequiredGroups: string[] = [];
   let usedChars = 0;
   let dedupedCount = 0;
 
@@ -226,8 +250,6 @@ export function packEvidence(
       packed.push(...toAdd);
       usedChars = netChars;
       dedupedCount += groupDeduped + evictedIndices.size;
-    } else {
-      missingRequiredGroups.push(group.groupId);
     }
   }
 
@@ -258,10 +280,32 @@ export function packEvidence(
     }
   }
 
+  // Recompute required-group coverage against final surviving packed spans
+  // (e.g., an optional superset span may cover an initially skipped required group).
+  const finalMissingRequiredGroups: string[] = [];
+  for (const group of preparedGroups) {
+    const allCovered = group.spans.every((s) => isContainedIn(s, packed));
+    if (!allCovered) {
+      finalMissingRequiredGroups.push(group.groupId);
+    }
+  }
+
+  // Deterministic citation-remapping table for any candidate span superseded by a surviving span.
+  const survivingIds = new Set(packed.map((s) => s.id));
+  const replacedSpanMap: Record<string, string> = {};
+  for (const candidate of candidates) {
+    if (survivingIds.has(candidate.id) || Object.hasOwn(replacedSpanMap, candidate.id)) continue;
+    const container = packed.find((kept) => spanContains(kept, candidate));
+    if (container && container.id !== candidate.id) {
+      replacedSpanMap[candidate.id] = container.id;
+    }
+  }
+
   return {
-    complete: missingRequiredGroups.length === 0,
+    complete: finalMissingRequiredGroups.length === 0,
     packed,
-    missingRequiredGroups,
+    missingRequiredGroups: finalMissingRequiredGroups,
+    replacedSpanMap,
     dedupedCount,
     usedChars,
     budgetChars: options.maxChars,

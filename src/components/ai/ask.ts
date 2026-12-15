@@ -12,19 +12,38 @@ const statusText = {
   no_evidence: 'No matching passages found. Try a keyword from your course or an exercise number.',
 };
 
-export async function ask(question: string, source: Source | undefined, signal: AbortSignal):
-  Promise<Pick<Message, 'text' | 'citations' | 'choices' | 'retry'>> {
-  const input: AskInput = { question, generate: false };
+export async function ask(
+  question: string,
+  source: Source | undefined,
+  signal: AbortSignal,
+  generate = false,
+  idempotencyKey?: string,
+): Promise<Pick<Message, 'text' | 'citations' | 'generation' | 'choices' | 'retry'>> {
+  const reqId =
+    idempotencyKey ??
+    (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : undefined);
+  const input: AskInput = { question, generate, ...(reqId ? { clientRequestId: reqId } : {}) };
   if (source?.kind === 'chapter') input.chapterId = source.id;
   if (source?.kind === 'document') input.documentId = source.id;
   const response = await fetch('/api/assistant/ask', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input), signal, cache: 'no-store',
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(reqId ? { 'Idempotency-Key': reqId } : {}),
+    },
+    body: JSON.stringify(input),
+    signal,
+    cache: 'no-store',
   });
   if (response.status === 401) return { text: 'Your session expired. Sign in again.' };
   if (response.status === 429) return { text: 'Too many questions. Wait a moment and try again.', retry: true };
   if (!response.ok) throw new Error('Search unavailable');
   const result: AskResult = await response.json();
+  if (result.status === 'chat') {
+    return { text: result.reply };
+  }
   if (result.status === 'evidence') {
     const discovered = result.autoDiscovered && result.discoveredDocuments?.length === 1
       ? result.discoveredDocuments[0].title
@@ -32,6 +51,7 @@ export async function ask(question: string, source: Source | undefined, signal: 
     return {
       text: discovered ? `Found matching passages in «${discovered}»` : 'Matching passages from your course',
       citations: result.citations,
+      generation: result.generation,
     };
   }
   if (result.status === 'choose_document') return { text: 'Multiple documents matched — which one did you mean?', choices: result.documents };
