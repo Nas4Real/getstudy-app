@@ -9,6 +9,8 @@ import { useChats, type Message, type Source } from './ChatProvider';
 import { ask, openCitation } from './ask';
 
 const SourcePicker = lazy(() => import('./SourcePicker').then(m => ({ default: m.SourcePicker })));
+const TutorMemoryDrawer = lazy(() => import('./TutorMemoryDrawer').then(m => ({ default: m.TutorMemoryDrawer })));
+const ActionProposalDrawer = lazy(() => import('./ActionProposalDrawer').then(m => ({ default: m.ActionProposalDrawer })));
 const quickActions = [
   { title: 'Search Documents', icon: 'lucide:file-text', color: 'text-amber-400', kind: 'document' },
   { title: 'Browse Chapters', icon: 'lucide:graduation-cap', color: 'text-sky-400', kind: 'chapter' },
@@ -23,6 +25,8 @@ export function AiAssistantView() {
   const { notify } = useWorkspace();
   const { conversations, setConversations, activeConvId, setActiveConvId } = useChats();
   const [isHistorySidebarOpen, setIsHistorySidebarOpen] = useState(false);
+  const [isMemoryDrawerOpen, setIsMemoryDrawerOpen] = useState(false);
+  const [isActionDrawerOpen, setIsActionDrawerOpen] = useState(false);
   const [searchHistory, setSearchHistory] = useState('');
   const [inputText, setInputText] = useState('');
   const [picker, setPicker] = useState<Source['kind'] | 'upload'>();
@@ -269,6 +273,26 @@ export function AiAssistantView() {
           <div className="order-2 2xl:order-3 flex items-center gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={() => setIsMemoryDrawerOpen(true)}
+              className="h-10 flex items-center gap-2 px-3.5 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.08] hover:border-white/[0.16] text-sm font-semibold transition-all cursor-pointer"
+              aria-label="Open tutor memory and preferences"
+            >
+              <iconify-icon icon="lucide:sliders-horizontal" width="15" />
+              <span>Memory</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsActionDrawerOpen(true)}
+              className="h-10 flex items-center gap-2 px-3.5 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.08] hover:border-white/[0.16] text-sm font-semibold transition-all cursor-pointer"
+              aria-label="Draft account action"
+            >
+              <iconify-icon icon="lucide:check-square" width="15" />
+              <span>Actions</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsHistorySidebarOpen((prev) => !prev)}
               className={`h-10 flex items-center gap-2 px-4 rounded-full border text-sm font-semibold transition-all cursor-pointer ${
                 isHistorySidebarOpen
@@ -426,6 +450,12 @@ export function AiAssistantView() {
       </div>
       {picker && <Suspense fallback={<p role="status">Loading sources…</p>}>
         <SourcePicker initial={picker} onPick={selectSource} close={() => setPicker(undefined)} />
+      </Suspense>}
+      {isMemoryDrawerOpen && <Suspense fallback={<p role="status">Loading preferences…</p>}>
+        <TutorMemoryDrawer onClose={() => setIsMemoryDrawerOpen(false)} />
+      </Suspense>}
+      {isActionDrawerOpen && <Suspense fallback={<p role="status">Loading actions…</p>}>
+        <ActionProposalDrawer onClose={() => setIsActionDrawerOpen(false)} />
       </Suspense>}
       {/* ===================================================================== */}
       {/* HISTORY DRAWER (Closed by default — opens cleanly on click)           */}

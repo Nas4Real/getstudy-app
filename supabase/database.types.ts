@@ -356,6 +356,87 @@ export type Database = {
           },
         ]
       }
+      ai_action_proposals: {
+        Row: {
+          action_kind: string
+          cancelled_at: string | null
+          client_request_id: string
+          confirmed_at: string | null
+          created_at: string
+          expires_at: string
+          id: string
+          owner_id: string
+          payload: Json
+          payload_sha256: string
+          result_entity_id: string | null
+          result_entity_type: string | null
+          status: string
+          summary: string
+        }
+        Insert: {
+          action_kind: string
+          cancelled_at?: string | null
+          client_request_id: string
+          confirmed_at?: string | null
+          created_at?: string
+          expires_at: string
+          id?: string
+          owner_id?: string
+          payload: Json
+          payload_sha256: string
+          result_entity_id?: string | null
+          result_entity_type?: string | null
+          status?: string
+          summary: string
+        }
+        Update: {
+          action_kind?: string
+          cancelled_at?: string | null
+          client_request_id?: string
+          confirmed_at?: string | null
+          created_at?: string
+          expires_at?: string
+          id?: string
+          owner_id?: string
+          payload?: Json
+          payload_sha256?: string
+          result_entity_id?: string | null
+          result_entity_type?: string | null
+          status?: string
+          summary?: string
+        }
+        Relationships: []
+      }
+      ai_tutor_preferences: {
+        Row: {
+          course_first: boolean
+          depth: string
+          language: string
+          owner_id: string
+          study_goal: string
+          study_notes: string
+          updated_at: string
+        }
+        Insert: {
+          course_first?: boolean
+          depth?: string
+          language?: string
+          owner_id?: string
+          study_goal?: string
+          study_notes?: string
+          updated_at?: string
+        }
+        Update: {
+          course_first?: boolean
+          depth?: string
+          language?: string
+          owner_id?: string
+          study_goal?: string
+          study_notes?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       flashcards: {
         Row: {
           back: string
@@ -1383,6 +1464,45 @@ export type Database = {
         Returns: number
       }
       retry_document_index: { Args: { p_document_id: string }; Returns: Json }
+      cancel_ai_action_proposal: {
+        Args: { p_proposal_id: string }
+        Returns: Json
+      }
+      clear_ai_tutor_preferences: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      confirm_ai_action_proposal: {
+        Args: { p_expected_payload_sha256: string; p_proposal_id: string }
+        Returns: Json
+      }
+      create_ai_action_proposal: {
+        Args: {
+          p_action_kind: string
+          p_client_request_id: string
+          p_payload: Json
+          p_summary: string
+        }
+        Returns: Json
+      }
+      get_ai_tutor_preferences: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      list_ai_action_proposals: {
+        Args: { p_limit?: number }
+        Returns: Json
+      }
+      save_ai_tutor_preferences: {
+        Args: {
+          p_course_first: boolean
+          p_depth: string
+          p_language: string
+          p_study_goal?: string
+          p_study_notes?: string
+        }
+        Returns: Json
+      }
       save_task: {
         Args: {
           p_description?: string

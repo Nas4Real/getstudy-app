@@ -14,12 +14,16 @@ export interface TutorPreferences {
   readonly language: TutorLanguage;
   readonly depth: TutorDepth;
   readonly courseFirst: boolean;
+  readonly studyGoal?: string;
+  readonly studyNotes?: string;
 }
 
 export interface TutorPreferencesOverride {
   readonly language?: TutorLanguage;
   readonly depth?: TutorDepth;
   readonly courseFirst?: boolean;
+  readonly studyGoal?: string;
+  readonly studyNotes?: string;
 }
 
 export interface BuiltinSkillSpec {
@@ -178,11 +182,29 @@ export function resolveTutorPreferences(
     throw new TutorContextError('courseFirst preference must be boolean');
   }
 
+  const studyGoal =
+    turnOverrides && Object.hasOwn(turnOverrides, 'studyGoal') && turnOverrides.studyGoal !== undefined
+      ? turnOverrides.studyGoal
+      : saved.studyGoal;
+  const studyNotes =
+    turnOverrides && Object.hasOwn(turnOverrides, 'studyNotes') && turnOverrides.studyNotes !== undefined
+      ? turnOverrides.studyNotes
+      : saved.studyNotes;
+
+  if (studyGoal !== undefined && (typeof studyGoal !== 'string' || studyGoal.includes('\0') || [...studyGoal].length > 400)) {
+    throw new TutorContextError('studyGoal preference must be a string up to 400 chars without NUL bytes');
+  }
+  if (studyNotes !== undefined && (typeof studyNotes !== 'string' || studyNotes.includes('\0') || [...studyNotes].length > 1200)) {
+    throw new TutorContextError('studyNotes preference must be a string up to 1200 chars without NUL bytes');
+  }
+
   // Always return a fresh object so turn overrides never mutate saved preferences.
   return {
     language: language as TutorLanguage,
     depth: depth as TutorDepth,
     courseFirst,
+    ...(studyGoal !== undefined && studyGoal.trim().length > 0 ? { studyGoal: studyGoal.trim() } : {}),
+    ...(studyNotes !== undefined && studyNotes.trim().length > 0 ? { studyNotes: studyNotes.trim() } : {}),
   };
 }
 
@@ -249,13 +271,22 @@ export function compileTutorPrompt(input: CompileTutorPromptInput): CompiledTuto
   const safeUntrustedPayload = neutralizeEvidenceDelimiters(rawUntrustedPayload);
   const safeQuestion = neutralizeEvidenceDelimiters(input.question.trim());
 
+  const memoryParts: string[] = [];
+  if (prefs.studyGoal) {
+    memoryParts.push(`study_goal=${JSON.stringify(neutralizeEvidenceDelimiters(prefs.studyGoal))}`);
+  }
+  if (prefs.studyNotes) {
+    memoryParts.push(`study_notes=${JSON.stringify(neutralizeEvidenceDelimiters(prefs.studyNotes))}`);
+  }
+  const memorySuffix = memoryParts.length > 0 ? `; ${memoryParts.join('; ')}` : '';
+
   // Strict 5-layer V3.1.1 prompt instruction hierarchy.
   const sections: PromptSection[] = [
     { layer: 'system_policy', content: SYSTEM_POLICY_TEXT },
     { layer: 'current_user_intent', content: `USER_REQUEST: ${safeQuestion}` },
     {
       layer: 'explicit_preferences',
-      content: `PREFERENCES: language=${prefs.language}; depth=${prefs.depth}; course_first=${prefs.courseFirst}`,
+      content: `PREFERENCES: language=${prefs.language}; depth=${prefs.depth}; course_first=${prefs.courseFirst}${memorySuffix}`,
     },
     {
       layer: 'builtin_skill',

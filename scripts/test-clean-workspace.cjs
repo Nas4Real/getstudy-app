@@ -12,7 +12,7 @@ function data({ data, error }) {
   return data;
 }
 
-async function workspace(t, allowSearch = false) {
+async function workspace(t, allowSearch = false, allowTools = false) {
   const status = JSON.parse(execFileSync(process.env.SUPABASE_CLI || 'supabase', ['status', '-o', 'json'], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
   }));
@@ -49,10 +49,17 @@ async function workspace(t, allowSearch = false) {
   });
   page.on('request', request => {
     const url = new URL(request.url());
-    if (url.pathname.startsWith('/api/assistant') &&
-        !(allowSearch && url.origin === app && url.pathname === '/api/assistant/ask' &&
-          request.method() === 'POST' && request.postDataJSON().generate === false)) {
-      errors.push('Unexpected assistant request');
+    const isAllowedSearch =
+      allowSearch && url.origin === app && url.pathname === '/api/assistant/ask' &&
+      request.method() === 'POST' && request.postDataJSON().generate === false;
+    const isAllowedTools =
+      allowTools && url.origin === app && (
+        url.pathname === '/api/assistant/preferences' ||
+        url.pathname === '/api/assistant/proposals' ||
+        /^\/api\/assistant\/proposals\/[0-9a-f-]+\/(?:confirm|cancel)$/i.test(url.pathname)
+      );
+    if (url.pathname.startsWith('/api/assistant') && !isAllowedSearch && !isAllowedTools) {
+      errors.push('Unexpected assistant request: ' + url.pathname);
     }
     if (url.pathname.startsWith('/rest/v1/')) assert.equal(url.origin, api);
   });
@@ -711,5 +718,58 @@ test('documents display live indexing status, support worker completion and manu
 
   const postDeleteHealth = data(await admin.rpc('get_pdf_index_health'));
   assert.equal(postDeleteHealth.queue.queued_count, 0, 'deleting a queued PDF must leave zero orphaned PGMQ jobs');
+  assert.deepEqual(errors, []);
+});
+
+test('assistant supports student-editable memory and confirm-before-write task proposals without silent writes', async (t) => {
+  const { page, admin, user, button, errors } = await workspace(t, true, true);
+  await button('AI Assistant').click();
+  await page.waitForURL(app + '/ai-assistant');
+
+  // 1. Save, persist across reload, and clear student tutor memory
+  await button('Open tutor memory and preferences').click();
+  await page.getByLabel('Language').selectOption('en');
+  await page.getByRole('button', { name: 'detailed' }).click();
+  await page.getByLabel('Study Goal').fill('Master Fourier series');
+  await page.getByLabel('Study Notes & Preferences').fill('Always show units and steps.');
+  await button('Save Preferences').click();
+  await expect(page.getByRole('dialog').getByText('Tutor preferences and memory saved.')).toBeVisible();
+  await button('Close memory preferences').click();
+
+  await page.reload();
+  await button('Open tutor memory and preferences').click();
+  await expect(page.getByLabel('Language')).toHaveValue('en');
+  await expect(page.getByLabel('Study Goal')).toHaveValue('Master Fourier series');
+  await button('Clear Memory').click();
+  await expect(page.getByLabel('Study Goal')).toHaveValue('');
+  await button('Close memory preferences').click();
+
+  // 2. Preview-only draft NEVER writes to public.tasks; cancelling leaves zero rows
+  const cancelledTitle = 'Cancel draft ' + randomUUID().slice(0, 6);
+  await button('Draft account action').click();
+  await page.getByLabel('Quick Draft (FR / EN)').fill(`Ajoute une tâche ${cancelledTitle} pour 2026-12-20 priorité haute`);
+  await button('Preview').click();
+  await expect(page.getByText('Preview Only — Not Saved Yet')).toBeVisible();
+
+  const beforeConfirm = data(await admin.from('tasks').select('id').eq('owner_id', user.id));
+  assert.equal(beforeConfirm.length, 0, 'drafting a proposal must write zero tasks before confirmation');
+
+  await button('Cancel').click();
+  await expect(page.getByRole('dialog').getByText('Draft action cancelled. Nothing was written.')).toBeVisible();
+  const afterCancel = data(await admin.from('tasks').select('id').eq('owner_id', user.id));
+  assert.equal(afterCancel.length, 0, 'cancelling a proposal must leave zero tasks');
+
+  // 3. Explicit Confirm & Save commits the exact previewed task and refreshes Tasks cache
+  const confirmedTitle = 'Confirmed AI Task ' + randomUUID().slice(0, 6);
+  await page.getByLabel('Quick Draft (FR / EN)').fill(`Ajoute une tâche ${confirmedTitle} pour 2026-12-21 priorité haute`);
+  await button('Preview').click();
+  await expect(page.getByText('Preview Only — Not Saved Yet')).toBeVisible();
+  await button('Confirm & Save').click();
+  await expect(page.getByText('Confirmed & Saved')).toBeVisible();
+  await button('Close action drafts').click();
+
+  await button('Tasks').click();
+  await page.waitForURL(app + '/tasks');
+  await expect(page.getByText(confirmedTitle, { exact: true }).first()).toBeVisible();
   assert.deepEqual(errors, []);
 });

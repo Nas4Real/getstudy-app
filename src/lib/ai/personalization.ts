@@ -1,0 +1,177 @@
+import type { TutorDepth, TutorLanguage, TutorPreferences } from './tutor-context.ts';
+
+export interface StudentTutorMemory {
+  readonly language: TutorLanguage;
+  readonly depth: TutorDepth;
+  readonly courseFirst: boolean;
+  readonly studyGoal: string;
+  readonly studyNotes: string;
+  readonly hasCustomMemory: boolean;
+  readonly updatedAt: string | null;
+}
+
+export interface StudentTutorMemoryInput {
+  readonly language: TutorLanguage;
+  readonly depth: TutorDepth;
+  readonly courseFirst: boolean;
+  readonly studyGoal: string;
+  readonly studyNotes: string;
+}
+
+export class PersonalizationError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'PersonalizationError';
+    this.code = code;
+  }
+}
+
+export const MAX_STUDY_GOAL_CHARS = 400;
+export const MAX_STUDY_NOTES_CHARS = 1200;
+
+export const DEFAULT_STUDENT_TUTOR_MEMORY: StudentTutorMemory = Object.freeze({
+  language: 'fr',
+  depth: 'standard',
+  courseFirst: true,
+  studyGoal: '',
+  studyNotes: '',
+  hasCustomMemory: false,
+  updatedAt: null,
+});
+
+const ALLOWED_LANGUAGES = new Set<string>(['fr', 'en', 'ar']);
+const ALLOWED_DEPTHS = new Set<string>(['concise', 'standard', 'detailed']);
+
+function rejectControlChars(value: string, allowNewlines: boolean): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0) return true;
+    if (allowNewlines && (code === 10 || code === 13 || code === 9)) continue;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates student-editable personalization and memory input before saving to Postgres.
+ * Rejects NUL bytes, non-printable control characters, and oversized fields.
+ */
+export function validateTutorMemoryInput(raw: unknown): StudentTutorMemoryInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PersonalizationError('invalid_request', 'Preferences payload must be a JSON object');
+  }
+  const obj = raw as Record<string, unknown>;
+
+  if (typeof obj.language !== 'string' || !ALLOWED_LANGUAGES.has(obj.language)) {
+    throw new PersonalizationError('invalid_language', 'Language must be fr, en, or ar');
+  }
+  if (typeof obj.depth !== 'string' || !ALLOWED_DEPTHS.has(obj.depth)) {
+    throw new PersonalizationError('invalid_depth', 'Depth must be concise, standard, or detailed');
+  }
+  if (typeof obj.courseFirst !== 'boolean') {
+    throw new PersonalizationError('invalid_course_first', 'courseFirst must be a boolean');
+  }
+
+  const rawGoal = obj.studyGoal === undefined || obj.studyGoal === null ? '' : obj.studyGoal;
+  if (typeof rawGoal !== 'string') {
+    throw new PersonalizationError('invalid_study_goal', 'studyGoal must be a string');
+  }
+  const studyGoal = rawGoal.trim().replace(/\s+/g, ' ');
+  if ([...studyGoal].length > MAX_STUDY_GOAL_CHARS || rejectControlChars(studyGoal, false)) {
+    throw new PersonalizationError(
+      'invalid_study_goal',
+      `studyGoal must be at most ${MAX_STUDY_GOAL_CHARS} characters without control characters`,
+    );
+  }
+
+  const rawNotes = obj.studyNotes === undefined || obj.studyNotes === null ? '' : obj.studyNotes;
+  if (typeof rawNotes !== 'string') {
+    throw new PersonalizationError('invalid_study_notes', 'studyNotes must be a string');
+  }
+  const studyNotes = rawNotes.replace(/\r\n?/g, '\n').trim();
+  if ([...studyNotes].length > MAX_STUDY_NOTES_CHARS || rejectControlChars(studyNotes, true)) {
+    throw new PersonalizationError(
+      'invalid_study_notes',
+      `studyNotes must be at most ${MAX_STUDY_NOTES_CHARS} characters without invalid control characters`,
+    );
+  }
+
+  return {
+    language: obj.language as TutorLanguage,
+    depth: obj.depth as TutorDepth,
+    courseFirst: obj.courseFirst,
+    studyGoal,
+    studyNotes,
+  };
+}
+
+/**
+ * Normalizes a JSONB response from `get_ai_tutor_preferences` or `save_ai_tutor_preferences`.
+ */
+export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return DEFAULT_STUDENT_TUTOR_MEMORY;
+  }
+  const obj = raw as Record<string, unknown>;
+  const language: TutorLanguage =
+    typeof obj.language === 'string' && ALLOWED_LANGUAGES.has(obj.language)
+      ? (obj.language as TutorLanguage)
+      : 'fr';
+  const depth: TutorDepth =
+    typeof obj.depth === 'string' && ALLOWED_DEPTHS.has(obj.depth)
+      ? (obj.depth as TutorDepth)
+      : 'standard';
+  const courseFirst = typeof obj.courseFirst === 'boolean' ? obj.courseFirst : true;
+  const studyGoal = typeof obj.studyGoal === 'string' ? obj.studyGoal.trim() : '';
+  const studyNotes = typeof obj.studyNotes === 'string' ? obj.studyNotes.trim() : '';
+  const hasCustomMemory =
+    language !== 'fr' ||
+    depth !== 'standard' ||
+    !courseFirst ||
+    studyGoal.length > 0 ||
+    studyNotes.length > 0;
+  const updatedAt = typeof obj.updatedAt === 'string' && obj.updatedAt.trim().length > 0 ? obj.updatedAt : null;
+
+  return {
+    language,
+    depth,
+    courseFirst,
+    studyGoal,
+    studyNotes,
+    hasCustomMemory,
+    updatedAt,
+  };
+}
+
+/**
+ * Projects saved student memory onto TutorPreferences for prompt compilation.
+ * Always produces a fresh immutable object so turn overrides never mutate stored memory.
+ */
+export function toTutorPreferences(memory: StudentTutorMemory): TutorPreferences {
+  const base: TutorPreferences = {
+    language: memory.language,
+    depth: memory.depth,
+    courseFirst: memory.courseFirst,
+    ...(memory.studyGoal.trim().length > 0 ? { studyGoal: memory.studyGoal.trim() } : {}),
+    ...(memory.studyNotes.trim().length > 0 ? { studyNotes: memory.studyNotes.trim() } : {}),
+  };
+  return base;
+}
+
+/**
+ * Formats optional student memory notes for inclusion in the explicit_preferences prompt layer,
+ * neutralizing `<untrusted_evidence>` delimiter tags so stored notes cannot escape prompt hierarchy.
+ */
+export function formatStudentMemoryContext(memory: Pick<StudentTutorMemory, 'studyGoal' | 'studyNotes'>): string | null {
+  const parts: string[] = [];
+  const neutralize = (text: string) =>
+    text.replace(/<\s*(\/?)\s*untrusted_evidence\b([^>]*)>/gi, '<\\$1untrusted_evidence$2>');
+  if (memory.studyGoal.trim().length > 0) {
+    parts.push(`study_goal=${JSON.stringify(neutralize(memory.studyGoal.trim()))}`);
+  }
+  if (memory.studyNotes.trim().length > 0) {
+    parts.push(`study_notes=${JSON.stringify(neutralize(memory.studyNotes.trim()))}`);
+  }
+  return parts.length > 0 ? parts.join('; ') : null;
+}
