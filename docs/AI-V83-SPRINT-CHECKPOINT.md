@@ -1,0 +1,32 @@
+# GetStudy AI V8.3 — Canonical Sprint Checkpoint
+
+- **Change:** Implement GetStudy AI V8.3 Phase 0A (Sprints 0–2) on isolated branch `feat/ai-v83` per canonical master plan (`v83_implementation_plan.md`, SHA-256 `4670ba8d82a3eac9718a82dabba98551124d3cc7d4897802db011dd77fce942f`) and V8.3 spec (`GetStudy_AI_V8.3_Final_Complete_System.md`, SHA-256 `795fb8f5f66a8dd2db5c88982326324016a1dfbd20fb8ed7c1e0e3481a747a03`).
+- **Task type / risk / stage:** Multi-Sprint Architecture & Feature Engineering · **Rigorous** · **Sprint 0 Complete → Starting Sprint 1 (Phase 0A)**
+- **Base / head / dirty-tree:**
+  - `main`: `8e893d2b65677c62f3104fd94e459f2ab067a110` (untouched)
+  - `feat/ai-v83`: branched at `8e893d2b65677c62f3104fd94e459f2ab067a110`
+  - Pre-existing working tree carried onto `feat/ai-v83`: 12 modified + 5 untracked files (historical `tasks/plan.md` untouched; `getstudy-ai-docs.zip` & `getstudy-markdown-docs.zip` remain untracked and excluded from commits).
+- **Release & Spend Posture:** **Production AI `NO_GO`** · **`$0` active spend** · zero external API calls.
+- **Completed:**
+  - `T0.1`: Created branch `feat/ai-v83` off `main` (`8e893d2`), preserving pre-existing working tree.
+  - `T0.2`: Created this single canonical checkpoint file (leaving `tasks/plan.md` byte-unchanged).
+  - `T0.3`: Patched & verified V8.3 native-Windows replay bugs in scratch (`scratch/v83_audit/win_fixed/`): `WIN-02` (`portable_replays.py` POSIX key sort → 0 `SHA256SUMS` mismatches on `portable_replay/**`), `WIN-01` (`economics.py:51` isolated to exact 1-ULP MSVC vs glibc float drift on `n=100,200,300,598`, replaced with OS-independent `Decimal`).
+  - `T0.4`: Executed full Sprint 0 baseline before source edits:
+    - `npm run typecheck`: **PASS** (`exit 0`, Node `v24.18.1`, TS `6.0.3`)
+    - 25 offline CI Node suites: **PASS** (`149/149`, `0 fail`, `exit 0`)
+    - 3 assistant offline Node suites: **PASS** (`33/33`, `0 fail`, `exit 0`)
+    - Python `test_crop_transport.py`: **PASS** (`3/3`, `exit 0`, Python `3.13.7`)
+    - Local Docker Postgres `supabase_db_GetStudy` (`PostgreSQL 17.11`, Docker `29.8.1`): reachable via `docker exec`. Running `course_ai_routing_failover.test.sql` returned `23/24 PASS, 1 FAIL` (Test 3 failed because local dev container currently has `external_inference_disabled=false` and `global_cap_micro_usd=500000` from prior local experiments; noted without mutating user DB state). `supabase` CLI binary is not on default PATH.
+- **Pending:**
+  - **Sprint 1 (`T1.1–T1.10`):** Fix all 10 confirmed live defects (`BUG-01–BUG-10`), Phase 0A P0s, additive SQL migrations, TDD RED→GREEN, full verification, and native Antigravity Gate A independent review.
+  - **Sprint 2 (`T2.1–T2.6`):** Offline Phase 0A scientific pilot harness (`eval-science-pilot.mjs`), math-glyph corruption & parser bounds, immutable `publication-gate.ts` + obligation-recall check, `context-budget.ts`, V1 math witnesses, `.github/workflows/ci.yml` registration, and Gate A review.
+  - **Owner Gate 0B:** Unassigned STEM Reviewers A/B, rights-cleared corpus, verified endpoints/ZDR, `$30–50` research cap.
+- **Blockers / Limits:**
+  - `supabase` CLI not on Windows PATH (DB migrations & pgTAP run directly via `docker exec supabase_db_GetStudy psql` unless user supplies CLI path).
+  - Local `supabase_db_GetStudy` container currently has non-zero dev budget (`500000` micro-USD) and `external_inference_disabled=false` — do NOT dispatch any real OpenRouter requests; all tests stay offline/loopback mock (`$0` spend).
+- **Decisions & Approved Scope:**
+  - Owner authorized **Sprints 0–2 (Phase 0A)** local execution on `feat/ai-v83`. Sprints 3–6 remain gated behind Phase 0B Architecture Decision Gate unless separately authorized.
+- **Evidence Links:**
+  - Canonical plan (`30/30 PASS`): `v83_implementation_plan.md` (SHA-256 `4670ba8d82a3eac9718a82dabba98551124d3cc7d4897802db011dd77fce942f`)
+  - Sprint 0 baseline log: `task-337.log` (`typecheck` 0, Node `149/149` + `33/33`, Python `3/3`)
+- **Next Safe Action:** Commit `docs/AI-V83-SPRINT-CHECKPOINT.md` as Sprint 0 checkpoint on `feat/ai-v83`, freeze Sprint 1 `unified-task-baseline-v1` via `antigravity_review_gate.py --capture`, and begin `T1.1`.
