@@ -15,6 +15,7 @@ import { buildDefaultV83FeatureGraph } from '../src/lib/ai/policy-compiler.ts';
 import { computeStudioConfigDigest, createDefaultStudioV83Draft } from '../src/lib/ai/prompt-registry.ts';
 import { V83_CANDIDATE_MODEL_TEMPLATES } from '../src/lib/ai/studio-models.ts';
 import { resolveOperationExecutionPlan } from '../src/lib/ai/model-router.ts';
+import { processClaimedRun } from './ai-run-worker.mjs';
 
 function makeMockSupabase({ user = { id: '11111111-1111-4111-8111-111111111111', is_anonymous: false }, rpcImpl }) {
   return async () => ({
@@ -262,4 +263,54 @@ test('S4-R3-N1 polish: explicit null verify.v2 endpointId in profileOverrides de
   });
   assert.equal(plan.admitted, false);
   assert.equal(plan.reasonCode, 'independent_critic_endpoint_missing');
+});
+
+test('T6.1: ai-run-worker processClaimedRun fences stale leases, skips ack on crash/loss & acks only after atomic commit', async () => {
+  const makeDb = (claimResult, finishResult) => ({
+    rpc(name, args) {
+      return {
+        async throwOnError() {
+          if (name === 'course_ai_claim_run') return { data: claimResult, error: null };
+          if (name === 'course_ai_finish_run') return { data: finishResult(args), error: null };
+          throw new Error(`unexpected rpc ${name}`);
+        },
+      };
+    },
+  });
+
+  // 1. Clean commit invokes ack ONLY after DB returns done=true
+  let acked = 0;
+  const ok = await processClaimedRun(
+    makeDb({ runId: 'run-1', attempt: 1, state: 'running' }, () => true),
+    { ack: async () => { acked += 1; } },
+  );
+  assert.equal(ok.state, 'completed');
+  assert.equal(ok.acked, true);
+  assert.equal(acked, 1);
+
+  // 2. Stale lease (finish returns false because attempt 2 reclaimed it) -> NEVER calls ack, zero duplicate publish
+  let staleAcked = 0;
+  const stale = await processClaimedRun(
+    makeDb({ runId: 'run-1', attempt: 1, state: 'running' }, () => false),
+    { ack: async () => { staleAcked += 1; } },
+  );
+  assert.equal(stale.state, 'not_published');
+  assert.equal(stale.acked, false);
+  assert.equal(staleAcked, 0);
+
+  // 3. Crash before commit throws cleanly before calling finish or ack
+  let crashFinishCalls = 0;
+  let crashAcked = 0;
+  await assert.rejects(
+    processClaimedRun(
+      makeDb({ runId: 'run-2', attempt: 1, state: 'running' }, () => { crashFinishCalls += 1; return true; }),
+      {
+        beforeCommit: async () => { throw new Error('worker_crash_before_commit'); },
+        ack: async () => { crashAcked += 1; },
+      },
+    ),
+    /worker_crash_before_commit/,
+  );
+  assert.equal(crashFinishCalls, 0);
+  assert.equal(crashAcked, 0);
 });

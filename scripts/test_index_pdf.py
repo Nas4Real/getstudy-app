@@ -825,6 +825,127 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "500-page"):
             extract_passages(make_pdf(objs))
 
+    def test_t61_upright_orientation_vision_hooks_vector_batching_and_negative_cases(self):
+        from index_pdf import (
+            PdfLeaseLost,
+            PdfSourceUnavailable,
+            SupabaseIndexer,
+            batch_staged_payloads,
+            build_vision_page_index_hooks,
+            normalize_image_orientation_upright,
+            validate_signed_storage_url,
+        )
+
+        # 1. EXIF-rotated photo (orientation=6 -> 90 deg CW) is normalized to upright PNG with transposed dims
+        img = Image.new("RGB", (120, 60), color=(240, 240, 240))
+        exif = img.getexif()
+        exif[274] = 6  # Rotate 90 CW -> upright dimensions become (60, 120)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", exif=exif.tobytes())
+        norm = normalize_image_orientation_upright(buf.getvalue())
+        self.assertTrue(norm["orientation_normalized"])
+        self.assertEqual(norm["original_orientation"], 6)
+        self.assertEqual((norm["width"], norm["height"]), (60, 120))
+        self.assertEqual(norm["coordinate_system"], "top_left_rotated_normalized")
+        self.assertEqual(len(norm["sha256"]), 64)
+
+        # 2. Vision Page-Index & 2048d visual embedding hooks emit ONLY for scan_ocr/uncertain pages within budget
+        pages = [
+            {"page": 1, "quality_state": "native", "representation_id": "r1", "page_digest": "a" * 64},
+            {"page": 2, "quality_state": "scan_ocr", "representation_id": "r2", "page_digest": "b" * 64},
+            {"page": 3, "quality_state": "uncertain", "representation_id": "r3", "page_digest": "c" * 64},
+            {"page": 4, "quality_state": "scan_ocr", "representation_id": "r4", "page_digest": "d" * 64},
+        ]
+        hooks = build_vision_page_index_hooks(
+            pages,
+            owner_budget_remaining_micro_usd=650,
+            enable_visual_embeddings=True,
+        )
+        # Cost per page = 250 + 60 = 310 -> fits 2 pages (pages 2 and 3), skips page 4 for budget, ignores native page 1
+        self.assertEqual([j["page"] for j in hooks["jobs"]], [2, 3])
+        self.assertTrue(all(j["index_only_non_authoritative"] is True for j in hooks["jobs"]))
+        self.assertTrue(all(j["visual_embedding_dims"] == 2048 for j in hooks["jobs"]))
+        self.assertEqual(hooks["skipped_due_to_budget"], 1)
+        self.assertEqual(hooks["estimated_total_micro_usd"], 620)
+
+        # 3. Staged vector batching splits 2048d payloads strictly below max_batch_bytes (<10 MB)
+        passages = [{"page": i + 1, "passage": f"Passage {i}"} for i in range(6)]
+        vectors_2048 = [[0.1234567] * 2048 for _ in range(6)]
+        batches = batch_staged_payloads(passages, vectors_2048, max_batch_bytes=50_000)
+        self.assertGreaterEqual(len(batches), 2)
+        self.assertEqual(sum(len(b["passages"]) for b in batches), 6)
+        self.assertTrue(all(b["approx_bytes"] <= 50_000 for b in batches))
+
+        # 4. Signed storage URL validation rejects foreign origins, plaintext HTTP remote, credentials & bad paths
+        self.assertEqual(
+            validate_signed_storage_url(
+                "https://proj.supabase.co/storage/v1/object/sign/study-documents/doc.pdf?token=abc",
+                "https://proj.supabase.co",
+            ),
+            "https://proj.supabase.co/storage/v1/object/sign/study-documents/doc.pdf?token=abc",
+        )
+        for bad_url in [
+            "https://evil.example/storage/v1/object/sign/study-documents/doc.pdf",
+            "http://proj.supabase.co/storage/v1/object/sign/study-documents/doc.pdf",
+            "https://user:pass@proj.supabase.co/storage/v1/object/sign/study-documents/doc.pdf",
+            "https://proj.supabase.co/rest/v1/documents",
+            # S6-R1-F3: path traversal, percent-encoded dot segments, backslashes & fragments blocked
+            "https://proj.supabase.co/storage/v1/object/../../../rest/v1/documents",
+            "https://proj.supabase.co/storage/v1/object/%2e%2e/%2e%2e/rest/v1/documents",
+            "https://proj.supabase.co/storage/v1/object/sign\\..\\rest",
+            "https://proj.supabase.co/storage/v1/object/sign/study-documents/doc.pdf#frag",
+        ]:
+            with self.assertRaises(ValueError):
+                validate_signed_storage_url(bad_url, "https://proj.supabase.co")
+
+        # S6-R1-F2: normalize_image_orientation_upright enforces MAX_IMAGE_PIXELS & composites transparent PNGs onto white
+        rgba = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+        rgba.putpixel((5, 5), (0, 0, 0, 255))
+        rgba_buf = io.BytesIO()
+        rgba.save(rgba_buf, format="PNG")
+        norm_rgba = normalize_image_orientation_upright(rgba_buf.getvalue())
+        with Image.open(io.BytesIO(norm_rgba["bytes"])) as rendered:
+            # Transparent corner becomes white (255,255,255), NOT black; black ink pixel stays (0,0,0)!
+            self.assertEqual(rendered.getpixel((0, 0)), (255, 255, 255))
+            self.assertEqual(rendered.getpixel((5, 5)), (0, 0, 0))
+
+        with patch("index_pdf.MAX_IMAGE_PIXELS", 100):
+            with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+                normalize_image_orientation_upright(rgba_buf.getvalue())
+
+        # 5. Storage replacement during index raises PdfSourceUnavailable; delete-during-index lease loss raises PdfLeaseLost
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock(return_value={"passages": [], "pages": []}))
+        indexer.request = Mock(return_value=json.dumps([{
+            "storage_object_id": "obj-1",
+            "storage_version": "v2-replaced",
+            "storage_path": "u/doc.pdf",
+            "mime_type": "application/pdf",
+        }]).encode("utf-8"))
+        with self.assertRaises(PdfSourceUnavailable):
+            indexer.index_document(
+                "18200000-0000-4000-8000-000000000001",
+                job={"job_id": 1, "attempt": 1, "storage_object_id": "obj-1", "storage_version": "v1"},
+            )
+
+        # Delete-during-index (renew_job returns false) raises PdfLeaseLost before publish
+        indexer2 = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock(return_value={"passages": [], "pages": []}))
+        indexer2.request = Mock(side_effect=[
+            json.dumps([{
+                "storage_object_id": "obj-1",
+                "storage_version": "v1",
+                "storage_path": "u/doc.pdf",
+                "mime_type": "application/pdf",
+            }]).encode("utf-8"),
+            b"%PDF-1.4\n%%EOF",
+            b"false",  # renew_pdf_index_job returns false after delete!
+        ])
+        with self.assertRaises(PdfLeaseLost):
+            indexer2.index_document(
+                "18200000-0000-4000-8000-000000000001",
+                job={"job_id": 2, "attempt": 1, "storage_object_id": "obj-1", "storage_version": "v1"},
+            )
+
+
 
 
 

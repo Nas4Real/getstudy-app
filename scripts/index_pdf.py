@@ -3,9 +3,11 @@ from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
 import http.client
+import io
 import json
 import math
 import os
+import posixpath
 import re
 import signal
 import socket
@@ -14,21 +16,189 @@ import sys
 import threading
 import time
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlparse
 from urllib.request import Request, build_opener
 from uuid import UUID, uuid4
 
 from document_http import RejectRedirects, supabase_origin
-from document_types import MAX_FILE_BYTES, PDF_MIME
+from document_types import MAX_FILE_BYTES, MAX_IMAGE_PIXELS, PDF_MIME
 from parser_sandbox import DockerDocumentParser, EXTRACTION_TIMEOUT_SECONDS, PdfContentError, read_passages
 
 
 POLL_SECONDS = 5.0
 MAX_BACKOFF_SECONDS = 60.0
 HEARTBEAT_INTERVAL_SECONDS = 30.0
+MAX_STAGED_BATCH_BYTES = 9_000_000  # Strictly below 10 MB RPC payload ceiling (§06.1)
+VISION_PAGE_INDEX_EST_MICRO_USD = 250
+VISUAL_EMBED_EST_MICRO_USD = 60
+VISION_EMBED_MODEL_ID = "nvidia/nemotron-3.5-embed-1b"
+VISION_EMBED_DIMS = 2048
 E5_MODEL = "intfloat/multilingual-e5-small"
 E5_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def normalize_image_orientation_upright(image_bytes):
+    """Normalizes EXIF-rotated student photos to canonical upright PNG bytes prior to digest binding (T6.1/C02)."""
+    if not isinstance(image_bytes, (bytes, bytearray)) or len(image_bytes) == 0:
+        raise ValueError("image_bytes must be non-empty bytes")
+    if len(image_bytes) > MAX_FILE_BYTES:
+        raise ValueError("image_bytes exceeds MAX_FILE_BYTES")
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        raise RuntimeError("Pillow is required for upright orientation normalization") from exc
+
+    with Image.open(io.BytesIO(image_bytes), formats=["JPEG", "PNG", "WEBP"]) as img:
+        if img.width * img.height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"image exceeds {MAX_IMAGE_PIXELS}-pixel decompression safety limit")
+        exif = img.getexif()
+        original_orientation = int(exif.get(274, 1)) if exif else 1
+        upright = ImageOps.exif_transpose(img)
+        if upright.width * upright.height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"image exceeds {MAX_IMAGE_PIXELS}-pixel decompression safety limit")
+        if upright.mode in ("RGBA", "LA") or (upright.mode == "P" and "transparency" in upright.info):
+            rgba = upright.convert("RGBA")
+            canvas = Image.new("RGBA", rgba.size, "white")
+            canvas.alpha_composite(rgba)
+            upright = canvas.convert("RGB")
+        elif upright.mode not in ("RGB", "L"):
+            upright = upright.convert("RGB")
+        buf = io.BytesIO()
+        upright.save(buf, format="PNG", optimize=False)
+        out_bytes = buf.getvalue()
+        width, height = upright.size
+
+    return {
+        "bytes": out_bytes,
+        "sha256": sha256(out_bytes).hexdigest(),
+        "width": int(width),
+        "height": int(height),
+        "original_orientation": original_orientation,
+        "orientation_normalized": original_orientation != 1,
+        "coordinate_system": "top_left_rotated_normalized",
+    }
+
+
+def validate_signed_storage_url(url, allowed_origin):
+    """Rejects foreign origins, non-HTTPS remote URLs, credentials, path traversal, or control chars before fetch."""
+    if not isinstance(url, str) or not url or _CONTROL_RE.search(url):
+        raise ValueError("invalid_signed_url")
+    parsed = urlparse(url)
+    allowed = urlparse(allowed_origin)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("signed_url_credentials_forbidden")
+    if parsed.fragment:
+        raise ValueError("signed_url_fragment_forbidden")
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("signed_url_scheme_forbidden")
+    if parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost"):
+        raise ValueError("signed_url_https_required")
+    if (parsed.scheme, parsed.netloc) != (allowed.scheme, allowed.netloc):
+        raise ValueError("signed_url_origin_mismatch")
+    decoded_path = unquote(parsed.path)
+    if "\\" in parsed.path or "\\" in decoded_path:
+        raise ValueError("signed_url_traversal_forbidden")
+    raw_segments = parsed.path.split("/")
+    decoded_segments = decoded_path.split("/")
+    if any(seg in (".", "..") for seg in raw_segments) or any(seg in (".", "..") for seg in decoded_segments):
+        raise ValueError("signed_url_traversal_forbidden")
+    normalized_path = posixpath.normpath(decoded_path)
+    if not parsed.path.startswith("/storage/v1/object/") or not normalized_path.startswith("/storage/v1/object/"):
+        raise ValueError("signed_url_path_forbidden")
+    return url
+
+
+def build_vision_page_index_hooks(
+    pages,
+    *,
+    owner_budget_remaining_micro_usd,
+    enable_visual_embeddings=False,
+    max_pages=20,
+):
+    """
+    Emits optional gated 1-time Vision Page-Index (`index_only_non_authoritative`) + optional
+    2048d visual embedding job intents ONLY for `scan_ocr`/`uncertain` pages under owner budget caps.
+    Clean native digital pages emit zero vision indexing jobs.
+    """
+    if not isinstance(owner_budget_remaining_micro_usd, int) or owner_budget_remaining_micro_usd < 0:
+        raise ValueError("owner_budget_remaining_micro_usd must be a non-negative integer")
+    remaining = owner_budget_remaining_micro_usd
+    hooks = []
+    skipped_budget = 0
+    for page in pages or []:
+        if len(hooks) >= max_pages:
+            break
+        if not isinstance(page, dict):
+            continue
+        quality = page.get("quality_state") or page.get("quality") or "native"
+        if quality not in ("scan_ocr", "uncertain"):
+            continue
+        est_cost = VISION_PAGE_INDEX_EST_MICRO_USD + (
+            VISUAL_EMBED_EST_MICRO_USD if enable_visual_embeddings else 0
+        )
+        if remaining < est_cost:
+            skipped_budget += 1
+            continue
+        remaining -= est_cost
+        hooks.append({
+            "page": int(page.get("page", 0)),
+            "quality_state": quality,
+            "representation_id": page.get("representation_id"),
+            "page_digest": page.get("page_digest"),
+            "index_only_non_authoritative": True,
+            "visual_embedding_model": VISION_EMBED_MODEL_ID if enable_visual_embeddings else None,
+            "visual_embedding_dims": VISION_EMBED_DIMS if enable_visual_embeddings else None,
+            "estimated_micro_usd": est_cost,
+        })
+    return {
+        "jobs": hooks,
+        "estimated_total_micro_usd": owner_budget_remaining_micro_usd - remaining,
+        "remaining_budget_micro_usd": remaining,
+        "skipped_due_to_budget": skipped_budget,
+    }
+
+
+def batch_staged_payloads(passages, embeddings=None, *, max_batch_bytes=MAX_STAGED_BATCH_BYTES):
+    """
+    Splits passages + optional high-dimensional vectors (384d/768d/1536d/2048d) into staged JSON
+    batches strictly below `max_batch_bytes` (< 10 MB RPC ceiling from V8.3 §06.1).
+    """
+    if max_batch_bytes < 4096 or max_batch_bytes > 10_000_000:
+        raise ValueError("max_batch_bytes must be between 4096 and 10000000")
+    if embeddings is not None and len(embeddings) != len(passages):
+        raise ValueError("embeddings length must match passages length")
+    if not passages:
+        return []
+
+    batches = []
+    cur_p = []
+    cur_e = [] if embeddings is not None else None
+    cur_bytes = 64  # envelope overhead
+
+    for idx, passage in enumerate(passages):
+        p_bytes = len(json.dumps(passage, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+        e_bytes = (
+            len(json.dumps(embeddings[idx], separators=(",", ":"), allow_nan=False).encode("utf-8"))
+            if embeddings is not None
+            else 0
+        )
+        item_bytes = p_bytes + e_bytes + 4
+        if item_bytes + 64 > max_batch_bytes:
+            raise ValueError(f"single passage/embedding at index {idx} exceeds max_batch_bytes ({item_bytes})")
+        if cur_p and (cur_bytes + item_bytes > max_batch_bytes):
+            batches.append({"passages": cur_p, "embeddings": cur_e, "approx_bytes": cur_bytes})
+            cur_p = []
+            cur_e = [] if embeddings is not None else None
+            cur_bytes = 64
+        cur_p.append(passage)
+        if cur_e is not None:
+            cur_e.append(embeddings[idx])
+        cur_bytes += item_bytes
+
+    if cur_p:
+        batches.append({"passages": cur_p, "embeddings": cur_e, "approx_bytes": cur_bytes})
+    return batches
 
 
 def make_worker_id():
