@@ -436,7 +436,7 @@ export function AiStudioOperationsClient({
             className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="endpoints-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
+              <h2 id="endpoints-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                 Registered Models ({endpoints.length})
               </h2>
               <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-zinc-400 tabular-nums">
@@ -639,7 +639,7 @@ export function AiStudioOperationsClient({
                   <ModelProviderBadge provider={epProvider} modelRevision={epModelRevision} size="sm" />
                   <h2
                     id="register-endpoint-heading"
-                    className="text-lg font-semibold tracking-[-0.015em] text-white"
+                    className="text-xl sm:text-2xl font-bold tracking-tight text-white"
                   >
                     {isEditingExistingEndpoint
                       ? `Update Model Endpoint (${epEndpointId})`
@@ -1092,7 +1092,7 @@ export function AiStudioOperationsClient({
             className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="budget-ops-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
+              <h2 id="budget-ops-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                 Monthly Budget Caps ({budget.periodKeyUtc})
               </h2>
               {canManageBudget && (
@@ -1276,7 +1276,7 @@ export function AiStudioOperationsClient({
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex items-center justify-between">
               <h2
                 id="reconcile-heading"
-                className={`text-lg font-semibold tracking-[-0.015em] ${
+                className={`text-xl sm:text-2xl font-bold tracking-tight ${
                   uncertainAttempts.length > 0 ? 'text-red-400' : 'text-zinc-300'
                 }`}
               >

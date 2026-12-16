@@ -400,7 +400,7 @@ export function AiStudioControlsClient({
                 <div className="flex items-center gap-3">
                   <h2
                     id="draft-editor-heading"
-                    className="text-lg font-semibold tracking-[-0.015em] text-white"
+                    className="text-xl sm:text-2xl font-bold tracking-tight text-white"
                   >
                     {editingRevision
                       ? `Editing Draft v${editingRevision.versionNumber}`
@@ -797,7 +797,7 @@ export function AiStudioControlsClient({
             className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="revisions-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
+              <h2 id="revisions-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                 Config Revisions ({revisions.length})
               </h2>
               <span className="text-xs font-space font-semibold text-zinc-400 tabular-nums">
@@ -976,7 +976,7 @@ export function AiStudioControlsClient({
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <h2
                 id="controls-heading"
-                className={`text-lg font-semibold tracking-[-0.015em] ${
+                className={`text-xl sm:text-2xl font-bold tracking-tight ${
                   disabledSwitchesCount > 0 ? 'text-red-400' : 'text-zinc-300'
                 }`}
               >
@@ -1094,7 +1094,7 @@ export function AiStudioControlsClient({
             className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="audit-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
+              <h2 id="audit-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                 Immutable Audit Log
               </h2>
               {canExport && (

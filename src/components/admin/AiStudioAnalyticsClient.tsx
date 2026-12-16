@@ -361,7 +361,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
         className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
       >
         <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
-          <h2 id="analytics-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
+          <h2 id="analytics-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
             Operations Analytics &amp; Per-Account Cost Control
           </h2>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -513,11 +513,11 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
         <section className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden">
           <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
             {view === 'accounts' ? (
-              <h2 className="text-lg font-semibold tracking-[-0.015em] text-white">
+              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                 Per-Account Usage &amp; Quotas
               </h2>
             ) : (
-              <h3 className="text-lg font-semibold tracking-[-0.015em] text-white">
+              <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
                 Per-Account Usage &amp; Quotas
               </h3>
             )}

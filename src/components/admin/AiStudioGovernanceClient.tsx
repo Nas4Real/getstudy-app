@@ -236,7 +236,7 @@ export function AiStudioGovernanceClient({
       className="rounded-2xl bg-[#09090b] border border-white/[0.09] overflow-hidden"
     >
       <div className="px-6 py-5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
-        <h2 id="governance-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
+        <h2 id="governance-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
           Evaluation Runs &amp; Release Approvals
         </h2>
         <div className="flex flex-wrap items-center gap-2.5">
