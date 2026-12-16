@@ -6,7 +6,12 @@ import { Dialog } from '../common/Dialog';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { instantDate, printTime } from '@/lib/workspace/dates';
 
-type ActionKind = 'create_task' | 'create_session' | 'create_flashcard';
+type StructuredActionKind = 'create_task' | 'create_session' | 'create_flashcard';
+type ActionKind =
+  | StructuredActionKind
+  | 'refine_task'
+  | 'decompose_task'
+  | 'create_exam';
 
 interface ProposalDto {
   proposalId: string;
@@ -44,7 +49,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
   const { subjects, zone, invalidateCache, refreshReminders, notify } = useWorkspace();
   const defaultDate = todayYyyyMmDd(zone);
 
-  const [tab, setTab] = useState<ActionKind>('create_task');
+  const [tab, setTab] = useState<StructuredActionKind>('create_task');
   const [quickPrompt, setQuickPrompt] = useState('');
 
   // Task form fields
@@ -239,10 +244,22 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
         invalidateCache(['tasks', 'dashboard']);
         refreshReminders();
         notify('Task saved to your workspace.');
+      } else if (proposal.actionKind === 'refine_task') {
+        invalidateCache(['tasks', 'dashboard']);
+        refreshReminders();
+        notify('Task updated in your workspace.');
+      } else if (proposal.actionKind === 'decompose_task') {
+        invalidateCache(['tasks', 'dashboard']);
+        refreshReminders();
+        notify('Subtasks saved to your workspace.');
       } else if (proposal.actionKind === 'create_session') {
         invalidateCache(['calendar', 'dashboard']);
         refreshReminders();
         notify('Study session saved to your calendar.');
+      } else if (proposal.actionKind === 'create_exam') {
+        invalidateCache(['calendar', 'dashboard']);
+        refreshReminders();
+        notify('Exam saved to your calendar.');
       } else {
         invalidateCache(['flashcards', 'dashboard']);
         notify('Flashcard saved to your deck.');
@@ -278,58 +295,100 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
   }
 
   const subjectNameById = new Map(subjects.map((s) => [s.id, s.name]));
+  const fieldLabel = (key: string): string => {
+    switch (key) {
+      case 'title': return 'Title';
+      case 'dueDate': return 'Due date';
+      case 'priority': return 'Priority';
+      case 'subjectId': return 'Subject';
+      case 'description': return 'Notes';
+      case 'targetTaskId': return 'Target task';
+      case 'parentTaskId': return 'Parent task';
+      case 'subtasks': return 'Subtasks';
+      case 'kind': return 'Type';
+      case 'startsAt': return 'Starts';
+      case 'endsAt': return 'Ends';
+      case 'room': return 'Room';
+      case 'front': return 'Front';
+      case 'back': return 'Back';
+      case 'formula': return 'Formula';
+      case 'chapterNumber': return 'Chapter';
+      case 'tags': return 'Tags';
+      case 'note': return 'Note';
+      default: return key;
+    }
+  };
+  const actionKindLabel = (kind: ActionKind): string => {
+    switch (kind) {
+      case 'create_task': return 'Task';
+      case 'refine_task': return 'Refine Task';
+      case 'decompose_task': return 'Decompose Task';
+      case 'create_session': return 'Session';
+      case 'create_exam': return 'Exam';
+      case 'create_flashcard': return 'Flashcard';
+    }
+  };
+  const inputClass =
+    'w-full h-11 rounded-xl bg-black border border-white/[0.12] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/35 transition-colors';
 
   return (
     <Dialog modal label="Draft account action" onClose={onClose}>
       <div
-        className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[120] flex justify-end font-jakarta"
+        className="fixed inset-0 bg-black/85 z-[120] flex justify-end font-jakarta"
         onClick={onClose}
       >
         <aside
           aria-label="Draft account action"
           onClick={(e) => e.stopPropagation()}
-          className="w-[94vw] max-w-[480px] h-[calc(100vh-24px)] m-3 rounded-2xl border border-white/[0.12] bg-[#050507] shadow-[-24px_0_64px_rgba(0,0,0,0.95)] flex flex-col overflow-hidden"
+          className="w-[94vw] max-w-[480px] h-[calc(100vh-24px)] m-3 rounded-2xl border border-white/[0.14] bg-[#050507] flex flex-col overflow-hidden"
         >
-          <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+          <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.10] flex items-start justify-between gap-4">
             <div>
-              <h2 className="text-base font-bold font-space text-white tracking-tight">
-                Confirm-Before-Write Actions
+              <h2 className="text-base font-bold text-white tracking-tight">
+                Actions
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                Preview every change first. Nothing writes until you click Confirm.
+              <p className="text-xs text-zinc-400 mt-1">
+                Preview every change first. Nothing saves until you confirm.
               </p>
             </div>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close action drafts"
-              className="w-8 h-8 rounded-lg hover:bg-white/[0.07] text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              className="w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
               <iconify-icon icon="lucide:x" width="16" />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 scrollbar-hide">
             {error && (
-              <div role="alert" className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-sm text-red-200">
+              <div role="alert" className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-sm text-red-200">
                 {error}
               </div>
             )}
 
-            {/* Preview & Confirm Card */}
             {preview && (
               <section
                 aria-label="Action preview"
-                className={`rounded-2xl border p-4 space-y-3 ${
+                className={`rounded-2xl border bg-[#000000] p-4 space-y-3 ${
                   preview.status === 'confirmed'
-                    ? 'border-emerald-500/45 bg-emerald-500/[0.07]'
+                    ? 'border-emerald-500/35'
                     : preview.status === 'cancelled' || preview.status === 'expired'
-                      ? 'border-white/[0.12] bg-black/70'
-                      : 'border-amber-400/45 bg-amber-400/[0.06]'
+                      ? 'border-white/[0.12]'
+                      : 'border-amber-400/35'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-space font-bold uppercase tracking-wider text-zinc-200">
+                  <span
+                    className={`text-xs font-bold uppercase tracking-wider ${
+                      preview.status === 'confirmed'
+                        ? 'text-emerald-400'
+                        : preview.status === 'pending'
+                          ? 'text-amber-300'
+                          : 'text-zinc-400'
+                    }`}
+                  >
                     {preview.status === 'pending'
                       ? 'Preview Only — Not Saved Yet'
                       : preview.status === 'confirmed'
@@ -338,27 +397,36 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                           ? 'Cancelled'
                           : 'Expired'}
                   </span>
-                  <span className="text-[11px] font-mono text-zinc-400">
-                    #{preview.payloadSha256.slice(0, 10)}
-                  </span>
                 </div>
 
                 <p className="text-sm font-semibold text-white">{preview.summary}</p>
 
-                <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs bg-black/70 rounded-xl p-3 border border-white/[0.08]">
+                <dl className="divide-y divide-white/[0.06] text-xs rounded-xl px-3 py-1 border border-white/[0.08] bg-[#050507]">
                   {Object.entries(preview.payload).map(([k, v]) => {
-                    if (v === null || v === '') return null;
+                    if (v === null || v === '' || k === 'timeZone') return null;
                     const display =
                       k === 'subjectId' && typeof v === 'string'
                         ? subjectNameById.get(v) ?? v
                         : (k === 'startsAt' || k === 'endsAt') && typeof v === 'string'
                           ? `${instantDate(v, typeof preview.payload.timeZone === 'string' ? preview.payload.timeZone : zone || 'UTC')} ${printTime(v, typeof preview.payload.timeZone === 'string' ? preview.payload.timeZone : zone || 'UTC')} (${typeof preview.payload.timeZone === 'string' ? preview.payload.timeZone : zone || 'UTC'})`
                           : Array.isArray(v)
-                            ? v.join(', ')
+                            ? k === 'subtasks'
+                              ? v
+                                  .map((item) => {
+                                    if (item && typeof item === 'object' && 'title' in item) {
+                                      const sub = item as { title?: unknown; dueDate?: unknown };
+                                      const t = typeof sub.title === 'string' ? sub.title : 'Subtask';
+                                      const d = typeof sub.dueDate === 'string' ? ` (${sub.dueDate})` : '';
+                                      return `${t}${d}`;
+                                    }
+                                    return String(item);
+                                  })
+                                  .join(' · ')
+                              : v.join(', ')
                             : String(v);
                     return (
-                      <div key={k} className="col-span-2 flex justify-between gap-3">
-                        <dt className="text-zinc-400">{k}</dt>
+                      <div key={k} className="flex justify-between gap-3 py-2">
+                        <dt className="text-zinc-400 shrink-0">{fieldLabel(k)}</dt>
                         <dd className="text-zinc-100 text-right break-words max-w-[68%]">{display}</dd>
                       </div>
                     );
@@ -366,9 +434,9 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                 </dl>
 
                 {warnings.length > 0 && (
-                  <ul className="text-xs text-amber-200 space-y-1">
+                  <ul className="list-disc list-inside text-xs text-amber-300 space-y-1">
                     {warnings.map((w, idx) => (
-                      <li key={idx}>• {w}</li>
+                      <li key={idx}>{w}</li>
                     ))}
                   </ul>
                 )}
@@ -379,7 +447,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       type="button"
                       disabled={busy}
                       onClick={() => handleCancel(preview)}
-                      className="px-3.5 py-2 rounded-xl border border-white/[0.16] text-zinc-200 hover:bg-white/[0.06] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      className="px-4 py-2 rounded-full border border-white/[0.16] text-zinc-200 hover:bg-white/[0.06] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
                     >
                       Cancel
                     </button>
@@ -387,7 +455,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       type="button"
                       disabled={busy}
                       onClick={() => handleConfirm(preview)}
-                      className="px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-black text-xs font-bold cursor-pointer disabled:opacity-50"
+                      className="px-4 py-2 rounded-full bg-white hover:bg-zinc-200 text-black text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
                     >
                       {busy ? 'Saving…' : 'Confirm & Save'}
                     </button>
@@ -396,9 +464,8 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
               </section>
             )}
 
-            {/* Quick FR/EN Natural-Language Draft */}
             <form onSubmit={handleQuickDraft} className="space-y-2">
-              <label htmlFor="quick-action-prompt" className="block text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              <label htmlFor="quick-action-prompt" className="block text-xs font-semibold text-zinc-400">
                 Quick Draft (FR / EN)
               </label>
               <div className="flex gap-2">
@@ -408,20 +475,19 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                   value={quickPrompt}
                   onChange={(e) => setQuickPrompt(e.target.value)}
                   placeholder="e.g. Ajoute une tâche TD2 Fourier pour 2026-12-20 priorité haute"
-                  className="flex-1 rounded-xl bg-black border border-white/[0.14] px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/35"
+                  className="flex-1 h-11 rounded-xl bg-black border border-white/[0.12] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/35 transition-colors"
                 />
                 <button
                   type="submit"
                   disabled={busy || !quickPrompt.trim()}
-                  className="px-3.5 py-2 rounded-xl bg-white/[0.10] hover:bg-white/[0.16] border border-white/[0.16] text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+                  className="px-4 h-11 rounded-full border border-white/[0.16] bg-[#000000] hover:bg-white/[0.08] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40"
                 >
                   Preview
                 </button>
               </div>
             </form>
 
-            {/* Structured Action Builder */}
-            <div className="border-t border-white/[0.08] pt-4 space-y-4">
+            <div className="border-t border-white/[0.08] pt-5 space-y-4">
               <div className="grid grid-cols-3 gap-2">
                 {(
                   [
@@ -435,10 +501,10 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                     type="button"
                     onClick={() => setTab(kind)}
                     aria-pressed={tab === kind}
-                    className={`py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    className={`h-10 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                       tab === kind
                         ? 'bg-white text-black border-white'
-                        : 'bg-black text-zinc-300 border-white/[0.12] hover:border-white/30'
+                        : 'bg-black text-zinc-300 border-white/[0.12] hover:border-white/30 hover:text-white'
                     }`}
                   >
                     {label}
@@ -457,7 +523,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       onChange={(e) => setTaskTitle(e.target.value)}
                       placeholder="Task title"
                       aria-label="Task title"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500"
+                      className={inputClass}
                     />
                     <div className="grid grid-cols-2 gap-2.5">
                       <input
@@ -466,13 +532,13 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                         value={taskDueDate}
                         onChange={(e) => setTaskDueDate(e.target.value)}
                         aria-label="Due date"
-                        className="rounded-xl bg-black border border-white/[0.14] px-3 py-2 text-sm text-white"
+                        className={inputClass}
                       />
                       <select
                         value={taskPriority}
                         onChange={(e) => setTaskPriority(e.target.value as 'high' | 'medium' | 'low')}
                         aria-label="Priority"
-                        className="rounded-xl bg-black border border-white/[0.14] px-3 py-2 text-sm text-white"
+                        className={inputClass}
                       >
                         <option value="high">High priority</option>
                         <option value="medium">Medium priority</option>
@@ -483,7 +549,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       value={taskSubjectId}
                       onChange={(e) => setTaskSubjectId(e.target.value)}
                       aria-label="Task subject"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3 py-2 text-sm text-white"
+                      className={inputClass}
                     >
                       <option value="">No subject</option>
                       {subjects.map((s) => (
@@ -497,7 +563,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       onChange={(e) => setTaskDescription(e.target.value)}
                       placeholder="Optional notes"
                       aria-label="Task notes"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3.5 py-2 text-sm text-white placeholder:text-zinc-500 resize-none"
+                      className="w-full rounded-xl bg-black border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/35 resize-none transition-colors"
                     />
                   </>
                 )}
@@ -512,7 +578,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       onChange={(e) => setSessionTitle(e.target.value)}
                       placeholder="Session title"
                       aria-label="Session title"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500"
+                      className={inputClass}
                     />
                     <div className="grid grid-cols-2 gap-2.5">
                       <select
@@ -520,7 +586,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                         value={sessionSubjectId}
                         onChange={(e) => setSessionSubjectId(e.target.value)}
                         aria-label="Session subject"
-                        className="rounded-xl bg-black border border-white/[0.14] px-3 py-2 text-sm text-white"
+                        className={inputClass}
                       >
                         {subjects.length === 0 && <option value="">Create a subject first</option>}
                         {subjects.map((s) => (
@@ -531,7 +597,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                         value={sessionKind}
                         onChange={(e) => setSessionKind(e.target.value as 'revision' | 'university' | 'exam')}
                         aria-label="Session kind"
-                        className="rounded-xl bg-black border border-white/[0.14] px-3 py-2 text-sm text-white"
+                        className={inputClass}
                       >
                         <option value="revision">Revision</option>
                         <option value="university">Class</option>
@@ -545,7 +611,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                         value={sessionDate}
                         onChange={(e) => setSessionDate(e.target.value)}
                         aria-label="Session date"
-                        className="rounded-xl bg-black border border-white/[0.14] px-2.5 py-2 text-xs text-white"
+                        className="h-11 rounded-xl bg-black border border-white/[0.12] px-2.5 text-xs text-white focus:outline-none focus:border-white/35"
                       />
                       <input
                         type="time"
@@ -553,7 +619,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                         value={sessionStart}
                         onChange={(e) => setSessionStart(e.target.value)}
                         aria-label={`Start time (${zone || 'UTC'})`}
-                        className="rounded-xl bg-black border border-white/[0.14] px-2.5 py-2 text-xs text-white"
+                        className="h-11 rounded-xl bg-black border border-white/[0.12] px-2.5 text-xs text-white focus:outline-none focus:border-white/35"
                       />
                       <input
                         type="time"
@@ -561,11 +627,11 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                         value={sessionEnd}
                         onChange={(e) => setSessionEnd(e.target.value)}
                         aria-label={`End time (${zone || 'UTC'})`}
-                        className="rounded-xl bg-black border border-white/[0.14] px-2.5 py-2 text-xs text-white"
+                        className="h-11 rounded-xl bg-black border border-white/[0.12] px-2.5 text-xs text-white focus:outline-none focus:border-white/35"
                       />
                     </div>
-                    <p className="text-[11px] text-zinc-400">
-                      Local time zone: {zone || 'UTC'}
+                    <p className="text-xs text-zinc-500">
+                      Time zone: {zone || 'UTC'}
                     </p>
                     <input
                       type="text"
@@ -574,7 +640,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       onChange={(e) => setSessionRoom(e.target.value)}
                       placeholder="Optional room / location"
                       aria-label="Session room"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3.5 py-2 text-sm text-white placeholder:text-zinc-500"
+                      className={inputClass}
                     />
                   </>
                 )}
@@ -589,7 +655,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       onChange={(e) => setCardFront(e.target.value)}
                       placeholder="Front (question / concept)"
                       aria-label="Flashcard front"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3.5 py-2 text-sm text-white placeholder:text-zinc-500 resize-none"
+                      className="w-full rounded-xl bg-black border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/35 resize-none transition-colors"
                     />
                     <textarea
                       required
@@ -599,7 +665,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       onChange={(e) => setCardBack(e.target.value)}
                       placeholder="Back (answer)"
                       aria-label="Flashcard back"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3.5 py-2 text-sm text-white placeholder:text-zinc-500 resize-none"
+                      className="w-full rounded-xl bg-black border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/35 resize-none transition-colors"
                     />
                     <input
                       type="text"
@@ -608,13 +674,13 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                       onChange={(e) => setCardFormula(e.target.value)}
                       placeholder="Optional LaTeX formula (e.g. U = R \cdot I)"
                       aria-label="Flashcard formula"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3.5 py-2 text-sm text-white placeholder:text-zinc-500"
+                      className={inputClass}
                     />
                     <select
                       value={cardSubjectId}
                       onChange={(e) => setCardSubjectId(e.target.value)}
                       aria-label="Flashcard subject"
-                      className="w-full rounded-xl bg-black border border-white/[0.14] px-3 py-2 text-sm text-white"
+                      className={inputClass}
                     >
                       <option value="">General deck</option>
                       {subjects.map((s) => (
@@ -627,24 +693,23 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                 <button
                   type="submit"
                   disabled={busy || (tab === 'create_session' && !sessionSubjectId)}
-                  className="w-full py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors cursor-pointer disabled:opacity-40"
+                  className="w-full py-2.5 rounded-full bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors cursor-pointer disabled:opacity-40"
                 >
                   {busy ? 'Preparing…' : 'Create Preview'}
                 </button>
               </form>
             </div>
 
-            {/* Recent Proposals Audit */}
             {recent.length > 0 && (
-              <div className="border-t border-white/[0.08] pt-4 space-y-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              <div className="border-t border-white/[0.08] pt-4 space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
                   Recent Drafts
                 </h3>
-                <ul className="space-y-2">
+                <ul className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.10] bg-black overflow-hidden">
                   {recent.map((item) => (
                     <li
                       key={item.proposalId}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-black px-3 py-2"
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-white/[0.03] transition-colors"
                     >
                       <button
                         type="button"
@@ -656,15 +721,15 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                         className="min-w-0 flex-1 text-left cursor-pointer"
                       >
                         <div className="text-xs font-semibold text-zinc-100 truncate">{item.summary}</div>
-                        <div className="text-[11px] text-zinc-500">{item.actionKind}</div>
+                        <div className="text-[11px] text-zinc-500 mt-0.5">{actionKindLabel(item.actionKind)}</div>
                       </button>
                       <span
-                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-full capitalize ${
+                        className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full capitalize border ${
                           item.status === 'confirmed'
-                            ? 'bg-emerald-500/15 text-emerald-300'
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                             : item.status === 'pending'
-                              ? 'bg-amber-400/15 text-amber-300'
-                              : 'bg-white/[0.06] text-zinc-400'
+                              ? 'border-amber-400/30 bg-amber-400/10 text-amber-300'
+                              : 'border-white/[0.10] bg-white/[0.04] text-zinc-400'
                         }`}
                       >
                         {item.status}

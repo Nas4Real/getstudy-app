@@ -436,3 +436,80 @@ test('T4.7 (S4-F2): fail-closed guards reject orphan backup endpoints, non-visio
   assert.equal(regionMismatch.admitted, false);
   assert.equal(regionMismatch.reasonCode, 'backup_parity_mismatch');
 });
+
+test('UI V8.3 helpers: formatMicroUsdBigInt, buildStudioProfilePlanFlags, and read-only complete-plan cost diff', async () => {
+  const {
+    DEFAULT_STUDIO_PREVIEW_LEAVES,
+    buildSimulatedQualifiedV83Graph,
+    buildStudioProfilePlanFlags,
+    buildStudioV83ProfileView,
+    formatMicroUsdBigInt,
+    previewStudioPlanCostDiff,
+  } = await import('../src/components/admin/aiStudioV83Helpers.ts');
+
+  assert.equal(formatMicroUsdBigInt(0n), '$0.000000');
+  assert.equal(formatMicroUsdBigInt(450n), '$0.000450');
+  assert.equal(formatMicroUsdBigInt(1_250_000n), '$1.250000');
+  assert.equal(formatMicroUsdBigInt(-320n), '-$0.000320');
+
+  const now = '2026-12-16T12:00:00Z';
+  const leanDefault = buildStudioV83ProfileView({ profileId: 'lean', nowIsoUtc: now });
+  const affordableDefault = buildStudioV83ProfileView({ profileId: 'affordable', nowIsoUtc: now });
+  // Default pre-PBQ graph stays strictly fail-closed ($0.000000)
+  assert.equal(affordableDefault.availableFeatureCount, 0);
+  const defaultDiff = previewStudioPlanCostDiff(
+    DEFAULT_STUDIO_PREVIEW_LEAVES,
+    buildStudioProfilePlanFlags(leanDefault),
+    buildStudioProfilePlanFlags(affordableDefault),
+    550,
+  );
+  assert.equal(defaultDiff.diff.candidateMicroUsd, 0n);
+
+  const simGraph = buildSimulatedQualifiedV83Graph();
+  const affordableStopped = buildStudioV83ProfileView({
+    profileId: 'affordable',
+    nowIsoUtc: now,
+    graph: simGraph,
+    emergencyStopped: true,
+    allowPilotOnly: true,
+  });
+  // Emergency kill switch overrides simulated qualification
+  assert.equal(affordableStopped.availableFeatureCount, 0);
+
+  const leanSim = buildStudioV83ProfileView({
+    profileId: 'lean',
+    nowIsoUtc: now,
+    graph: simGraph,
+    emergencyStopped: false,
+  });
+  const affordableSim = buildStudioV83ProfileView({
+    profileId: 'affordable',
+    nowIsoUtc: now,
+    graph: simGraph,
+    emergencyStopped: false,
+    allowPilotOnly: true,
+  });
+
+  // Unimplemented operations remain locked even under simulated post-PBQ preview
+  for (const unimplId of ['workspace.revision_plan', 'memory.extract', 'learning.observe']) {
+    const sw = affordableSim.featureSwitches.find((s) => s.featureId === unimplId);
+    assert.ok(sw);
+    assert.equal(sw.effectiveStatus, 'off');
+    assert.equal(sw.reasonCode, 'unimplemented');
+    assert.equal(sw.switchDisabled, true);
+  }
+
+  // Simulated post-PBQ preview computes exact non-zero BigInt complete-plan diff + separate 8% funding fee
+  const simDiff = previewStudioPlanCostDiff(
+    DEFAULT_STUDIO_PREVIEW_LEAVES,
+    buildStudioProfilePlanFlags(leanSim),
+    buildStudioProfilePlanFlags(affordableSim),
+    800,
+  );
+  assert.equal(simDiff.diff.readOnlyPreview, true);
+  assert.equal(simDiff.diff.baselineMicroUsd, 0n);
+  assert.ok(simDiff.diff.candidateMicroUsd > 0n);
+  assert.equal(simDiff.diff.deltaMicroUsd, simDiff.diff.candidateMicroUsd);
+  assert.equal(simDiff.candidateFunding.fundingFeeBps, 800);
+  assert.ok(simDiff.candidateFunding.totalCashOutflowMicroUsd > simDiff.diff.candidateMicroUsd);
+});

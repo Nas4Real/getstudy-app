@@ -122,6 +122,89 @@ export function buildAllStudioV83ProfileViews(nowIsoUtc: string): readonly Studi
   return AI_PROFILE_IDS.map((profileId) => buildStudioV83ProfileView({ profileId, nowIsoUtc }));
 }
 
+export { AI_PROFILE_IDS, type AiProfileId, type BillablePlanLeaf };
+
+/**
+ * Formats an exact integer micro-USD BigInt ($1.00 = 1_000_000n) without floating-point math.
+ */
+export function formatMicroUsdBigInt(microUsd: bigint): string {
+  const neg = microUsd < 0n;
+  const abs = neg ? -microUsd : microUsd;
+  const dollars = abs / 1_000_000n;
+  const frac = (abs % 1_000_000n).toString().padStart(6, '0');
+  return `${neg ? '-' : ''}$${dollars.toString()}.${frac}`;
+}
+
+/**
+ * Representative per-query billable plan leaves keyed to real V8.3 feature IDs
+ * for strictly read-only complete-plan diff previews in AI Studio (C09).
+ */
+export const DEFAULT_STUDIO_PREVIEW_LEAVES: readonly BillablePlanLeaf[] = Object.freeze([
+  {
+    leafId: 'leaf.solver.affordable_qwen',
+    stageKind: 'solver',
+    microUsd: 450n,
+    activeWhenAllFlags: ['study.solve'],
+  },
+  {
+    leafId: 'leaf.critic.independent_v2',
+    stageKind: 'critic_v2',
+    microUsd: 320n,
+    activeWhenAllFlags: ['verify.v2'],
+  },
+  {
+    leafId: 'leaf.ocr.multimodal_page',
+    stageKind: 'visual_crop',
+    microUsd: 210n,
+    activeWhenAllFlags: ['document.ocr'],
+  },
+  {
+    leafId: 'leaf.verify.visual_fidelity',
+    stageKind: 'visual_crop',
+    microUsd: 180n,
+    activeWhenAllFlags: ['verify.visual_fidelity'],
+  },
+  {
+    leafId: 'leaf.verify.v3_proof_review',
+    stageKind: 'v3',
+    microUsd: 2400n,
+    activeWhenAllFlags: ['verify.v3'],
+  },
+  {
+    leafId: 'leaf.context.compact',
+    stageKind: 'rerank',
+    microUsd: 90n,
+    activeWhenAllFlags: ['context.compact'],
+  },
+]);
+
+export function buildStudioProfilePlanFlags(
+  view: StudioProfileSummaryView,
+): Readonly<Record<string, boolean>> {
+  const flags: Record<string, boolean> = {};
+  for (const sw of view.featureSwitches) {
+    flags[sw.featureId] = sw.effectiveStatus === 'available';
+  }
+  return flags;
+}
+
+/**
+ * Pure read-only preview graph promoting ONLY `implemented` V8.3 features to `qualified`
+ * so Studio admins can preview post-PBQ profile differences and BigInt complete-plan cost
+ * diffs without ever unlocking `unimplemented` features or overriding emergency stops.
+ */
+export function buildSimulatedQualifiedV83Graph(): PolicyFeatureGraph {
+  const base = buildDefaultV83FeatureGraph();
+  const out: Record<string, PolicyFeatureGraph[string]> = {};
+  for (const [id, node] of Object.entries(base)) {
+    out[id] =
+      node.implementationStatus === 'implemented'
+        ? { ...node, qualification: 'qualified' }
+        : node;
+  }
+  return out;
+}
+
 export function previewStudioPlanCostDiff(
   leaves: readonly BillablePlanLeaf[],
   baselineFlags: Readonly<Record<string, boolean>>,
