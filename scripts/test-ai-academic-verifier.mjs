@@ -8,6 +8,11 @@ import {
   verifyArithmeticEqualities,
 } from '../src/lib/ai/academic-verifier.ts';
 import { validateTutorDraft } from '../src/lib/ai/tutor-output.ts';
+import { formatScopedVerificationLabel } from '../src/lib/ai/tutor-types.ts';
+import {
+  createAnswerRevision,
+  evaluatePublicationGate,
+} from '../src/lib/ai/publication-gate.ts';
 
 const sha = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -532,4 +537,171 @@ test('verifyAcademicAnswer handles French decimal commas, nested fractions, comp
   const negThinSpaceWrong = verifyArithmeticEqualities('2 + 3\\!=\\!6', true);
   assert.equal(negThinSpaceWrong.length, 1);
   assert.equal(negThinSpaceWrong[0].valid, false);
+});
+
+test('T2.5 V1 mathematical negative witnesses never receive blanket whole-proof verification (F27)', () => {
+  const witnesses = [
+    {
+      name: "misread ODE sign (y'=y vs y'=-y)",
+      sourceQuote: "On résout l'équation différentielle y' = -y sur R.",
+      claimText: "Pour y' = y, on a la solution y(t) = e^t.",
+      formula: 'y(t) = e^t',
+      obligationId: 'ob-ode-sign',
+      obligationKind: 'equation',
+    },
+    {
+      name: 'valid ODE residual with wrong initial condition y(0)=2',
+      sourceQuote: "Équation y' = -y avec condition initiale y(0) = 2.",
+      claimText: 'La fonction y(t) = e^{-t} vérifie y\' = -y et donne e^0 = 1.',
+      formula: 'e^0 = 1',
+      obligationId: 'ob-ic',
+      obligationKind: 'initial_condition',
+    },
+    {
+      name: 'membership vs completeness (x^2 = 1 returning only x = 1)',
+      sourceQuote: "Résoudre dans R l'équation x^2 = 1.",
+      claimText: 'Comme 1^2 = 1, la solution est x = 1.',
+      formula: '1^2 = 1',
+      obligationId: 'ob-completeness',
+      obligationKind: 'completeness',
+    },
+    {
+      name: 'extraneous squared root (sqrt(x+1) = x-1 accepting x = 0)',
+      sourceQuote: "Résoudre dans R l'équation sqrt(x + 1) = x - 1.",
+      claimText: 'En élevant au carré, x^2 - 3x = 0 donc 0^2 - 3*0 = 0 donne x = 0 et x = 3.',
+      formula: '0^2 - 3*0 = 0',
+      obligationId: 'ob-domain-extraneous',
+      obligationKind: 'domain',
+    },
+    {
+      name: 'distributional vs classical Heaviside step derivative',
+      sourceQuote: "Calculer la dérivée au sens des distributions de l'échelon H(t).",
+      claimText: "La dérivée de H(t) est nulle partout car H'(t) = 0.",
+      formula: "H'(t) = 0",
+      obligationId: 'ob-distributional',
+      obligationKind: 'proof_step',
+    },
+    {
+      name: 'correlation lag sign convention flip',
+      sourceQuote: 'Convention du cours : R_xy(tau) = integrale x(t) y(t + tau) dt.',
+      claimText: 'On utilise R_xy(tau) = integrale x(t) y(t - tau) dt.',
+      formula: 'R_{xy}(\\tau) = \\int x(t) y(t - \\tau) dt',
+      obligationId: 'ob-sign-convention',
+      obligationKind: 'proof_step',
+    },
+    {
+      name: 'quoted professor error in source PDF (source support != mathematical truth)',
+      sourceQuote: "Erreur imprimée du polycopié : pour y' = -y, la solution est y(t) = e^t.",
+      claimText: "D'après le polycopié, la solution est y(t) = e^t.",
+      formula: 'y(t) = e^t',
+      obligationId: 'ob-source-truth',
+      obligationKind: 'source_truth',
+    },
+  ];
+
+  for (const w of witnesses) {
+    const span = makeSpan({ quote: w.sourceQuote });
+    const proj = validateTutorDraft(
+      {
+        outcome: 'answer',
+        blocks: [
+          {
+            type: 'text_block',
+            provenance: 'source',
+            text: w.claimText,
+            citations: [{ spanId: span.id, quote: w.sourceQuote }],
+          },
+          {
+            type: 'formula_block',
+            provenance: 'derived',
+            latex: w.formula,
+            citations: [{ spanId: span.id, quote: w.sourceQuote }],
+          },
+        ],
+      },
+      { canonicalSpans: [span] },
+    );
+
+    const v1 = verifyAcademicAnswer(proj, [span], { courseFirst: true });
+
+    // Every formula block MUST remain verified: false from raw projection
+    for (const b of proj.blocks) {
+      if ('verified' in b) assert.equal(b.verified, false, `${w.name}: raw block must keep verified=false`);
+    }
+
+    // Scoped UI badge from V1 NEVER renders a blanket "Verified" claim
+    const label = formatScopedVerificationLabel({
+      passed: v1.passed,
+      scope: v1.verifiedFormulaCount + v1.verifiedStepCount > 0 ? 'v1_arithmetic_only' : 'none',
+      verifiedFormulaCount: v1.verifiedFormulaCount,
+      verifiedStepCount: v1.verifiedStepCount,
+    });
+    assert.ok(
+      !/^verified\b/i.test(label) && /draft/i.test(label),
+      `${w.name}: V1 badge must stay scoped draft, got "${label}"`,
+    );
+
+    // Publication gate MUST deny whole-proof checked publication when only V1 receipt exists
+    const rev = createAnswerRevision({
+      revisionId: `rev-${w.obligationId}`,
+      solverEndpointId: 'ep-solver-1',
+      solverModelFamily: 'qwen',
+      blocks: [{ blockId: 'b1', type: 'formula_block', provenance: 'derived', content: w.formula }],
+    });
+    const fence = {
+      ownerId: 'u1',
+      sessionId: 's1',
+      sourceVersion: 'v1',
+      representationDigest: 'b'.repeat(64),
+      assumptionRevision: 'a1',
+      memoryEpoch: 'm1',
+      policyEpoch: 'p1',
+      permissionEpoch: 'pm1',
+      leaseEpoch: 'l1',
+      sessionLive: true,
+    };
+    const gate = evaluatePublicationGate({
+      snapshot: {
+        ...fence,
+        questionDigest: 'a'.repeat(64),
+        requiredEvidenceGroups: ['grp1'],
+        requiredObligations: [
+          {
+            id: w.obligationId,
+            kind: w.obligationKind,
+            critical: true,
+            requiredScopes: ['arithmetic_v1', 'semantic_coverage_v2'],
+          },
+        ],
+      },
+      deliveryFence: fence,
+      answerRevision: rev,
+      receipts: [
+        {
+          receiptId: `v1-${w.obligationId}`,
+          role: 'V1',
+          checkerRevision: 'v1-local',
+          checkerEndpointId: 'local-v1',
+          checkerModelFamily: 'deterministic-v1',
+          obligationId: w.obligationId,
+          blockId: 'b1',
+          blockDigest: rev.blockDigests.b1,
+          answerRevisionId: rev.revisionId,
+          answerDigest: rev.answerDigest,
+          sourceVersion: fence.sourceVersion,
+          representationDigest: fence.representationDigest,
+          assumptionRevision: fence.assumptionRevision,
+          scope: 'arithmetic_v1',
+          outcome: 'pass',
+        },
+      ],
+    });
+    assert.equal(
+      gate.allowedForCheckedPublication,
+      false,
+      `${w.name}: V1-only pass MUST NOT grant checked publication`,
+    );
+    assert.equal(gate.outcome, 'draft_scoped_only');
+    assert.ok(gate.reasons.includes(`missing_required_scope:${w.obligationId}:semantic_coverage_v2`));
+  }
 });

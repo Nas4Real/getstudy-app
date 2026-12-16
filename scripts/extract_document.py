@@ -1,9 +1,11 @@
+import hashlib
 import io
 import json
 import os
 import re
 import subprocess
 import sys
+import zlib
 from collections import Counter
 from contextlib import closing
 from itertools import islice
@@ -12,14 +14,40 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 
-from document_types import IMAGE_FORMATS, MAX_FILE_BYTES, MAX_IMAGE_PIXELS, MAX_PAGES, MAX_PASSAGES, PASSAGE_CHARACTERS, PDF_MIME
+from document_types import (
+    COORDINATE_SYSTEM,
+    IMAGE_FORMATS,
+    MAX_FILE_BYTES,
+    MAX_IMAGE_PIXELS,
+    MAX_PAGES,
+    MAX_PASSAGES,
+    MAX_PDF_DECOMPRESSED_BYTES,
+    MAX_PDF_STREAM_DECOMPRESSED_BYTES,
+    MAX_TOTAL_PAGE_PIXELS,
+    PARSER_REVISION,
+    PASSAGE_CHARACTERS,
+    PDF_MIME,
+)
 
 
 MAX_PAGE_CHARACTERS = 100_000
+MAX_TOTAL_DOCUMENT_CHARACTERS = 5_000_000
 OCR_MAX_EDGE = 3500
 OCR_TIMEOUT_SECONDS = 20
 MAX_LAYOUT_OBJECTS = 2000
 MAX_FIGURE_CANDIDATES = 12
+PUA_GLYPH_RE = re.compile(r"[\ue000-\uf8ff\ufffd\u25a1\u25af]")
+CID_OR_CONTROL_RE = re.compile(r"(?:\(cid:\d+\)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f])", re.IGNORECASE)
+MOJIBAKE_MATH_RE = re.compile(r"(?:âˆ[‘««‚ˆ™šž]|Ã[©¨ª«®¯´»]|Â[·±×÷])")
+DROPPED_OPERATOR_EQ_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])[a-zA-Z][ \t]{3,}[a-zA-Z][ \t]*=|=[ \t]*[a-zA-Z0-9][ \t]{3,}[a-zA-Z0-9])"
+)
+BROKEN_FRACTION_STACK_RE = re.compile(r"(?:^|\n)[ \t]*[a-zA-Z0-9]{1,3}[ \t]*\n[ \t]*[—–_\-]{1,4}[ \t]*\n[ \t]*[a-zA-Z0-9]{1,3}[ \t]*(?:\n|$)")
+DANGLING_MATH_OP_RE = re.compile(r"(?:[∫∑∏√∂∇]|(?<![=<>!])=)[ \t]*(?:\n|$)")
+PDF_STREAM_RE = re.compile(rb"stream(?:\r\n|\n)(.*?)endstream", re.DOTALL)
+PDF_FLATE_TOKEN_RE = re.compile(rb"/FlateDecode\b")
+MAX_FLATE_FILTER_CHAIN = 4
+MAX_STREAM_HEADER_LOOKBACK = 65_536
 CAPTION_PATTERN = re.compile(
     r"^\s*((?:fig(?:ure)?\.?|graphique|graph|tableau|table|[ée]quation)\s+"
     r"[0-9]{1,4}(?:[.\-][0-9]{1,4}){0,2})(?:\s*$|\s*[:–—]|\s+-(?=\s))",
@@ -63,18 +91,176 @@ def recognize_text(image):
     return result.stdout.decode("utf-8").strip()
 
 
-def image_text(file_bytes, mime_type, geometry=None):
+def image_text(file_bytes, mime_type, geometry=None, profiles=None, *, source_sha256=None):
     with Image.open(io.BytesIO(file_bytes), formats=[IMAGE_FORMATS[mime_type]]) as source:
         if source.width * source.height > MAX_IMAGE_PIXELS:
             raise ValueError("Image exceeds the 20-megapixel OCR limit")
         with ImageOps.exif_transpose(source) as oriented, oriented.convert("RGBA") as image:
+            width, height = image.width, image.height
             if geometry is not None:
-                geometry.append({"page": 1, "width": image.width, "height": image.height, "rotation": 0, "regions": []})
+                geometry.append({"page": 1, "width": width, "height": height, "rotation": 0, "regions": []})
             image.thumbnail((OCR_MAX_EDGE, OCR_MAX_EDGE))
             with Image.new("RGBA", image.size, "white") as background:
                 background.alpha_composite(image)
                 with background.convert("L") as gray:
-                    return recognize_text(gray)
+                    recognized = recognize_text(gray)
+            if profiles is not None:
+                digest = source_sha256 or hashlib.sha256(file_bytes).hexdigest()
+                profiles.append(
+                    build_page_representation_metadata(
+                        1,
+                        source_sha256=digest,
+                        text=recognized,
+                        method="ocr",
+                        width=width,
+                        height=height,
+                        rotation=0,
+                        regions=[],
+                        has_dominant_image_flag=True,
+                    )
+                )
+            return recognized
+
+
+def _extract_enclosing_stream_dict(file_bytes, stream_start):
+    """Locate the enclosing object dictionary immediately preceding `stream`."""
+    lookback = max(0, stream_start - MAX_STREAM_HEADER_LOOKBACK)
+    window = file_bytes[lookback:stream_start]
+    last_endobj = window.rfind(b"endobj")
+    if last_endobj != -1:
+        window = window[last_endobj + 6:]
+    return window
+
+
+def _decompress_bounded_flate(raw_bytes, max_stream_bytes):
+    decompressor = zlib.decompressobj()
+    out = decompressor.decompress(raw_bytes, max_stream_bytes + 1)
+    if len(out) > max_stream_bytes or decompressor.unconsumed_tail:
+        raise ValueError("PDF stream exceeds decompression safety limit")
+    flushed = decompressor.flush(max_stream_bytes - len(out) + 1)
+    combined = out + flushed
+    if len(combined) > max_stream_bytes:
+        raise ValueError("PDF stream exceeds decompression safety limit")
+    return combined
+
+
+def check_pdf_decompression_bounds(
+    file_bytes,
+    *,
+    max_stream_bytes=MAX_PDF_STREAM_DECOMPRESSED_BYTES,
+    max_total_bytes=MAX_PDF_DECOMPRESSED_BYTES,
+):
+    """Fail closed before PDFium parses single- or multi-layer FlateDecode decompression bombs."""
+    total_decompressed = 0
+    for match in PDF_STREAM_RE.finditer(file_bytes):
+        header = _extract_enclosing_stream_dict(file_bytes, match.start())
+        flate_layers = len(PDF_FLATE_TOKEN_RE.findall(header))
+        if flate_layers == 0:
+            continue
+        if flate_layers > MAX_FLATE_FILTER_CHAIN:
+            raise ValueError("PDF stream filter chain exceeds safety limit")
+        raw_stream = match.group(1)
+        if raw_stream.endswith(b"\r\n"):
+            raw_stream = raw_stream[:-2]
+        elif raw_stream.endswith(b"\n") or raw_stream.endswith(b"\r"):
+            raw_stream = raw_stream[:-1]
+        if not raw_stream:
+            continue
+        current = raw_stream
+        try:
+            for _ in range(flate_layers):
+                current = _decompress_bounded_flate(current, max_stream_bytes)
+                total_decompressed += len(current)
+                if total_decompressed > max_total_bytes:
+                    raise ValueError("PDF total decompressed size exceeds safety limit")
+        except zlib.error:
+            # Non-standard/predictor/encrypted stream left to PDFium validation.
+            continue
+
+
+def classify_text_math_quality(text, *, method="embedded_text", has_dominant_image_flag=False):
+    """Classify extracted page text reliability without masking math-glyph corruption."""
+    if method == "ocr":
+        return {"quality_state": "scan_ocr", "signals": ["ocr_fallback"]}
+    raw = text or ""
+    normalized_lines = raw.replace("\r\n", "\n").replace("\r", "\n")
+    stripped = normalized_lines.strip()
+    if not stripped:
+        return {"quality_state": "empty", "signals": ["empty_text"]}
+
+    signals = []
+    if PUA_GLYPH_RE.search(stripped):
+        signals.append("pua_or_replacement_glyphs")
+    if CID_OR_CONTROL_RE.search(stripped):
+        signals.append("cid_or_control_corruption")
+    if MOJIBAKE_MATH_RE.search(stripped):
+        signals.append("math_mojibake_encoding")
+    if DROPPED_OPERATOR_EQ_RE.search(stripped):
+        signals.append("dropped_math_operator_gap")
+    if BROKEN_FRACTION_STACK_RE.search(stripped):
+        signals.append("broken_fraction_alignment")
+    if len(DANGLING_MATH_OP_RE.findall(stripped)) >= 2:
+        signals.append("dangling_math_operators")
+    if has_dominant_image_flag and sum(c.isalnum() for c in stripped) < 80:
+        signals.append("low_text_dominant_image")
+
+    if signals:
+        return {"quality_state": "uncertain", "signals": signals}
+    return {"quality_state": "reliable", "signals": []}
+
+
+def build_page_representation_metadata(
+    page_number,
+    *,
+    source_sha256,
+    text,
+    method,
+    width,
+    height,
+    rotation,
+    regions,
+    has_dominant_image_flag=False,
+):
+    """Emit canonical V8.3 page representation metadata (F09/F10/T2.2)."""
+    quality = classify_text_math_quality(
+        text,
+        method=method,
+        has_dominant_image_flag=has_dominant_image_flag,
+    )
+    normalized_text = (text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+    text_sha256 = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
+    digest_payload = json.dumps(
+        {
+            "page": page_number,
+            "width": width,
+            "height": height,
+            "rotation": rotation,
+            "coordinate_system": COORDINATE_SYSTEM,
+            "parser_revision": PARSER_REVISION,
+            "extraction_method": method,
+            "quality_state": quality["quality_state"],
+            "text_sha256": text_sha256,
+            "regions": regions,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
+    page_digest = hashlib.sha256(digest_payload).hexdigest()
+    return {
+        "page": page_number,
+        "representation_id": f"{source_sha256[:16]}:p{page_number}:{PARSER_REVISION}:{method}",
+        "parser_revision": PARSER_REVISION,
+        "coordinate_system": COORDINATE_SYSTEM,
+        "extraction_method": method,
+        "quality_state": quality["quality_state"],
+        "quality_signals": quality["signals"],
+        "page_digest": page_digest,
+        "width": width,
+        "height": height,
+        "rotation": rotation,
+        "regions": regions,
+    }
 
 
 def has_dominant_image(page):
@@ -189,54 +375,88 @@ def pdf_figure_regions(page, text_page, rotation):
     return regions
 
 
-def pdf_pages(file_bytes, geometry=None):
+def pdf_pages(file_bytes, geometry=None, profiles=None, *, source_sha256=None):
+    check_pdf_decompression_bounds(file_bytes)
+    digest = source_sha256 or hashlib.sha256(file_bytes).hexdigest()
+    total_chars = 0
+    total_render_pixels = 0
     with pdfium.PdfDocument(file_bytes) as document:
         if len(document) > MAX_PAGES:
             raise ValueError("PDF exceeds the 500-page indexing limit")
         for index in range(len(document)):
             with closing(document[index]) as page, closing(page.get_textpage()) as text_page:
-                if text_page.count_chars() > MAX_PAGE_CHARACTERS:
+                page_chars = text_page.count_chars()
+                if page_chars > MAX_PAGE_CHARACTERS:
                     raise ValueError("A PDF page exceeds the text indexing limit")
-                if geometry is not None:
-                    width, height = page.get_size()
-                    rotation = page.get_rotation()
+                total_chars += page_chars
+                if total_chars > MAX_TOTAL_DOCUMENT_CHARACTERS:
+                    raise ValueError("PDF exceeds the document text indexing limit")
+                width, height = page.get_size()
+                rotation = page.get_rotation()
+                regions = []
+                if geometry is not None or profiles is not None:
                     try:
                         regions = pdf_figure_regions(page, text_page, rotation)
                     except pdfium.PdfiumError:
                         # Layout is optional evidence. Keep searchable text when it is unavailable.
                         regions = []
+                if geometry is not None:
                     geometry.append({"page": index + 1, "width": width, "height": height, "rotation": rotation,
                                      "regions": regions})
                 text = text_page.get_text_bounded(errors="replace")
                 embedded_count = sum(character.isalnum() for character in text)
                 method = "embedded_text"
+                dominant_img = False
                 if embedded_count == 0:
                     has_visual_content = next(page.get_objects(), None) is not None
+                    dominant_img = has_visual_content
                 elif embedded_count < 80:
-                    has_visual_content = has_dominant_image(page)
+                    dominant_img = has_dominant_image(page)
+                    has_visual_content = dominant_img
                 else:
                     has_visual_content = False
 
                 if has_visual_content:
-                    edge = max(page.get_size())
+                    edge = max(width, height)
                     if edge <= 0:
                         raise ValueError("Invalid PDF page dimensions")
                     scale = min(200 / 72, OCR_MAX_EDGE / edge)
+                    est_pixels = int(max(1, width * scale) * max(1, height * scale))
+                    if est_pixels > MAX_IMAGE_PIXELS:
+                        raise ValueError("Rendered PDF page exceeds the 20-megapixel OCR limit")
+                    total_render_pixels += est_pixels
+                    if total_render_pixels > MAX_TOTAL_PAGE_PIXELS:
+                        raise ValueError("PDF exceeds cumulative rendered pixel limit")
                     with closing(page.render(scale=scale, grayscale=True)) as bitmap, bitmap.to_pil() as image:
                         recognized = recognize_text(image)
                     if sum(character.isalnum() for character in recognized) > embedded_count:
                         text, method = recognized, "ocr"
+                if profiles is not None:
+                    profiles.append(
+                        build_page_representation_metadata(
+                            index + 1,
+                            source_sha256=digest,
+                            text=text,
+                            method=method,
+                            width=width,
+                            height=height,
+                            rotation=rotation,
+                            regions=regions,
+                            has_dominant_image_flag=dominant_img,
+                        )
+                    )
                 yield index + 1, text, method
 
 
-def extract_passages(file_bytes, mime_type=PDF_MIME, *, geometry=None):
+def extract_passages(file_bytes, mime_type=PDF_MIME, *, geometry=None, profiles=None):
     if len(file_bytes) > MAX_FILE_BYTES:
         raise ValueError("Document exceeds the upload size limit")
 
+    source_sha256 = hashlib.sha256(file_bytes).hexdigest() if profiles is not None else None
     if mime_type == PDF_MIME:
-        pages = pdf_pages(file_bytes, geometry)
+        pages = pdf_pages(file_bytes, geometry, profiles, source_sha256=source_sha256)
     elif mime_type in IMAGE_FORMATS:
-        pages = [(1, image_text(file_bytes, mime_type, geometry), "ocr")]
+        pages = [(1, image_text(file_bytes, mime_type, geometry, profiles, source_sha256=source_sha256), "ocr")]
     else:
         raise ValueError("Document type is unsupported for indexing")
 
@@ -258,15 +478,24 @@ def extract_passages(file_bytes, mime_type=PDF_MIME, *, geometry=None):
 def main():
     try:
         document = sys.stdin.buffer.read(MAX_FILE_BYTES + 1)
-        geometry = [] if sys.argv[2:] == ["--with-pages"] else None
-        passages = extract_passages(document, sys.argv[1], geometry=geometry)
+        extra_args = sys.argv[2:]
+        geometry = [] if "--with-pages" in extra_args else None
+        profiles = [] if "--with-profiles" in extra_args else None
+        passages = extract_passages(document, sys.argv[1], geometry=geometry, profiles=profiles)
     except (ValueError, pdfium.PdfiumError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         sys.stderr.buffer.write(str(exc).encode("utf-8", errors="replace"))
         return 2
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
         sys.stderr.buffer.write(str(exc).encode("utf-8", errors="replace"))
         return 1
-    result = passages if geometry is None else {"passages": passages, "pages": geometry}
+    if geometry is None and profiles is None:
+        result = passages
+    else:
+        result = {"passages": passages}
+        if geometry is not None:
+            result["pages"] = geometry
+        if profiles is not None:
+            result["profiles"] = profiles
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
     return 0
 

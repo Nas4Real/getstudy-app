@@ -694,4 +694,137 @@ class WorkerReliabilityTests(unittest.TestCase):
             self.assertEqual(cm.exception.code, 2)
 
 
+class Phase0APageQualityAndBoundsTests(unittest.TestCase):
+    def test_footer_bearing_scanned_page_triggers_ocr_and_scan_profile(self):
+        # 18-char footer (WWW.TUNIVERSITY.TN) + 70% page-area raster image must trigger OCR fallback.
+        pixels = zlib.compress(b"\xef" * (64 * 64))
+        content = b"q 420 0 0 150 40 20 cm /Im0 Do Q BT /F1 10 Tf 160 6 Td (WWW.TUNIVERSITY.TN) Tj ET"
+        scanned_pdf = make_pdf([
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 500 180] >>",
+            b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> /XObject << /Im0 5 0 R >> >> /Contents 6 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            b"<< /Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(pixels), pixels),
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        ])
+        profiles = []
+        with patch("extract_document.recognize_text", return_value="Exercice 1 : Calculer la limite de la suite un.") as ocr_mock:
+            passages = extract_passages(scanned_pdf, profiles=profiles)
+        ocr_mock.assert_called_once()
+        self.assertEqual(passages[0]["extraction_method"], "ocr")
+        self.assertEqual(profiles[0]["quality_state"], "scan_ocr")
+        self.assertEqual(profiles[0]["coordinate_system"], "top_left_rotated_normalized")
+        self.assertEqual(profiles[0]["parser_revision"], "getstudy-pdfium-v2")
+        self.assertRegex(profiles[0]["page_digest"], r"^[0-9a-f]{64}$")
+
+    def test_digital_math_glyph_corruption_flags_uncertain_and_clean_french_math_flags_reliable(self):
+        from extract_document import classify_text_math_quality
+
+        corrupt_samples = [
+            ("pua", "Theoreme 2 : f(x) = \ue012 x + 1 pour tout x reel."),
+            ("replacement", "On calcule l'integrale \ufffd x dx = x^2 / 2."),
+            ("cid", "La formule (cid:17) donne y'(t) = -y(t)."),
+            ("dropped_op", "On obtient a   b = 2 et c = 4   5 dans R."),
+            ("broken_fraction", "Valeur exacte :\n1\n---\n2\nfin."),
+            ("mojibake", "Equation : x âˆ‘ y = 0 et Ã©nergie."),
+        ]
+        for label, sample in corrupt_samples:
+            with self.subTest(label=label):
+                res = classify_text_math_quality(sample)
+                self.assertEqual(res["quality_state"], "uncertain")
+                self.assertTrue(len(res["signals"]) >= 1)
+
+        clean = "Théorème 2 : Soit f(x) = x^2 + 2x + 1 pour tout x réel. Alors f'(x) = 2x + 2."
+        clean_res = classify_text_math_quality(clean)
+        self.assertEqual(clean_res["quality_state"], "reliable")
+        self.assertEqual(clean_res["signals"], [])
+
+        # F3 regression: PDFium \r\n\r\n paragraph breaks after `= 0` / `= x` MUST stay reliable (no false positive!)
+        clean_crlf_para = "On obtient finalement y(0) = 0\r\n\r\nExercice 3 : Calculer la derivée f'(x) = x\r\n\r\nSolution : simple."
+        crlf_res = classify_text_math_quality(clean_crlf_para)
+        self.assertEqual(crlf_res["quality_state"], "reliable")
+        self.assertEqual(crlf_res["signals"], [])
+
+        # F3 regression: embedded NUL byte triggers control corruption AND page_digest normalizes \r\n/\x00
+        nul_res = classify_text_math_quality("Equation y = x\x00 + 1")
+        self.assertEqual(nul_res["quality_state"], "uncertain")
+        self.assertIn("cid_or_control_corruption", nul_res["signals"])
+
+        from extract_document import build_page_representation_metadata
+        meta_crlf = build_page_representation_metadata(
+            1, source_sha256="a" * 64, text="Ligne 1\r\nLigne 2", method="embedded_text",
+            width=360.0, height=144.0, rotation=0, regions=[],
+        )
+        meta_lf = build_page_representation_metadata(
+            1, source_sha256="a" * 64, text="Ligne 1\nLigne 2", method="embedded_text",
+            width=360.0, height=144.0, rotation=0, regions=[],
+        )
+        self.assertEqual(meta_crlf["page_digest"], meta_lf["page_digest"])
+
+        # End-to-end profile emission on clean PDF preserves backward-compatible geometry
+        geometry = []
+        profiles = []
+        passages = extract_passages(example_pdf(), geometry=geometry, profiles=profiles)
+        self.assertEqual(len(passages), 1)
+        self.assertEqual(len(geometry), 2)
+        self.assertEqual(len(profiles), 2)
+        self.assertEqual(profiles[0]["quality_state"], "empty")
+        self.assertEqual(profiles[1]["quality_state"], "reliable")
+        self.assertEqual(profiles[1]["coordinate_system"], "top_left_rotated_normalized")
+        self.assertIn(":p2:getstudy-pdfium-v2:embedded_text", profiles[1]["representation_id"])
+        self.assertEqual(set(geometry[1].keys()), {"page", "width", "height", "rotation", "regions"})
+
+    def test_decompression_bomb_pixel_limit_and_page_count_bounds_fail_closed(self):
+        from document_types import MAX_PAGES
+        from extract_document import check_pdf_decompression_bounds
+
+        # 1. FlateDecode decompression bomb rejected before PDFium touches it (including no-EOL endstream, >512B dict, and chained /FlateDecode)
+        bomb_payload = zlib.compress(b"A" * (2 * 1024 * 1024), level=9)
+        fake_bomb_pdf = b"%%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (
+            len(bomb_payload), bomb_payload,
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+            check_pdf_decompression_bounds(fake_bomb_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        no_eol_bomb = b"%%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length %d >>\nstream\n%sendstream\nendobj\n" % (
+            len(bomb_payload), bomb_payload,
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+            check_pdf_decompression_bounds(no_eol_bomb, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        long_dict_pad = b" " * 1024
+        long_dict_bomb = b"%%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode %s /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (
+            long_dict_pad, len(bomb_payload), bomb_payload,
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+            check_pdf_decompression_bounds(long_dict_bomb, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        chained_payload = zlib.compress(bomb_payload, level=9)
+        chained_bomb = b"%%PDF-1.4\n1 0 obj\n<< /Filter [/FlateDecode /FlateDecode] /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (
+            len(chained_payload), chained_payload,
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+            check_pdf_decompression_bounds(chained_bomb, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        # 2. Oversized image exceeds 20-megapixel limit
+        with patch("extract_document.MAX_IMAGE_PIXELS", 100):
+            with example_image() as image:
+                stream = io.BytesIO()
+                image.save(stream, format="PNG")
+            with self.assertRaisesRegex(ValueError, "20-megapixel"):
+                extract_passages(stream.getvalue(), "image/png")
+
+        # 3. PDF exceeding 500-page limit rejected cleanly
+        over_limit = MAX_PAGES + 1
+        kids = b" ".join(b"%d 0 R" % (i + 3) for i in range(over_limit))
+        objs = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [%s] /Count %d /MediaBox [0 0 100 100] >>" % (kids, over_limit),
+            *[b"<< /Type /Page /Parent 2 0 R >>" for _ in range(over_limit)],
+        ]
+        with self.assertRaisesRegex(ValueError, "500-page"):
+            extract_passages(make_pdf(objs))
+
+
+
 

@@ -2,12 +2,18 @@ PDF_MIME = "application/pdf"
 IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG"}
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
+MAX_TOTAL_PAGE_PIXELS = 400_000_000
+MAX_PDF_DECOMPRESSED_BYTES = 128 * 1024 * 1024
+MAX_PDF_STREAM_DECOMPRESSED_BYTES = 32 * 1024 * 1024
 MAX_PAGES = 500
 MAX_PASSAGES = 1000
 PASSAGE_CHARACTERS = 1200
 MAX_PAGE_REGIONS = 128
 PAGE_REGION_KINDS = ("text", "heading", "theorem", "exercise", "equation", "graph", "figure", "table")
 MAX_CROP_EDGE = 1600
+PARSER_REVISION = "getstudy-pdfium-v2"
+COORDINATE_SYSTEM = "top_left_rotated_normalized"
+QUALITY_STATES = ("reliable", "uncertain", "scan_ocr", "empty")
 
 
 def crop_bounds(bounds):

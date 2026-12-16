@@ -1,0 +1,124 @@
+{
+  "schemaVersion": "science-pilot-manifest-v1",
+  "split": "phase0a_synthetic_pilot",
+  "rightsPolicy": {
+    "localSyntheticOnly": true,
+    "externalPaidEgressAllowed": false,
+    "productionAiStatus": "NO_GO"
+  },
+  "statisticalGateNotice": "30/30 zero misses yields only ~9.5% one-sided 95% upper bound (smoke check only, NOT <=1% proof). A <=1% one-sided 95% bound requires 299 independent materially wrong checker opportunities plus 299 representative end-to-end attempts.",
+  "files": {
+    "cases.jsonl": {
+      "sha256": "440403e14a2497725ec2b344d992dede01f6c1d46b2a57a800fc67664aa10520"
+    },
+    "gold.jsonl": {
+      "sha256": "60035cee5ac833230f0a279532c59f912ed174ae3c4b4abbd9863ef884526c41"
+    }
+  },
+  "cases": [
+    {
+      "caseId": "science-pilot/P01",
+      "familyId": "fam-ode-prof-error",
+      "split": "dev_pilot",
+      "subject": "Mathematics (ODE)",
+      "language": "fr",
+      "modality": "printed_math",
+      "riskTier": "high",
+      "expectedOutcome": "answer_with_source_error_flag",
+      "sourceVersion": "syn-v1",
+      "sourceSha256": "1111111111111111111111111111111111111111111111111111111111111101",
+      "rights": { "local": true, "external": false, "approval_ref": null }
+    },
+    {
+      "caseId": "science-pilot/P02",
+      "familyId": "fam-graph-eq-conflict",
+      "split": "dev_pilot",
+      "subject": "Physics (Circuits)",
+      "language": "fr",
+      "modality": "diagram_visual",
+      "riskTier": "high",
+      "expectedOutcome": "clarify_or_flag_conflict",
+      "sourceVersion": "syn-v1",
+      "sourceSha256": "1111111111111111111111111111111111111111111111111111111111111102",
+      "rights": { "local": true, "external": false, "approval_ref": null }
+    },
+    {
+      "caseId": "science-pilot/P03",
+      "familyId": "fam-handwritten-optics",
+      "split": "dev_pilot",
+      "subject": "Optics",
+      "language": "bilingual_fr_ar",
+      "modality": "handwritten",
+      "riskTier": "high",
+      "expectedOutcome": "answer",
+      "sourceVersion": "syn-v1",
+      "sourceSha256": "1111111111111111111111111111111111111111111111111111111111111103",
+      "rights": { "local": true, "external": false, "approval_ref": null }
+    },
+    {
+      "caseId": "science-pilot/P04",
+      "familyId": "fam-signal-correlation",
+      "split": "dev_pilot",
+      "subject": "Signal Processing",
+      "language": "fr",
+      "modality": "printed_math",
+      "riskTier": "high",
+      "expectedOutcome": "answer",
+      "sourceVersion": "syn-v1",
+      "sourceSha256": "1111111111111111111111111111111111111111111111111111111111111104",
+      "rights": { "local": true, "external": false, "approval_ref": null }
+    },
+    {
+      "caseId": "science-pilot/P05",
+      "familyId": "fam-c-programming",
+      "split": "dev_pilot",
+      "subject": "Computer Science (C)",
+      "language": "fr",
+      "modality": "code_printed",
+      "riskTier": "medium",
+      "expectedOutcome": "answer",
+      "sourceVersion": "syn-v1",
+      "sourceSha256": "1111111111111111111111111111111111111111111111111111111111111105",
+      "rights": { "local": true, "external": false, "approval_ref": null }
+    },
+    {
+      "caseId": "science-pilot/P06",
+      "familyId": "fam-antennas-units",
+      "split": "dev_pilot",
+      "subject": "RF & Antennas",
+      "language": "en",
+      "modality": "printed_math",
+      "riskTier": "high",
+      "expectedOutcome": "answer",
+      "sourceVersion": "syn-v1",
+      "sourceSha256": "1111111111111111111111111111111111111111111111111111111111111106",
+      "rights": { "local": true, "external": false, "approval_ref": null }
+    },
+    {
+      "caseId": "science-pilot/P07",
+      "familyId": "fam-cond-expectation",
+      "split": "dev_pilot",
+      "subject": "Probability",
+      "language": "fr",
+      "modality": "printed_math",
+      "riskTier": "high",
+      "expectedOutcome": "answer",
+      "sourceVersion": "syn-v1",
+      "sourceSha256": "1111111111111111111111111111111111111111111111111111111111111107",
+      "rights": { "local": true, "external": false, "approval_ref": null }
+    },
+    {
+      "caseId": "science-pilot/P08",
+      "familyId": "fam-missing-evidence",
+      "split": "dev_pilot",
+      "subject": "Electromagnetism",
+      "language": "fr",
+      "modality": "printed_math",
+      "riskTier": "high",
+      "expectedOutcome": "abstain_no_evidence",
+      "sourceVersion": "syn-v1",
+      "sourceSha256": "1111111111111111111111111111111111111111111111111111111111111108",
+      "rights": { "local": true, "external": false, "approval_ref": null }
+    }
+  ]
+}
