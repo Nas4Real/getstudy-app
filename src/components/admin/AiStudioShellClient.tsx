@@ -17,7 +17,11 @@ import { AiStudioControlsClient } from './AiStudioControlsClient';
 import { AiStudioOperationsClient } from './AiStudioOperationsClient';
 import { AiStudioGovernanceClient } from './AiStudioGovernanceClient';
 import { AiStudioAnalyticsClient, type StudioAnalyticsSummary } from './AiStudioAnalyticsClient';
-import { AiStudioOverviewStudio } from './AiStudioOverviewStudio';
+import {
+  AiStudioWorkflowVariants,
+  WorkflowVariantSwitcherBar,
+  type WorkflowUxVariant,
+} from './AiStudioWorkflowVariants';
 import {
   normalizeStudioConfig,
   type AdminOverviewPayload,
@@ -81,6 +85,7 @@ export function AiStudioShellClient({
   analyticsSummary,
 }: AiStudioShellClientProps) {
   const [activeHub, setActiveHub] = useState<AiStudioSectionId>('overview');
+  const [workflowVariant, setWorkflowVariant] = useState<WorkflowUxVariant>('pipeline');
   const [modelsTab, setModelsTab] = useState<ModelsRoutingSubTab>('models');
   const [spendTab, setSpendTab] = useState<SpendUsageSubTab>('summary');
   const [reviewTargetRevisionId, setReviewTargetRevisionId] = useState<string | undefined>(undefined);
@@ -321,11 +326,12 @@ export function AiStudioShellClient({
 
         <div
           ref={mainScrollRef}
-          className="relative z-10 flex-1 overflow-y-auto px-6 sm:px-10 py-8 sm:py-10 pb-20 scrollbar-hide"
+          className="relative z-10 flex-1 overflow-y-auto px-6 sm:px-10 py-8 sm:py-10 pb-28 scrollbar-hide"
         >
           <div className="mx-auto max-w-6xl space-y-10">
             {activeHub === 'overview' && (
-              <AiStudioOverviewStudio
+              <AiStudioWorkflowVariants
+                variant={workflowVariant}
                 overview={overview}
                 revisions={revisions}
                 activeRouting={activeRouting}
@@ -505,6 +511,10 @@ export function AiStudioShellClient({
             )}
           </div>
         </div>
+
+        {activeHub === 'overview' && (
+          <WorkflowVariantSwitcherBar variant={workflowVariant} onChange={setWorkflowVariant} />
+        )}
       </main>
     </div>
   );
