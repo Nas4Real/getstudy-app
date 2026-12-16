@@ -17,11 +17,7 @@ import { AiStudioControlsClient } from './AiStudioControlsClient';
 import { AiStudioOperationsClient } from './AiStudioOperationsClient';
 import { AiStudioGovernanceClient } from './AiStudioGovernanceClient';
 import { AiStudioAnalyticsClient, type StudioAnalyticsSummary } from './AiStudioAnalyticsClient';
-import {
-  AiStudioWorkflowVariants,
-  WorkflowVariantSwitcherBar,
-  type WorkflowUxVariant,
-} from './AiStudioWorkflowVariants';
+import { AiStudioOverviewClean } from './AiStudioOverviewClean';
 import {
   normalizeStudioConfig,
   type AdminOverviewPayload,
@@ -85,7 +81,6 @@ export function AiStudioShellClient({
   analyticsSummary,
 }: AiStudioShellClientProps) {
   const [activeHub, setActiveHub] = useState<AiStudioSectionId>('overview');
-  const [workflowVariant, setWorkflowVariant] = useState<WorkflowUxVariant>('pipeline');
   const [modelsTab, setModelsTab] = useState<ModelsRoutingSubTab>('models');
   const [spendTab, setSpendTab] = useState<SpendUsageSubTab>('summary');
   const [reviewTargetRevisionId, setReviewTargetRevisionId] = useState<string | undefined>(undefined);
@@ -293,32 +288,18 @@ export function AiStudioShellClient({
           />
         </div>
 
-        <header className="relative z-20 px-6 sm:px-10 pt-7 sm:pt-9 pb-6 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0">
+        <header className="relative z-20 px-6 sm:px-10 pt-7 sm:pt-8 pb-6 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0">
           <div>
-            <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-[-0.025em] leading-tight [text-wrap:balance] mb-2">
+            <h1 className="text-3xl sm:text-[34px] font-extrabold text-white tracking-[-0.025em] leading-tight [text-wrap:balance] mb-1.5">
               {currentHub.heading}
             </h1>
-            <p className="text-base sm:text-[17px] font-medium text-zinc-300 [text-wrap:pretty]">
+            <p className="text-base font-medium text-zinc-400 [text-wrap:pretty]">
               {currentHub.subtitle}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <span
-              className={`inline-flex items-center gap-2.5 rounded-full border px-4 py-2 text-[15px] font-bold ${
-                externalBlocked
-                  ? 'border-red-500/35 bg-red-500/10 text-red-300'
-                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-              }`}
-            >
-              <span
-                className={`w-2.5 h-2.5 rounded-full ${externalBlocked ? 'bg-red-400' : 'bg-emerald-400'}`}
-                aria-hidden="true"
-              />
-              <span>{externalBlocked ? 'External AI Blocked' : 'External AI Live'}</span>
-            </span>
-
-            <span className="rounded-full border border-white/[0.14] bg-[#060609] px-4 py-2 text-[15px] font-bold text-zinc-200">
+          <div className="flex items-center gap-3">
+            <span className="rounded-full border border-white/[0.12] bg-[#060609] px-4 py-1.5 text-sm font-semibold text-zinc-200">
               {overview.actorRole}
             </span>
           </div>
@@ -326,17 +307,15 @@ export function AiStudioShellClient({
 
         <div
           ref={mainScrollRef}
-          className="relative z-10 flex-1 overflow-y-auto px-6 sm:px-10 py-8 sm:py-10 pb-28 scrollbar-hide"
+          className="relative z-10 flex-1 overflow-y-auto px-6 sm:px-10 py-8 sm:py-10 pb-20 scrollbar-hide"
         >
-          <div className="mx-auto max-w-6xl space-y-10">
+          <div className="mx-auto max-w-5xl space-y-10">
             {activeHub === 'overview' && (
-              <AiStudioWorkflowVariants
-                variant={workflowVariant}
+              <AiStudioOverviewClean
                 overview={overview}
                 revisions={revisions}
                 activeRouting={activeRouting}
                 externalBlocked={externalBlocked}
-                disabledControlsCount={disabledControlsCount}
                 onNavigate={navigateTo}
               />
             )}
@@ -511,10 +490,6 @@ export function AiStudioShellClient({
             )}
           </div>
         </div>
-
-        {activeHub === 'overview' && (
-          <WorkflowVariantSwitcherBar variant={workflowVariant} onChange={setWorkflowVariant} />
-        )}
       </main>
     </div>
   );
