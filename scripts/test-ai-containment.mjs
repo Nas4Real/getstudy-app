@@ -39,7 +39,7 @@ test('browser components cannot import server-only AI runtime modules and live-t
   const cfg = ts.readConfigFile('tsconfig.json', ts.sys.readFile);
   const { options } = ts.parseJsonConfigFileContent(cfg.config, ts.sys, process.cwd());
   const FORBIDDEN_CLIENT_SERVER_AI_RE =
-    /(?:^|\/)src\/lib\/ai\/(?:live-tutor|model-router|openrouter-gateway|runtime-ledger|tutor-output|http|evidence|events|scientific-tools|index-dedup-cache|study-workflows|beta-governance|studio-api|studio-http|studio\/.+)\.ts$/;
+    /(?:^|\/)src\/lib\/ai\/(?:live-tutor|model-router|openrouter-gateway|runtime-ledger|tutor-output|http|evidence|events|scientific-tools|index-dedup-cache|study-workflows|beta-governance|retrieval-advanced|long-exercise-dag|learning-and-sandbox|studio-api|studio-http|studio\/.+)\.ts$/;
 
   const visited = new Set();
   function scanClient(file, chain = []) {
