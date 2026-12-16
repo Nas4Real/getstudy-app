@@ -969,21 +969,21 @@ export function AiStudioControlsClient({
         <>
           <section
             aria-labelledby="controls-heading"
-            className={`rounded-2xl bg-[#050507] border overflow-hidden ${
-              disabledSwitchesCount > 0 ? 'border-red-500/35' : 'border-white/[0.12]'
+            className={`rounded-2xl bg-[#060609] border shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden ${
+              disabledSwitchesCount > 0 ? 'border-red-500/35' : 'border-white/[0.09]'
             }`}
           >
-            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+            <div className="px-7 py-5 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <h2
                 id="controls-heading"
                 className={`text-xl sm:text-2xl font-bold tracking-tight ${
-                  disabledSwitchesCount > 0 ? 'text-red-400' : 'text-zinc-300'
+                  disabledSwitchesCount > 0 ? 'text-red-400' : 'text-white'
                 }`}
               >
-                Emergency Kill-Switches
+                AI Power &amp; Safety Switches
               </h2>
-              <span className="text-xs font-medium text-zinc-400">
-                Disabling applies immediately
+              <span className="text-sm font-medium text-zinc-400">
+                Pausing takes effect immediately
               </span>
             </div>
 
@@ -1023,67 +1023,67 @@ export function AiStudioControlsClient({
                 const allowed = nextDisabled ? canDisable : canPublish;
                 const actionKey = `control:${ctrl.controlKey}`;
                 return (
-                  <div
-                    key={ctrl.controlKey}
-                    className="px-6 py-4 flex flex-wrap items-center justify-between gap-4"
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="text-sm sm:text-[15px] font-semibold text-white">
-                          {humanControlTitle(ctrl.controlKey)}
-                        </span>
-                        <span className="font-mono text-xs text-zinc-500">{ctrl.controlKey}</span>
-                      </div>
-                      <p className="mt-1 text-xs sm:text-sm text-zinc-400">{ctrl.reason}</p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                      <span
-                        className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
-                          ctrl.disabled
-                            ? 'border-red-500/35 bg-red-500/10 text-red-300'
-                            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                        }`}
+                      <div
+                        key={ctrl.controlKey}
+                        className="px-7 py-5 flex flex-wrap items-center justify-between gap-4"
                       >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${ctrl.disabled ? 'bg-red-400' : 'bg-emerald-400'}`}
-                          aria-hidden="true"
-                        />
-                        {ctrl.disabled ? 'DISABLED (BLOCKED)' : 'ENABLED'}
-                      </span>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="text-base sm:text-[17px] font-bold text-white">
+                              {humanControlTitle(ctrl.controlKey)}
+                            </span>
+                            <span className="font-mono text-xs text-zinc-500">{ctrl.controlKey}</span>
+                          </div>
+                          <p className="mt-1 text-[15px] text-zinc-400">{ctrl.reason}</p>
+                        </div>
 
-                      {(canDisable || canPublish) &&
-                        (allowed ? (
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() => {
-                              const trimmed = requireReason();
-                              if (!trimmed) return;
-                              void callAdminJson(actionKey, '/api/admin/ai/controls', 'POST', {
-                                controlKey: ctrl.controlKey,
-                                disabled: nextDisabled,
-                                stepUpConfirmed: nextDisabled ? false : stepUpConfirmed,
-                                reason: trimmed,
-                              });
-                            }}
-                            className={
-                              nextDisabled
-                                ? 'rounded-full border border-red-500/35 bg-red-500/15 hover:bg-red-500/25 px-4 py-1.5 text-xs font-bold text-red-200 transition-colors disabled:opacity-50 cursor-pointer'
-                                : 'rounded-full border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 px-4 py-1.5 text-xs font-bold text-emerald-200 transition-colors disabled:opacity-50 cursor-pointer'
-                            }
+                        <div className="flex flex-wrap items-center gap-3 shrink-0">
+                          <span
+                            className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-bold ${
+                              ctrl.disabled
+                                ? 'border-red-500/35 bg-red-500/10 text-red-300'
+                                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                            }`}
                           >
-                            {busyKey === actionKey
-                              ? 'Applying...'
-                              : nextDisabled
-                                ? 'Emergency Disable'
-                                : 'Re-enable (aal2)'}
-                          </button>
-                        ) : (
-                          <span className="text-xs text-zinc-500">Read-only</span>
-                        ))}
-                    </div>
-                  </div>
+                            <span
+                              className={`w-2 h-2 rounded-full ${ctrl.disabled ? 'bg-red-400' : 'bg-emerald-400'}`}
+                              aria-hidden="true"
+                            />
+                            {ctrl.disabled ? 'DISABLED (BLOCKED)' : 'ENABLED'}
+                          </span>
+
+                          {(canDisable || canPublish) &&
+                            (allowed ? (
+                              <button
+                                type="button"
+                                disabled={busyKey !== null}
+                                onClick={() => {
+                                  const trimmed = requireReason();
+                                  if (!trimmed) return;
+                                  void callAdminJson(actionKey, '/api/admin/ai/controls', 'POST', {
+                                    controlKey: ctrl.controlKey,
+                                    disabled: nextDisabled,
+                                    stepUpConfirmed: nextDisabled ? false : stepUpConfirmed,
+                                    reason: trimmed,
+                                  });
+                                }}
+                                className={
+                                  nextDisabled
+                                    ? 'rounded-full border border-red-500/35 bg-red-500/15 hover:bg-red-500/25 px-5 py-2 text-sm font-bold text-red-200 transition-colors disabled:opacity-50 cursor-pointer'
+                                    : 'rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-sm font-bold text-black transition-colors disabled:opacity-50 cursor-pointer'
+                                }
+                              >
+                                {busyKey === actionKey
+                                  ? 'Applying...'
+                                  : nextDisabled
+                                    ? 'Turn Off'
+                                    : 'Turn On'}
+                              </button>
+                            ) : (
+                              <span className="text-sm text-zinc-500">Read-only</span>
+                            ))}
+                        </div>
+                      </div>
                 );
               })}
             </div>

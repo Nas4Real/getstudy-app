@@ -403,64 +403,60 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
           ) : (
             <>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-sm font-medium text-zinc-400">
-                    Committed ({summary.periodKey})
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-5">
+                  <p className="text-[15px] font-semibold text-zinc-400">
+                    Spend ({summary.periodKey})
                   </p>
-                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
+                  <p className="mt-2 font-space text-2xl font-extrabold text-white tabular-nums">
                     {formatMicroUsd(summary.budget.committedExposureMicroUsd)}
                   </p>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    Headroom:{' '}
-                    <span className="font-mono text-zinc-200">
+                  <p className="mt-1.5 text-sm text-zinc-400">
+                    Remaining:{' '}
+                    <span className="font-semibold text-zinc-200">
                       {summary.budget.hasActivePolicy
                         ? formatMicroUsd(summary.budget.availableHeadroomMicroUsd)
-                        : 'No active cap'}
+                        : 'No cap set'}
                     </span>
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-sm font-medium text-zinc-400">Model Calls</p>
-                  <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
-                    {summary.attempts.total} attempts
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-5">
+                  <p className="text-[15px] font-semibold text-zinc-400">AI Calls</p>
+                  <p className="mt-2 font-space text-2xl font-extrabold text-white tabular-nums">
+                    {summary.attempts.total}
                   </p>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    Settled coverage:{' '}
-                    <span className="font-mono text-zinc-200">
+                  <p className="mt-1.5 text-sm text-zinc-400">
+                    Verified receipts:{' '}
+                    <span className="font-semibold text-zinc-200">
                       {summary.attempts.reconciliationCoverageRatio !== null
                         ? `${(summary.attempts.reconciliationCoverageRatio * 100).toFixed(1)}%`
-                        : 'Unavailable'}
+                        : 'None yet'}
                     </span>
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-sm font-medium text-zinc-400">Runs &amp; Unit Cost</p>
-                  <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
-                    {summary.runs.distinctRuns} runs
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-5">
+                  <p className="text-[15px] font-semibold text-zinc-400">Answers Run</p>
+                  <p className="mt-2 font-space text-2xl font-extrabold text-white tabular-nums">
+                    {summary.runs.distinctRuns}
                   </p>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    Cost/answer:{' '}
-                    <span className="font-mono text-zinc-200">
+                  <p className="mt-1.5 text-sm text-zinc-400">
+                    Avg cost:{' '}
+                    <span className="font-semibold text-zinc-200">
                       {summary.runs.costPerSuccessfulAnswerMicroUsd !== null
                         ? formatMicroUsd(summary.runs.costPerSuccessfulAnswerMicroUsd)
-                        : 'Unavailable'}
+                        : '—'}
                     </span>
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-sm font-medium text-zinc-400">AI Accounts</p>
-                  <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-5">
+                  <p className="text-[15px] font-semibold text-zinc-400">Accounts</p>
+                  <p className="mt-2 font-space text-2xl font-extrabold text-white tabular-nums">
                     <span>{summary.runs.activeAiAccounts} active</span>
-                    <span className="text-zinc-600"> · </span>
-                    <span className={summary.runs.pausedAiAccounts > 0 ? 'text-red-400' : 'text-zinc-400'}>
-                      {summary.runs.pausedAiAccounts} paused
-                    </span>
                   </p>
-                  <p className="mt-1 text-xs text-zinc-400 tabular-nums">
-                    {summary.runs.outcomes.excerpts} excerpts · {summary.runs.outcomes.no_evidence} no evidence
+                  <p className="mt-1.5 text-sm text-zinc-400 tabular-nums">
+                    {summary.runs.pausedAiAccounts} paused · {summary.runs.outcomes.excerpts} grounded
                   </p>
                 </div>
               </div>

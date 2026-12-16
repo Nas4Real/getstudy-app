@@ -1121,37 +1121,37 @@ export function AiStudioOperationsClient({
 
             <div className="p-6 space-y-6">
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-sm font-medium text-zinc-400">Active Cap</p>
-                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
-                    {budget.policyConfigured ? formatMicroUsd(budget.globalCapMicroUsd) : '$0.000000'}
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-5">
+                  <p className="text-[15px] font-semibold text-zinc-400">Active Cap</p>
+                  <p className="mt-2 font-space text-2xl font-extrabold text-white tabular-nums">
+                    {budget.policyConfigured ? formatMicroUsd(budget.globalCapMicroUsd) : '$0.00'}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-sm font-medium text-zinc-400">Settled</p>
-                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-5">
+                  <p className="text-[15px] font-semibold text-zinc-400">Spent</p>
+                  <p className="mt-2 font-space text-2xl font-extrabold text-white tabular-nums">
                     {formatMicroUsd(budget.settledMicroUsd)}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-sm font-medium text-zinc-400">Reserved</p>
-                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-5">
+                  <p className="text-[15px] font-semibold text-zinc-400">In Progress</p>
+                  <p className="mt-2 font-space text-2xl font-extrabold text-white tabular-nums">
                     {formatMicroUsd(budget.reservedMicroUsd)}
                   </p>
                 </div>
                 <div
-                  className={`rounded-xl border bg-[#000000] p-4 ${
+                  className={`rounded-xl border bg-[#000000] p-5 ${
                     budget.uncertainMicroUsd > 0 ? 'border-red-500/35' : 'border-white/[0.08]'
                   }`}
                 >
                   <p
-                    className={`text-sm font-medium ${
+                    className={`text-[15px] font-semibold ${
                       budget.uncertainMicroUsd > 0 ? 'text-red-400' : 'text-zinc-400'
                     }`}
                   >
-                    Uncertain
+                    Needs Review
                   </p>
-                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
+                  <p className="mt-2 font-space text-2xl font-extrabold text-white tabular-nums">
                     {formatMicroUsd(budget.uncertainMicroUsd)}
                   </p>
                 </div>

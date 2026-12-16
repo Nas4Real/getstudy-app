@@ -151,7 +151,7 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   assert.equal(edRes.headers()['content-security-policy-report-only'], undefined);
   await expect(editorPage.getByRole('heading', { name: 'AI Studio Overview', exact: true })).toBeVisible();
   await expect(editorPage.locator('header').getByText('config_editor', { exact: true })).toBeVisible();
-  await expect(editorPage.getByText('Not configured ($0.000000)')).toBeVisible();
+  await expect(editorPage.getByText('No spending limit set yet')).toBeVisible();
 
   // V8.3 read-only Policy Profiles, 13 Deciders, 2026 Candidates, and BigInt Cost Diff panel
   const v83Panel = editorPage.getByTestId('ai-studio-v83-policy-panel');

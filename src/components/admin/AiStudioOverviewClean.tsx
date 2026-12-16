@@ -1,13 +1,17 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Lock,
+  Power,
   ShieldCheck,
+  X,
 } from 'lucide-react';
+import { canRolePerform } from '@/lib/ai/studio';
 import {
   formatMicroUsd,
   type AdminOverviewPayload,
@@ -27,7 +31,6 @@ import {
   type AiProfileId,
   type StudioFeatureSwitchCard,
 } from './aiStudioV83Helpers';
-import type { DeciderPolicy } from '@/lib/ai/policy-compiler';
 
 interface AiStudioOverviewCleanProps {
   readonly overview: AdminOverviewPayload;
@@ -59,15 +62,15 @@ const WORKFLOW_STAGES: readonly WorkflowStageDef[] = [
     id: 'understand',
     stepNumber: 1,
     title: 'Understand the Request',
-    goal: 'Detects what you are asking for, matches your course, and keeps long chats clean.',
+    goal: 'Identifies what you are asking, matches the right subject, and keeps long chats concise.',
     featureIds: ['workspace.intent', 'context.compact', 'memory.extract'],
     deciderIds: ['intent', 'scope', 'difficulty_risk', 'memory_extract_use'],
   },
   {
     id: 'read',
     stepNumber: 2,
-    title: 'Read & Search Course Materials',
-    goal: 'Reads PDFs, handwriting, or diagrams and pulls the exact passages needed to cite.',
+    title: 'Read & Search Courses',
+    goal: 'Reads PDFs, handwriting, or diagrams and finds the exact course passages to cite.',
     featureIds: ['retrieval.query', 'document.ocr'],
     deciderIds: ['read_extract', 'retrieve', 'rerank_recover'],
   },
@@ -75,22 +78,22 @@ const WORKFLOW_STAGES: readonly WorkflowStageDef[] = [
     id: 'solve',
     stepNumber: 3,
     title: 'Explain, Quiz, or Solve',
-    goal: 'Chooses the right study skill and AI model to teach, hint, summarize, or solve step-by-step.',
+    goal: 'Picks the right study mode and AI model to explain concepts, give hints, or solve step-by-step.',
     featureIds: ['study.explain', 'study.hint', 'study.summary', 'study.quiz', 'study.solve', 'study.verify'],
     deciderIds: ['skill', 'model', 'long_job'],
   },
   {
     id: 'verify',
     stepNumber: 4,
-    title: 'Verify Scientific Accuracy',
-    goal: 'Cross-checks calculations, diagrams, and proofs with an independent verifier before answering.',
+    title: 'Check Scientific Accuracy',
+    goal: 'Double-checks calculations, diagrams, and proofs with an independent verifier before answering.',
     featureIds: ['verify.v2', 'verify.visual_fidelity', 'verify.v3'],
     deciderIds: ['verify', 'repair'],
   },
   {
     id: 'actions',
     stepNumber: 5,
-    title: 'Workspace Actions & Progress',
+    title: 'Workspace Actions',
     goal: 'Drafts tasks, study sessions, exams, and flashcards for your one-click confirmation.',
     featureIds: [
       'workspace.create_task',
@@ -114,22 +117,37 @@ const SHORT_PROFILE_LABEL: Readonly<Record<AiProfileId, string>> = {
   custom: 'Custom',
 };
 
+const CONTROL_COPY: Readonly<Record<string, { readonly title: string; readonly description: string }>> = {
+  external_inference_disabled: {
+    title: 'External AI Models',
+    description: 'Allows GetStudy to send questions to approved AI models (like Qwen or DeepSeek).',
+  },
+  global_ai_disabled: {
+    title: 'Global AI System',
+    description: 'Master switch for all AI features across the workspace.',
+  },
+  ingestion_disabled: {
+    title: 'Document Indexing',
+    description: 'Allows uploaded course PDFs to be read and indexed for AI search.',
+  },
+};
+
 const FEATURE_META: Readonly<Record<string, { readonly title: string; readonly summary: string }>> = {
   'retrieval.query': {
     title: 'Course Evidence Search',
-    summary: 'Searches your indexed PDFs and notes to ground answers in your real course.',
+    summary: 'Searches your uploaded PDFs and notes to ground answers in your real course.',
   },
   'document.ocr': {
     title: 'PDF & Diagram Reading',
-    summary: 'Extracts equations, handwritten pages, tables, and graphs from scanned files.',
+    summary: 'Reads equations, handwritten pages, tables, and graphs from scanned files.',
   },
   'verify.v2': {
     title: 'Independent Solution Check',
-    summary: 'Verifies calculations, units, and proof steps using a separate model family.',
+    summary: 'Verifies calculations, units, and proof steps using a second model family.',
   },
   'verify.visual_fidelity': {
     title: 'Visual Figure Check',
-    summary: 'Confirms numbers and labels read from diagrams match the original page.',
+    summary: 'Confirms numbers and labels read from diagrams match the original image.',
   },
   'verify.v3': {
     title: 'Deep Proof Audit (V3)',
@@ -137,19 +155,19 @@ const FEATURE_META: Readonly<Record<string, { readonly title: string; readonly s
   },
   'context.compact': {
     title: 'Long Chat Compaction',
-    summary: 'Summarizes long conversations cleanly so replies stay focused and affordable.',
+    summary: 'Summarizes long conversations so replies stay focused and affordable.',
   },
   'workspace.intent': {
     title: 'Action Request Detection',
-    summary: 'Recognizes when you ask the AI to organize tasks, sessions, exams, or cards.',
+    summary: 'Spots when you ask the AI to organize tasks, sessions, exams, or flashcards.',
   },
   'workspace.create_task': {
-    title: 'Propose New Tasks',
-    summary: 'Drafts new study tasks with due dates for your explicit one-click confirmation.',
+    title: 'Create Tasks',
+    summary: 'Drafts new study tasks with due dates for your one-click confirmation.',
   },
   'workspace.refine_task': {
-    title: 'Refine Existing Tasks',
-    summary: 'Suggests clearer titles, dates, or notes without silently editing your tasks.',
+    title: 'Refine Tasks',
+    summary: 'Suggests clearer titles, dates, or notes without editing silently.',
   },
   'workspace.decompose_task': {
     title: 'Break Down Big Tasks',
@@ -157,7 +175,7 @@ const FEATURE_META: Readonly<Record<string, { readonly title: string; readonly s
   },
   'workspace.create_session': {
     title: 'Schedule Study Sessions',
-    summary: 'Proposes revision blocks on your calendar around your classes and exams.',
+    summary: 'Proposes revision blocks on your calendar around classes and exams.',
   },
   'workspace.create_exam': {
     title: 'Add Upcoming Exams',
@@ -169,19 +187,19 @@ const FEATURE_META: Readonly<Record<string, { readonly title: string; readonly s
   },
   'workspace.revision_plan': {
     title: 'Multi-Week Revision Plan',
-    summary: 'Builds an adaptive countdown revision schedule across all subjects.',
+    summary: 'Builds an adaptive exam countdown schedule across all subjects.',
   },
   'study.explain': {
     title: 'Concept Explanations',
-    summary: 'Explains theorems and chapters step-by-step using your own course context.',
+    summary: 'Explains theorems and chapters step-by-step using your course context.',
   },
   'study.hint': {
     title: 'Guided Exercise Hints',
-    summary: 'Gives progressive hints so you can solve exercises yourself without spoilers.',
+    summary: 'Gives progressive hints so you solve exercises yourself without spoilers.',
   },
   'study.summary': {
     title: 'Chapter Summaries',
-    summary: 'Condenses long chapters into structured takeaways and formula sheets.',
+    summary: 'Condenses chapters into structured takeaways and key formulas.',
   },
   'study.quiz': {
     title: 'Practice Quizzes',
@@ -193,7 +211,7 @@ const FEATURE_META: Readonly<Record<string, { readonly title: string; readonly s
   },
   'study.verify': {
     title: 'Check My Work',
-    summary: 'Reviews your own attempted solution line-by-line and spots mistakes.',
+    summary: 'Reviews your attempted solution line-by-line and pinpoints mistakes.',
   },
   'memory.extract': {
     title: 'Study Style Preferences',
@@ -206,22 +224,22 @@ const FEATURE_META: Readonly<Record<string, { readonly title: string; readonly s
 };
 
 const DECIDER_META: Readonly<Record<string, { readonly title: string; readonly summary: string }>> = {
-  intent: { title: 'Intent Classification', summary: 'Routes between explanation, exercise solving, or workspace actions.' },
-  scope: { title: 'Course & Document Scope', summary: 'Pins retrieval to the exact subject, chapter, and files.' },
-  difficulty_risk: { title: 'Difficulty & Risk', summary: 'Escalates high-stakes STEM problems to stricter checks.' },
-  skill: { title: 'Skill Selection', summary: 'Selects the specialized study prompt and formatting structure.' },
-  model: { title: 'Model Routing', summary: 'Chooses the primary or backup model within the active budget.' },
-  read_extract: { title: 'PDF Read & Extract', summary: 'Chooses fast text reading vs multimodal diagram extraction.' },
-  retrieve: { title: 'Evidence Retrieval', summary: 'Finds the highest-signal course passages and formulas.' },
-  rerank_recover: { title: 'Rerank & Recovery', summary: 'Runs a recovery pass if initial evidence coverage looks incomplete.' },
-  verify: { title: 'Scientific Verification', summary: 'Checks equations, units, and proof obligations before publishing.' },
-  repair: { title: 'Answer Repair', summary: 'Fixes flagged errors in a bounded retry before showing the answer.' },
-  memory_extract_use: { title: 'Memory Policy', summary: 'Applies saved preferences while honoring privacy revocations.' },
-  tools: { title: 'Workspace Action Tools', summary: 'Turns requests into explicit one-click confirmation drafts.' },
-  long_job: { title: 'Long-Running Jobs', summary: 'Sends heavy multi-step problems to durable background workers.' },
+  intent: { title: 'Intent Detection', summary: 'Decides between explanation, exercise solving, or workspace actions.' },
+  scope: { title: 'Course Matching', summary: 'Pins search to the right subject, chapter, and uploaded files.' },
+  difficulty_risk: { title: 'Difficulty Check', summary: 'Escalates hard math, physics, or chemistry problems to stricter checks.' },
+  skill: { title: 'Study Mode Picker', summary: 'Selects the matching study prompt and formatting structure.' },
+  model: { title: 'Model Selector', summary: 'Picks the primary or backup model within your budget cap.' },
+  read_extract: { title: 'PDF Reader Mode', summary: 'Chooses fast text reading vs visual diagram extraction.' },
+  retrieve: { title: 'Passage Finder', summary: 'Pulls the most relevant course passages and formulas.' },
+  rerank_recover: { title: 'Missing Evidence Recovery', summary: 'Runs a second search if initial course citations look weak.' },
+  verify: { title: 'Accuracy Verifier', summary: 'Checks equations, units, and proof steps before publishing.' },
+  repair: { title: 'Auto-Repair', summary: 'Fixes flagged mistakes in a bounded retry before showing the answer.' },
+  memory_extract_use: { title: 'Preference Filter', summary: 'Applies saved study preferences while honoring privacy resets.' },
+  tools: { title: 'Action Drafter', summary: 'Turns requests into explicit one-click confirmation drafts.' },
+  long_job: { title: 'Background Runner', summary: 'Sends heavy multi-step problems to durable background workers.' },
 };
 
-const PANEL_SURFACE =
+const CARD_SURFACE =
   'bg-[#060609] border border-white/[0.09] rounded-2xl shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)]';
 
 function humanizeId(raw: string): string {
@@ -240,57 +258,74 @@ function humanizeId(raw: string): string {
 }
 
 function getFeatureMeta(id: string) {
-  return FEATURE_META[id] ?? { title: humanizeId(id), summary: 'Controlled by the active AI Studio policy profile.' };
+  return FEATURE_META[id] ?? { title: humanizeId(id), summary: 'Controlled by the selected AI profile.' };
 }
 
 function getDeciderMeta(id: string) {
-  return DECIDER_META[id] ?? { title: humanizeId(id), summary: 'Automated routing gate for this workflow step.' };
+  return DECIDER_META[id] ?? { title: humanizeId(id), summary: 'Automated routing rule for this step.' };
+}
+
+function formatSimpleDollars(microUsd: number): string {
+  const usd = microUsd / 1_000_000;
+  if (usd === 0) return '$0.00';
+  if (usd >= 0.01) return `$${usd.toFixed(2)}`;
+  return formatMicroUsd(microUsd);
+}
+
+function formatCompactBigIntUsd(microUsd: bigint): string {
+  if (microUsd === 0n) return '$0.00';
+  return formatMicroUsdBigInt(microUsd);
 }
 
 function formatReasonLabel(reasonCode: string): string {
   switch (reasonCode) {
     case 'available':
-      return 'Active';
+      return 'Enabled';
     case 'emergency_stopped':
-      return 'Paused';
+      return 'Paused by AI Power';
     case 'unqualified':
-      return 'Pending check';
+      return 'Not live yet';
     case 'unimplemented':
-      return 'Planned';
+      return 'Planned later';
     case 'blocked_dependency':
       return 'Needs earlier step';
     case 'not_entitled':
-      return 'Not in profile';
+      return 'Not in this mode';
     case 'budget_blocked':
-      return 'Cap reached';
-    case 'stale_policy':
-      return 'Needs refresh';
-    case 'disabled_by_scope':
-      return 'Off by scope';
-    case 'invalid_limits':
-      return 'Invalid limits';
+      return 'Budget reached';
     default:
-      return humanizeId(reasonCode);
+      return 'Off';
   }
 }
 
 function explainLockReason(reasonCode: string): string {
   switch (reasonCode) {
     case 'available':
-      return 'Enabled and ready to run in this profile.';
+      return 'Included and ready to run in this profile.';
     case 'emergency_stopped':
-      return 'External AI Models are turned off in Safety & Audit. Re-enable them there when you want live replies.';
+      return 'Turn on "External AI Models" in AI Power above to allow live responses.';
     case 'unqualified':
-      return 'Built and tested locally, held off until qualified. Turn on "Preview unlocked" above to simulate active mode.';
+      return 'Built and tested locally, kept off until you approve a model and go live. Toggle "Preview active mode" to see how this profile looks once live.';
     case 'unimplemented':
-      return 'Deferred by design until real usage justifies enabling it.';
+      return 'Intentionally saved for a later release once real usage calls for it.';
     case 'blocked_dependency':
-      return 'Stays paused automatically until its prerequisite steps earlier in the workflow are active.';
+      return 'Turns on automatically as soon as its required earlier step is active.';
     case 'not_entitled':
-      return 'Excluded from this lighter profile to keep answers fast and low-cost.';
+      return 'Left out of this lighter mode to keep answers fast and cheap.';
     default:
-      return 'Held off by the active safety policy.';
+      return 'Currently off under the active safety settings.';
   }
+}
+
+function friendlyApiError(code: unknown): string {
+  const s = typeof code === 'string' ? code : '';
+  if (s.includes('mfa') || s.includes('aal2') || s.includes('step_up')) {
+    return 'Turning AI back on requires 2-factor authentication (TOTP) on your owner account for security.';
+  }
+  if (s.includes('forbidden')) {
+    return 'Only an Owner account can change live AI Power switches.';
+  }
+  return s ? `Could not update switch: ${s}` : 'Could not update switch. Please try again.';
 }
 
 export function AiStudioOverviewClean({
@@ -300,6 +335,7 @@ export function AiStudioOverviewClean({
   externalBlocked,
   onNavigate,
 }: AiStudioOverviewCleanProps) {
+  const router = useRouter();
   const [selectedProfile, setSelectedProfile] = useState<AiProfileId>('affordable');
   const [subTab, setSubTab] = useState<StudioSubTab>('workflow');
   const [openStageId, setOpenStageId] = useState<string>(WORKFLOW_STAGES[0].id);
@@ -307,6 +343,59 @@ export function AiStudioOverviewClean({
   const [expandedDeciderId, setExpandedDeciderId] = useState<string | null>(null);
   const [fundingFeeBps, setFundingFeeBps] = useState<550 | 800>(550);
   const [simulateQualifiedPreview, setSimulateQualifiedPreview] = useState(false);
+
+  // Real Power Switch Quick-Control Modal state
+  const [powerModalOpen, setPowerModalOpen] = useState(false);
+  const [switchReason, setSwitchReason] = useState('Owner update from AI Studio Overview');
+  const [stepUpChecked, setStepUpChecked] = useState(true);
+  const [busySwitchKey, setBusySwitchKey] = useState<string | null>(null);
+  const [switchFeedback, setSwitchFeedback] = useState<{ readonly kind: 'ok' | 'error'; readonly text: string } | null>(null);
+
+  const canDisable = canRolePerform(overview.actorRole, 'ai.emergency.disable');
+  const canReenable = canRolePerform(overview.actorRole, 'ai.config.publish');
+  const canTogglePower = canDisable || canReenable;
+
+  useEffect(() => {
+    if (!powerModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPowerModalOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [powerModalOpen]);
+
+  async function toggleEmergencyControl(controlKey: string, nextDisabled: boolean) {
+    setBusySwitchKey(controlKey);
+    setSwitchFeedback(null);
+    try {
+      const res = await fetch('/api/admin/ai/controls', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          controlKey,
+          disabled: nextDisabled,
+          stepUpConfirmed: nextDisabled ? false : stepUpChecked,
+          reason: switchReason.trim() || 'Owner update from AI Studio Overview',
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || data?.error) {
+        setSwitchFeedback({ kind: 'error', text: friendlyApiError(data?.error ?? res.status) });
+        return;
+      }
+      const label = CONTROL_COPY[controlKey]?.title ?? humanizeId(controlKey);
+      setSwitchFeedback({
+        kind: 'ok',
+        text: `${label} is now ${nextDisabled ? 'Paused' : 'Live'}.`,
+      });
+      router.refresh();
+    } catch {
+      setSwitchFeedback({ kind: 'error', text: 'Network error while updating switch.' });
+    } finally {
+      setBusySwitchKey(null);
+    }
+  }
 
   const approvedEndpoints = overview.endpoints.filter(e => e.approvalStatus === 'approved');
 
@@ -318,7 +407,7 @@ export function AiStudioOverviewClean({
         profileId,
         nowIsoUtc: overview.fetchedAtUtc,
         graph: previewGraph,
-        emergencyStopped: externalBlocked,
+        emergencyStopped: simulateQualifiedPreview ? false : externalBlocked,
         allowPilotOnly: simulateQualifiedPreview,
       });
     }
@@ -331,10 +420,6 @@ export function AiStudioOverviewClean({
   const featureById = useMemo(
     () => new Map<string, StudioFeatureSwitchCard>(currentView.featureSwitches.map(sw => [sw.featureId, sw] as const)),
     [currentView.featureSwitches],
-  );
-  const deciderById = useMemo(
-    () => new Map<string, DeciderPolicy>(currentView.deciders.map(d => [d.deciderId, d] as const)),
-    [currentView.deciders],
   );
 
   const costDiffPreview = useMemo(() => {
@@ -349,93 +434,181 @@ export function AiStudioOverviewClean({
   }, [leanBaselineView, currentView, fundingFeeBps]);
 
   return (
-    <div className="space-y-10" data-testid="ai-studio-v83-policy-panel">
-      {/* ZONE 1: Single Unified Executive Status Bar (4 clean cells, 1 container) */}
-      <section
-        aria-label="Key AI status"
-        className={`${PANEL_SURFACE} grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08] overflow-hidden`}
-      >
-        <button
-          type="button"
-          onClick={() => onNavigate('models_routing', { modelsTab: 'routing' })}
-          className="px-6 py-6 text-left hover:bg-white/[0.03] transition-colors cursor-pointer group flex flex-col justify-between gap-2 min-w-0"
+    <div className="space-y-12" data-testid="ai-studio-v83-policy-panel">
+      {/* ZONE 1: Bold, High-Value 2x2 Status Cards — Big numbers, clear meaning, direct actions */}
+      <section aria-label="Key AI status" className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        {/* Card 1: AI Power (Real interactive trigger!) */}
+        <div
+          className={`${CARD_SURFACE} p-7 sm:p-8 flex flex-col justify-between gap-6 ${
+            externalBlocked ? 'border-red-500/30' : 'border-emerald-500/25'
+          }`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[15px] font-medium text-zinc-400">Release</span>
-            <ChevronRight className="w-4 h-4 text-zinc-600 group-hover:text-white transition-colors shrink-0" />
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-base font-bold text-zinc-200">AI Power</span>
+            <span
+              className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-sm font-bold ${
+                externalBlocked
+                  ? 'border-red-500/35 bg-red-500/10 text-red-300'
+                  : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+              }`}
+            >
+              <span className={`w-2 h-2 rounded-full ${externalBlocked ? 'bg-red-400' : 'bg-emerald-400'}`} />
+              <span>{externalBlocked ? 'Kill Switch Active' : 'Running'}</span>
+            </span>
           </div>
-          <div className="text-2xl font-bold text-white tracking-tight">
-            {overview.activeConfig.versionNumber !== null ? `Version ${overview.activeConfig.versionNumber}` : 'Local Only'}
-          </div>
-          <div className="text-sm text-zinc-400 truncate">
-            {activeRouting?.routineTutorEndpointId
-              ? activeRouting.routineTutorEndpointId
-              : `${revisions.length} saved revision${revisions.length === 1 ? '' : 's'}`}
-          </div>
-        </button>
 
+          <div className="space-y-1.5">
+            <div
+              className={`text-4xl font-extrabold tracking-tight ${
+                externalBlocked ? 'text-red-400' : 'text-emerald-400'
+              }`}
+            >
+              {externalBlocked ? 'Paused' : 'Live'}
+            </div>
+            <p className="text-base text-zinc-300 leading-relaxed">
+              {externalBlocked
+                ? 'External AI models are turned off to keep spend at $0.'
+                : 'Approved AI models can answer student questions.'}
+            </p>
+          </div>
+
+          <div className="pt-4 border-t border-white/[0.07] flex items-center justify-between gap-3">
+            {canTogglePower ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSwitchFeedback(null);
+                  setPowerModalOpen(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-full bg-white hover:bg-zinc-200 px-5 py-2.5 text-[15px] font-bold text-black transition-all active:scale-95 cursor-pointer"
+              >
+                <Power className="w-4 h-4" />
+                <span>{externalBlocked ? 'Turn On / Controls' : 'Power Controls'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onNavigate('safety')}
+                className="inline-flex items-center gap-1.5 text-[15px] font-bold text-[#38bdf8] hover:text-sky-300 cursor-pointer"
+              >
+                <span>View Safety Switches</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('safety')}
+              className="text-sm font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer"
+            >
+              Audit Log →
+            </button>
+          </div>
+        </div>
+
+        {/* Card 2: Monthly Budget */}
         <button
           type="button"
           onClick={() => onNavigate('spend_usage', { spendTab: 'budgets' })}
-          className="px-6 py-6 text-left hover:bg-white/[0.03] transition-colors cursor-pointer group flex flex-col justify-between gap-2 min-w-0"
+          className={`${CARD_SURFACE} p-7 sm:p-8 text-left hover:border-white/30 hover:bg-white/[0.02] transition-all group cursor-pointer flex flex-col justify-between gap-6`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[15px] font-medium text-zinc-400">Monthly Cap</span>
-            <ChevronRight className="w-4 h-4 text-zinc-600 group-hover:text-white transition-colors shrink-0" />
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-base font-bold text-zinc-200">Monthly Budget</span>
+            <span className="text-sm font-semibold text-zinc-400">{overview.budget.periodKeyUtc}</span>
           </div>
-          <div className="text-2xl font-bold font-space text-white tracking-tight tabular-nums">
-            {overview.budget.policyConfigured ? formatMicroUsd(overview.budget.globalCapMicroUsd) : '$0.00'}
+
+          <div className="space-y-1.5">
+            <div className="text-4xl font-extrabold font-space text-white tracking-tight tabular-nums">
+              {overview.budget.policyConfigured
+                ? formatSimpleDollars(overview.budget.globalCapMicroUsd)
+                : '$0.00'}
+            </div>
+            <p className="text-base text-zinc-300">
+              {overview.budget.policyConfigured
+                ? `${formatSimpleDollars(overview.budget.totalExposureMicroUsd)} used this month`
+                : 'No spending limit set yet'}
+            </p>
           </div>
-          <div className="text-sm text-zinc-400 tabular-nums leading-snug">
-            {overview.budget.policyConfigured
-              ? `Exposure: ${formatMicroUsd(overview.budget.totalExposureMicroUsd)}`
-              : 'Not configured ($0.000000)'}
+
+          <div className="pt-4 border-t border-white/[0.07] flex items-center justify-between text-[15px] font-bold text-[#38bdf8] group-hover:text-sky-300">
+            <span>{overview.budget.policyConfigured ? 'Adjust Budget' : 'Set Monthly Limit'}</span>
+            <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
           </div>
         </button>
 
+        {/* Card 3: Active Models */}
         <button
           type="button"
           onClick={() => onNavigate('models_routing', { modelsTab: 'models' })}
-          className="px-6 py-6 text-left hover:bg-white/[0.03] transition-colors cursor-pointer group flex flex-col justify-between gap-2 min-w-0"
+          className={`${CARD_SURFACE} p-7 sm:p-8 text-left hover:border-white/30 hover:bg-white/[0.02] transition-all group cursor-pointer flex flex-col justify-between gap-6`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[15px] font-medium text-zinc-400">Models</span>
-            <ChevronRight className="w-4 h-4 text-zinc-600 group-hover:text-white transition-colors shrink-0" />
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-base font-bold text-zinc-200">Active Models</span>
+            <span className={`text-sm font-bold ${approvedEndpoints.length > 0 ? 'text-emerald-400' : 'text-zinc-400'}`}>
+              {approvedEndpoints.length > 0 ? 'Ready' : 'None Approved'}
+            </span>
           </div>
-          <div className="text-2xl font-bold font-space text-white tracking-tight tabular-nums">
-            {approvedEndpoints.length} active
+
+          <div className="space-y-1.5">
+            <div className="text-4xl font-extrabold font-space text-white tracking-tight tabular-nums">
+              {approvedEndpoints.length} {approvedEndpoints.length === 1 ? 'Model' : 'Models'}
+            </div>
+            <p className="text-base text-zinc-300">
+              {approvedEndpoints.length > 0
+                ? `${approvedEndpoints[0].provider} · ${approvedEndpoints[0].endpointId}`
+                : 'Approve an AI model to start answering questions.'}
+            </p>
           </div>
-          <div className="text-sm text-zinc-400 tabular-nums">
-            {overview.endpoints.length} registered
+
+          <div className="pt-4 border-t border-white/[0.07] flex items-center justify-between text-[15px] font-bold text-[#38bdf8] group-hover:text-sky-300">
+            <span>{approvedEndpoints.length > 0 ? 'Manage Models' : 'Add a Model'}</span>
+            <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
           </div>
         </button>
 
+        {/* Card 4: Live Setup */}
         <button
           type="button"
-          onClick={() => onNavigate('safety')}
-          className="px-6 py-6 text-left hover:bg-white/[0.03] transition-colors cursor-pointer group flex flex-col justify-between gap-2 min-w-0"
+          onClick={() => onNavigate('models_routing', { modelsTab: 'routing' })}
+          className={`${CARD_SURFACE} p-7 sm:p-8 text-left hover:border-white/30 hover:bg-white/[0.02] transition-all group cursor-pointer flex flex-col justify-between gap-6`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[15px] font-medium text-zinc-400">Safety</span>
-            <ChevronRight className="w-4 h-4 text-zinc-600 group-hover:text-white transition-colors shrink-0" />
-          </div>
-          <div className="flex items-center gap-2.5">
-            <span
-              className={`w-2.5 h-2.5 rounded-full shrink-0 ${externalBlocked ? 'bg-red-400' : 'bg-emerald-400'}`}
-              aria-hidden="true"
-            />
-            <span className={`text-2xl font-bold tracking-tight ${externalBlocked ? 'text-red-400' : 'text-emerald-400'}`}>
-              {externalBlocked ? 'Paused' : 'Live'}
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-base font-bold text-zinc-200">Live Setup</span>
+            <span className={`text-sm font-bold ${overview.activeConfig.versionNumber !== null ? 'text-emerald-400' : 'text-zinc-400'}`}>
+              {overview.activeConfig.versionNumber !== null ? 'Published' : 'Draft Mode'}
             </span>
           </div>
-          <div className="text-sm text-zinc-400">
-            {externalBlocked ? 'Kill Switch Active' : 'All switches enabled'}
+
+          <div className="space-y-1.5">
+            <div className="text-4xl font-extrabold text-white tracking-tight">
+              {overview.activeConfig.versionNumber !== null
+                ? `Version ${overview.activeConfig.versionNumber}`
+                : 'Local Only'}
+            </div>
+            <p className="text-base text-zinc-300 truncate">
+              {activeRouting?.routineTutorEndpointId
+                ? `Primary tutor: ${activeRouting.routineTutorEndpointId}`
+                : 'No live routing version published yet.'}
+            </p>
+          </div>
+
+          <div className="pt-4 border-t border-white/[0.07] flex items-center justify-between text-[15px] font-bold text-[#38bdf8] group-hover:text-sky-300">
+            <span>Configure Routing</span>
+            <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
           </div>
         </button>
       </section>
 
-      {/* ZONE 2: Single Calm Profile & Preview Control Bar */}
-      <section aria-label="AI profile selection" className="space-y-4">
+      {/* ZONE 2: Clear Mode Selector & Honest Preview Toggle */}
+      <section aria-label="AI workflow configuration" className="space-y-6">
+        <div className="space-y-2">
+          <h2 className="text-2xl sm:text-[28px] font-extrabold text-white tracking-[-0.025em]">
+            How Your AI Works
+          </h2>
+          <p className="text-base text-zinc-300 leading-relaxed max-w-3xl">
+            Features turn on automatically based on your mode and AI Power switch. Pick a mode to inspect its 5-step flow.
+          </p>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div
             role="group"
@@ -467,28 +640,35 @@ export function AiStudioOverviewClean({
             })}
           </div>
 
-          <label className="inline-flex items-center gap-2.5 text-[15px] font-semibold text-zinc-300 hover:text-white cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={simulateQualifiedPreview}
-              onChange={e => setSimulateQualifiedPreview(e.target.checked)}
-              className="h-4 w-4 rounded border-white/25 bg-black accent-white cursor-pointer"
-            />
-            <span>Preview unlocked</span>
-          </label>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={simulateQualifiedPreview}
+            onClick={() => setSimulateQualifiedPreview(prev => !prev)}
+            className="inline-flex items-center gap-3 rounded-full border border-white/[0.12] bg-[#060609] hover:border-white/25 px-4 py-2 text-[15px] font-semibold text-zinc-200 transition-colors cursor-pointer"
+          >
+            <span
+              className={`w-10 h-6 rounded-full p-1 transition-colors flex items-center ${
+                simulateQualifiedPreview ? 'bg-emerald-500 justify-end' : 'bg-white/[0.14] justify-start'
+              }`}
+              aria-hidden="true"
+            >
+              <span className="w-4 h-4 rounded-full bg-white shadow-sm" />
+            </span>
+            <span>Preview active mode</span>
+          </button>
         </div>
 
-        <p className="text-base text-zinc-300 leading-relaxed max-w-3xl [text-wrap:pretty]">
+        <p className="text-base text-zinc-300 leading-relaxed max-w-3xl">
           <span className="font-bold text-white">{currentView.label}:</span> {currentView.description}{' '}
-          <span className="text-zinc-400 tabular-nums">
-            ({currentView.availableFeatureCount} of {currentView.featureSwitches.length} active)
+          <span className={currentView.availableFeatureCount > 0 ? 'text-emerald-400 font-semibold' : 'text-zinc-400'}>
+            ({currentView.availableFeatureCount} of {currentView.featureSwitches.length} enabled
+            {simulateQualifiedPreview ? ' in preview' : ''})
           </span>
         </p>
-      </section>
 
-      {/* ZONE 3: Clean Tabbed Workspace (5-Step Vertical Workflow + Quiet Detail Tabs) */}
-      <section className="space-y-6">
-        <div className="border-b border-white/[0.09] flex flex-wrap items-center gap-x-8 gap-y-2">
+        {/* ZONE 3: Clean Tabbed Workspace */}
+        <div className="border-b border-white/[0.09] flex flex-wrap items-center gap-x-8 gap-y-2 pt-2">
           {(
             [
               { id: 'workflow', label: 'AI Workflow' },
@@ -519,16 +699,13 @@ export function AiStudioOverviewClean({
           })}
         </div>
 
-        {/* TAB 1: CRYSTAL-CLEAR 5-STEP VERTICAL PIPELINE (1 step expanded at a time) */}
+        {/* TAB 1: CLEAN 5-STEP VERTICAL WORKFLOW */}
         {subTab === 'workflow' && (
-          <div className={`${PANEL_SURFACE} divide-y divide-white/[0.08] overflow-hidden`}>
+          <div className={`${CARD_SURFACE} divide-y divide-white/[0.08] overflow-hidden`}>
             {WORKFLOW_STAGES.map(stage => {
               const stageFeatures = stage.featureIds
                 .map(id => featureById.get(id))
                 .filter((x): x is StudioFeatureSwitchCard => Boolean(x));
-              const stageDeciders = stage.deciderIds
-                .map(id => deciderById.get(id))
-                .filter((x): x is DeciderPolicy => Boolean(x));
               const onCount = stageFeatures.filter(f => f.effectiveStatus === 'available').length;
               const isStageOpen = openStageId === stage.id;
 
@@ -547,7 +724,7 @@ export function AiStudioOverviewClean({
                   >
                     <div className="flex items-start gap-4 min-w-0">
                       <span
-                        className={`mt-0.5 inline-flex items-center justify-center w-8 h-8 rounded-full text-sm font-extrabold font-space shrink-0 ${
+                        className={`mt-0.5 inline-flex items-center justify-center w-9 h-9 rounded-full text-[15px] font-extrabold font-space shrink-0 ${
                           isStageOpen
                             ? 'bg-white text-black'
                             : onCount > 0
@@ -569,11 +746,11 @@ export function AiStudioOverviewClean({
 
                     <div className="flex items-center gap-4 shrink-0">
                       <span
-                        className={`text-[15px] font-semibold tabular-nums ${
+                        className={`text-[15px] font-bold tabular-nums ${
                           onCount > 0 ? 'text-emerald-400' : 'text-zinc-400'
                         }`}
                       >
-                        {onCount} / {stageFeatures.length} active
+                        {onCount} / {stageFeatures.length} on
                       </span>
                       {isStageOpen ? (
                         <ChevronUp className="w-5 h-5 text-white" />
@@ -584,76 +761,68 @@ export function AiStudioOverviewClean({
                   </button>
 
                   {isStageOpen && (
-                    <div className="border-t border-white/[0.07] bg-black/45">
-                      <div className="divide-y divide-white/[0.06]" data-testid="v83-feature-switches-grid">
-                        {stageFeatures.map(sw => {
-                          const meta = getFeatureMeta(sw.featureId);
-                          const isActive = sw.effectiveStatus === 'available';
-                          const isDetailOpen = expandedFeatureId === sw.featureId;
-                          return (
-                            <div key={sw.featureId} className="px-7 sm:pl-[76px] py-4 space-y-2.5">
-                              <div className="flex flex-wrap items-start justify-between gap-4">
-                                <div className="space-y-1 min-w-0 max-w-2xl">
-                                  <div className="flex items-center gap-2.5">
-                                    <span
-                                      className={`w-2 h-2 rounded-full shrink-0 ${
-                                        isActive ? 'bg-emerald-400' : 'bg-zinc-600'
-                                      }`}
-                                      aria-hidden="true"
-                                    />
-                                    <span className="text-base sm:text-[17px] font-bold text-white">
-                                      {meta.title}
-                                    </span>
-                                  </div>
-                                  <p className="text-[15px] text-zinc-400 leading-relaxed pl-[18px]">
-                                    {meta.summary}
-                                  </p>
-                                </div>
-
-                                <div className="flex items-center gap-4 shrink-0 pl-[18px] sm:pl-0">
+                    <div
+                      className="border-t border-white/[0.07] bg-black/45 divide-y divide-white/[0.06]"
+                      data-testid="v83-feature-switches-grid"
+                    >
+                      {stageFeatures.map(sw => {
+                        const meta = getFeatureMeta(sw.featureId);
+                        const isActive = sw.effectiveStatus === 'available';
+                        const isDetailOpen = expandedFeatureId === sw.featureId;
+                        return (
+                          <div key={sw.featureId} className="px-7 sm:pl-[80px] py-4 space-y-2.5">
+                            <div className="flex flex-wrap items-start justify-between gap-4">
+                              <div className="space-y-1 min-w-0 max-w-2xl">
+                                <div className="flex items-center gap-2.5">
                                   <span
-                                    className={`text-sm font-bold ${
-                                      isActive ? 'text-emerald-400' : 'text-zinc-400'
+                                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                      isActive ? 'bg-emerald-400' : 'bg-zinc-600'
                                     }`}
-                                  >
-                                    {formatReasonLabel(sw.reasonCode)}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="text-base sm:text-[17px] font-bold text-white">
+                                    {meta.title}
                                   </span>
-                                  <button
-                                    type="button"
-                                    aria-expanded={isDetailOpen}
-                                    onClick={() => setExpandedFeatureId(isDetailOpen ? null : sw.featureId)}
-                                    className="text-sm font-semibold text-[#38bdf8] hover:text-sky-300 cursor-pointer"
-                                  >
-                                    {isDetailOpen ? 'Hide' : 'Why?'}
-                                  </button>
                                 </div>
+                                <p className="text-[15px] text-zinc-400 leading-relaxed pl-5">
+                                  {meta.summary}
+                                </p>
                               </div>
 
-                              {isDetailOpen && (
-                                <div className="ml-[18px] rounded-xl border border-white/[0.08] bg-[#060609] px-4 py-3.5 space-y-1.5 text-sm">
-                                  <p className="text-zinc-200 leading-relaxed">
-                                    {explainLockReason(sw.reasonCode)}
-                                  </p>
-                                  {sw.blockingDependencies.length > 0 && (
-                                    <p className="text-amber-300 font-medium">
-                                      Needs earlier step:{' '}
-                                      {sw.blockingDependencies.map(id => getFeatureMeta(id).title).join(', ')}
-                                    </p>
-                                  )}
-                                  <p className="font-mono text-zinc-500">Policy key: {sw.featureId}</p>
-                                </div>
-                              )}
+                              <div className="flex items-center gap-4 shrink-0 pl-5 sm:pl-0">
+                                <span
+                                  className={`text-sm font-bold ${
+                                    isActive ? 'text-emerald-400' : 'text-zinc-400'
+                                  }`}
+                                >
+                                  {formatReasonLabel(sw.reasonCode)}
+                                </span>
+                                <button
+                                  type="button"
+                                  aria-expanded={isDetailOpen}
+                                  onClick={() => setExpandedFeatureId(isDetailOpen ? null : sw.featureId)}
+                                  className="text-sm font-semibold text-[#38bdf8] hover:text-sky-300 cursor-pointer"
+                                >
+                                  {isDetailOpen ? 'Hide' : 'Details'}
+                                </button>
+                              </div>
                             </div>
-                          );
-                        })}
-                      </div>
 
-                      <div className="px-7 sm:pl-[76px] py-4 border-t border-white/[0.06] text-sm text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <span className="font-semibold text-zinc-300">Automated routers in Step {stage.stepNumber}:</span>
-                        <span>
-                          {stageDeciders.map(d => getDeciderMeta(d.deciderId).title).join(' · ')}
-                        </span>
-                      </div>
+                            {isDetailOpen && (
+                              <div className="ml-5 rounded-xl border border-white/[0.08] bg-[#060609] px-4 py-3.5 space-y-1.5 text-[15px]">
+                                <p className="text-zinc-200 leading-relaxed">
+                                  {explainLockReason(sw.reasonCode)}
+                                </p>
+                                {sw.blockingDependencies.length > 0 && (
+                                  <p className="text-amber-300 text-sm font-medium">
+                                    Requires: {sw.blockingDependencies.map(id => getFeatureMeta(id).title).join(', ')}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -662,9 +831,9 @@ export function AiStudioOverviewClean({
           </div>
         )}
 
-        {/* TAB 2: 13 DECIDERS (Clean hairline rows, click to expand threshold) */}
+        {/* TAB 2: 13 DECIDERS */}
         {subTab === 'deciders' && (
-          <div className={`${PANEL_SURFACE} divide-y divide-white/[0.07]`} data-testid="v83-deciders-grid">
+          <div className={`${CARD_SURFACE} divide-y divide-white/[0.07]`} data-testid="v83-deciders-grid">
             {currentView.deciders.map(d => {
               const meta = getDeciderMeta(d.deciderId);
               const stage = WORKFLOW_STAGES.find(s => s.deciderIds.includes(d.deciderId));
@@ -680,11 +849,7 @@ export function AiStudioOverviewClean({
                     <div className="space-y-1 min-w-0 max-w-2xl">
                       <div className="flex flex-wrap items-center gap-3">
                         <span className="text-[17px] font-bold text-white">{meta.title}</span>
-                        {stage && (
-                          <span className="text-sm font-medium text-zinc-400">
-                            Step {stage.stepNumber}
-                          </span>
-                        )}
+                        {stage && <span className="text-sm font-medium text-zinc-400">Step {stage.stepNumber}</span>}
                       </div>
                       <p className="text-[15px] text-zinc-400">{meta.summary}</p>
                     </div>
@@ -698,14 +863,13 @@ export function AiStudioOverviewClean({
                   {isOpen && (
                     <div className="px-7 pb-5 pt-3 bg-black/45 border-t border-white/[0.06] flex flex-wrap gap-8 text-[15px]">
                       <div>
-                        <span className="text-zinc-400">Threshold: </span>
+                        <span className="text-zinc-400">Confidence threshold: </span>
                         <span className="font-bold font-space text-white tabular-nums">{d.threshold.toFixed(2)}</span>
                       </div>
                       <div>
-                        <span className="text-zinc-400">Max escalations: </span>
+                        <span className="text-zinc-400">Max retries: </span>
                         <span className="font-bold font-space text-white tabular-nums">{d.maxEscalations}</span>
                       </div>
-                      <div className="font-mono text-sm text-zinc-400">{d.mode} · {d.deciderId}</div>
                     </div>
                   )}
                 </div>
@@ -714,20 +878,19 @@ export function AiStudioOverviewClean({
           </div>
         )}
 
-        {/* TAB 3: 2026 MODEL CANDIDATES */}
+        {/* TAB 3: 2026 CANDIDATES */}
         {subTab === 'candidates' && (
-          <div className={`${PANEL_SURFACE} divide-y divide-white/[0.07]`} data-testid="v83-candidates-list">
+          <div className={`${CARD_SURFACE} divide-y divide-white/[0.07]`} data-testid="v83-candidates-list">
             {currentView.candidateModels.map(m => (
               <div key={m.templateId} className="px-7 py-5 flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1 min-w-0 max-w-2xl">
                   <div className="text-[17px] font-bold text-white">{m.label}</div>
                   <div className="text-[15px] text-zinc-400">
-                    {m.provider} · {humanizeId(m.role)} ·{' '}
-                    <span className="font-mono text-sm text-zinc-300 break-all">{m.modelRevision}</span>
+                    {m.provider} · {humanizeId(m.role)}
                   </div>
                   {m.blockingReasons.length > 0 && (
-                    <div className="text-sm text-amber-300 pt-1">
-                      Locked: {m.blockingReasons.join(' · ')}
+                    <div className="text-sm text-amber-300 pt-0.5">
+                      Locked until approved in Models &amp; Routing
                     </div>
                   )}
                 </div>
@@ -749,7 +912,7 @@ export function AiStudioOverviewClean({
           <div className="space-y-5" data-testid="v83-cost-diff-preview">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="text-lg font-bold text-white">
-                Estimated Cost Per Question ({leanBaselineView.label} → {currentView.label})
+                Estimated Cost Per Question ({currentView.label})
               </div>
               <div className="inline-flex items-center rounded-xl border border-white/[0.12] bg-[#060609] p-1 gap-1">
                 {([550, 800] as const).map(bps => (
@@ -768,16 +931,16 @@ export function AiStudioOverviewClean({
               </div>
             </div>
 
-            <div className={`${PANEL_SURFACE} divide-y divide-white/[0.08]`}>
+            <div className={`${CARD_SURFACE} divide-y divide-white/[0.08]`}>
               <div className="px-7 py-5 flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <div className="text-[17px] font-bold text-white">Baseline Usage (Lean)</div>
+                  <div className="text-[17px] font-bold text-white">Baseline (Lean)</div>
                   <div className="text-sm text-zinc-400 tabular-nums">
-                    Funding fee: {formatMicroUsdBigInt(costDiffPreview.baselineFunding.fundingFeeMicroUsd)}
+                    Provider fee: {formatCompactBigIntUsd(costDiffPreview.baselineFunding.fundingFeeMicroUsd)}
                   </div>
                 </div>
-                <div className="text-2xl font-bold font-space text-white tabular-nums">
-                  {formatMicroUsdBigInt(costDiffPreview.diff.baselineMicroUsd)}
+                <div className="text-2xl font-extrabold font-space text-white tabular-nums">
+                  {formatCompactBigIntUsd(costDiffPreview.diff.baselineMicroUsd)}
                 </div>
               </div>
 
@@ -785,30 +948,138 @@ export function AiStudioOverviewClean({
                 <div>
                   <div className="text-[17px] font-bold text-white">{currentView.label}</div>
                   <div className="text-sm text-zinc-400 tabular-nums">
-                    Total cash outflow: {formatMicroUsdBigInt(costDiffPreview.candidateFunding.totalCashOutflowMicroUsd)}
+                    Total with fee: {formatCompactBigIntUsd(costDiffPreview.candidateFunding.totalCashOutflowMicroUsd)}
                   </div>
                 </div>
-                <div className="text-2xl font-bold font-space text-white tabular-nums">
-                  {formatMicroUsdBigInt(costDiffPreview.diff.candidateMicroUsd)}
+                <div className="text-2xl font-extrabold font-space text-white tabular-nums">
+                  {formatCompactBigIntUsd(costDiffPreview.diff.candidateMicroUsd)}
                 </div>
               </div>
 
               <div className="px-7 py-5 flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <div className="text-[17px] font-bold text-white">Net Difference</div>
+                  <div className="text-[17px] font-bold text-white">Extra Cost vs Lean</div>
                   <div className="text-sm text-zinc-400 tabular-nums">
-                    +{costDiffPreview.diff.addedLeafIds.length} stages added · −{costDiffPreview.diff.removedLeafIds.length} removed
+                    {costDiffPreview.diff.addedLeafIds.length} extra billable stages
                   </div>
                 </div>
-                <div className="text-2xl font-bold font-space text-[#38bdf8] tabular-nums">
+                <div className="text-2xl font-extrabold font-space text-[#38bdf8] tabular-nums">
                   {costDiffPreview.diff.deltaMicroUsd > 0n ? '+' : ''}
-                  {formatMicroUsdBigInt(costDiffPreview.diff.deltaMicroUsd)}
+                  {formatCompactBigIntUsd(costDiffPreview.diff.deltaMicroUsd)}
                 </div>
               </div>
             </div>
           </div>
         )}
       </section>
+
+      {/* REAL WORKING POWER CONTROLS MODAL */}
+      {powerModalOpen && (
+        <div role="dialog" aria-modal="true" aria-label="AI Power Controls" className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6">
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm" onClick={() => setPowerModalOpen(false)} aria-hidden="true" />
+          <div className="relative z-10 w-full max-w-2xl rounded-2xl border border-white/[0.14] bg-[#060609] shadow-[0_32px_70px_-16px_rgba(0,0,0,0.95)] overflow-hidden">
+            <div className="px-7 py-6 border-b border-white/[0.08] flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-2xl font-extrabold text-white tracking-tight">AI Power Controls</h3>
+                <p className="mt-1 text-[15px] text-zinc-400">
+                  Turn core AI systems on or off immediately. Changes are logged automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPowerModalOpen(false)}
+                aria-label="Close AI Power Controls"
+                className="w-10 h-10 rounded-full border border-white/[0.12] bg-white/[0.04] hover:bg-white/[0.10] flex items-center justify-center text-white cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-7 space-y-6">
+              {switchFeedback && (
+                <div
+                  role={switchFeedback.kind === 'error' ? 'alert' : 'status'}
+                  className={`rounded-xl border px-4 py-3.5 text-[15px] font-semibold ${
+                    switchFeedback.kind === 'error'
+                      ? 'border-red-500/35 bg-red-500/10 text-red-200'
+                      : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                  }`}
+                >
+                  {switchFeedback.text}
+                </div>
+              )}
+
+              <div className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.09] bg-black/50">
+                {overview.emergencyControls.map(ctrl => {
+                  const copy = CONTROL_COPY[ctrl.controlKey] ?? {
+                    title: humanizeId(ctrl.controlKey),
+                    description: ctrl.reason,
+                  };
+                  const nextDisabled = !ctrl.disabled;
+                  const allowed = nextDisabled ? canDisable : canReenable;
+                  const isBusy = busySwitchKey === ctrl.controlKey;
+                  return (
+                    <div key={ctrl.controlKey} className="p-5 flex flex-wrap items-center justify-between gap-4">
+                      <div className="space-y-1 max-w-md">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full ${ctrl.disabled ? 'bg-red-400' : 'bg-emerald-400'}`}
+                            aria-hidden="true"
+                          />
+                          <span className="text-[17px] font-bold text-white">{copy.title}</span>
+                        </div>
+                        <p className="text-sm text-zinc-400 leading-relaxed pl-5">{copy.description}</p>
+                      </div>
+
+                      {allowed ? (
+                        <button
+                          type="button"
+                          disabled={busySwitchKey !== null}
+                          onClick={() => void toggleEmergencyControl(ctrl.controlKey, nextDisabled)}
+                          className={`rounded-full px-5 py-2 text-sm font-bold transition-colors disabled:opacity-50 cursor-pointer shrink-0 ${
+                            nextDisabled
+                              ? 'border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-200'
+                              : 'bg-white hover:bg-zinc-200 text-black'
+                          }`}
+                        >
+                          {isBusy ? 'Saving...' : nextDisabled ? 'Turn Off' : 'Turn On'}
+                        </button>
+                      ) : (
+                        <span className="text-sm font-semibold text-zinc-500">Owner only</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-3">
+                <label className="block text-sm font-semibold text-zinc-300">
+                  Short note (saved in audit log)
+                  <input
+                    type="text"
+                    value={switchReason}
+                    onChange={e => setSwitchReason(e.target.value)}
+                    maxLength={200}
+                    className="mt-1.5 w-full h-11 rounded-xl border border-white/[0.14] bg-black px-4 text-[15px] text-white focus:border-white/40"
+                  />
+                </label>
+
+                {canReenable && (
+                  <label className="inline-flex items-center gap-2.5 text-sm text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={stepUpChecked}
+                      onChange={e => setStepUpChecked(e.target.checked)}
+                      className="h-4 w-4 rounded border-white/25 bg-black accent-white"
+                    />
+                    <span>Confirm owner security check when turning switches back on</span>
+                  </label>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
