@@ -436,7 +436,7 @@ export function AiStudioOperationsClient({
             className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="endpoints-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+              <h2 id="endpoints-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
                 Registered Models ({endpoints.length})
               </h2>
               <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-zinc-400 tabular-nums">
@@ -639,7 +639,7 @@ export function AiStudioOperationsClient({
                   <ModelProviderBadge provider={epProvider} modelRevision={epModelRevision} size="sm" />
                   <h2
                     id="register-endpoint-heading"
-                    className="text-[13px] font-bold uppercase tracking-wider text-zinc-300"
+                    className="text-lg font-semibold tracking-[-0.015em] text-white"
                   >
                     {isEditingExistingEndpoint
                       ? `Update Model Endpoint (${epEndpointId})`
@@ -663,7 +663,7 @@ export function AiStudioOperationsClient({
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">OpenRouter Pinned Model Catalog</span>
+                        <span className="text-sm font-semibold text-zinc-200">OpenRouter Pinned Model Catalog</span>
                         <span className="ml-2 text-xs text-zinc-500">
                           Prefills as a safe Draft ($0 until approved &amp; published)
                         </span>
@@ -718,17 +718,17 @@ export function AiStudioOperationsClient({
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="text-sm font-semibold text-white truncate">{preset.label}</span>
-                                  <span className="rounded-md border border-white/[0.10] bg-[#050507] px-1.5 py-0.5 text-[10px] font-semibold text-zinc-400 shrink-0">
+                                  <span className="rounded-md border border-white/[0.10] bg-[#09090b] px-2 py-0.5 text-[13px] font-medium text-zinc-300 shrink-0">
                                     {preset.provider}
                                   </span>
                                 </div>
-                                <p className="mt-0.5 font-mono text-[11px] text-zinc-500 truncate">
+                                <p className="mt-1 font-mono text-[13px] text-zinc-400 truncate">
                                   {preset.modelRevision}
                                 </p>
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/[0.06] text-[11px] font-mono tabular-nums">
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-white/[0.06] text-[13px] font-mono tabular-nums">
                               <span className="text-zinc-400">
                                 {formatNanoUsdPerMillion(inNum)} / {formatNanoUsdPerMillion(outNum)}
                               </span>
@@ -1092,7 +1092,7 @@ export function AiStudioOperationsClient({
             className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="budget-ops-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+              <h2 id="budget-ops-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
                 Monthly Budget Caps ({budget.periodKeyUtc})
               </h2>
               {canManageBudget && (
@@ -1122,19 +1122,19 @@ export function AiStudioOperationsClient({
             <div className="p-6 space-y-6">
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Active Cap</p>
+                  <p className="text-sm font-medium text-zinc-400">Active Cap</p>
                   <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
                     {budget.policyConfigured ? formatMicroUsd(budget.globalCapMicroUsd) : '$0.000000'}
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Settled</p>
+                  <p className="text-sm font-medium text-zinc-400">Settled</p>
                   <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
                     {formatMicroUsd(budget.settledMicroUsd)}
                   </p>
                 </div>
                 <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Reserved</p>
+                  <p className="text-sm font-medium text-zinc-400">Reserved</p>
                   <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
                     {formatMicroUsd(budget.reservedMicroUsd)}
                   </p>
@@ -1145,7 +1145,7 @@ export function AiStudioOperationsClient({
                   }`}
                 >
                   <p
-                    className={`text-xs font-bold uppercase tracking-wider ${
+                    className={`text-sm font-medium ${
                       budget.uncertainMicroUsd > 0 ? 'text-red-400' : 'text-zinc-400'
                     }`}
                   >
@@ -1276,7 +1276,7 @@ export function AiStudioOperationsClient({
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex items-center justify-between">
               <h2
                 id="reconcile-heading"
-                className={`text-[13px] font-bold uppercase tracking-wider ${
+                className={`text-lg font-semibold tracking-[-0.015em] ${
                   uncertainAttempts.length > 0 ? 'text-red-400' : 'text-zinc-300'
                 }`}
               >

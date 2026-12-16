@@ -233,10 +233,10 @@ export function AiStudioGovernanceClient({
   return (
     <section
       aria-labelledby="governance-heading"
-      className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
+      className="rounded-2xl bg-[#09090b] border border-white/[0.09] overflow-hidden"
     >
-      <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
-        <h2 id="governance-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+      <div className="px-6 py-5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
+        <h2 id="governance-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
           Evaluation Runs &amp; Release Approvals
         </h2>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -264,7 +264,7 @@ export function AiStudioGovernanceClient({
             type="button"
             disabled={busy || !selectedRevisionId}
             onClick={() => void loadGovernance(selectedRevisionId)}
-            className="h-10 rounded-full bg-white hover:bg-zinc-200 px-5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
+            className="h-10 rounded-xl bg-white hover:bg-zinc-200 px-5 text-sm font-semibold text-black transition-colors disabled:opacity-50 cursor-pointer"
           >
             Inspect Governance
           </button>
@@ -326,7 +326,7 @@ export function AiStudioGovernanceClient({
             <div className="grid gap-5 lg:grid-cols-2">
               <div className="rounded-xl border border-white/[0.10] bg-[#000000] overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-white/[0.08]">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                  <h3 className="text-sm font-semibold text-zinc-200">
                     Evaluation Runs ({snapshot.evaluationRuns.length})
                   </h3>
                 </div>
@@ -362,7 +362,7 @@ export function AiStudioGovernanceClient({
 
               <div className="rounded-xl border border-white/[0.10] bg-[#000000] overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-white/[0.08]">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                  <h3 className="text-sm font-semibold text-zinc-200">
                     Release Decisions ({snapshot.releaseApprovals.length})
                   </h3>
                 </div>

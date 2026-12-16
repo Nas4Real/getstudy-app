@@ -361,7 +361,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
         className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
       >
         <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
-          <h2 id="analytics-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+          <h2 id="analytics-heading" className="text-lg font-semibold tracking-[-0.015em] text-white">
             Operations Analytics &amp; Per-Account Cost Control
           </h2>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -404,7 +404,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
             <>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                  <p className="text-sm font-medium text-zinc-400">
                     Committed ({summary.periodKey})
                   </p>
                   <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
@@ -421,7 +421,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                 </div>
 
                 <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Model Calls</p>
+                  <p className="text-sm font-medium text-zinc-400">Model Calls</p>
                   <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
                     {summary.attempts.total} attempts
                   </p>
@@ -436,7 +436,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                 </div>
 
                 <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Runs &amp; Unit Cost</p>
+                  <p className="text-sm font-medium text-zinc-400">Runs &amp; Unit Cost</p>
                   <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
                     {summary.runs.distinctRuns} runs
                   </p>
@@ -451,7 +451,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                 </div>
 
                 <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">AI Accounts</p>
+                  <p className="text-sm font-medium text-zinc-400">AI Accounts</p>
                   <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
                     <span>{summary.runs.activeAiAccounts} active</span>
                     <span className="text-zinc-600"> · </span>
@@ -466,7 +466,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
               </div>
 
               <div className="border-t border-white/[0.08] pt-5">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                <h3 className="text-base font-semibold text-zinc-200">
                   Spend by Model
                 </h3>
                 {summary.modelBreakdown.length === 0 ? (
@@ -513,11 +513,11 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
         <section className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden">
           <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
             {view === 'accounts' ? (
-              <h2 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+              <h2 className="text-lg font-semibold tracking-[-0.015em] text-white">
                 Per-Account Usage &amp; Quotas
               </h2>
             ) : (
-              <h3 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+              <h3 className="text-lg font-semibold tracking-[-0.015em] text-white">
                 Per-Account Usage &amp; Quotas
               </h3>
             )}
