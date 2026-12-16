@@ -357,3 +357,313 @@ export function createCourseAiLedgerPort(client: ServiceRoleRpcClient): LedgerPo
     },
   };
 }
+
+export interface WorkflowEnvelopeStagePlan {
+  readonly stageName: string;
+  readonly endpointId: string;
+  readonly capability: string;
+  readonly estInputTokens: number;
+  readonly estOutputTokens: number;
+}
+
+export interface WorkflowEnvelopeReserveInput {
+  readonly userId: string;
+  readonly runId: string | null;
+  readonly workflowKind: string;
+  readonly quotaGroup: 'student_pool' | 'shared_pool';
+  readonly periodKey: string;
+  readonly payloadSha256: string;
+  readonly idempotencyKey: string;
+  readonly stages: readonly WorkflowEnvelopeStagePlan[];
+}
+
+export interface WorkflowEnvelopeConvertLeafInput {
+  readonly envelopeId: string;
+  readonly userId: string;
+  readonly stageIndex: number;
+  readonly stageName: string;
+  readonly endpointId: string;
+  readonly capability: string;
+  readonly payloadSha256: string;
+  readonly idempotencyKey: string;
+  readonly estInputTokens: number;
+  readonly estOutputTokens: number;
+  readonly jobId?: string | null;
+}
+
+export interface WorkflowEnvelopeSettleLeafInput extends LedgerSettleInput {
+  readonly envelopeId: string;
+}
+
+export interface WorkflowEnvelopePort {
+  reserveEnvelope(
+    input: WorkflowEnvelopeReserveInput,
+  ): Promise<
+    | {
+        readonly envelopeId: string;
+        readonly state: string;
+        readonly initialReservedMicroUsd: bigint;
+        readonly unclaimedMicroUsd: bigint;
+        readonly idempotent: boolean;
+      }
+    | { readonly error: string }
+  >;
+  convertToLeaf(
+    input: WorkflowEnvelopeConvertLeafInput,
+  ): Promise<
+    | {
+        readonly leafId: string;
+        readonly attemptId: string;
+        readonly envelopeId: string;
+        readonly state: string;
+        readonly reservedMicroUsd: bigint;
+        readonly remainingUnclaimedMicroUsd: bigint;
+        readonly idempotent: boolean;
+      }
+    | { readonly error: string }
+  >;
+  claimLeafDispatch(
+    envelopeId: string,
+    attemptId: string,
+    userId: string,
+  ): Promise<
+    | { readonly envelopeId: string; readonly attemptId: string; readonly state: string }
+    | { readonly error: string }
+  >;
+  settleLeaf(
+    input: WorkflowEnvelopeSettleLeafInput,
+  ): Promise<
+    | {
+        readonly envelopeId: string;
+        readonly attemptId: string;
+        readonly state: string;
+        readonly settledMicroUsd?: bigint;
+        readonly overReserveMicroUsd?: bigint;
+        readonly envelopeHaltedOverReserve: boolean;
+        readonly backupAuthorized: boolean;
+      }
+    | { readonly error: string }
+  >;
+  releaseUnused(
+    envelopeId: string,
+    userId: string,
+  ): Promise<
+    | {
+        readonly envelopeId: string;
+        readonly state: string;
+        readonly releasedUnclaimedMicroUsd: bigint;
+        readonly retainedLeafExposureMicroUsd: bigint;
+        readonly idempotent: boolean;
+      }
+    | { readonly error: string }
+  >;
+}
+
+/**
+ * Service-role `WorkflowEnvelopePort` adapter backed by PostgreSQL atomic whole-workflow envelope RPCs.
+ * Supports either schema-scoped `course_ai` clients or `public` schema clients (`course_ai_*` wrappers).
+ */
+export function createCourseAiWorkflowEnvelopePort(
+  client: ServiceRoleRpcClient,
+  options: { readonly usePublicWrappers?: boolean } = {},
+): WorkflowEnvelopePort {
+  const fn = (name: string) => (options.usePublicWrappers ? `course_ai_${name}` : name);
+
+  return {
+    async reserveEnvelope(input) {
+      try {
+        const { data, error } = await client.rpc(fn('reserve_workflow_envelope'), {
+          p_user_id: input.userId,
+          p_run_id: input.runId,
+          p_workflow_kind: input.workflowKind,
+          p_quota_group: input.quotaGroup,
+          p_period_key: input.periodKey,
+          p_payload_sha256: input.payloadSha256,
+          p_idempotency_key: input.idempotencyKey,
+          p_stages: input.stages,
+        });
+        if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
+          return { error: 'ledger_unavailable' };
+        }
+        const r = data as Record<string, unknown>;
+        if (typeof r.error === 'string') return { error: r.error };
+        const init = parseNonNegBigInt(r.initialReservedMicroUsd);
+        const unclaimed = parseNonNegBigInt(r.unclaimedMicroUsd);
+        if (
+          typeof r.envelopeId !== 'string' ||
+          typeof r.state !== 'string' ||
+          init === null ||
+          unclaimed === null
+        ) {
+          return { error: 'invalid_ledger_response' };
+        }
+        return {
+          envelopeId: r.envelopeId,
+          state: r.state,
+          initialReservedMicroUsd: init,
+          unclaimedMicroUsd: unclaimed,
+          idempotent: r.idempotent === true,
+        };
+      } catch {
+        return { error: 'ledger_unavailable' };
+      }
+    },
+
+    async convertToLeaf(input) {
+      try {
+        const { data, error } = await client.rpc(fn('convert_envelope_to_leaf_attempt'), {
+          p_envelope_id: input.envelopeId,
+          p_user_id: input.userId,
+          p_stage_index: input.stageIndex,
+          p_stage_name: input.stageName,
+          p_endpoint_id: input.endpointId,
+          p_capability: input.capability,
+          p_payload_sha256: input.payloadSha256,
+          p_idempotency_key: input.idempotencyKey,
+          p_est_input_tokens: input.estInputTokens,
+          p_est_output_tokens: input.estOutputTokens,
+          p_job_id: input.jobId ?? null,
+        });
+        if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
+          return { error: 'ledger_unavailable' };
+        }
+        const r = data as Record<string, unknown>;
+        if (typeof r.error === 'string') return { error: r.error };
+        const reserved = parseNonNegBigInt(r.reservedMicroUsd);
+        const remaining = parseNonNegBigInt(r.remainingUnclaimedMicroUsd);
+        if (
+          typeof r.leafId !== 'string' ||
+          typeof r.attemptId !== 'string' ||
+          typeof r.envelopeId !== 'string' ||
+          typeof r.state !== 'string' ||
+          reserved === null ||
+          remaining === null
+        ) {
+          return { error: 'invalid_ledger_response' };
+        }
+        return {
+          leafId: r.leafId,
+          attemptId: r.attemptId,
+          envelopeId: r.envelopeId,
+          state: r.state,
+          reservedMicroUsd: reserved,
+          remainingUnclaimedMicroUsd: remaining,
+          idempotent: r.idempotent === true,
+        };
+      } catch {
+        return { error: 'ledger_unavailable' };
+      }
+    },
+
+    async claimLeafDispatch(envelopeId, attemptId, userId) {
+      try {
+        const { data, error } = await client.rpc(fn('claim_envelope_leaf_dispatch'), {
+          p_envelope_id: envelopeId,
+          p_attempt_id: attemptId,
+          p_user_id: userId,
+        });
+        if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
+          return { error: 'ledger_unavailable' };
+        }
+        const r = data as Record<string, unknown>;
+        if (typeof r.error === 'string') return { error: r.error };
+        if (
+          typeof r.envelopeId !== 'string' ||
+          typeof r.attemptId !== 'string' ||
+          typeof r.state !== 'string'
+        ) {
+          return { error: 'invalid_ledger_response' };
+        }
+        return { envelopeId: r.envelopeId, attemptId: r.attemptId, state: r.state };
+      } catch {
+        return { error: 'ledger_unavailable' };
+      }
+    },
+
+    async settleLeaf(input) {
+      try {
+        const { data, error } = await client.rpc(fn('settle_envelope_leaf'), {
+          p_envelope_id: input.envelopeId,
+          p_attempt_id: input.attemptId,
+          p_receipt_id: input.receiptId,
+          p_input_tokens: input.inputTokens,
+          p_output_tokens: input.outputTokens,
+          p_outcome: input.outcome,
+          p_http_status: input.httpStatus,
+          p_retry_after_sec: input.retryAfterSec,
+          p_reported_micro_usd:
+            input.reportedMicroUsd !== undefined && input.reportedMicroUsd !== null
+              ? input.reportedMicroUsd.toString()
+              : null,
+          p_served_model_revision: input.servedModelRevision ?? null,
+          p_cached_input_tokens: input.cachedInputTokens ?? null,
+          p_reasoning_output_tokens: input.reasoningOutputTokens ?? null,
+        });
+        if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
+          return { error: 'ledger_unavailable' };
+        }
+        const r = data as Record<string, unknown>;
+        if (typeof r.error === 'string') return { error: r.error };
+        if (
+          typeof r.envelopeId !== 'string' ||
+          typeof r.attemptId !== 'string' ||
+          typeof r.state !== 'string'
+        ) {
+          return { error: 'invalid_ledger_response' };
+        }
+        const settled =
+          r.settledMicroUsd !== undefined && r.settledMicroUsd !== null
+            ? parseNonNegBigInt(r.settledMicroUsd) ?? undefined
+            : undefined;
+        const over =
+          r.overReserveMicroUsd !== undefined && r.overReserveMicroUsd !== null
+            ? parseNonNegBigInt(r.overReserveMicroUsd) ?? undefined
+            : undefined;
+        return {
+          envelopeId: r.envelopeId,
+          attemptId: r.attemptId,
+          state: r.state,
+          settledMicroUsd: settled,
+          overReserveMicroUsd: over,
+          envelopeHaltedOverReserve: r.envelopeHaltedOverReserve === true,
+          backupAuthorized: r.backupAuthorized === true,
+        };
+      } catch {
+        return { error: 'ledger_unavailable' };
+      }
+    },
+
+    async releaseUnused(envelopeId, userId) {
+      try {
+        const { data, error } = await client.rpc(fn('release_unused_envelope'), {
+          p_envelope_id: envelopeId,
+          p_user_id: userId,
+        });
+        if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
+          return { error: 'ledger_unavailable' };
+        }
+        const r = data as Record<string, unknown>;
+        if (typeof r.error === 'string') return { error: r.error };
+        const released = parseNonNegBigInt(r.releasedUnclaimedMicroUsd);
+        const retained = parseNonNegBigInt(r.retainedLeafExposureMicroUsd);
+        if (
+          typeof r.envelopeId !== 'string' ||
+          typeof r.state !== 'string' ||
+          released === null ||
+          retained === null
+        ) {
+          return { error: 'invalid_ledger_response' };
+        }
+        return {
+          envelopeId: r.envelopeId,
+          state: r.state,
+          releasedUnclaimedMicroUsd: released,
+          retainedLeafExposureMicroUsd: retained,
+          idempotent: r.idempotent === true,
+        };
+      } catch {
+        return { error: 'ledger_unavailable' };
+      }
+    },
+  };
+}

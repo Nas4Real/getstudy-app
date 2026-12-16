@@ -3,8 +3,15 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import {
   DEFAULT_LIVE_HYBRID_POLICY,
+  assertEmbeddingSpaceCompatible,
+  fuseScopeFilteredHandwrittenPages,
   rankAndFilterHybridPassages,
+  resolveRetrievedEvidenceTargets,
 } from '../src/lib/ai/hybrid-retrieval.ts';
+import {
+  inspectLocalPgvectorVersion,
+  runSyntheticFilteredRecallBenchmark,
+} from './benchmark-pgvector-filtered.mjs';
 import {
   getLocalAssistantEmbedding,
   parseLocalEmbeddingConfig,
@@ -362,4 +369,96 @@ test('retrieveAssistantEvidence uses hybrid scoring, abstains on weak dense neig
   );
   assert.equal(lexicalRes.status, 'evidence');
   assert.equal(lexicalRes.retrievalMode, 'lexical');
+});
+
+test('T3.5: scope-first filtering, exact lookup 0-embedding flag, Vision Page-Index non-authoritative boundary, and space compatibility', () => {
+  const allowed = new Set(['doc-allowed']);
+  const rows = [
+    row({
+      document_id: 'doc-forbidden',
+      title: 'Out of scope',
+      page_number: 1,
+      passage_number: 1,
+      passage: 'Exercice 3 exact match out of scope',
+      lexical_score: 0.99,
+      lexical_rank: 1,
+    }),
+    row({
+      document_id: 'doc-allowed',
+      title: 'Filtres Passifs',
+      page_number: 10,
+      passage_number: 1,
+      passage: 'f_c = 150 Hz, u_e(t) = 10 cos(2*pi*900t + pi/3), U_sm = 0.82 V',
+      extraction_method: 'vision_page_index',
+      index_only_non_authoritative: true,
+      lexical_score: 0.65,
+      lexical_rank: 2,
+    }),
+  ];
+
+  // 1. Scope-first excludes doc-forbidden BEFORE ranking; exact exercise query requires 0 embedding calls
+  const scoped = rankAndFilterHybridPassages('Exercice 3 f_c 150 Hz', rows, {
+    isExerciseQuery: true,
+    allowedDocumentIds: allowed,
+  });
+  assert.equal(scoped.passages.length, 1);
+  assert.equal(scoped.passages[0].document_id, 'doc-allowed');
+  assert.equal(scoped.embeddingCallsRequired, false);
+
+  // 2. Vision Page-Index passage resolves strictly to original_page_image (NEVER leaks synthetic text as authoritative truth!)
+  const targets = resolveRetrievedEvidenceTargets(scoped.passages);
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].kind, 'original_page_image');
+  assert.equal(targets[0].requiresUprightVision, true);
+  assert.equal(targets[0].locatedVia, 'vision_page_index');
+  assert.equal(targets[0].authoritativeText, undefined);
+
+  // 3. Separate visual embedding space (nemotron 2048d) vs text space (e5-small 384d) incompatibility is hard-rejected
+  assert.equal(assertEmbeddingSpaceCompatible('e5-small-v1', 'e5-small-v1').ok, true);
+  assert.equal(assertEmbeddingSpaceCompatible('nemotron-3.5-embed-1b-v1', 'nemotron-3.5-embed-1b-v1').ok, true);
+  assert.equal(assertEmbeddingSpaceCompatible('e5-small-v1', 'nemotron-3.5-embed-1b-v1').ok, false);
+  assert.equal(assertEmbeddingSpaceCompatible('unknown-v99', 'e5-small-v1').ok, false);
+
+  // 4. Phase 0B-2 scope-first independent-channel RRF preserves independent multi-channel evidence (C07/C11 non-grouped)
+  const fused = fuseScopeFilteredHandwrittenPages(
+    [
+      { documentId: 'doc-out', pageNumber: 1, visionIndexRank: 1, visualEmbeddingRank: 1, embeddingSpaceId: 'nemotron-3.5-embed-1b-v1' },
+      { documentId: 'doc-allowed', pageNumber: 10, visionIndexRank: 1, visualEmbeddingRank: 1, embeddingSpaceId: 'nemotron-3.5-embed-1b-v1' },
+      { documentId: 'doc-allowed', pageNumber: 4, visionIndexRank: 2, visualEmbeddingRank: null, embeddingSpaceId: 'nemotron-3.5-embed-1b-v1' },
+      { documentId: 'doc-allowed', pageNumber: 8, visionIndexRank: null, visualEmbeddingRank: 1, embeddingSpaceId: 'e5-small-v1' }, // wrong space -> ignored!
+    ],
+    { allowedDocumentIds: allowed },
+  );
+  assert.equal(fused.length, 2);
+  assert.equal(fused[0].documentId, 'doc-allowed');
+  assert.equal(fused[0].pageNumber, 10);
+  assert.ok(fused[0].rrfScore > fused[1].rrfScore);
+
+  // 5. Read-only pgvector benchmark explicitly reports RLS-filtered ANN does not guarantee complete recall
+  const bench = runSyntheticFilteredRecallBenchmark({ corpusSize: 400, selectivity: 0.05, annProbePool: 20, topK: 5 });
+  assert.equal(bench.rlsFilteredAnnGuaranteesCompleteRecall, false);
+  assert.ok(bench.recallAtK < 1, 'Low-selectivity post-filtered ANN must demonstrate recall degradation');
+  assert.equal(typeof inspectLocalPgvectorVersion, 'function');
+
+  // 6. S3-F6: Prototype keys cannot bypass assertEmbeddingSpaceCompatible, and untagged dense rows cannot bypass expectedEmbeddingSpaceId
+  assert.equal(assertEmbeddingSpaceCompatible('toString', 'toString').ok, false);
+  assert.equal(assertEmbeddingSpaceCompatible('constructor', 'constructor').ok, false);
+  const untaggedDense = rankAndFilterHybridPassages(
+    'Comment obtient-on de la vapeur ?',
+    [
+      row({
+        document_id: 'doc-allowed',
+        page_number: 2,
+        passage_number: 1,
+        passage: 'Vaporisation thermique',
+        lexical_score: 0,
+        lexical_rank: null,
+        dense_score: 0.95,
+        dense_rank: 1,
+        embedding_space_id: undefined,
+      }),
+    ],
+    { expectedEmbeddingSpaceId: 'e5-small-v1' },
+  );
+  assert.equal(untaggedDense.passages.length, 0, 'Untagged dense row must not bypass expectedEmbeddingSpaceId');
 });

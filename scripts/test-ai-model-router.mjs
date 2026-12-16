@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { test } from 'node:test';
-import { executeRoutedTutorTurn } from '../src/lib/ai/model-router.ts';
+import { executeCheckedWorkflow, executeRoutedTutorTurn } from '../src/lib/ai/model-router.ts';
 import {
   createCourseAiLedgerPort,
   loadActiveRoutingState,
@@ -915,4 +915,577 @@ test('executeRoutedTutorTurn aborts backup failover when primary latency leaves 
       assert.equal(ledger.reserves.length, 1);
     },
   );
+});
+
+// ============================================================================
+// Sprint 3 (T3.4) Tests: executeCheckedWorkflow
+// ============================================================================
+
+function makeMockEnvelopePort(capMicroUsd = 100_000n) {
+  let remaining = capMicroUsd;
+  let seq = 0;
+  const envelopes = new Map();
+  const leaves = new Map();
+  const calls = [];
+
+  return {
+    calls,
+    getRemaining: () => remaining,
+    port: {
+      async reserveEnvelope(input) {
+        calls.push({ fn: 'reserveEnvelope', kind: input.workflowKind, stages: input.stages.length });
+        const cost = input.stages.reduce(
+          (sum, st) => sum + BigInt(st.estInputTokens + st.estOutputTokens),
+          0n,
+        );
+        if (cost > remaining) {
+          return { error: 'account_budget_exhausted' };
+        }
+        remaining -= cost;
+        const envelopeId = `env-${++seq}`;
+        envelopes.set(envelopeId, { unclaimed: cost, state: 'open' });
+        return {
+          envelopeId,
+          state: 'open',
+          initialReservedMicroUsd: cost,
+          unclaimedMicroUsd: cost,
+          idempotent: false,
+        };
+      },
+      async convertToLeaf(input) {
+        calls.push({ fn: 'convertToLeaf', stage: input.stageName });
+        const env = envelopes.get(input.envelopeId);
+        if (!env || env.state !== 'open') return { error: 'envelope_closed' };
+        const cost = BigInt(input.estInputTokens + input.estOutputTokens);
+        if (cost > env.unclaimed) return { error: 'envelope_insufficient_unclaimed' };
+        env.unclaimed -= cost;
+        const attemptId = `att-${++seq}`;
+        leaves.set(attemptId, { cost, state: 'reserved', envelopeId: input.envelopeId });
+        return {
+          leafId: `leaf-${seq}`,
+          attemptId,
+          envelopeId: input.envelopeId,
+          state: 'reserved',
+          reservedMicroUsd: cost,
+          remainingUnclaimedMicroUsd: env.unclaimed,
+          idempotent: false,
+        };
+      },
+      async claimLeafDispatch(envelopeId, attemptId) {
+        calls.push({ fn: 'claimLeafDispatch', attemptId });
+        const leaf = leaves.get(attemptId);
+        if (!leaf || leaf.state !== 'reserved') return { error: 'already_dispatched' };
+        leaf.state = 'sending';
+        return { envelopeId, attemptId, state: 'sending' };
+      },
+      async settleLeaf(input) {
+        calls.push({ fn: 'settleLeaf', attemptId: input.attemptId, outcome: input.outcome });
+        const leaf = leaves.get(input.attemptId);
+        if (!leaf) return { error: 'envelope_leaf_not_found' };
+        if (input.outcome === 'uncertain') {
+          leaf.state = 'uncertain_quarantined';
+          return {
+            envelopeId: input.envelopeId,
+            attemptId: input.attemptId,
+            state: 'uncertain_quarantined',
+            envelopeHaltedOverReserve: false,
+            backupAuthorized: false,
+          };
+        }
+        const actual = BigInt(input.inputTokens + input.outputTokens);
+        leaf.state = input.outcome === 'settled' ? 'settled' : 'failed_unbilled';
+        if (actual < leaf.cost) {
+          remaining += leaf.cost - actual;
+        }
+        return {
+          envelopeId: input.envelopeId,
+          attemptId: input.attemptId,
+          state: leaf.state,
+          settledMicroUsd: actual,
+          overReserveMicroUsd: actual > leaf.cost ? actual - leaf.cost : 0n,
+          envelopeHaltedOverReserve: actual > leaf.cost,
+          backupAuthorized: false,
+        };
+      },
+      async releaseUnused(envelopeId) {
+        calls.push({ fn: 'releaseUnused', envelopeId });
+        const env = envelopes.get(envelopeId);
+        if (!env) return { error: 'envelope_not_found' };
+        const released = env.unclaimed;
+        remaining += released;
+        env.unclaimed = 0n;
+        env.state = 'closed';
+        let retained = 0n;
+        for (const l of leaves.values()) {
+          if (l.envelopeId === envelopeId && (l.state === 'uncertain_quarantined' || l.state === 'settled')) {
+            retained += l.cost;
+          }
+        }
+        return {
+          envelopeId,
+          state: 'closed',
+          releasedUnclaimedMicroUsd: released,
+          retainedLeafExposureMicroUsd: retained,
+          idempotent: false,
+        };
+      },
+    },
+  };
+}
+
+function makeCheckedWorkflowBaseInput(overrides = {}) {
+  const cropSha = 'a'.repeat(64);
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const repDigest = 'b'.repeat(64);
+  return {
+    actor: {
+      userId: '11111111-1111-4111-8111-111111111111',
+      runId: '22222222-2222-4222-8222-222222222222',
+      periodKey: '2026-12',
+      idempotencyKey: 'wf-turn-1',
+    },
+    question: 'Derive s(t) from Figure 5',
+    authorizedEvidenceTexts: ['Figure 5 transistor multiplier'],
+    criticSystemInstructions: 'Verify strictly against image.',
+    snapshot: {
+      ownerId: '11111111-1111-4111-8111-111111111111',
+      sessionId: 'sess-1',
+      questionDigest: 'c'.repeat(64),
+      sourceVersion: 'src-v1',
+      representationDigest: repDigest,
+      assumptionRevision: 'assump-v1',
+      memoryEpoch: 'mem-1',
+      policyEpoch: 'pol-1',
+      permissionEpoch: 'perm-1',
+      leaseEpoch: 'lease-1',
+      requiredEvidenceGroups: ['grp-1'],
+      authorizedOriginalCropDigests: [cropSha],
+      requiredObligations: [
+        {
+          id: 'ob-1',
+          kind: 'proof_step',
+          critical: true,
+          requiredScopes: ['semantic_coverage_v2', 'visual_crop_fidelity'],
+          requiresOriginalCrop: true,
+        },
+      ],
+    },
+    deliveryFence: {
+      ownerId: '11111111-1111-4111-8111-111111111111',
+      sessionId: 'sess-1',
+      sourceVersion: 'src-v1',
+      representationDigest: repDigest,
+      assumptionRevision: 'assump-v1',
+      memoryEpoch: 'mem-1',
+      policyEpoch: 'pol-1',
+      permissionEpoch: 'perm-1',
+      leaseEpoch: 'lease-1',
+      sessionLive: true,
+    },
+    solverProfile: {
+      endpointId: 'ep-qwen4-deepinfra',
+      modelFamily: 'qwen4',
+      modelRevision: 'qwen/qwen4-35b-a3b',
+      providerHost: 'DeepInfra',
+      visionQualified: true,
+    },
+    criticProfile: {
+      endpointId: 'ep-deepseek-together',
+      modelFamily: 'deepseek-v4.1',
+      modelRevision: 'deepseek/deepseek-v4.1-flash-1214',
+      providerHost: 'Together',
+      visionQualified: true,
+    },
+    originalCrops: [{ dataUrl: tinyPng, cropDigest: cropSha, orientationNormalized: true }],
+    estSolverInputTokens: 2000,
+    estSolverOutputTokens: 3000,
+    estCriticInputTokens: 2000,
+    estCriticOutputTokens: 1500,
+    jointContextPreflight: {
+      solverNeedUnits: 5000,
+      solverCapUnits: 128000,
+      criticFixedUnits: 2000,
+      maxVisibleDraftUnits: 3000,
+      visualMediaUnits: 1500,
+      criticOutputHeadroomUnits: 2000,
+      criticCapUnits: 128000,
+    },
+    maxRepairs: 0,
+    ...overrides,
+  };
+}
+
+test('T3.4: insufficient whole-workflow budget for critic blocks solver BEFORE egress', async () => {
+  const env = makeMockEnvelopePort(6000n); // solver=5000 fits alone, but solver+critic=8500 > 6000!
+  let solverCalls = 0;
+  const res = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      envelopePort: env.port,
+      solverAdapter: {
+        async solve() {
+          solverCalls++;
+          return { status: 'completed', receiptId: 'r1', inputTokens: 100, outputTokens: 100, blocks: [] };
+        },
+      },
+      criticAdapter: { async evaluate() { throw new Error('critic should not run'); } },
+    }),
+  );
+  assert.equal(solverCalls, 0);
+  assert.equal(res.solverDispatched, false);
+  assert.equal(res.status, 'degraded_unverified');
+  assert.match(res.reason, /account_budget_exhausted/);
+});
+
+test('T3.4: post-draft serialized critic overflow prevents checked publish without silent truncation', async () => {
+  const env = makeMockEnvelopePort(50_000n);
+  let criticCalls = 0;
+  const res = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      jointContextPreflight: {
+        solverNeedUnits: 5000,
+        solverCapUnits: 128000,
+        criticFixedUnits: 500,
+        maxVisibleDraftUnits: 200,
+        visualMediaUnits: 500,
+        criticOutputHeadroomUnits: 500,
+        criticCapUnits: 2000, // fits preflight (1700 <= 2000), but huge post-draft text overflows!
+      },
+      envelopePort: env.port,
+      solverAdapter: {
+        async solve() {
+          return {
+            status: 'completed',
+            receiptId: 'r-bloat',
+            inputTokens: 1000,
+            outputTokens: 1000,
+            blocks: [{ blockId: 'b1', type: 'text_block', provenance: 'derived', content: 'X'.repeat(12000) }],
+          };
+        },
+      },
+      criticAdapter: {
+        async evaluate() {
+          criticCalls++;
+          return { ok: true, finishReason: 'stop', receiptId: 'c1', rawText: '{}' };
+        },
+      },
+    }),
+  );
+  assert.equal(res.solverDispatched, true);
+  assert.equal(criticCalls, 0);
+  assert.equal(res.criticDispatched, false);
+  assert.equal(res.status, 'degraded_unverified');
+  assert.equal(res.reason, 'checker_context_exceeded');
+});
+
+test('T3.4: repair WITHOUT recheck budget is denied; repair WITH budget invalidates rev1 and rechecks entire rev2', async () => {
+  // Case A: Only 9000 micro-USD budget -> initial wf takes 8500 (actual settled ~4500, leaves 4500 < 8500 for repair+recheck)
+  const tightEnv = makeMockEnvelopePort(9000n);
+  let solveModes = [];
+  const resNoRepairBudget = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      maxRepairs: 1,
+      envelopePort: tightEnv.port,
+      solverAdapter: {
+        async solve({ mode }) {
+          solveModes.push(mode);
+          return {
+            status: 'completed',
+            receiptId: `r-${mode}`,
+            inputTokens: 2000,
+            outputTokens: 2000,
+            blocks: [{ blockId: 'b1', type: 'formula_block', provenance: 'derived', content: 'Minor Bernoulli error' }],
+          };
+        },
+      },
+      criticAdapter: {
+        async evaluate() {
+          return {
+            ok: true,
+            finishReason: 'stop',
+            receiptId: 'c-minor',
+            rawText: JSON.stringify({
+              overallVerdict: 'supported',
+              overallSeverity: 'minor',
+              earliestMaterialError: 'Bernoulli mistake',
+              uncoveredBlockIds: [],
+              findings: [{ obligationId: 'ob-1', blockId: 'b1', status: 'supported', severity: 'minor', reason: 'Fix Bernoulli' }],
+            }),
+          };
+        },
+      },
+    }),
+  );
+  assert.deepEqual(solveModes, ['initial']);
+  assert.equal(resNoRepairBudget.repairAttempted, false);
+  assert.notEqual(resNoRepairBudget.status, 'published_checked');
+
+  // Case B: Sufficient budget -> reserves atomic repair+recheck, invalidates rev1, rechecks rev2 -> published_checked!
+  const fullEnv = makeMockEnvelopePort(50_000n);
+  let solveCount = 0;
+  let criticCount = 0;
+  const resRepaired = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      maxRepairs: 1,
+      envelopePort: fullEnv.port,
+      solverAdapter: {
+        async solve({ mode }) {
+          solveCount++;
+          return {
+            status: 'completed',
+            receiptId: `r-${mode}-${solveCount}`,
+            inputTokens: 1500,
+            outputTokens: 1500,
+            blocks: [
+              {
+                blockId: 'b1',
+                type: 'formula_block',
+                provenance: 'derived',
+                content: mode === 'initial' ? 'Draft with minor error' : 'Repaired exact Duhamel proof',
+              },
+            ],
+          };
+        },
+      },
+      criticAdapter: {
+        async evaluate() {
+          criticCount++;
+          if (criticCount === 1) {
+            return {
+              ok: true,
+              finishReason: 'stop',
+              receiptId: 'c-v1',
+              rawText: JSON.stringify({
+                overallVerdict: 'supported',
+                overallSeverity: 'minor',
+                earliestMaterialError: 'Minor error',
+                uncoveredBlockIds: [],
+                findings: [{ obligationId: 'ob-1', blockId: 'b1', status: 'supported', severity: 'minor', reason: 'Fix error' }],
+              }),
+            };
+          }
+          return {
+            ok: true,
+            finishReason: 'stop',
+            receiptId: 'c-v2-clean',
+            rawText: JSON.stringify({
+              overallVerdict: 'supported',
+              overallSeverity: 'none',
+              earliestMaterialError: null,
+              uncoveredBlockIds: [],
+              findings: [{ obligationId: 'ob-1', blockId: 'b1', status: 'supported', severity: 'none', reason: 'Repaired proof verified.' }],
+            }),
+          };
+        },
+      },
+    }),
+  );
+  assert.equal(solveCount, 2);
+  assert.equal(criticCount, 2);
+  assert.equal(resRepaired.repairAttempted, true);
+  assert.equal(resRepaired.repairRechecked, true);
+  assert.equal(resRepaired.status, 'published_checked');
+  assert.match(resRepaired.answerRevision.revisionId, /rev2_repaired$/);
+  assert.equal(resRepaired.gate.outcome, 'published_checked');
+});
+
+test('T3.4: transport uncertainty quarantines with zero retry and retains uncertain solver hold', async () => {
+  const env = makeMockEnvelopePort(50_000n);
+  let solveCalls = 0;
+  let criticCalls = 0;
+  const res = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      maxRepairs: 1,
+      envelopePort: env.port,
+      solverAdapter: {
+        async solve() {
+          solveCalls++;
+          return { status: 'uncertain', receiptId: null, inputTokens: 0, outputTokens: 0, httpStatus: 504 };
+        },
+      },
+      criticAdapter: {
+        async evaluate() {
+          criticCalls++;
+          return { ok: true, finishReason: 'stop', receiptId: 'c-no', rawText: '{}' };
+        },
+      },
+    }),
+  );
+  assert.equal(solveCalls, 1); // zero retry!
+  assert.equal(criticCalls, 0);
+  assert.equal(res.quarantinedUncertain, true);
+  assert.equal(res.status, 'degraded_unverified');
+  // Uncertain solver hold (5000) RETAINED, unclaimed critic hold (3500) RELEASED -> 50000 - 5000 = 45000!
+  assert.equal(env.getRemaining(), 45_000n);
+});
+
+test('S3-F2: executeCheckedWorkflow propagates real critic telemetry, quarantines throws & repair uncertainty, halts on over-reserve, and reserves distinct leaf for starvation retry', async () => {
+  const okSolver = {
+    async solve() {
+      return {
+        status: 'completed',
+        receiptId: 'or-sol-ok',
+        inputTokens: 1000,
+        outputTokens: 600,
+        httpStatus: 200,
+        blocks: [{ blockId: 'b1', type: 'formula_block', provenance: 'derived', content: 's(t) = k u_1(t) u_2(t)' }],
+      };
+    },
+  };
+
+  // 1. Real critic outputTokens > 1000 and real receiptId propagated into settleLeaf (no clamping or fabrication)
+  const settledPayloads = [];
+  const env1 = makeMockEnvelopePort(50_000n);
+  const origSettle1 = env1.port.settleLeaf.bind(env1.port);
+  env1.port.settleLeaf = async (inp) => {
+    settledPayloads.push(inp);
+    return origSettle1(inp);
+  };
+  const res1 = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      envelopePort: env1.port,
+      solverAdapter: okSolver,
+      criticAdapter: {
+        async evaluate() {
+          return {
+            ok: true,
+            finishReason: 'stop',
+            receiptId: 'or-real-critic-999',
+            inputTokens: 1200,
+            outputTokens: 1850,
+            httpStatus: 200,
+            rawText: JSON.stringify({
+              overallVerdict: 'supported',
+              overallSeverity: 'none',
+              earliestMaterialError: null,
+              uncoveredBlockIds: [],
+              findings: [{ obligationId: 'ob-1', blockId: 'b1', status: 'supported', severity: 'none', reason: 'Verified' }],
+            }),
+          };
+        },
+      },
+    }),
+  );
+  assert.equal(res1.status, 'published_checked');
+  const criticSettle1 = settledPayloads[1];
+  assert.equal(criticSettle1.receiptId, 'or-real-critic-999');
+  assert.equal(criticSettle1.inputTokens, 1200);
+  assert.equal(criticSettle1.outputTokens, 1850);
+
+  // 2. Critic adapter exception after claim settles 'uncertain' and quarantines
+  const envThrow = makeMockEnvelopePort(50_000n);
+  const resThrow = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      envelopePort: envThrow.port,
+      solverAdapter: okSolver,
+      criticAdapter: {
+        async evaluate() {
+          throw new Error('socket hang up');
+        },
+      },
+    }),
+  );
+  assert.equal(resThrow.status, 'degraded_unverified');
+  assert.equal(resThrow.quarantinedUncertain, true);
+  assert.equal(resThrow.reason, 'critic_adapter_exception');
+
+  // 3. Starvation retry reserves a brand-new critic_starvation_retry envelope (zero unreserved 2nd calls on leaf 1!)
+  const envStarve = makeMockEnvelopePort(50_000n);
+  let starveCalls = 0;
+  const resStarve = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      envelopePort: envStarve.port,
+      solverAdapter: okSolver,
+      criticAdapter: {
+        async evaluate(req) {
+          starveCalls++;
+          if (starveCalls === 1) {
+            assert.equal(req.reasoningMode, 'bounded_max_tokens');
+            return { ok: true, finishReason: 'length', receiptId: 'or-starve-1', inputTokens: 1000, outputTokens: 2000, rawText: '' };
+          }
+          assert.equal(req.reasoningMode, 'low_effort_retry');
+          return {
+            ok: true,
+            finishReason: 'stop',
+            receiptId: 'or-starve-2',
+            inputTokens: 1000,
+            outputTokens: 600,
+            rawText: JSON.stringify({
+              overallVerdict: 'supported',
+              overallSeverity: 'none',
+              earliestMaterialError: null,
+              uncoveredBlockIds: [],
+              findings: [{ obligationId: 'ob-1', blockId: 'b1', status: 'supported', severity: 'none', reason: 'Recovered cleanly' }],
+            }),
+          };
+        },
+      },
+    }),
+  );
+  assert.equal(resStarve.status, 'published_checked');
+  assert.equal(starveCalls, 2);
+  assert.equal(
+    envStarve.calls.filter((c) => c.fn === 'reserveEnvelope' && c.kind === 'critic_starvation_retry').length,
+    1,
+    'Starvation retry must reserve its own dedicated ledger envelope',
+  );
+  assert.equal(
+    envStarve.calls.filter((c) => c.fn === 'claimLeafDispatch').length,
+    3,
+    'Each remote call (solver + starved critic + retry critic) must have its own claimed leaf',
+  );
+
+  // 4. Repair transport uncertainty returns quarantinedUncertain=true and never settles httpStatus=200
+  const repSettles = [];
+  const envRepUnc = makeMockEnvelopePort(50_000n);
+  const origSettleRep = envRepUnc.port.settleLeaf.bind(envRepUnc.port);
+  envRepUnc.port.settleLeaf = async (inp) => {
+    repSettles.push(inp);
+    return origSettleRep(inp);
+  };
+  let solveN = 0;
+  const resRepUnc = await executeCheckedWorkflow(
+    makeCheckedWorkflowBaseInput({
+      maxRepairs: 1,
+      envelopePort: envRepUnc.port,
+      solverAdapter: {
+        async solve() {
+          solveN++;
+          if (solveN === 1) {
+            return {
+              status: 'completed',
+              receiptId: 'sol-init',
+              inputTokens: 1000,
+              outputTokens: 500,
+              blocks: [{ blockId: 'b1', type: 'formula_block', provenance: 'derived', content: 'Bad draft' }],
+            };
+          }
+          return { status: 'uncertain', receiptId: null, inputTokens: 0, outputTokens: 0 };
+        },
+      },
+      criticAdapter: {
+        async evaluate() {
+          return {
+            ok: true,
+            finishReason: 'stop',
+            receiptId: 'crit-1',
+            inputTokens: 1000,
+            outputTokens: 400,
+            rawText: JSON.stringify({
+              overallVerdict: 'contradicted',
+              overallSeverity: 'severe',
+              earliestMaterialError: 'Wrong sign',
+              uncoveredBlockIds: [],
+              findings: [{ obligationId: 'ob-1', blockId: 'b1', status: 'contradicted', severity: 'severe', reason: 'Fix sign' }],
+            }),
+          };
+        },
+      },
+    }),
+  );
+  assert.equal(resRepUnc.status, 'degraded_unverified');
+  assert.equal(resRepUnc.quarantinedUncertain, true);
+  assert.equal(resRepUnc.reason, 'repair_transport_uncertain_quarantined');
+  const repairSettleRecord = repSettles[2];
+  assert.equal(repairSettleRecord.outcome, 'uncertain');
+  assert.equal(repairSettleRecord.httpStatus, 504);
 });

@@ -226,3 +226,53 @@ export function narrowExercisePassages<T extends { readonly document_id: string 
     documents: orderedChoices,
   };
 }
+
+function normalizeLabel(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\.[a-z0-9]{1,8}$/i, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Sprint 3 (T3.5 / F17): Exact deterministic parent-document / part disambiguation.
+ * Matches exact normalized title/file stem ONLY; never silently guesses via longest substring
+ * when duplicate labels or multiple partial matches exist, and requires 0 embedding calls.
+ */
+export function disambiguateExactParentLabel(
+  rawCandidates: readonly DiscoveryCandidate[],
+  requestedLabel: string,
+  maxChoices?: number,
+):
+  | { readonly kind: 'exact_match'; readonly documentId: string; readonly candidate: DiscoveryCandidate; readonly embeddingCalls: 0 }
+  | { readonly kind: 'choose_document'; readonly documents: DocumentChoice[]; readonly embeddingCalls: 0 }
+  | { readonly kind: 'no_exact_match'; readonly embeddingCalls: 0 } {
+  const target = normalizeLabel(requestedLabel);
+  if (!target) {
+    return { kind: 'no_exact_match', embeddingCalls: 0 };
+  }
+  const candidates = sanitizeCandidates(rawCandidates);
+  const exactMatches = candidates.filter(
+    (c) => normalizeLabel(c.title) === target || normalizeLabel(c.fileName) === target,
+  );
+  if (exactMatches.length === 1) {
+    return {
+      kind: 'exact_match',
+      documentId: exactMatches[0].documentId,
+      candidate: exactMatches[0],
+      embeddingCalls: 0,
+    };
+  }
+  if (exactMatches.length > 1) {
+    return {
+      kind: 'choose_document',
+      documents: exactMatches.slice(0, clampChoices(maxChoices)).map(toDocumentChoice),
+      embeddingCalls: 0,
+    };
+  }
+  return { kind: 'no_exact_match', embeddingCalls: 0 };
+}

@@ -17,6 +17,13 @@ import { createHash } from 'node:crypto';
  *      so checking an incomplete obligation list cannot manufacture a false pass.
  */
 
+export interface MultimodalImageAttachment {
+  readonly dataUrl: string;
+  readonly cropDigest: string;
+  readonly orientationNormalized: boolean;
+  readonly pageNumber?: number;
+}
+
 export type CheckerRole = 'V0' | 'V1' | 'V2' | 'visual_fidelity' | 'V3';
 
 export type CheckScope =

@@ -1504,6 +1504,67 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_reserve_workflow_envelope: {
+        Args: {
+          p_idempotency_key: string
+          p_payload_sha256: string
+          p_period_key: string
+          p_quota_group: string
+          p_run_id: string | null
+          p_stages: Json
+          p_user_id: string
+          p_workflow_kind: string
+        }
+        Returns: Json
+      }
+      course_ai_convert_envelope_to_leaf_attempt: {
+        Args: {
+          p_capability: string
+          p_endpoint_id: string
+          p_envelope_id: string
+          p_est_input_tokens: number
+          p_est_output_tokens: number
+          p_idempotency_key: string
+          p_job_id?: string | null
+          p_payload_sha256: string
+          p_stage_index: number
+          p_stage_name: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      course_ai_claim_envelope_leaf_dispatch: {
+        Args: {
+          p_attempt_id: string
+          p_envelope_id: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      course_ai_settle_envelope_leaf: {
+        Args: {
+          p_attempt_id: string
+          p_cached_input_tokens?: number | null
+          p_envelope_id: string
+          p_http_status?: number | null
+          p_input_tokens: number
+          p_outcome: string
+          p_output_tokens: number
+          p_reasoning_output_tokens?: number | null
+          p_receipt_id: string | null
+          p_reported_micro_usd?: number | string | null
+          p_retry_after_sec?: number | null
+          p_served_model_revision?: string | null
+        }
+        Returns: Json
+      }
+      course_ai_release_unused_envelope: {
+        Args: {
+          p_envelope_id: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
       course_ai_settle_attempt: {
         Args: {
           p_attempt_id: string

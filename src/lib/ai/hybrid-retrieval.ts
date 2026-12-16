@@ -17,6 +17,121 @@ export interface ScoredPassageRow {
   readonly dense_score: number | null;
   readonly lexical_rank: number | null;
   readonly dense_rank: number | null;
+  readonly index_only_non_authoritative?: boolean;
+  readonly embedding_space_id?: string | null;
+}
+
+export interface EmbeddingSpaceSpec {
+  readonly spaceId: string;
+  readonly modelId: string;
+  readonly dimensions: number;
+  readonly modality: 'text' | 'multimodal_page_image';
+}
+
+export const KNOWN_EMBEDDING_SPACES: Readonly<Record<string, EmbeddingSpaceSpec>> = Object.freeze({
+  'e5-small-v1': {
+    spaceId: 'e5-small-v1',
+    modelId: 'intfloat/multilingual-e5-small',
+    dimensions: 384,
+    modality: 'text',
+  },
+  'nemotron-3.5-embed-1b-v1': {
+    spaceId: 'nemotron-3.5-embed-1b-v1',
+    modelId: 'nvidia/nemotron-3.5-embed-1b',
+    dimensions: 2048,
+    modality: 'multimodal_page_image',
+  },
+});
+
+export function assertEmbeddingSpaceCompatible(
+  querySpaceId: string,
+  indexSpaceId: string,
+): { readonly ok: true; readonly spec: EmbeddingSpaceSpec } | { readonly ok: false; readonly reason: string } {
+  const qSpec = Object.prototype.hasOwnProperty.call(KNOWN_EMBEDDING_SPACES, querySpaceId)
+    ? KNOWN_EMBEDDING_SPACES[querySpaceId]
+    : undefined;
+  const iSpec = Object.prototype.hasOwnProperty.call(KNOWN_EMBEDDING_SPACES, indexSpaceId)
+    ? KNOWN_EMBEDDING_SPACES[indexSpaceId]
+    : undefined;
+  if (!qSpec || !iSpec) {
+    return { ok: false, reason: 'unknown_embedding_space' };
+  }
+  if (qSpec.spaceId !== iSpec.spaceId || qSpec.dimensions !== iSpec.dimensions) {
+    return { ok: false, reason: 'embedding_space_mismatch' };
+  }
+  return { ok: true, spec: qSpec };
+}
+
+export type ResolvedEvidenceTarget =
+  | {
+      readonly kind: 'original_page_image';
+      readonly documentId: string;
+      readonly pageNumber: number;
+      readonly title: string;
+      readonly requiresUprightVision: true;
+      readonly locatedVia: 'vision_page_index' | 'ocr_fallback' | 'visual_embedding';
+      /** Strictly undefined: index-only summaries NEVER leak into solver/critic authoritative text. */
+      readonly authoritativeText: undefined;
+    }
+  | {
+      readonly kind: 'authoritative_text_passage';
+      readonly documentId: string;
+      readonly pageNumber: number;
+      readonly passageNumber: number;
+      readonly title: string;
+      readonly requiresUprightVision: false;
+      readonly authoritativeText: string;
+    };
+
+/**
+ * Enforces the Phase 0B-2 handwritten/diagram safety boundary:
+ *   - `vision_page_index` / `index_only_non_authoritative` passages locate the target page
+ *     for retrieval ONLY and resolve strictly to `original_page_image` (zero synthetic text
+ *     leaked as authoritative truth).
+ *   - `ocr` / `scan_ocr` passages also upgrade to `original_page_image` (Direct Vision).
+ *   - Clean `embedded_text` passages resolve to `authoritative_text_passage`.
+ */
+export function resolveRetrievedEvidenceTargets(
+  passages: readonly ScoredPassageRow[],
+): ResolvedEvidenceTarget[] {
+  const seenImagePages = new Set<string>();
+  const targets: ResolvedEvidenceTarget[] = [];
+  for (const row of passages) {
+    const isVisionIndex =
+      row.index_only_non_authoritative === true || row.extraction_method === 'vision_page_index';
+    const isVisualEmbedding = row.extraction_method === 'visual_embedding';
+    const isScanOcr = row.extraction_method === 'ocr' || row.extraction_method === 'scan_ocr';
+
+    if (isVisionIndex || isVisualEmbedding || isScanOcr) {
+      const pageKey = `${row.document_id}:${row.page_number}`;
+      if (seenImagePages.has(pageKey)) continue;
+      seenImagePages.add(pageKey);
+      targets.push({
+        kind: 'original_page_image',
+        documentId: row.document_id,
+        pageNumber: row.page_number,
+        title: row.title,
+        requiresUprightVision: true,
+        locatedVia: isVisionIndex
+          ? 'vision_page_index'
+          : isVisualEmbedding
+            ? 'visual_embedding'
+            : 'ocr_fallback',
+        authoritativeText: undefined,
+      });
+    } else {
+      targets.push({
+        kind: 'authoritative_text_passage',
+        documentId: row.document_id,
+        pageNumber: row.page_number,
+        passageNumber: row.passage_number,
+        title: row.title,
+        requiresUprightVision: false,
+        authoritativeText: row.passage,
+      });
+    }
+  }
+  return targets;
 }
 
 export interface LiveHybridPolicy {
@@ -30,6 +145,8 @@ export interface LiveHybridPolicy {
 
 export interface HybridRankOptions {
   readonly isExerciseQuery?: boolean;
+  readonly allowedDocumentIds?: ReadonlySet<string>;
+  readonly expectedEmbeddingSpaceId?: string;
   readonly policy?: LiveHybridPolicy;
 }
 
@@ -37,6 +154,7 @@ export interface HybridRankResult<T extends ScoredPassageRow> {
   readonly passages: T[];
   readonly retrievalMode: 'hybrid' | 'lexical';
   readonly abstainedDenseCount: number;
+  readonly embeddingCallsRequired?: boolean;
 }
 
 // Empirically calibrated against intfloat/multilingual-e5-small on French academic questions:
@@ -84,21 +202,43 @@ export function rankAndFilterHybridPassages<T extends ScoredPassageRow>(
     ),
   );
 
-  if (rows.length === 0) {
-    return { passages: [], retrievalMode: 'lexical', abstainedDenseCount: 0 };
+  // Scope-first filtering BEFORE ranking or IDF calculation (V8.3 F16):
+  // out-of-scope documents never enter IDF buckets or RRF ranks.
+  const scopedRows = options.allowedDocumentIds
+    ? rows.filter((r) => options.allowedDocumentIds!.has(r.document_id))
+    : rows;
+
+  if (scopedRows.length === 0) {
+    return { passages: [], retrievalMode: 'lexical', abstainedDenseCount: 0, embeddingCallsRequired: false };
   }
 
   // Deduplicate defensively by (document_id, page_number, passage_number).
   const uniqueRows: T[] = [];
   const seenKeys = new Set<string>();
-  for (const row of rows) {
-    const key = rowKey(row);
+  for (const row of scopedRows) {
+    let candidateRow = row;
+    if (options.expectedEmbeddingSpaceId) {
+      if (candidateRow.embedding_space_id) {
+        if (!assertEmbeddingSpaceCompatible(options.expectedEmbeddingSpaceId, candidateRow.embedding_space_id).ok) {
+          continue;
+        }
+      } else if (isFiniteDense(candidateRow.dense_score) || candidateRow.dense_rank != null) {
+        // Fail closed: dense rows lacking embedding_space_id cannot bypass expectedEmbeddingSpaceId!
+        candidateRow = {
+          ...candidateRow,
+          dense_score: null,
+          dense_rank: null,
+        };
+      }
+    }
+    const key = rowKey(candidateRow);
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
-    uniqueRows.push(row);
+    uniqueRows.push(candidateRow);
   }
 
-  // Exact exercise identifier queries never dilute lexical matches with semantic neighbors.
+  // Exact exercise identifier queries never dilute lexical matches with semantic neighbors
+  // and record 0 required embedding calls (F17).
   if (options.isExerciseQuery) {
     const lexicalOnly = uniqueRows
       .filter((r) => typeof r.lexical_score === 'number' && Number.isFinite(r.lexical_score) && r.lexical_score > 0)
@@ -110,6 +250,7 @@ export function rankAndFilterHybridPassages<T extends ScoredPassageRow>(
       passages: lexicalOnly.slice(0, limit),
       retrievalMode: 'lexical',
       abstainedDenseCount: 0,
+      embeddingCallsRequired: false,
     };
   }
 
@@ -259,4 +400,59 @@ export function rankAndFilterHybridPassages<T extends ScoredPassageRow>(
     retrievalMode: 'hybrid',
     abstainedDenseCount,
   };
+}
+
+export interface HandwrittenPageCandidate {
+  readonly documentId: string;
+  readonly pageNumber: number;
+  readonly visionIndexRank: number | null;
+  readonly visualEmbeddingRank: number | null;
+  readonly embeddingSpaceId: string;
+}
+
+/**
+ * Phase 0B-2 proven scope-first independent-channel RRF for multi-page handwritten/diagram PDFs
+ * (Vision Page-Index BM25 + `nemotron-3.5-embed-1b-v1` visual embeddings, strictly non-grouped
+ * so independent visual + lexical channels reinforce genuine matches without C07/C11 grouped-fusion loss).
+ */
+export function fuseScopeFilteredHandwrittenPages(
+  candidates: readonly HandwrittenPageCandidate[],
+  options: {
+    readonly allowedDocumentIds: ReadonlySet<string>;
+    readonly expectedVisualSpaceId?: string;
+    readonly rrfK?: number;
+    readonly limit?: number;
+  },
+): readonly { readonly documentId: string; readonly pageNumber: number; readonly rrfScore: number }[] {
+  const expectedSpace = options.expectedVisualSpaceId ?? 'nemotron-3.5-embed-1b-v1';
+  const k = options.rrfK ?? 60;
+  const limit = Math.max(1, Math.min(options.limit ?? 5, 12));
+
+  const scored: { documentId: string; pageNumber: number; rrfScore: number }[] = [];
+  for (const c of candidates) {
+    if (!options.allowedDocumentIds.has(c.documentId)) continue;
+    let score = 0;
+    if (typeof c.visionIndexRank === 'number' && Number.isSafeInteger(c.visionIndexRank) && c.visionIndexRank >= 1) {
+      score += 1 / (k + c.visionIndexRank);
+    }
+    if (
+      typeof c.visualEmbeddingRank === 'number' &&
+      Number.isSafeInteger(c.visualEmbeddingRank) &&
+      c.visualEmbeddingRank >= 1 &&
+      assertEmbeddingSpaceCompatible(expectedSpace, c.embeddingSpaceId).ok
+    ) {
+      score += 1 / (k + c.visualEmbeddingRank);
+    }
+    if (score > 0) {
+      scored.push({ documentId: c.documentId, pageNumber: c.pageNumber, rrfScore: score });
+    }
+  }
+
+  return scored
+    .sort((a, b) => {
+      if (Math.abs(b.rrfScore - a.rrfScore) > 1e-12) return b.rrfScore - a.rrfScore;
+      if (a.documentId !== b.documentId) return a.documentId < b.documentId ? -1 : 1;
+      return a.pageNumber - b.pageNumber;
+    })
+    .slice(0, limit);
 }

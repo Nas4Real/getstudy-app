@@ -9,26 +9,50 @@ import {
   type MvpRouteName,
 } from './gateway-policy.ts';
 import { validateTutorDraft, type ValidatedTutorProjection } from './tutor-output.ts';
+import type { MultimodalImageAttachment } from './publication-gate.ts';
+export type { MultimodalImageAttachment };
 
 export interface OpenRouterOriginOptions {
   readonly allowLoopbackMock?: boolean;
 }
+
+export interface OpenRouterReasoningControl {
+  readonly maxTokens?: number;
+  readonly effort?: 'low' | 'medium' | 'high';
+  readonly enabled?: boolean;
+}
+
+export type OpenRouterUserMessageContent =
+  | string
+  | readonly (
+      | { readonly type: 'text'; readonly text: string }
+      | { readonly type: 'image_url'; readonly image_url: { readonly url: string } }
+    )[];
 
 export interface OpenRouterRequestInput {
   readonly endpoint: EndpointApprovalRecord;
   readonly compiledPrompt: CompiledTutorPrompt;
   readonly maxOutputTokens: number;
   readonly temperature?: number;
+  readonly images?: readonly MultimodalImageAttachment[];
+  readonly reasoning?: OpenRouterReasoningControl;
   readonly now: Date;
 }
 
 export interface BuiltOpenRouterRequest {
   readonly body: {
     readonly model: string;
-    readonly messages: readonly { readonly role: 'system' | 'user'; readonly content: string }[];
+    readonly messages: readonly [
+      { readonly role: 'system'; readonly content: string },
+      { readonly role: 'user'; readonly content: OpenRouterUserMessageContent },
+    ];
     readonly max_tokens: number;
     readonly temperature: number;
     readonly response_format: { readonly type: 'json_object' };
+    readonly reasoning?:
+      | { readonly max_tokens: number }
+      | { readonly effort: 'low' | 'medium' | 'high' }
+      | { readonly enabled: boolean };
     readonly provider: {
       readonly order: readonly [string];
       readonly allow_fallbacks: false;
@@ -110,6 +134,8 @@ export interface DispatchTutorInput {
   readonly maxOutputTokens: number;
   readonly estInputTokens: number;
   readonly temperature?: number;
+  readonly images?: readonly MultimodalImageAttachment[];
+  readonly reasoning?: OpenRouterReasoningControl;
   readonly timeoutMs?: number;
   readonly elapsedSeconds?: number;
   readonly maxResponseBytes?: number;
@@ -134,6 +160,7 @@ export type DispatchTutorResult =
       readonly settledInputTokens: number;
       readonly settledOutputTokens: number;
       readonly reportedMicroUsd: bigint | null;
+      readonly reasoningStarved?: boolean;
     }
   | {
       readonly status: 'denied';
@@ -317,8 +344,20 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
   if (!approval.ok) {
     throw new OpenRouterGatewayError(`endpoint approval failed: ${approval.reason}`);
   }
-  if (input.endpoint.modality !== 'text' || input.endpoint.capabilityClass !== 'routine_tutor') {
-    throw new OpenRouterGatewayError('endpoint must be an approved routine_tutor text endpoint');
+  const isVisionRequest = Boolean(input.images && input.images.length > 0);
+  const isVisionEndpoint =
+    input.endpoint.modality === 'vision' &&
+    (input.endpoint.capabilityClass === 'vision_tutor' ||
+      input.endpoint.capabilityClass === 'deep_tutor' ||
+      input.endpoint.capabilityClass === 'decision');
+  const isRoutineTextEndpoint =
+    input.endpoint.modality === 'text' && input.endpoint.capabilityClass === 'routine_tutor';
+
+  if (isVisionRequest && !isVisionEndpoint) {
+    throw new OpenRouterGatewayError('image attachments require a vision-qualified endpoint');
+  }
+  if (!isRoutineTextEndpoint && !isVisionEndpoint) {
+    throw new OpenRouterGatewayError('endpoint must be an approved routine_tutor text or vision endpoint');
   }
   if (
     input.endpoint.modelRevision.trim() !== input.endpoint.modelRevision ||
@@ -328,12 +367,14 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
       'free-tier, auto-router, and dynamic routing/egress OpenRouter model slugs are forbidden',
     );
   }
+  // Phase 0B proven ceiling: routine text keeps legacy <= 1200 cap; vision/reasoning endpoints allow up to 8000.
+  const maxAllowedOutputTokens = isVisionEndpoint ? 8000 : MAX_STANDARD_OUTPUT_TOKENS;
   if (
     !Number.isSafeInteger(input.maxOutputTokens) ||
     input.maxOutputTokens < 1 ||
-    input.maxOutputTokens > MAX_STANDARD_OUTPUT_TOKENS
+    input.maxOutputTokens > maxAllowedOutputTokens
   ) {
-    throw new OpenRouterGatewayError(`maxOutputTokens must be between 1 and ${MAX_STANDARD_OUTPUT_TOKENS}`);
+    throw new OpenRouterGatewayError(`maxOutputTokens must be between 1 and ${maxAllowedOutputTokens}`);
   }
   const temperature = input.temperature ?? 0.1;
   if (typeof temperature !== 'number' || !Number.isFinite(temperature) || temperature < 0 || temperature > 0.3) {
@@ -369,9 +410,61 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
   }
 
   const systemContent = [sections[0].content, sections[2].content, sections[3].content].join('\n\n');
-  const userContent = [sections[1].content, sections[4].content].join('\n\n');
+  const userText = [sections[1].content, sections[4].content].join('\n\n');
 
-  const body = {
+  let userContent: OpenRouterUserMessageContent = userText;
+  if (input.images && input.images.length > 0) {
+    if (input.endpoint.modality !== 'vision') {
+      throw new OpenRouterGatewayError('image attachments require a vision-qualified endpoint');
+    }
+    if (input.images.length > 8) {
+      throw new OpenRouterGatewayError('at most 8 image attachments are permitted per request');
+    }
+    const parts: (
+      | { readonly type: 'text'; readonly text: string }
+      | { readonly type: 'image_url'; readonly image_url: { readonly url: string } }
+    )[] = [{ type: 'text', text: userText }];
+    for (const img of input.images) {
+      if (!img || img.orientationNormalized !== true) {
+        throw new OpenRouterGatewayError(
+          'all image attachments must be upright orientation-normalized before vision dispatch',
+        );
+      }
+      if (!/^[0-9a-f]{64}$/.test(img.cropDigest)) {
+        throw new OpenRouterGatewayError('image attachment cropDigest must be a lowercase 64-hex SHA-256');
+      }
+      if (!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(img.dataUrl)) {
+        throw new OpenRouterGatewayError('image attachment dataUrl must be an inline png/jpeg/webp base64 data URL');
+      }
+      parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+    }
+    userContent = parts;
+  }
+
+  let reasoningField: BuiltOpenRouterRequest['body']['reasoning'] | undefined = undefined;
+  if (input.reasoning) {
+    const { maxTokens, effort, enabled } = input.reasoning;
+    const specified =
+      (maxTokens !== undefined ? 1 : 0) + (effort !== undefined ? 1 : 0) + (enabled !== undefined ? 1 : 0);
+    if (specified !== 1) {
+      throw new OpenRouterGatewayError('reasoning control must specify exactly one of maxTokens, effort, or enabled');
+    }
+    if (maxTokens !== undefined) {
+      if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens >= input.maxOutputTokens) {
+        throw new OpenRouterGatewayError('reasoning.maxTokens must be a positive integer strictly below maxOutputTokens');
+      }
+      reasoningField = { max_tokens: maxTokens };
+    } else if (effort !== undefined) {
+      if (effort !== 'low' && effort !== 'medium' && effort !== 'high') {
+        throw new OpenRouterGatewayError('reasoning.effort must be low, medium, or high');
+      }
+      reasoningField = { effort };
+    } else if (typeof enabled === 'boolean') {
+      reasoningField = { enabled };
+    }
+  }
+
+  const body: BuiltOpenRouterRequest['body'] = {
     model: input.endpoint.modelRevision,
     messages: [
       { role: 'system' as const, content: systemContent },
@@ -380,6 +473,7 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
     max_tokens: input.maxOutputTokens,
     temperature,
     response_format: { type: 'json_object' as const },
+    ...(reasoningField ? { reasoning: reasoningField } : {}),
     provider: {
       order: [input.endpoint.provider] as readonly [string],
       allow_fallbacks: false as const,
@@ -520,6 +614,8 @@ export async function dispatchTutorViaOpenRouter(
     compiledPrompt: input.compiledPrompt,
     maxOutputTokens: input.maxOutputTokens,
     temperature: input.temperature,
+    images: input.images,
+    reasoning: input.reasoning,
     now: input.now,
   });
 
@@ -870,6 +966,8 @@ export async function dispatchTutorViaOpenRouter(
   const content = message?.content;
 
   if (finishReason !== 'stop') {
+    const isEmptyContent = typeof content !== 'string' || content.trim().length === 0;
+    const reasoningStarved = finishReason === 'length' && isEmptyContent;
     return {
       status: 'fallback_excerpts_only',
       reason:
@@ -881,6 +979,7 @@ export async function dispatchTutorViaOpenRouter(
       settledInputTokens: promptTokens,
       settledOutputTokens: completionTokens,
       reportedMicroUsd,
+      ...(reasoningStarved ? { reasoningStarved: true } : {}),
     };
   }
 

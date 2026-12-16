@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DECISIVE_SCORE_RATIO,
   decideDiscoveryOutcome,
+  disambiguateExactParentLabel,
   narrowExercisePassages,
   toDocumentChoice,
 } from '../src/lib/ai/document-discovery.ts';
@@ -477,4 +478,32 @@ test('retrieveAssistantEvidence orchestrates unscoped auto-discovery, unindexed 
   });
   assert.equal(fillerResult.status, 'choose_document');
   assert.deepEqual(fillerResult.documents.map((d) => d.documentId), ['doc-a', 'doc-b']);
+});
+
+test('T3.5 (F17): disambiguateExactParentLabel matches exact parent/part with 0 embeddings and never guesses on duplicates or substrings', () => {
+  const candidates = [
+    cand({ documentId: 'd1', title: 'TD4 Distributions', fileName: 'TD4_Distributions_Final.pdf' }),
+    cand({ documentId: 'd2', title: 'TD4 Distributions Avancées', fileName: 'TD4_Distributions_Avancees.pdf' }),
+  ];
+
+  // Exact match wins with 0 embedding calls
+  const exact = disambiguateExactParentLabel(candidates, 'TD4 Distributions');
+  assert.equal(exact.kind, 'exact_match');
+  assert.equal(exact.documentId, 'd1');
+  assert.equal(exact.embeddingCalls, 0);
+
+  // Partial substring ('TD4') NEVER silently guesses longest-substring match
+  const partial = disambiguateExactParentLabel(candidates, 'TD4');
+  assert.equal(partial.kind, 'no_exact_match');
+  assert.equal(partial.embeddingCalls, 0);
+
+  // Duplicate exact labels return choose_document instead of silently picking first
+  const dupes = [
+    cand({ documentId: 'd-dup-1', title: 'TD4', fileName: 'td4_a.pdf' }),
+    cand({ documentId: 'd-dup-2', title: 'TD4', fileName: 'td4_b.pdf' }),
+  ];
+  const dupRes = disambiguateExactParentLabel(dupes, 'TD4');
+  assert.equal(dupRes.kind, 'choose_document');
+  assert.deepEqual(dupRes.documents.map((d) => d.documentId), ['d-dup-1', 'd-dup-2']);
+  assert.equal(dupRes.embeddingCalls, 0);
 });
