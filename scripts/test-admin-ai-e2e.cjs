@@ -151,13 +151,13 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   assert.equal(edRes.headers()['content-security-policy-report-only'], undefined);
   await expect(editorPage.getByRole('heading', { name: 'AI Studio Overview', exact: true })).toBeVisible();
   await expect(editorPage.locator('header').getByText('config_editor', { exact: true })).toBeVisible();
-  await expect(editorPage.getByText('No spending limit set yet')).toBeVisible();
+  await expect(editorPage.getByText('$0.00', { exact: true })).toBeVisible();
 
   // V8.3 read-only Policy Profiles, 13 Deciders, 2026 Candidates, and BigInt Cost Diff panel
   const v83Panel = editorPage.getByTestId('ai-studio-v83-policy-panel');
   await expect(v83Panel).toBeVisible();
-  await expect(v83Panel.getByText('Kill Switch Active', { exact: true })).toBeVisible();
-  await v83Panel.getByRole('button', { name: /Premium AI/i }).click();
+  await expect(v83Panel.getByText('Paused', { exact: true }).first()).toBeVisible();
+  await v83Panel.getByLabel('Select AI profile').selectOption('premium');
   await v83Panel.getByRole('button', { name: /Deciders \(13\)/i }).click();
   await expect(v83Panel.getByTestId('v83-deciders-grid').locator('> div')).toHaveCount(13);
   await v83Panel.getByRole('button', { name: /2026 Candidates/i }).click();
