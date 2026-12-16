@@ -131,7 +131,7 @@ export async function POST(request: Request) {
       validated = validateProposalInput(proposalInputCandidate);
     } catch (err) {
       if (err instanceof AccountProposalError) {
-        return toolProblem(err.code, 400);
+        return toolProblem(err.code, mapProposalRpcErrorStatus(err.code));
       }
       return toolProblem('invalid_request', 400);
     }

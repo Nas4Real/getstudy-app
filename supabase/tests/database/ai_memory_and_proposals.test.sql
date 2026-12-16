@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(56);
+select plan(66);
 
 -- Seed two isolated students, an anonymous user, live/expired sessions, and owned subjects
 insert into auth.users (id, created_at, is_anonymous) values
@@ -579,5 +579,198 @@ select ok(
   'private kill-switch helpers remain unexposed and provenance projection grants execute only to authenticated'
 );
 
+-- 9. Sprint 4 (T4.8 / F01, F49, F52): End-to-end confirmable refine_task, decompose_task, create_exam & operation_disabled lock
+-- Re-enable student A account quota (paused in section 7) to test live T4.8 workflows cleanly
+update course_ai.account_quotas
+   set ai_paused = false
+ where user_id = '1a111111-1111-4111-8111-111111111111';
+
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+
+-- 9a. Unsupported operation (workspace.revision_plan) is hard-disabled in DB RPC
+select is(
+  public.create_ai_action_proposal(
+    'workspace.revision_plan',
+    '{}'::jsonb,
+    'Disabled revision plan',
+    'req-t48-disabled-01'
+  )->>'error',
+  'operation_disabled',
+  'T4.8: unsupported workspace.revision_plan fails closed with operation_disabled in DB RPC'
+);
+
+-- 9b. Seed an existing task owned by Student A, then preview & confirm refine_task
+reset role;
+insert into public.tasks (id, owner_id, subject_id, title, due_date, priority, description) values
+  ('7a111111-1111-4111-8111-111111111111', '1a111111-1111-4111-8111-111111111111', '3a111111-1111-4111-8111-111111111111', 'Original Draft Task', date '2026-12-20', 'low', 'Old notes');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+
+with p_ref as (
+  select public.create_ai_action_proposal(
+    'refine_task',
+    jsonb_build_object(
+      'targetTaskId', '7a111111-1111-4111-8111-111111111111',
+      'title', 'Refined Fourier TD4',
+      'dueDate', '2026-12-22',
+      'priority', 'high',
+      'subjectId', '3a111111-1111-4111-8111-111111111111',
+      'description', 'Verify Parseval identity'
+    ),
+    'Refine task: Refined Fourier TD4',
+    'req-t48-refine-01'
+  ) as res
+)
+insert into _p_refs (k, id, sha)
+select 'refine_1', (res->>'proposalId')::uuid, res->>'payloadSha256' from p_ref;
+
+select is(
+  public.confirm_ai_action_proposal(
+    (select id from _p_refs where k = 'refine_1'),
+    (select sha from _p_refs where k = 'refine_1')
+  )->>'status',
+  'confirmed',
+  'T4.8: refine_task confirms cleanly with exact payload_sha256'
+);
+
+select is(
+  (select title || '|' || priority || '|' || due_date::text from public.tasks where id = '7a111111-1111-4111-8111-111111111111'),
+  'Refined Fourier TD4|high|2026-12-22',
+  'T4.8: refine_task persists updated task fields in public.tasks'
+);
+
+-- 9c. Preview & confirm decompose_task -> creates ALL 2 concrete child tasks atomically with zero dropped subtasks
+with p_dec as (
+  select public.create_ai_action_proposal(
+    'decompose_task',
+    jsonb_build_object(
+      'parentTaskId', '7a111111-1111-4111-8111-111111111111',
+      'subtasks', jsonb_build_array(
+        jsonb_build_object('title', 'Subtask A: Read Theorem 2', 'dueDate', '2026-12-20', 'priority', 'high', 'subjectId', '3a111111-1111-4111-8111-111111111111'),
+        jsonb_build_object('title', 'Subtask B: Solve Ex 4', 'dueDate', '2026-12-21', 'priority', 'medium', 'subjectId', '3a111111-1111-4111-8111-111111111111')
+      )
+    ),
+    'Decompose task: 2 concrete subtasks',
+    'req-t48-decomp-01'
+  ) as res
+)
+insert into _p_refs (k, id, sha)
+select 'decomp_1', (res->>'proposalId')::uuid, res->>'payloadSha256' from p_dec;
+
+select is(
+  jsonb_array_length(
+    public.confirm_ai_action_proposal(
+      (select id from _p_refs where k = 'decomp_1'),
+      (select sha from _p_refs where k = 'decomp_1')
+    )->'createdTaskIds'
+  ),
+  2,
+  'T4.8: decompose_task confirms and returns all 2 createdTaskIds'
+);
+
+select is(
+  (select count(*)::int from public.tasks where owner_id = '1a111111-1111-4111-8111-111111111111' and title in ('Subtask A: Read Theorem 2', 'Subtask B: Solve Ex 4')),
+  2,
+  'T4.8: decompose_task persists both concrete child tasks without dropping any subtask'
+);
+
+-- 9d. Preview & confirm create_exam -> persists kind='exam' in public.calendar_events
+with p_ex as (
+  select public.create_ai_action_proposal(
+    'create_exam',
+    jsonb_build_object(
+      'title', 'Final Signal Exam',
+      'subjectId', '3a111111-1111-4111-8111-111111111111',
+      'startsAt', '2026-12-23T08:00:00Z',
+      'endsAt', '2026-12-23T10:00:00Z',
+      'timeZone', 'UTC',
+      'room', 'Amphi B'
+    ),
+    'Schedule exam: Final Signal Exam',
+    'req-t48-exam-01'
+  ) as res
+)
+insert into _p_refs (k, id, sha)
+select 'exam_1', (res->>'proposalId')::uuid, res->>'payloadSha256' from p_ex;
+
+select is(
+  public.confirm_ai_action_proposal(
+    (select id from _p_refs where k = 'exam_1'),
+    (select sha from _p_refs where k = 'exam_1')
+  )->>'entityType',
+  'calendar_event',
+  'T4.8: create_exam confirms cleanly as calendar_event'
+);
+
+select is(
+  (select kind || '|' || room from public.calendar_events where owner_id = '1a111111-1111-4111-8111-111111111111' and title = 'Final Signal Exam'),
+  'exam|Amphi B',
+  'T4.8: create_exam persists kind=exam and room in public.calendar_events'
+);
+
+-- 9e. Foreign task cannot be refined (cross-tenant isolation)
+select is(
+  public.create_ai_action_proposal(
+    'refine_task',
+    jsonb_build_object(
+      'targetTaskId', '99999999-9999-4999-8999-999999999999',
+      'title', 'Hijack Attempt',
+      'dueDate', '2026-12-22',
+      'priority', 'high'
+    ),
+    'Invalid foreign refine',
+    'req-t48-foreign-01'
+  )->>'error',
+  'task_not_found',
+  'T4.8: refine_task rejects non-owned/non-existent targetTaskId with task_not_found'
+);
+
+-- 9f. S4-F1 regression: decompose_task confirmation MUST be atomic (no partial subtask commits when a later subtask subject is deleted after preview)
+reset role;
+insert into public.subjects (id, owner_id, name, color)
+values ('5c333333-3333-4333-8333-333333333333', '1a111111-1111-4111-8111-111111111111', 'TempSubject', '#10B981');
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+
+with p_dec_atom as (
+  select public.create_ai_action_proposal(
+    'decompose_task',
+    jsonb_build_object(
+      'parentTaskId', '7a111111-1111-4111-8111-111111111111',
+      'subtasks', jsonb_build_array(
+        jsonb_build_object('title', 'Atomic Subtask 1 Valid', 'dueDate', '2026-12-20', 'priority', 'high', 'subjectId', '3a111111-1111-4111-8111-111111111111'),
+        jsonb_build_object('title', 'Atomic Subtask 2 DeletedSubj', 'dueDate', '2026-12-21', 'priority', 'medium', 'subjectId', '5c333333-3333-4333-8333-333333333333')
+      )
+    ),
+    'Decompose atomicity test',
+    'req-t48-decomp-atomic-01'
+  ) as res
+)
+insert into _p_refs (k, id, sha)
+select 'decomp_atomic', (res->>'proposalId')::uuid, res->>'payloadSha256' from p_dec_atom;
+
+-- Delete second subtask's subject between proposal creation and confirmation
+reset role;
+delete from public.subjects where id = '5c333333-3333-4333-8333-333333333333';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+
+select is(
+  public.confirm_ai_action_proposal(
+    (select id from _p_refs where k = 'decomp_atomic'),
+    (select sha from _p_refs where k = 'decomp_atomic')
+  )->>'error',
+  'subject_not_found',
+  'S4-F1: decompose_task confirmation returns subject_not_found when a later subtask subject was deleted'
+);
+
+select is(
+  (select count(*)::int from public.tasks where owner_id = '1a111111-1111-4111-8111-111111111111' and title in ('Atomic Subtask 1 Valid', 'Atomic Subtask 2 DeletedSubj')),
+  0,
+  'S4-F1: decompose_task confirmation leaves 0 orphan subtasks when pre-validation fails on a later subtask'
+);
+
+reset role;
 select * from finish();
 rollback;

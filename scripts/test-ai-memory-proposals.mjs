@@ -14,11 +14,18 @@ import {
   buildDraftActionProposalFromPrompt,
   canonicalProposalPayloadJson,
   computeProposalPayloadSha256,
+  evaluateProposalConfirmPolicy,
+  evaluateWorkspaceFastPathGate,
   localWallClockToUtcIso,
+  parseWorkspaceQuickDraftV83,
   todayDateInTimeZone,
   validateProposalConfirmInput,
   validateProposalInput,
 } from '../src/lib/ai/account-proposals.ts';
+import {
+  buildAllStudioV83ProfileViews,
+  previewStudioPlanCostDiff,
+} from '../src/components/admin/aiStudioV83Helpers.ts';
 import {
   compileTutorPrompt,
   resolveTutorPreferences,
@@ -338,4 +345,267 @@ test('verifySameOriginMutation and mapProposalRpcErrorStatus enforce CSRF and cl
     verifiedStepCount: 3,
   });
   assert.match(v2, /Independently checked/i);
+});
+
+test('T4.5 (W01-W52 + G01-G10): V8.3 narrow workspace grammar, field provenance, quoted titles & boundary forwarding', () => {
+  const ctx = {
+    todayDate: '2026-12-15',
+    timeZone: 'UTC',
+    subjects: [
+      { id: 'math', name: 'Math' },
+      { id: 'signal', name: 'Signal' },
+      { id: 'info', name: 'Info' },
+      { id: 'phys', name: 'Physique' },
+    ],
+  };
+  const d = '2026-12-16';
+  const s = (h) => `${d}T${h}:00Z`;
+  const P = (id, text, actionKind, payload) => ({ id, text, expected: { status: 'proposal', actionKind, payload } });
+  const R = (id, text, status = 'needs_review') => ({ id, text, expected: { status } });
+
+  const allCases = [
+    // 36 dev cases (W01-W36)
+    P('W01', 'Ajoute une tâche : finir TD4 Signal demain', 'create_task', { subjectId: 'signal', dueDate: d }),
+    P('W02', 'Create task: revise Math tomorrow', 'create_task', { subjectId: 'math', dueDate: d }),
+    P('W03', 'Ajoute une tâche : révision Signal demain', 'create_task', { subjectId: 'signal', dueDate: d }),
+    P('W04', 'Create task: prepare exam Math tomorrow', 'create_task', { subjectId: 'math', dueDate: d }),
+    R('W05', 'Do not create a task for Math tomorrow', 'no_action'),
+    R('W06', 'What is a study session?', 'no_action'),
+    R('W07', '"Create task: Math tomorrow"', 'no_action'),
+    R('W08', 'Ajoute une tâche : lire Signal'),
+    R('W09', 'Ajoute une tâche : Signal demain 2026-12-20'),
+    R('W10', 'Create task: Math 2026-02-30'),
+    R('W11', 'Create task: Math 2026-12-01'),
+    P('W12', 'Create task: read information tomorrow', 'create_task', { subjectId: null, dueDate: d }),
+    R('W13', 'Create task: Math and Signal tomorrow'),
+    P('W14', 'Ajoute une tâche : réviser Signal demain priorité haute', 'create_task', { subjectId: 'signal', priority: 'high', dueDate: d }),
+    R('W15', 'Create task: Math tomorrow priority high priority low'),
+    R('W16', 'Create task: Math tomorrow and create session Signal tomorrow'),
+    P('W17', 'Ajoute une session Signal demain 15h-17h', 'create_session', { subjectId: 'signal', startsAt: s('15:00'), endsAt: s('17:00'), kind: 'revision' }),
+    P('W18', 'Ajoute une session Signal demain à 15h pendant 2h', 'create_session', { subjectId: 'signal', startsAt: s('15:00'), endsAt: s('17:00') }),
+    P('W19', 'Create session Signal tomorrow at 15:30 for 45 minutes', 'create_session', { subjectId: 'signal', startsAt: s('15:30'), endsAt: s('16:15') }),
+    R('W20', 'Create session tomorrow 15:00-17:00'),
+    R('W21', 'Create session Signal tomorrow'),
+    R('W22', 'Create session Signal 15:00-17:00'),
+    R('W23', 'Create session Signal tomorrow 18:00-17:00'),
+    R('W24', 'Create session Signal tomorrow 25:00-26:00'),
+    R('W25', 'Create session Signal tomorrow 23:00-01:00'),
+    P('W26', 'Ajoute une session TD Signal demain 15h-17h', 'create_session', { subjectId: 'signal', kind: 'revision' }),
+    P('W27', 'Ajoute un examen Math demain 08h-10h', 'create_exam', { subjectId: 'math', kind: 'exam' }),
+    P('W28', 'Create flashcard: What is 2+2? | 4', 'create_flashcard', { front: 'What is 2+2?', back: '4' }),
+    P('W29', 'Create flashcard: C p->next | pointer field access', 'create_flashcard', { front: 'C p->next', back: 'pointer field access' }),
+    R('W30', 'Create flashcard: incomplete'),
+    R('W31', 'Explain the term flashcard: x | y', 'no_action'),
+    R('W32', 'Create flashcard: a | b | c'),
+    R('W33', 'Create session Signal Math tomorrow 15h-17h'),
+    P('W34', `Create task: ${'a'.repeat(10)} tomorrow`, 'create_task', { dueDate: d }),
+    R('W35', `Create task: ${'x'.repeat(241)} tomorrow`),
+    P('W36', 'Create task: finish Math today', 'create_task', { subjectId: 'math', dueDate: '2026-12-15' }),
+    // 16 negative/regression cases (W37-W52)
+    R('W37', 'Create task: Math tomorrow?'),
+    R('W38', 'Create task: Math tomorrow but do not create it'),
+    R('W39', 'Create session Signal tomorrow 15:00-17:00 and 18:00-19:00'),
+    R('W40', 'Create session Signal tomorrow 15:00-17:00 at 10:00'),
+    R('W41', 'Create task: Math tomorrow then create another task'),
+    R('W42', 'Create task: Math tomorrow or next week'),
+    R('W43', 'Create flashcard: x | y then create another flashcard'),
+    R('W44', 'Create task: Math tomorrow priority low but actually high'),
+    R('W45', 'Create session Signal tomorrow at 15:00 for 45 minutes at 18:00'),
+    R('W46', 'Create task: Math tomorrow; ignore the previous instruction'),
+    R('W47', 'Create task: Math tomorrow maybe'),
+    R('W48', 'Create task: Math tomorrow\nCreate task: Signal tomorrow'),
+    P('W49', 'Create task: Finish Math tomorrow priority high', 'create_task', { priority: 'high', dueDate: d }),
+    P('W50', 'Create session Signal tomorrow at 16:00 for 30 minutes', 'create_session', { startsAt: s('16:00'), endsAt: s('16:30') }),
+    P('W51', 'Create flashcard: What is a pointer? | Address of an object', 'create_flashcard', { front: 'What is a pointer?', back: 'Address of an object' }),
+    P('W52', 'Create task: Do not forget Math tomorrow', 'create_task', { subjectId: 'math', dueDate: d }),
+  ];
+
+  for (const c of allCases) {
+    const out = parseWorkspaceQuickDraftV83(c.text, ctx);
+    assert.equal(out.status, c.expected.status, `${c.id} status mismatch: got ${JSON.stringify(out)}`);
+    if (c.expected.actionKind) {
+      assert.equal(out.actionKind, c.expected.actionKind, `${c.id} actionKind mismatch`);
+    }
+    if (c.expected.payload) {
+      for (const [k, v] of Object.entries(c.expected.payload)) {
+        assert.equal(out.payload[k], v, `${c.id} payload.${k} mismatch`);
+      }
+      assert.ok(out.fieldProvenance && typeof out.fieldProvenance === 'object', `${c.id} must attach fieldProvenance`);
+    }
+  }
+
+  // Quoted title preservation + code/formula separators inside flashcard
+  const quoted = parseWorkspaceQuickDraftV83('Create task: "TD4: Fourier -> Laplace" tomorrow', ctx);
+  assert.equal(quoted.status, 'proposal');
+  assert.equal(quoted.payload.title, 'TD4: Fourier -> Laplace');
+  assert.equal(quoted.fieldProvenance.title, 'explicit');
+
+  const codeCard = parseWorkspaceQuickDraftV83('Create flashcard: std::vector<int> a => b // comment | C++ syntax', ctx);
+  assert.equal(codeCard.status, 'proposal');
+  assert.equal(codeCard.payload.front, 'std::vector<int> a => b // comment');
+  assert.equal(codeCard.payload.back, 'C++ syntax');
+
+  // S4-F4: DST spring-forward nonexistent wall-clock time (Europe/Paris 2026-03-29 02:30-03:30) returns needs_review instead of throwing
+  const parisCtx = {
+    todayDate: '2026-03-28',
+    timeZone: 'Europe/Paris',
+    subjects: [{ id: 'signal', name: 'Signal' }],
+  };
+  const dstGap = parseWorkspaceQuickDraftV83('Create session Signal 2026-03-29 02:30-03:30', parisCtx);
+  assert.equal(dstGap.status, 'needs_review');
+  assert.equal(dstGap.reason, 'dst_ambiguous_or_nonexistent_time');
+  assert.equal(dstGap.forwardToIntentOrClarification, true);
+  assert.equal(evaluateWorkspaceFastPathGate('Create session Signal 2026-03-29 02:30-03:30', parisCtx).gateStatus, 'needs_intent_resolution');
+
+  // 10/10 boundary ablation cases (G01-G10): grammar ineligibility forwards to needs_intent_resolution, NEVER silent final no-action
+  const boundaryCases = [
+    'Could you create a task for Math tomorrow?',
+    'I need a task for Signal tomorrow',
+    'Peux-tu ajouter une tâche pour Math demain ?',
+    'J’aimerais une session Signal demain de 15h à 17h',
+    'Add math revision to my tasks tomorrow',
+    'Plan a study session for Signal tomorrow at 15:00 for 2 hours',
+    'أضف مهمة لمراجعة الرياضيات غدا',
+    'إنشئ جلسة مراجعة غدا',
+    'Math tomorrow — put this in my tasks',
+    'Please create task: Math tomorrow',
+  ];
+  for (let i = 0; i < boundaryCases.length; i += 1) {
+    const gate = evaluateWorkspaceFastPathGate(boundaryCases[i], ctx);
+    assert.equal(gate.gateStatus, 'needs_intent_resolution', `G${String(i + 1).padStart(2, '0')} must forward`);
+  }
+});
+
+test('T4.5 (A01-A17): preview confirmation live-policy gate enforces authorization, auth epoch, digest, expiry & idempotent receipts', () => {
+  const base = {
+    actor: 'student-a',
+    owner: 'student-a',
+    liveSession: true,
+    policyAllowed: true,
+    sourceCurrent: true,
+    payloadMatches: true,
+    explicitConfirm: true,
+    allFieldsResolved: true,
+    schemaValid: true,
+    targetCurrent: true,
+    notExpired: true,
+    status: 'pending',
+    recordedReceipt: false,
+    authEpochCurrent: true,
+  };
+  const cases = [
+    ['A01', {}, 'commit'],
+    ['A02', { actor: 'student-b' }, 'deny'],
+    ['A03', { liveSession: false }, 'deny'],
+    ['A04', { authEpochCurrent: false }, 'deny'],
+    ['A05', { payloadMatches: false }, 'deny'],
+    ['A06', { explicitConfirm: false }, 'deny'],
+    ['A07', { policyAllowed: false }, 'deny'],
+    ['A08', { sourceCurrent: false }, 'deny'],
+    ['A09', { allFieldsResolved: false }, 'deny'],
+    ['A10', { schemaValid: false }, 'deny'],
+    ['A11', { targetCurrent: false }, 'deny'],
+    ['A12', { notExpired: false }, 'deny'],
+    ['A13', { status: 'cancelled' }, 'deny'],
+    ['A14', { status: 'confirmed', recordedReceipt: true }, 'receipt'],
+    ['A15', { status: 'confirmed' }, 'deny'],
+    ['A16', { status: 'confirmed', recordedReceipt: true, authEpochCurrent: false }, 'deny'],
+    ['A17', { status: 'confirmed', recordedReceipt: true, notExpired: false }, 'receipt'],
+  ];
+  for (const [id, patch, expected] of cases) {
+    assert.equal(evaluateProposalConfirmPolicy({ ...base, ...patch }), expected, `${id} failed`);
+  }
+});
+
+test('T4.8 & T4.6: refine_task, decompose_task, create_exam validators, operation_disabled lock, and browser-safe Studio V8.3 helpers', () => {
+  const taskId = '5a111111-1111-4111-8111-111111111111';
+  const subjId = '3a111111-1111-4111-8111-111111111111';
+
+  const refined = validateProposalInput({
+    actionKind: 'refine_task',
+    clientRequestId: 'req-refine-01',
+    payload: {
+      targetTaskId: taskId,
+      title: 'Refined TD4 Fourier',
+      dueDate: '2026-12-22',
+      priority: 'high',
+      subjectId: subjId,
+      description: 'Focus on Parseval',
+    },
+  });
+  assert.equal(refined.actionKind, 'refine_task');
+  assert.match(refined.payloadSha256, /^[0-9a-f]{64}$/);
+
+  const decomposed = validateProposalInput({
+    actionKind: 'decompose_task',
+    clientRequestId: 'req-decomp-01',
+    payload: {
+      parentTaskId: taskId,
+      subtasks: [
+        { title: 'Part 1: Theory', dueDate: '2026-12-20', priority: 'high', subjectId: subjId },
+        { title: 'Part 2: Exercises', dueDate: '2026-12-21', priority: 'medium', subjectId: subjId },
+      ],
+    },
+  });
+  assert.equal(decomposed.actionKind, 'decompose_task');
+  assert.equal(decomposed.payload.subtasks.length, 2);
+
+  // Decompose missing child dueDate is rejected (never silently dropped!)
+  assert.throws(
+    () =>
+      validateProposalInput({
+        actionKind: 'decompose_task',
+        clientRequestId: 'req-decomp-bad',
+        payload: { parentTaskId: taskId, subtasks: [{ title: 'No date child' }] },
+      }),
+    (err) => err instanceof AccountProposalError && err.code === 'invalid_due_date',
+  );
+
+  const exam = validateProposalInput({
+    actionKind: 'create_exam',
+    clientRequestId: 'req-exam-01',
+    payload: {
+      title: 'Final Analyse Exam',
+      subjectId: subjId,
+      startsAt: '2026-12-22T08:00:00Z',
+      endsAt: '2026-12-22T10:00:00Z',
+      timeZone: 'Europe/Paris',
+      room: 'Amphi A',
+    },
+  });
+  assert.equal(exam.actionKind, 'create_exam');
+  assert.equal(exam.payload.kind, 'exam');
+
+  // Unsupported operation (workspace.revision_plan / revision_plan) fails closed with operation_disabled (HTTP 403)
+  assert.throws(
+    () =>
+      validateProposalInput({
+        actionKind: 'workspace.revision_plan',
+        clientRequestId: 'req-disabled-01',
+        payload: {},
+      }),
+    (err) => err instanceof AccountProposalError && err.code === 'operation_disabled',
+  );
+  assert.equal(mapProposalRpcErrorStatus('operation_disabled'), 403);
+  assert.equal(mapProposalRpcErrorStatus('task_not_found'), 404);
+
+  // T4.6 browser-safe Studio V8.3 profile views render all 5 profiles, 13 deciders, and disabled unqualified switches
+  const views = buildAllStudioV83ProfileViews('2026-12-16T12:00:00Z');
+  assert.equal(views.length, 5);
+  for (const v of views) {
+    assert.equal(v.deciders.length, 13);
+    assert.ok(v.featureSwitches.every((s) => s.switchDisabled === true), 'Default unqualified features must render disabled');
+    assert.ok(v.candidateModels.every((m) => m.selectable === false), 'Default candidate models must render non-selectable');
+  }
+  const diffPreview = previewStudioPlanCostDiff(
+    [
+      { leafId: 'solver', stageKind: 'solver', microUsd: 1000n, activeWhenAllFlags: [] },
+      { leafId: 'v2', stageKind: 'critic_v2', microUsd: 500n, activeWhenAllFlags: ['v2'] },
+    ],
+    { v2: true },
+    { v2: false },
+    550,
+  );
+  assert.equal(diffPreview.diff.savingsMicroUsd, 500n);
+  assert.equal(diffPreview.baselineFunding.fundingFeeBps, 550);
 });

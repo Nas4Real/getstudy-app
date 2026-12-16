@@ -1,3 +1,9 @@
+import {
+  AI_PROFILE_IDS,
+  validateDeciderPolicies,
+  validatePolicyGraph,
+} from './policy-compiler.ts';
+
 const APPROVED_BUILTIN_SKILL_IDS = new Set<string>(['course_explainer_v1']);
 const ROUTING_ENDPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
@@ -208,6 +214,26 @@ export function validateStudioConfig(raw: unknown): { readonly valid: boolean; r
     for (const flag of ['accountWritesEnabled', 'deepRouteEnabled', 'visualRouteEnabled', 'voiceEnabled', 'memoryEnabled']) {
       if (d[flag] !== false) {
         errors.push(`deferred capability ${flag} must remain false in MVP`);
+      }
+    }
+  }
+
+  // Optional V8.3 policy extension block (Sprint 4 T4.1/T4.7): validated strictly when present
+  if (obj.v83Policy !== undefined) {
+    if (!obj.v83Policy || typeof obj.v83Policy !== 'object' || Array.isArray(obj.v83Policy)) {
+      errors.push('v83Policy must be an object when provided');
+    } else {
+      const p = obj.v83Policy as Record<string, unknown>;
+      if (typeof p.activeProfile !== 'string' || !(AI_PROFILE_IDS as readonly string[]).includes(p.activeProfile)) {
+        errors.push('v83Policy.activeProfile must be one of lean|affordable|premium|adaptive|custom');
+      }
+      if (p.deciders !== undefined) {
+        const dRes = validateDeciderPolicies(p.deciders);
+        if (!dRes.valid) errors.push(...dRes.errors.map((e) => `v83Policy.${e}`));
+      }
+      if (p.featureGraph !== undefined) {
+        const gRes = validatePolicyGraph(p.featureGraph);
+        if (!gRes.valid) errors.push(...gRes.errors.map((e) => `v83Policy.featureGraph: ${e}`));
       }
     }
   }

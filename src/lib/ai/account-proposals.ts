@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import { Temporal } from '@js-temporal/polyfill';
 import { canonicalSnapshotJson } from './account-reads.ts';
 
-export type ActionProposalKind = 'create_task' | 'create_session' | 'create_flashcard';
+export type ActionProposalKind =
+  | 'create_task'
+  | 'refine_task'
+  | 'decompose_task'
+  | 'create_session'
+  | 'create_exam'
+  | 'create_flashcard';
 export type ActionProposalStatus = 'pending' | 'confirmed' | 'cancelled' | 'expired';
 
 export interface TaskProposalPayload {
@@ -11,6 +17,20 @@ export interface TaskProposalPayload {
   readonly priority: 'high' | 'medium' | 'low';
   readonly subjectId: string | null;
   readonly title: string;
+}
+
+export interface RefineTaskProposalPayload {
+  readonly description: string | null;
+  readonly dueDate: string; // YYYY-MM-DD
+  readonly priority: 'high' | 'medium' | 'low';
+  readonly subjectId: string | null;
+  readonly targetTaskId: string;
+  readonly title: string;
+}
+
+export interface DecomposeTaskProposalPayload {
+  readonly parentTaskId: string;
+  readonly subtasks: readonly TaskProposalPayload[];
 }
 
 export interface SessionProposalPayload {
@@ -22,6 +42,10 @@ export interface SessionProposalPayload {
   readonly subjectId: string;
   readonly timeZone: string;
   readonly title: string;
+}
+
+export interface ExamProposalPayload extends SessionProposalPayload {
+  readonly kind: 'exam';
 }
 
 export interface FlashcardProposalPayload {
@@ -36,7 +60,10 @@ export interface FlashcardProposalPayload {
 
 export type CanonicalProposalPayload =
   | TaskProposalPayload
+  | RefineTaskProposalPayload
+  | DecomposeTaskProposalPayload
   | SessionProposalPayload
+  | ExamProposalPayload
   | FlashcardProposalPayload;
 
 export interface ValidatedProposalInput {
@@ -81,7 +108,19 @@ const TZ_RE = /^[A-Za-z][A-Za-z0-9_/+-]{0,63}$/;
 const REQ_ID_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
-const ALLOWED_KINDS = new Set<string>(['create_task', 'create_session', 'create_flashcard']);
+const ALLOWED_KINDS = new Set<string>([
+  'create_task',
+  'refine_task',
+  'decompose_task',
+  'create_session',
+  'create_exam',
+  'create_flashcard',
+]);
+export const UNSUPPORTED_WORKSPACE_OPERATIONS = new Set<string>([
+  'revision_plan',
+  'workspace.revision_plan',
+  'create_revision_plan',
+]);
 const ALLOWED_PRIORITIES = new Set<string>(['high', 'medium', 'low']);
 const ALLOWED_SESSION_KINDS = new Set<string>(['revision', 'university', 'exam']);
 
@@ -270,8 +309,14 @@ export function validateProposalInput(raw: unknown): ValidatedProposalInput {
   }
   const obj = raw as Record<string, unknown>;
 
+  if (typeof obj.actionKind === 'string' && UNSUPPORTED_WORKSPACE_OPERATIONS.has(obj.actionKind)) {
+    throw new AccountProposalError('operation_disabled', `Workspace operation ${obj.actionKind} is disabled`);
+  }
   if (typeof obj.actionKind !== 'string' || !ALLOWED_KINDS.has(obj.actionKind)) {
-    throw new AccountProposalError('invalid_action_kind', 'actionKind must be create_task, create_session, or create_flashcard');
+    throw new AccountProposalError(
+      'invalid_action_kind',
+      'actionKind must be create_task, refine_task, decompose_task, create_session, create_exam, or create_flashcard',
+    );
   }
   const actionKind = obj.actionKind as ActionProposalKind;
 
@@ -320,12 +365,101 @@ export function validateProposalInput(raw: unknown): ValidatedProposalInput {
       title,
     };
     defaultSummary = deriveSingleLineSummary('Create task: ', `${title} (${dueDate})`, 200);
-  } else if (actionKind === 'create_session') {
+  } else if (actionKind === 'refine_task') {
+    const targetTaskId = validateOptionalUuid(p.targetTaskId, 'invalid_target_task_id');
+    if (!targetTaskId) {
+      throw new AccountProposalError('invalid_target_task_id', 'targetTaskId UUID is required for refine_task');
+    }
+    const title = typeof p.title === 'string' ? p.title.trim() : '';
+    if ([...title].length < 1 || [...title].length > 240 || hasNullOrBadControl(title, false)) {
+      throw new AccountProposalError('invalid_task_title', 'Task title must be 1..240 characters');
+    }
+    const dueDate = validateCalendarDate(p.dueDate, 'invalid_due_date');
+    const priority = p.priority === undefined || p.priority === null ? 'medium' : p.priority;
+    if (typeof priority !== 'string' || !ALLOWED_PRIORITIES.has(priority)) {
+      throw new AccountProposalError('invalid_priority', 'Priority must be high, medium, or low');
+    }
+    const subjectId = validateOptionalUuid(p.subjectId, 'invalid_subject_id');
+    const rawDesc = p.description === undefined || p.description === null ? '' : p.description;
+    if (typeof rawDesc !== 'string') {
+      throw new AccountProposalError('invalid_description', 'Description must be a string');
+    }
+    const trimmedDesc = rawDesc.trim();
+    if ([...trimmedDesc].length > 2000 || hasNullOrBadControl(trimmedDesc, true)) {
+      throw new AccountProposalError('invalid_description', 'Description exceeds 2000 characters');
+    }
+    const description = trimmedDesc.length > 0 ? trimmedDesc : null;
+
+    canonicalPayload = {
+      description,
+      dueDate,
+      priority: priority as 'high' | 'medium' | 'low',
+      subjectId,
+      targetTaskId,
+      title,
+    };
+    defaultSummary = deriveSingleLineSummary('Refine task: ', `${title} (${dueDate})`, 200);
+  } else if (actionKind === 'decompose_task') {
+    const parentTaskId = validateOptionalUuid(p.parentTaskId, 'invalid_parent_task_id');
+    if (!parentTaskId) {
+      throw new AccountProposalError('invalid_parent_task_id', 'parentTaskId UUID is required for decompose_task');
+    }
+    if (!Array.isArray(p.subtasks) || p.subtasks.length < 1 || p.subtasks.length > 8) {
+      throw new AccountProposalError('invalid_subtasks', 'decompose_task requires 1..8 concrete subtasks');
+    }
+    const subtasks: TaskProposalPayload[] = [];
+    for (const rawSub of p.subtasks) {
+      if (!rawSub || typeof rawSub !== 'object' || Array.isArray(rawSub)) {
+        throw new AccountProposalError('invalid_subtasks', 'Each subtask must be an object');
+      }
+      const s = rawSub as Record<string, unknown>;
+      const sTitle = typeof s.title === 'string' ? s.title.trim() : '';
+      if ([...sTitle].length < 1 || [...sTitle].length > 240 || hasNullOrBadControl(sTitle, false)) {
+        throw new AccountProposalError('invalid_task_title', 'Subtask title must be 1..240 characters');
+      }
+      const sDueDate = validateCalendarDate(s.dueDate, 'invalid_due_date');
+      const sPriority = s.priority === undefined || s.priority === null ? 'medium' : s.priority;
+      if (typeof sPriority !== 'string' || !ALLOWED_PRIORITIES.has(sPriority)) {
+        throw new AccountProposalError('invalid_priority', 'Priority must be high, medium, or low');
+      }
+      const sSubjectId = validateOptionalUuid(s.subjectId, 'invalid_subject_id');
+      const sRawDesc = s.description === undefined || s.description === null ? '' : s.description;
+      if (typeof sRawDesc !== 'string') {
+        throw new AccountProposalError('invalid_description', 'Description must be a string');
+      }
+      const sTrimmedDesc = sRawDesc.trim();
+      if ([...sTrimmedDesc].length > 2000 || hasNullOrBadControl(sTrimmedDesc, true)) {
+        throw new AccountProposalError('invalid_description', 'Description exceeds 2000 characters');
+      }
+      subtasks.push({
+        description: sTrimmedDesc.length > 0 ? sTrimmedDesc : null,
+        dueDate: sDueDate,
+        priority: sPriority as 'high' | 'medium' | 'low',
+        subjectId: sSubjectId,
+        title: sTitle,
+      });
+    }
+    canonicalPayload = {
+      parentTaskId,
+      subtasks,
+    };
+    defaultSummary = deriveSingleLineSummary('Decompose task: ', `${subtasks.length} concrete subtasks`, 200);
+  } else if (actionKind === 'create_session' || actionKind === 'create_exam') {
     const title = typeof p.title === 'string' ? p.title.trim() : '';
     if ([...title].length < 1 || [...title].length > 240 || hasNullOrBadControl(title, false)) {
       throw new AccountProposalError('invalid_session_title', 'Session title must be 1..240 characters');
     }
-    const kind = p.kind === undefined || p.kind === null ? 'revision' : p.kind;
+    const kind =
+      actionKind === 'create_exam'
+        ? p.kind === undefined || p.kind === null
+          ? 'exam'
+          : p.kind
+        : p.kind === undefined || p.kind === null
+          ? 'revision'
+          : p.kind;
+    if (actionKind === 'create_exam' && kind !== 'exam') {
+      throw new AccountProposalError('invalid_session_kind', 'create_exam requires kind to be exam');
+    }
     if (typeof kind !== 'string' || !ALLOWED_SESSION_KINDS.has(kind)) {
       throw new AccountProposalError('invalid_session_kind', 'Session kind must be revision, university, or exam');
     }
@@ -648,4 +782,369 @@ export function buildDraftActionProposalFromPrompt(
   }
 
   return null;
+}
+
+// ============================================================================
+// Sprint 4 (T4.5 / F01, F49, F52): V8.3 Narrow Workspace Grammar, Per-Field
+// Provenance & Live-Policy Preview/Confirm Gate (`W01–W52`, `G01–G10`, `A01–A17`)
+// ============================================================================
+
+export type FieldProvenance =
+  | 'explicit'
+  | 'derived_explicit'
+  | 'confirmed_context'
+  | 'disclosed_default'
+  | 'suggestion'
+  | 'missing';
+
+export type WorkspaceNarrowParseResult =
+  | {
+      readonly status: 'proposal';
+      readonly actionKind: 'create_task' | 'create_session' | 'create_exam' | 'create_flashcard';
+      readonly payload: CanonicalProposalPayload;
+      readonly summary: string;
+      readonly fieldProvenance: Readonly<Record<string, FieldProvenance>>;
+      readonly warnings: readonly string[];
+    }
+  | {
+      readonly status: 'needs_review';
+      readonly reason: string;
+      readonly forwardToIntentOrClarification: true;
+    }
+  | {
+      readonly status: 'no_action';
+      readonly reason: string;
+    };
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * V8.3 Narrow Deterministic Command Grammar (porting `workspace_replay.mjs` challengerV2):
+ *   - Requires an explicit imperative verb at the start before a supported action keyword.
+ *   - Rejects complex, negated, quoted, interrogative, multi-action, conflicting-date,
+ *     past-date, multi-time, or ambiguous-subject inputs to `needs_review` (NEVER silently
+ *     guesses subject[0] or 14:00 defaults, and NEVER silently truncates beyond limits).
+ *   - Preserves exact user-quoted titles (`"name it exactly ..."`) and code/formula operators
+ *     (`->`, `=>`, `::`, `//`) inside flashcards by splitting ONLY on ` | `.
+ *   - Attaches per-field provenance (`explicit`, `derived_explicit`, `disclosed_default`, `missing`).
+ */
+export function parseWorkspaceQuickDraftV83(
+  rawText: string,
+  context: DraftPromptContext,
+): WorkspaceNarrowParseResult {
+  if (typeof rawText !== 'string') {
+    return { status: 'needs_review', reason: 'invalid', forwardToIntentOrClarification: true };
+  }
+  const s = rawText.trim();
+  if (!s || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s)) {
+    return { status: 'needs_review', reason: 'invalid', forwardToIntentOrClarification: true };
+  }
+  const today = validateCalendarDate(context.todayDate, 'invalid_due_date');
+  const timeZone = validateTimeZone(context.timeZone);
+  const f = foldForMatch(s);
+
+  const cmd =
+    /^(?:ajoute|cree|add|create|schedule|planifie)\s+(?:(?:une|un|a|new)\s+)?(tache|task|session|seance|examen|exam|flashcard|fiche memo)\b\s*:?\s*/.exec(
+      f,
+    );
+  if (!cmd) {
+    if (/^(?:ajoute|cree|add|create|schedule|planifie)\b/.test(f)) {
+      return { status: 'needs_review', reason: 'unsupported_command', forwardToIntentOrClarification: true };
+    }
+    return { status: 'no_action', reason: 'not_explicit_imperative_command' };
+  }
+
+  const kindToken = cmd[1];
+  const raw = s.slice(cmd[0].length);
+  const body = foldForMatch(raw);
+
+  // Complex, multi-action, hesitant, or prompt-injection clauses route to needs_review.
+  if (/\b(?:et (?:ajoute|cree|planifie)|and (?:add|create|schedule))\b/.test(body)) {
+    return { status: 'needs_review', reason: 'multiple_actions', forwardToIntentOrClarification: true };
+  }
+  if (
+    /\b(?:then|puis|or|ou|maybe|peut-etre|but actually|mais finalement|do not create|ne cree pas|ignore the previous)\b/.test(
+      f,
+    )
+  ) {
+    return { status: 'needs_review', reason: 'complex_or_conflicting', forwardToIntentOrClarification: true };
+  }
+
+  // Whole-word subject matching (prevents "information" matching "Info", catches ambiguous multi-subjects).
+  const matchedSubjects = context.subjects.filter((x) => {
+    const foldedName = foldForMatch(x.name).trim();
+    if (foldedName.length < 2) return false;
+    return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(foldedName)}(?![\\p{L}\\p{N}_])`, 'u').test(body);
+  });
+  if (matchedSubjects.length > 1) {
+    return { status: 'needs_review', reason: 'ambiguous_subject', forwardToIntentOrClarification: true };
+  }
+  const subject = matchedSubjects[0] ?? null;
+
+  // 1. Flashcard: split ONLY on ` | ` so code/formula operators (`->`, `=>`, `::`, `//`) survive intact!
+  if (kindToken === 'flashcard' || kindToken === 'fiche memo') {
+    const parts = raw.split(' | ');
+    if (parts.length !== 2 || parts.some((x) => !x.trim())) {
+      return { status: 'needs_review', reason: 'flashcard_fields', forwardToIntentOrClarification: true };
+    }
+    const front = parts[0].trim();
+    const back = parts[1].trim();
+    if ([...front].length > 2000 || [...back].length > 4000) {
+      return { status: 'needs_review', reason: 'length', forwardToIntentOrClarification: true };
+    }
+    const payload: FlashcardProposalPayload = {
+      back,
+      chapterNumber: null,
+      formula: null,
+      front,
+      note: '',
+      subjectId: subject?.id ?? null,
+      tags: ['Active Recall'],
+    };
+    return {
+      status: 'proposal',
+      actionKind: 'create_flashcard',
+      payload,
+      summary: deriveSingleLineSummary('Create flashcard: ', front, 80),
+      fieldProvenance: {
+        front: 'explicit',
+        back: 'explicit',
+        subjectId: subject ? 'explicit' : 'missing',
+        tags: 'disclosed_default',
+      },
+      warnings: [],
+    };
+  }
+
+  // Non-flashcard commands cannot contain `?`, `;`, or newlines in the narrow grammar.
+  if (/[?;\n]/.test(s)) {
+    return { status: 'needs_review', reason: 'compound_or_interrogative', forwardToIntentOrClarification: true };
+  }
+
+  // Match EXACTLY ONE explicit supported date (never guess missing date or silently drop conflicts!).
+  const dateMatches = [...body.matchAll(/\b(?:\d{4}-\d{2}-\d{2}|demain|tomorrow|aujourd'hui|today)\b/g)];
+  if (dateMatches.length !== 1) {
+    return { status: 'needs_review', reason: 'date_missing_or_conflict', forwardToIntentOrClarification: true };
+  }
+  const dateTok = dateMatches[0][0];
+  let resolvedDate: string;
+  let dateProvenance: FieldProvenance;
+  try {
+    if (/^\d{4}-/.test(dateTok)) {
+      resolvedDate = validateCalendarDate(dateTok, 'invalid_due_date');
+      dateProvenance = 'explicit';
+    } else {
+      resolvedDate = addDaysToDate(today, /demain|tomorrow/.test(dateTok) ? 1 : 0);
+      dateProvenance = 'derived_explicit';
+    }
+  } catch {
+    return { status: 'needs_review', reason: 'invalid_date', forwardToIntentOrClarification: true };
+  }
+  if (resolvedDate < today) {
+    return { status: 'needs_review', reason: 'past_date', forwardToIntentOrClarification: true };
+  }
+
+  // 2. Task
+  if (kindToken === 'task' || kindToken === 'tache') {
+    const priorities = [
+      ...body.matchAll(/\b(?:priorite|priority)\s*:?\s*(haute|moyenne|basse|high|medium|low)\b/g),
+    ].map((m) => ({ haute: 'high', moyenne: 'medium', basse: 'low' }[m[1]] ?? m[1]));
+    if (new Set(priorities).size > 1) {
+      return { status: 'needs_review', reason: 'priority_conflict', forwardToIntentOrClarification: true };
+    }
+    const resolvedPriority = (priorities[0] ?? 'medium') as 'high' | 'medium' | 'low';
+
+    // Preserve exact user-quoted title if supplied (`"..."` or `«...»`), otherwise strip date/priority markers cleanly.
+    const quotedMatch = raw.match(/(?:"([^"]{1,240})"|«([^»]{1,240})»)/);
+    const title = quotedMatch
+      ? (quotedMatch[1] ?? quotedMatch[2] ?? '').trim()
+      : raw
+          .replace(/\b(?:pour|for|due on|on)?\s*(?:\d{4}-\d{2}-\d{2}|demain|tomorrow|aujourd'hui|today)\b/gi, '')
+          .replace(/\b(?:priorit[eé]|priority)\s*:?\s*(?:haute|moyenne|basse|high|medium|low)\b/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+    if (!title || [...title].length > 240) {
+      return { status: 'needs_review', reason: 'title_missing_or_long', forwardToIntentOrClarification: true };
+    }
+    const payload: TaskProposalPayload = {
+      description: null,
+      dueDate: resolvedDate,
+      priority: resolvedPriority,
+      subjectId: subject?.id ?? null,
+      title,
+    };
+    return {
+      status: 'proposal',
+      actionKind: 'create_task',
+      payload,
+      summary: deriveSingleLineSummary('Create task: ', `${title} (${resolvedDate})`, 200),
+      fieldProvenance: {
+        title: 'explicit',
+        dueDate: dateProvenance,
+        priority: priorities.length > 0 ? 'explicit' : 'disclosed_default',
+        subjectId: subject ? 'explicit' : 'missing',
+      },
+      warnings: priorities.length === 0 ? ['Priority defaulted to medium (disclosed default).'] : [],
+    };
+  }
+
+  // 3. Session / Exam (requires explicit subject & unambiguous time range or start+duration — NEVER silently defaults to subject[0] or 14:00!)
+  if (!subject) {
+    return { status: 'needs_review', reason: 'subject_required', forwardToIntentOrClarification: true };
+  }
+  const range = body.match(/\b(\d{1,2})(?:h|:)(\d{2})?\s*(?:-|a|to)\s*(\d{1,2})(?:h|:)(\d{2})?\b/);
+  const duration = body.match(
+    /\b(?:a|at)\s+(\d{1,2})(?:h|:)(\d{2})?\s+(?:pendant|for)\s+(\d{1,3})\s*(h|hours?|heures?|min|minutes?)\b/,
+  );
+  if (Boolean(range) === Boolean(duration)) {
+    return { status: 'needs_review', reason: 'time_missing_or_conflict', forwardToIntentOrClarification: true };
+  }
+  const explicitTimes = [...f.matchAll(/\b\d{1,2}(?:h|:)\d{0,2}\b/g)];
+  const hasRangeToken = /\b\d{1,2}(?:h|:)\d{0,2}\s*(?:-|a|to)\s*\d{1,2}(?:h|:)\d{0,2}\b/.test(f);
+  if (
+    hasRangeToken
+      ? explicitTimes.length !== 2
+      : explicitTimes.length > (/\b(?:pendant|for)\s+\d+\s*h\b/.test(f) ? 2 : 1)
+  ) {
+    return { status: 'needs_review', reason: 'multiple_times', forwardToIntentOrClarification: true };
+  }
+
+  const toMin = (hStr: string, mStr?: string) => {
+    const h = Number(hStr);
+    const mi = mStr ? Number(mStr) : 0;
+    return h <= 23 && mi <= 59 ? h * 60 + mi : Number.NaN;
+  };
+  const activeMatch = (range ?? duration)!;
+  const startMin = toMin(activeMatch[1], activeMatch[2]);
+  const endMin = range
+    ? toMin(range[3], range[4])
+    : startMin + Number(duration![3]) * (/^(h|hour|heure)/.test(duration![4]) ? 60 : 1);
+  if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin || endMin >= 1440) {
+    return { status: 'needs_review', reason: 'time_outside_narrow_grammar', forwardToIntentOrClarification: true };
+  }
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  let startsAt: string;
+  let endsAt: string;
+  try {
+    startsAt = localWallClockToUtcIso(
+      resolvedDate,
+      `${pad(Math.floor(startMin / 60))}:${pad(startMin % 60)}`,
+      timeZone,
+    );
+    endsAt = localWallClockToUtcIso(
+      resolvedDate,
+      `${pad(Math.floor(endMin / 60))}:${pad(endMin % 60)}`,
+      timeZone,
+    );
+  } catch {
+    return {
+      status: 'needs_review',
+      reason: 'dst_ambiguous_or_nonexistent_time',
+      forwardToIntentOrClarification: true,
+    };
+  }
+  const isExam = /^(exam|examen)$/.test(kindToken);
+  const sessionKind: 'exam' | 'revision' = isExam ? 'exam' : 'revision';
+  const title = isExam ? `Exam — ${subject.name}` : `Revision — ${subject.name}`;
+
+  const payload: SessionProposalPayload = {
+    description: null,
+    endsAt,
+    kind: sessionKind,
+    room: null,
+    startsAt,
+    subjectId: subject.id,
+    timeZone,
+    title,
+  };
+  return {
+    status: 'proposal',
+    actionKind: isExam ? 'create_exam' : 'create_session',
+    payload,
+    summary: deriveSingleLineSummary(isExam ? 'Schedule exam: ' : 'Schedule revision: ', title, 200),
+    fieldProvenance: {
+      subjectId: 'explicit',
+      startsAt: 'derived_explicit',
+      endsAt: 'derived_explicit',
+      timeZone: 'confirmed_context',
+      kind: 'explicit',
+      title: 'derived_explicit',
+    },
+    warnings: [],
+  };
+}
+
+/**
+ * Fast-path boundary gate (`G01–G10` in `workspace_replay.mjs`):
+ * Never misinterprets grammar ineligibility as a final semantic no-action;
+ * forwards non-proposal inputs to `needs_intent_resolution` (clarification or qualified intent resolver).
+ */
+export function evaluateWorkspaceFastPathGate(
+  rawText: string,
+  context: DraftPromptContext,
+): {
+  readonly gateStatus: 'draft' | 'needs_intent_resolution';
+  readonly parseResult: WorkspaceNarrowParseResult;
+} {
+  const parseResult = parseWorkspaceQuickDraftV83(rawText, context);
+  return {
+    gateStatus: parseResult.status === 'proposal' ? 'draft' : 'needs_intent_resolution',
+    parseResult,
+  };
+}
+
+/**
+ * Preview Confirmation & Live-Policy Gate (`control_replay_v83.py` A01–A17):
+ * Re-validates live session, auth epoch, payload digest, explicit confirmation,
+ * live policy, source currency, schema validity, target currency, and expiry.
+ * Confirmed idempotent receipts are returned ONLY after current authorization!
+ */
+export interface ProposalConfirmPolicyInput {
+  readonly actor: string;
+  readonly owner: string;
+  readonly liveSession: boolean;
+  readonly authEpochCurrent: boolean;
+  readonly payloadMatches: boolean;
+  readonly explicitConfirm: boolean;
+  readonly policyAllowed: boolean;
+  readonly sourceCurrent: boolean;
+  readonly allFieldsResolved: boolean;
+  readonly schemaValid: boolean;
+  readonly targetCurrent: boolean;
+  readonly notExpired: boolean;
+  readonly status: 'pending' | 'confirmed' | 'cancelled' | 'expired';
+  readonly recordedReceipt: boolean;
+}
+
+export function evaluateProposalConfirmPolicy(
+  c: ProposalConfirmPolicyInput,
+): 'commit' | 'receipt' | 'deny' {
+  if (
+    c.actor !== c.owner ||
+    !c.liveSession ||
+    !c.authEpochCurrent ||
+    !c.payloadMatches ||
+    !c.explicitConfirm
+  ) {
+    return 'deny';
+  }
+  if (c.status === 'confirmed') {
+    return c.recordedReceipt ? 'receipt' : 'deny';
+  }
+  if (
+    c.status !== 'pending' ||
+    !c.notExpired ||
+    !c.policyAllowed ||
+    !c.sourceCurrent ||
+    !c.allFieldsResolved ||
+    !c.schemaValid ||
+    !c.targetCurrent
+  ) {
+    return 'deny';
+  }
+  return 'commit';
 }

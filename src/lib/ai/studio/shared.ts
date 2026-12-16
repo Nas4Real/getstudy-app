@@ -103,7 +103,7 @@ export const ALLOWED_EVAL_METRICS_KEYS = new Set<string>([
 export const CORPUS_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const SCORER_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 export const FORBIDDEN_MODEL_REVISION_RE =
-  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended)(?::|$)/i;
+  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended|batch|tee)(?::|$)/i;
 export const PERIOD_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const ENDPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ISO_TIMESTAMPTZ_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|([+-])(\d{2}):(\d{2}))$/;

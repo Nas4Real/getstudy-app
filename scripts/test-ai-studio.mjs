@@ -25,15 +25,18 @@ import {
   OPENROUTER_MODEL_PRESETS,
   STANDARD_ROUTE_MAX_RESERVED_MICRO_USD,
   UPSTREAM_PROVIDER_SUGGESTIONS,
+  V83_CANDIDATE_MODEL_TEMPLATES,
   checkStandardRouteCapWarning,
   estimateTutorTurnCostMicroUsd,
   evaluateBackupRoutingEligibility,
   evaluateBackupSelectionEligibility,
+  evaluateModelVerificationGate,
   evaluatePrimaryRoutingEligibility,
   filterRegisteredEndpoints,
   formatCostPerThousandTurns,
   partitionRoutingEndpoints,
   suggestUpstreamProviderForSlug,
+  validateCriticEndpointPairing,
 } from '../src/lib/ai/studio-models.ts';
 import { buildStructuredLogEvent } from '../src/lib/observability.ts';
 
@@ -481,5 +484,52 @@ test('OpenRouter model catalog, routing eligibility, backup parity, and turn cos
   assert.deepEqual(
     filterRegisteredEndpoints(all, 'gpt-4.1', 'all', NOW).map(e => e.endpointId),
     ['ep-backup-eu'],
+  );
+});
+
+test('T4.3 (F02, F65): late-2026 candidate model templates start non-selectable, block :batch/:tee & unverified entries, and enforce independent critic pairing', () => {
+  const NOW = '2026-12-16T12:00:00Z';
+
+  assert.ok(V83_CANDIDATE_MODEL_TEMPLATES.length >= 6);
+  for (const tpl of V83_CANDIDATE_MODEL_TEMPLATES) {
+    assert.equal(tpl.selectable, false, `${tpl.templateId} must start selectable=false`);
+    assert.equal(tpl.privateDataApproved, false, `${tpl.templateId} must start privateDataApproved=false`);
+    const gate = evaluateModelVerificationGate(tpl, NOW);
+    assert.equal(gate.selectable, false, `${tpl.templateId} cannot pass default prod verification gate while unapproved`);
+  }
+
+  assert.equal(FORBIDDEN_MODEL_REVISION_RE.test('qwen/qwen4-35b-a3b:batch'), true);
+  assert.equal(FORBIDDEN_MODEL_REVISION_RE.test('deepseek/deepseek-v4.1-flash:tee'), true);
+  assert.equal(FORBIDDEN_MODEL_REVISION_RE.test('openrouter/auto'), true);
+
+  const solverLead = V83_CANDIDATE_MODEL_TEMPLATES.find((t) => t.templateId === 'v83-solver-qwen4-35b-a3b');
+  const criticLead = V83_CANDIDATE_MODEL_TEMPLATES.find((t) => t.templateId === 'v83-critic-deepseek-v4-1-flash');
+  assert.ok(solverLead && criticLead);
+
+  const qualifiedSolver = { ...solverLead, privateDataApproved: true, qualification: 'qualified' };
+  assert.equal(evaluateModelVerificationGate(qualifiedSolver, NOW).selectable, true);
+  assert.equal(
+    evaluateModelVerificationGate(qualifiedSolver, '2027-02-01T00:00:00Z').reasons.includes('verification_approval_expired'),
+    true,
+  );
+  assert.equal(
+    evaluateModelVerificationGate(qualifiedSolver, NOW, { observedServedRevision: 'qwen/qwen4-35b-unknown-alias' })
+      .reasons.includes('unknown_served_alias_mismatch'),
+    true,
+  );
+
+  assert.equal(validateCriticEndpointPairing(solverLead, criticLead, true).ok, true);
+  assert.equal(validateCriticEndpointPairing(solverLead, solverLead, true).ok, false);
+  assert.equal(
+    validateCriticEndpointPairing(solverLead, { ...criticLead, modelFamily: solverLead.modelFamily }, true).ok,
+    false,
+  );
+  assert.equal(
+    validateCriticEndpointPairing(solverLead, { ...criticLead, provider: solverLead.provider }, true).ok,
+    false,
+  );
+  assert.equal(
+    validateCriticEndpointPairing(solverLead, { ...criticLead, visionQualified: false }, true).ok,
+    false,
   );
 });

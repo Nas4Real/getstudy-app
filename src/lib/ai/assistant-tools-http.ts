@@ -120,9 +120,11 @@ export async function readBoundedJsonBody(
 export function mapProposalRpcErrorStatus(code: string): number {
   switch (code) {
     case 'account_ai_paused':
+    case 'operation_disabled':
       return 403;
     case 'proposal_not_found':
     case 'subject_not_found':
+    case 'task_not_found':
       return 404;
     case 'idempotency_conflict':
     case 'proposal_cancelled':

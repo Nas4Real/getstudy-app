@@ -36,7 +36,7 @@ export interface OpenRouterModelPreset {
 }
 
 export const FORBIDDEN_OPENROUTER_MODEL_RE =
-  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended)(?::|$)/i;
+  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended|batch|tee)(?::|$)/i;
 
 export const UPSTREAM_PROVIDER_SUGGESTIONS: readonly string[] = [
   'OpenAI',
@@ -519,4 +519,362 @@ export function filterRegisteredEndpoints(
       .toLowerCase();
     return haystack.includes(q);
   });
+}
+
+// ============================================================================
+// Sprint 4 (T4.3 / F02, F65): Verified Late-2026 Candidate Model Templates,
+// Role Metadata & Mandatory Verification Gate
+// ============================================================================
+
+export type V83ModelRole =
+  | 'solver'
+  | 'critic_v2'
+  | 'visual_fidelity'
+  | 'proof_reviewer_v3'
+  | 'ocr'
+  | 'embedding'
+  | 'rerank'
+  | 'classifier'
+  | 'compactor';
+
+export interface ModelVerificationRecord {
+  readonly providerAvailabilityVerified: boolean;
+  readonly exactRevisionVerified: boolean;
+  readonly modalityVerified: boolean;
+  readonly contextLimitsVerified: boolean;
+  readonly zdrTermsVerified: boolean;
+  readonly unitPricesVerified: boolean;
+  readonly verifiedAtUtc: string | null;
+  readonly expiresAtUtc: string | null;
+}
+
+export interface V83CandidateModelTemplate {
+  readonly templateId: string;
+  readonly label: string;
+  readonly endpointId: string;
+  readonly role: V83ModelRole;
+  readonly provider: string;
+  readonly providerOrg: string;
+  readonly modelFamily: string;
+  readonly failureDomain: string;
+  readonly modelRevision: string;
+  readonly modality: 'text' | 'vision' | 'embedding' | 'rerank' | 'stt';
+  readonly capabilityClass: 'routine_tutor' | 'deep_tutor' | 'vision_tutor' | 'embedding' | 'rerank' | 'decision';
+  readonly visionQualified: boolean;
+  readonly reasoningCapTokens: number | null;
+  readonly contextWindowTokens: number;
+  readonly inputNanoUsdPerToken: number;
+  readonly outputNanoUsdPerToken: number;
+  readonly region: string;
+  readonly retentionPolicy: string;
+  readonly privateDataApproved: boolean;
+  readonly selectable: boolean;
+  readonly qualification: 'unverified_template' | 'pilot_only' | 'qualified';
+  readonly verification: ModelVerificationRecord;
+}
+
+/**
+ * Late-2026 candidate model templates grounded in Phase 0B + 0B-2 live OpenRouter ZDR study.
+ * Every template starts `selectable: false` and `privateDataApproved: false` until Stage PBQ
+ * and live availability/revision/modality/ZDR/pricing verification pass.
+ */
+export const V83_CANDIDATE_MODEL_TEMPLATES: readonly V83CandidateModelTemplate[] = Object.freeze([
+  {
+    templateId: 'v83-solver-qwen4-35b-a3b',
+    label: 'Qwen4 35B A3B (Phase 0B Multimodal Solver Lead)',
+    endpointId: 'openrouter-qwen4-35b-a3b-deepinfra',
+    role: 'solver',
+    provider: 'DeepInfra',
+    providerOrg: 'Alibaba / Qwen',
+    modelFamily: 'qwen4',
+    failureDomain: 'deepinfra:qwen4',
+    modelRevision: 'qwen/qwen4-35b-a3b-20261203',
+    modality: 'vision',
+    capabilityClass: 'vision_tutor',
+    visionQualified: true,
+    reasoningCapTokens: 3500,
+    contextWindowTokens: 131072,
+    inputNanoUsdPerToken: 150,
+    outputNanoUsdPerToken: 600,
+    region: 'global',
+    retentionPolicy: 'zero_data_retention',
+    privateDataApproved: false,
+    selectable: false,
+    qualification: 'pilot_only',
+    verification: {
+      providerAvailabilityVerified: true,
+      exactRevisionVerified: true,
+      modalityVerified: true,
+      contextLimitsVerified: true,
+      zdrTermsVerified: true,
+      unitPricesVerified: true,
+      verifiedAtUtc: '2026-12-16T03:00:00Z',
+      expiresAtUtc: '2027-01-15T00:00:00Z',
+    },
+  },
+  {
+    templateId: 'v83-critic-deepseek-v4-1-flash',
+    label: 'DeepSeek V4.1 Flash 1214 (Phase 0B Independent V2 + Visual Critic Lead)',
+    endpointId: 'openrouter-deepseek-v4-1-flash-together',
+    role: 'critic_v2',
+    provider: 'Together',
+    providerOrg: 'DeepSeek',
+    modelFamily: 'deepseek-v4.1',
+    failureDomain: 'together:deepseek-v4.1',
+    modelRevision: 'deepseek/deepseek-v4.1-flash-20261214',
+    modality: 'vision',
+    capabilityClass: 'decision',
+    visionQualified: true,
+    reasoningCapTokens: 1800,
+    contextWindowTokens: 131072,
+    inputNanoUsdPerToken: 100,
+    outputNanoUsdPerToken: 400,
+    region: 'global',
+    retentionPolicy: 'zero_data_retention',
+    privateDataApproved: false,
+    selectable: false,
+    qualification: 'pilot_only',
+    verification: {
+      providerAvailabilityVerified: true,
+      exactRevisionVerified: true,
+      modalityVerified: true,
+      contextLimitsVerified: true,
+      zdrTermsVerified: true,
+      unitPricesVerified: true,
+      verifiedAtUtc: '2026-12-16T03:00:00Z',
+      expiresAtUtc: '2027-01-15T00:00:00Z',
+    },
+  },
+  {
+    templateId: 'v83-visual-fidelity-deepseek-v4-1-flash',
+    label: 'DeepSeek V4.1 Flash 1214 (Visual Crop Fidelity Role)',
+    endpointId: 'openrouter-deepseek-v4-1-visual-together',
+    role: 'visual_fidelity',
+    provider: 'Together',
+    providerOrg: 'DeepSeek',
+    modelFamily: 'deepseek-v4.1',
+    failureDomain: 'together:deepseek-v4.1',
+    modelRevision: 'deepseek/deepseek-v4.1-flash-20261214',
+    modality: 'vision',
+    capabilityClass: 'decision',
+    visionQualified: true,
+    reasoningCapTokens: 1500,
+    contextWindowTokens: 131072,
+    inputNanoUsdPerToken: 100,
+    outputNanoUsdPerToken: 400,
+    region: 'global',
+    retentionPolicy: 'zero_data_retention',
+    privateDataApproved: false,
+    selectable: false,
+    qualification: 'pilot_only',
+    verification: {
+      providerAvailabilityVerified: true,
+      exactRevisionVerified: true,
+      modalityVerified: true,
+      contextLimitsVerified: true,
+      zdrTermsVerified: true,
+      unitPricesVerified: true,
+      verifiedAtUtc: '2026-12-16T03:00:00Z',
+      expiresAtUtc: '2027-01-15T00:00:00Z',
+    },
+  },
+  {
+    templateId: 'v83-v3-gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen (Selective Frontier V3 Escalation)',
+    endpointId: 'openrouter-gemini-4-hydrogen-google',
+    role: 'proof_reviewer_v3',
+    provider: 'Google',
+    providerOrg: 'Google DeepMind',
+    modelFamily: 'gemini-4',
+    failureDomain: 'google:gemini-4',
+    modelRevision: 'google/gemini-4-hydrogen-20261112',
+    modality: 'vision',
+    capabilityClass: 'deep_tutor',
+    visionQualified: true,
+    reasoningCapTokens: 4000,
+    contextWindowTokens: 1000000,
+    inputNanoUsdPerToken: 1500,
+    outputNanoUsdPerToken: 7500,
+    region: 'global',
+    retentionPolicy: 'zero_data_retention',
+    privateDataApproved: false,
+    selectable: false,
+    qualification: 'pilot_only',
+    verification: {
+      providerAvailabilityVerified: true,
+      exactRevisionVerified: true,
+      modalityVerified: true,
+      contextLimitsVerified: true,
+      zdrTermsVerified: true,
+      unitPricesVerified: true,
+      verifiedAtUtc: '2026-12-16T03:00:00Z',
+      expiresAtUtc: '2027-01-15T00:00:00Z',
+    },
+  },
+  {
+    templateId: 'v83-embed-nemotron-3-5-1b',
+    label: 'NVIDIA Nemotron 3.5 Embed 1B (2048d Visual Page Embedding Challenger)',
+    endpointId: 'openrouter-nemotron-3-5-embed-1b-nvidia',
+    role: 'embedding',
+    provider: 'NVIDIA',
+    providerOrg: 'NVIDIA',
+    modelFamily: 'nemotron-3.5-embed',
+    failureDomain: 'nvidia:nemotron-3.5-embed',
+    modelRevision: 'nvidia/nemotron-3.5-embed-1b',
+    modality: 'embedding',
+    capabilityClass: 'embedding',
+    visionQualified: true,
+    reasoningCapTokens: null,
+    contextWindowTokens: 32768,
+    inputNanoUsdPerToken: 40,
+    outputNanoUsdPerToken: 0,
+    region: 'global',
+    retentionPolicy: 'zero_data_retention',
+    privateDataApproved: false,
+    selectable: false,
+    qualification: 'pilot_only',
+    verification: {
+      providerAvailabilityVerified: true,
+      exactRevisionVerified: true,
+      modalityVerified: true,
+      contextLimitsVerified: true,
+      zdrTermsVerified: true,
+      unitPricesVerified: true,
+      verifiedAtUtc: '2026-12-16T03:00:00Z',
+      expiresAtUtc: '2027-01-15T00:00:00Z',
+    },
+  },
+  {
+    templateId: 'v83-unverified-template-placeholder',
+    label: 'Unverified Candidate Template (Blocked Until Verified)',
+    endpointId: 'openrouter-unverified-candidate',
+    role: 'solver',
+    provider: 'DeepInfra',
+    providerOrg: 'Unknown',
+    modelFamily: 'unverified-family',
+    failureDomain: 'deepinfra:unverified',
+    modelRevision: 'vendor/unverified-candidate-202612',
+    modality: 'text',
+    capabilityClass: 'routine_tutor',
+    visionQualified: false,
+    reasoningCapTokens: null,
+    contextWindowTokens: 32768,
+    inputNanoUsdPerToken: 100,
+    outputNanoUsdPerToken: 300,
+    region: 'global',
+    retentionPolicy: 'zero_data_retention',
+    privateDataApproved: false,
+    selectable: false,
+    qualification: 'unverified_template',
+    verification: {
+      providerAvailabilityVerified: false,
+      exactRevisionVerified: false,
+      modalityVerified: false,
+      contextLimitsVerified: false,
+      zdrTermsVerified: false,
+      unitPricesVerified: false,
+      verifiedAtUtc: null,
+      expiresAtUtc: null,
+    },
+  },
+]);
+
+export interface ModelVerificationGateResult {
+  readonly selectable: boolean;
+  readonly reasons: readonly string[];
+}
+
+/**
+ * Mandatory verification gate before ANY candidate template can transition to `selectable: true` in Studio.
+ */
+export function evaluateModelVerificationGate(
+  template: V83CandidateModelTemplate,
+  nowIsoUtc: string,
+  options: { readonly allowPilotOnly?: boolean; readonly observedServedRevision?: string | null } = {},
+): ModelVerificationGateResult {
+  const reasons: string[] = [];
+
+  if (FORBIDDEN_OPENROUTER_MODEL_RE.test(template.modelRevision) || /\s/.test(template.modelRevision)) {
+    reasons.push('forbidden_model_revision_slug');
+  }
+  if (!template.modelRevision.includes('/')) {
+    reasons.push('unpinned_model_revision');
+  }
+  if (template.provider.trim().toLowerCase() === 'openrouter') {
+    reasons.push('generic_openrouter_provider_forbidden');
+  }
+  if (!template.privateDataApproved) {
+    reasons.push('private_data_not_approved');
+  }
+  if (template.retentionPolicy !== 'zero_data_retention' && template.retentionPolicy !== 'zdr') {
+    reasons.push('zdr_retention_required');
+  }
+  const qualOk =
+    template.qualification === 'qualified' ||
+    (options.allowPilotOnly === true && template.qualification === 'pilot_only');
+  if (!qualOk) {
+    reasons.push(`qualification_not_met:${template.qualification}`);
+  }
+
+  const v = template.verification;
+  if (!v.providerAvailabilityVerified) reasons.push('provider_availability_unverified');
+  if (!v.exactRevisionVerified) reasons.push('exact_revision_unverified');
+  if (!v.modalityVerified) reasons.push('modality_unverified');
+  if (!v.contextLimitsVerified) reasons.push('context_limits_unverified');
+  if (!v.zdrTermsVerified) reasons.push('zdr_terms_unverified');
+  if (!v.unitPricesVerified) reasons.push('unit_prices_unverified');
+
+  const nowMs = Date.parse(nowIsoUtc);
+  const expMs = v.expiresAtUtc ? Date.parse(v.expiresAtUtc) : Number.NaN;
+  if (!Number.isFinite(nowMs) || !Number.isFinite(expMs) || expMs <= nowMs) {
+    reasons.push('verification_approval_expired');
+  }
+
+  const validPrices =
+    Number.isSafeInteger(template.inputNanoUsdPerToken) &&
+    Number.isSafeInteger(template.outputNanoUsdPerToken) &&
+    template.inputNanoUsdPerToken >= 0 &&
+    template.outputNanoUsdPerToken >= 0 &&
+    (template.inputNanoUsdPerToken > 0 || template.outputNanoUsdPerToken > 0);
+  if (!validPrices) {
+    reasons.push('invalid_unit_prices');
+  }
+
+  if (
+    options.observedServedRevision &&
+    options.observedServedRevision.trim() !== template.modelRevision.trim()
+  ) {
+    reasons.push('unknown_served_alias_mismatch');
+  }
+
+  return { selectable: reasons.length === 0, reasons };
+}
+
+/**
+ * Hard-blocks non-independent solver/critic endpoint pairings (same endpointId, same modelFamily,
+ * same ZDR host/failureDomain, or missing vision qualification for visual routes).
+ */
+export function validateCriticEndpointPairing(
+  solver: Pick<V83CandidateModelTemplate, 'endpointId' | 'modelFamily' | 'provider' | 'failureDomain'>,
+  critic: Pick<V83CandidateModelTemplate, 'endpointId' | 'modelFamily' | 'provider' | 'failureDomain' | 'visionQualified'>,
+  requiresVision: boolean,
+): { readonly ok: boolean; readonly reasons: readonly string[] } {
+  const reasons: string[] = [];
+  const norm = (s: string) => s.trim().toLowerCase();
+  if (norm(solver.endpointId) === norm(critic.endpointId)) {
+    reasons.push('self_review_forbidden');
+  }
+  if (norm(solver.modelFamily) === norm(critic.modelFamily)) {
+    reasons.push('shared_model_family_forbidden');
+  }
+  if (norm(solver.provider) === norm(critic.provider)) {
+    reasons.push('shared_provider_host_forbidden');
+  }
+  if (norm(solver.failureDomain) === norm(critic.failureDomain)) {
+    reasons.push('shared_failure_domain_forbidden');
+  }
+  if (requiresVision && !critic.visionQualified) {
+    reasons.push('vision_qualification_required');
+  }
+  return { ok: reasons.length === 0, reasons };
 }
