@@ -3,7 +3,7 @@ create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 select plan(19);
 select has_schema('course_ai', 'separate evidence store');
-select ok((select count(*) = 20 and bool_and(relrowsecurity)
+select ok((select count(*) = 28 and bool_and(relrowsecurity)
   from pg_class where relnamespace = to_regnamespace('course_ai') and relkind = 'r'),
   'every private table uses RLS');
 select ok(not exists (
