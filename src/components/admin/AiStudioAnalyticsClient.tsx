@@ -351,14 +351,14 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
   const showAccounts = (view === 'all' || view === 'accounts') && canReadAccounts;
 
   const fieldClass =
-    'mt-1.5 w-full h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors';
+    'mt-2 w-full h-12 rounded-xl border border-white/[0.14] bg-[#000000] px-4 text-base text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none transition-colors';
 
   return (
     <div className="space-y-7">
       {showSummary && (
       <section
         aria-labelledby="analytics-heading"
-        className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
+        className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
       >
         <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
           <h2 id="analytics-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -510,7 +510,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
       )}
 
       {showAccounts && (
-        <section className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden">
+        <section className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden">
           <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
             {view === 'accounts' ? (
               <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -550,7 +550,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                   type="button"
                   onClick={exportAccountUsageCsv}
                   disabled={busy !== null}
-                  className="h-10 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] px-4 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                  className="h-11 rounded-full border border-white/[0.14] bg-[#060609] hover:bg-white/[0.08] px-5 text-[15px] font-bold text-white transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   {busy === 'export' ? 'Exporting…' : 'Export Usage CSV'}
                 </button>
@@ -658,7 +658,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                 {canManageBudgets && (
                   <form onSubmit={saveAccountQuota} className="grid gap-4 md:grid-cols-2">
                     <div>
-                      <label htmlFor="quota-cap-input" className="block text-xs font-semibold text-zinc-400">
+                      <label htmlFor="quota-cap-input" className="block text-[15px] font-semibold text-zinc-200">
                         Scoped Cap (micro-USD)
                       </label>
                       <input
@@ -670,7 +670,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                       />
                     </div>
                     <div>
-                      <label htmlFor="quota-expiry-input" className="block text-xs font-semibold text-zinc-400">
+                      <label htmlFor="quota-expiry-input" className="block text-[15px] font-semibold text-zinc-200">
                         Override Expiry (ISO UTC, optional)
                       </label>
                       <input
@@ -683,7 +683,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                       />
                     </div>
                     <div className="md:col-span-2">
-                      <label htmlFor="quota-reason-input" className="block text-xs font-semibold text-zinc-400">
+                      <label htmlFor="quota-reason-input" className="block text-[15px] font-semibold text-zinc-200">
                         Audit Reason (required)
                       </label>
                       <input

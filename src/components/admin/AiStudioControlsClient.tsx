@@ -394,7 +394,7 @@ export function AiStudioControlsClient({
           {canEdit && (
             <section
               aria-labelledby="draft-editor-heading"
-              className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
+              className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
             >
               <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
@@ -448,7 +448,7 @@ export function AiStudioControlsClient({
                 <div className="grid gap-5 md:grid-cols-2">
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="draft-primary-endpoint" className="block text-xs font-semibold text-zinc-400">
+                      <label htmlFor="draft-primary-endpoint" className="block text-[15px] font-semibold text-zinc-200">
                         Primary Tutor Model (OpenRouter)
                       </label>
                       <span className="text-xs font-space font-semibold text-zinc-500 tabular-nums">
@@ -534,7 +534,7 @@ export function AiStudioControlsClient({
 
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="draft-backup-endpoint" className="block text-xs font-semibold text-zinc-400">
+                      <label htmlFor="draft-backup-endpoint" className="block text-[15px] font-semibold text-zinc-200">
                         Backup Fallback Model (OpenRouter)
                       </label>
                       {primaryEndpointId && (
@@ -642,7 +642,7 @@ export function AiStudioControlsClient({
                   </label>
 
                   <div>
-                    <label htmlFor="studio-audit-reason" className="block text-xs font-semibold text-zinc-400">
+                    <label htmlFor="studio-audit-reason" className="block text-[15px] font-semibold text-zinc-200">
                       Change Reason (required)
                     </label>
                     <input
@@ -673,7 +673,7 @@ export function AiStudioControlsClient({
                   {showAdvancedRetrieval && (
                     <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                       <div>
-                        <label htmlFor="draft-rrf-k" className="block text-xs font-semibold text-zinc-400">
+                        <label htmlFor="draft-rrf-k" className="block text-[15px] font-semibold text-zinc-200">
                           RRF K (1–200)
                         </label>
                         <input
@@ -687,7 +687,7 @@ export function AiStudioControlsClient({
                       </div>
 
                       <div>
-                        <label htmlFor="draft-max-spans" className="block text-xs font-semibold text-zinc-400">
+                        <label htmlFor="draft-max-spans" className="block text-[15px] font-semibold text-zinc-200">
                           Max Evidence Spans (1–12)
                         </label>
                         <input
@@ -701,7 +701,7 @@ export function AiStudioControlsClient({
                       </div>
 
                       <div>
-                        <label htmlFor="draft-prompt-version" className="block text-xs font-semibold text-zinc-400">
+                        <label htmlFor="draft-prompt-version" className="block text-[15px] font-semibold text-zinc-200">
                           Prompt Version
                         </label>
                         <input
@@ -794,7 +794,7 @@ export function AiStudioControlsClient({
 
           <section
             aria-labelledby="revisions-heading"
-            className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
+            className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <h2 id="revisions-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -990,7 +990,7 @@ export function AiStudioControlsClient({
             {(canDisable || canPublish) && (
               <div className="px-6 py-4 bg-[#000000]/40 border-b border-white/[0.08] grid gap-3 md:grid-cols-[1fr_auto] items-end">
                 <div>
-                  <label htmlFor="safety-audit-reason" className="block text-xs font-semibold text-zinc-400">
+                  <label htmlFor="safety-audit-reason" className="block text-[15px] font-semibold text-zinc-200">
                     Reason for switch change
                   </label>
                   <input
@@ -1091,7 +1091,7 @@ export function AiStudioControlsClient({
 
           <section
             aria-labelledby="audit-heading"
-            className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
+            className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <h2 id="audit-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">

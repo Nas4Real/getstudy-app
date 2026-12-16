@@ -17,11 +17,7 @@ import { AiStudioControlsClient } from './AiStudioControlsClient';
 import { AiStudioOperationsClient } from './AiStudioOperationsClient';
 import { AiStudioGovernanceClient } from './AiStudioGovernanceClient';
 import { AiStudioAnalyticsClient, type StudioAnalyticsSummary } from './AiStudioAnalyticsClient';
-import {
-  AiStudioOverviewVariants,
-  StudioVariantBar,
-  type StudioUxVariant,
-} from './AiStudioOverviewVariants';
+import { AiStudioOverviewStudio } from './AiStudioOverviewStudio';
 import {
   normalizeStudioConfig,
   type AdminOverviewPayload,
@@ -53,14 +49,14 @@ const HUB_ITEMS: readonly HubItem[] = [
     label: 'Overview',
     icon: LayoutGrid,
     heading: 'AI Studio Overview',
-    subtitle: 'Release status, budget cap, safety switches, and policy profiles.',
+    subtitle: 'Monitor release status, safety switches, and policy rules at a glance.',
   },
   {
     id: 'models_routing',
     label: 'Models & Routing',
     icon: Cpu,
     heading: 'Models & Routing',
-    subtitle: 'Manage models, assign tutor routing, and review releases.',
+    subtitle: 'Approve AI models, configure tutor routing, and review releases.',
   },
   {
     id: 'spend_usage',
@@ -74,7 +70,7 @@ const HUB_ITEMS: readonly HubItem[] = [
     label: 'Safety & Audit',
     icon: ShieldAlert,
     heading: 'Safety & Audit',
-    subtitle: 'Emergency stop switches and permanent activity log.',
+    subtitle: 'Emergency kill switches and permanent activity history.',
   },
 ];
 
@@ -85,7 +81,6 @@ export function AiStudioShellClient({
   analyticsSummary,
 }: AiStudioShellClientProps) {
   const [activeHub, setActiveHub] = useState<AiStudioSectionId>('overview');
-  const [uxVariant, setUxVariant] = useState<StudioUxVariant>('focus');
   const [modelsTab, setModelsTab] = useState<ModelsRoutingSubTab>('models');
   const [spendTab, setSpendTab] = useState<SpendUsageSubTab>('summary');
   const [reviewTargetRevisionId, setReviewTargetRevisionId] = useState<string | undefined>(undefined);
@@ -148,7 +143,7 @@ export function AiStudioShellClient({
 
   const renderSidebarContent = (isMobile = false) => (
     <div className="flex flex-col h-full justify-between gap-6 select-none">
-      <div className="flex flex-col gap-8 min-h-0 flex-1">
+      <div className="flex flex-col gap-9 min-h-0 flex-1">
         <div className="px-2 pt-1 flex items-center justify-between text-white shrink-0">
           <button
             type="button"
@@ -156,8 +151,8 @@ export function AiStudioShellClient({
             className="flex items-baseline gap-2.5 cursor-pointer text-left"
             aria-label="AI Studio Overview"
           >
-            <span className="font-extrabold text-2xl tracking-tight text-white">GetStudy</span>
-            <span className="text-sm font-bold text-[#38bdf8]">Studio</span>
+            <span className="font-extrabold text-[26px] tracking-tight text-white">GetStudy</span>
+            <span className="text-[15px] font-bold text-[#38bdf8]">Studio</span>
           </button>
           {isMobile && (
             <button
@@ -168,14 +163,14 @@ export function AiStudioShellClient({
                 mobileMenuButtonRef.current?.focus();
               }}
               aria-label="Close AI Studio navigation"
-              className="w-9 h-9 rounded-full border border-white/[0.12] bg-white/[0.04] flex items-center justify-center text-zinc-200 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+              className="w-10 h-10 rounded-full border border-white/[0.12] bg-white/[0.04] flex items-center justify-center text-zinc-200 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
-        <nav aria-label="AI Studio navigation" className="flex-1 overflow-y-auto space-y-1.5 scrollbar-hide">
+        <nav aria-label="AI Studio navigation" className="flex-1 overflow-y-auto space-y-2 scrollbar-hide">
           {HUB_ITEMS.map(item => {
             const Icon = item.icon;
             const isActive = activeHub === item.id;
@@ -186,9 +181,9 @@ export function AiStudioShellClient({
                 type="button"
                 onClick={() => navigateTo(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex items-center gap-3.5 min-h-[48px] px-4 py-3 rounded-xl border transition-colors text-base text-left w-full group cursor-pointer ${
+                className={`flex items-center gap-3.5 min-h-[54px] px-4 py-3.5 rounded-xl border transition-colors text-[17px] text-left w-full group cursor-pointer ${
                   isActive
-                    ? 'bg-white/[0.06] border-white/[0.08] text-white font-bold'
+                    ? 'bg-white/[0.08] border-white/[0.10] text-white font-bold'
                     : 'border-transparent text-zinc-300 hover:text-white hover:bg-white/[0.04] font-semibold'
                 }`}
               >
@@ -215,16 +210,16 @@ export function AiStudioShellClient({
         </nav>
       </div>
 
-      <div className="border-t border-white/[0.08] pt-5 space-y-3.5 shrink-0 px-1">
-        <div className="flex items-center justify-between text-sm px-1">
+      <div className="border-t border-white/[0.08] pt-5 space-y-4 shrink-0 px-1">
+        <div className="flex items-center justify-between text-[15px] px-1">
           <span className="text-zinc-400 font-medium">Environment</span>
           <span className="font-bold text-white capitalize">{overview.activeConfig.environment}</span>
         </div>
         <Link
           href="/dashboard"
-          className="flex items-center justify-center gap-2 w-full rounded-full border border-white/[0.12] bg-white/[0.03] hover:bg-white/[0.08] px-4 py-2.5 text-sm font-bold text-white transition-colors"
+          className="flex items-center justify-center gap-2.5 w-full rounded-full border border-white/[0.14] bg-white/[0.04] hover:bg-white/[0.10] px-5 py-3 text-[15px] font-bold text-white transition-colors"
         >
-          <ArrowLeft className="w-4 h-4 text-zinc-300" />
+          <ArrowLeft className="w-4 h-4 text-zinc-200" />
           <span>Back to Workspace</span>
         </Link>
       </div>
@@ -244,7 +239,7 @@ export function AiStudioShellClient({
             onClick={() => setIsMobileMenuOpen(true)}
             aria-label="Open AI Studio navigation"
             aria-expanded={isMobileMenuOpen}
-            className="w-10 h-10 rounded-full border border-white/[0.12] bg-white/[0.03] flex items-center justify-center text-white cursor-pointer"
+            className="w-10 h-10 rounded-full border border-white/[0.12] bg-white/[0.04] flex items-center justify-center text-white cursor-pointer"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -268,18 +263,18 @@ export function AiStudioShellClient({
             }}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-[276px] max-w-[85vw] h-full bg-[#060609] border-r border-white/[0.08] p-5 flex flex-col">
+          <aside className="relative z-10 w-[288px] max-w-[85vw] h-full bg-[#060609] border-r border-white/[0.08] p-6 flex flex-col">
             {renderSidebarContent(true)}
           </aside>
         </div>
       )}
 
-      <aside className="hidden lg:flex w-[272px] shrink-0 border-r border-white/[0.08] bg-[#060609] p-5 flex-col overflow-hidden">
+      <aside className="hidden lg:flex w-[288px] shrink-0 border-r border-white/[0.08] bg-[#060609] p-6 flex-col overflow-hidden">
         {renderSidebarContent(false)}
       </aside>
 
       <main className="flex-1 flex flex-col min-w-0 bg-black relative overflow-hidden">
-        {/* GetStudy signature subtle architectural grid */}
+        {/* GetStudy signature subtle architectural blueprint grid */}
         <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
           <div
             className="absolute inset-0 opacity-[0.03]"
@@ -293,32 +288,32 @@ export function AiStudioShellClient({
           />
         </div>
 
-        <header className="relative z-20 px-6 sm:px-10 pt-6 sm:pt-8 pb-5 sm:pb-6 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0">
+        <header className="relative z-20 px-6 sm:px-10 pt-7 sm:pt-9 pb-6 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0">
           <div>
-            <h1 className="text-3xl sm:text-[34px] font-bold text-white tracking-tight leading-none mb-2">
+            <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-[-0.025em] leading-tight [text-wrap:balance] mb-2">
               {currentHub.heading}
             </h1>
-            <p className="text-[15px] sm:text-base font-medium text-zinc-400">
+            <p className="text-base sm:text-[17px] font-medium text-zinc-300 [text-wrap:pretty]">
               {currentHub.subtitle}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
             <span
-              className={`inline-flex items-center gap-2 rounded-full border px-4 py-1.5 text-sm font-bold ${
+              className={`inline-flex items-center gap-2.5 rounded-full border px-4 py-2 text-[15px] font-bold ${
                 externalBlocked
                   ? 'border-red-500/35 bg-red-500/10 text-red-300'
                   : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
               }`}
             >
               <span
-                className={`w-2 h-2 rounded-full ${externalBlocked ? 'bg-red-400' : 'bg-emerald-400'}`}
+                className={`w-2.5 h-2.5 rounded-full ${externalBlocked ? 'bg-red-400' : 'bg-emerald-400'}`}
                 aria-hidden="true"
               />
               <span>{externalBlocked ? 'External AI Blocked' : 'External AI Live'}</span>
             </span>
 
-            <span className="rounded-full border border-white/[0.12] bg-[#060609] px-4 py-1.5 text-sm font-bold text-zinc-200">
+            <span className="rounded-full border border-white/[0.14] bg-[#060609] px-4 py-2 text-[15px] font-bold text-zinc-200">
               {overview.actorRole}
             </span>
           </div>
@@ -326,12 +321,11 @@ export function AiStudioShellClient({
 
         <div
           ref={mainScrollRef}
-          className="relative z-10 flex-1 overflow-y-auto px-6 sm:px-10 py-8 sm:py-10 pb-28 scrollbar-hide"
+          className="relative z-10 flex-1 overflow-y-auto px-6 sm:px-10 py-8 sm:py-10 pb-20 scrollbar-hide"
         >
           <div className="mx-auto max-w-6xl space-y-10">
             {activeHub === 'overview' && (
-              <AiStudioOverviewVariants
-                variant={uxVariant}
+              <AiStudioOverviewStudio
                 overview={overview}
                 revisions={revisions}
                 activeRouting={activeRouting}
@@ -343,7 +337,7 @@ export function AiStudioShellClient({
 
             {activeHub === 'models_routing' && (
               <div className="space-y-8">
-                <div className="border-b border-white/[0.08]" role="tablist" aria-label="Models and routing tabs">
+                <div className="border-b border-white/[0.09]" role="tablist" aria-label="Models and routing tabs">
                   <div className="flex items-center gap-8 overflow-x-auto scrollbar-hide">
                     {(
                       [
@@ -360,16 +354,16 @@ export function AiStudioShellClient({
                           role="tab"
                           aria-selected={isActive}
                           onClick={() => setModelsTab(tab.id)}
-                          className={`relative flex items-baseline gap-2.5 pt-1 pb-3.5 text-base sm:text-[17px] tracking-tight transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          className={`relative flex items-baseline gap-2.5 pt-1 pb-4 text-[17px] sm:text-lg tracking-tight transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             isActive ? 'text-white font-bold' : 'text-zinc-400 hover:text-zinc-100 font-semibold'
                           }`}
                         >
                           <span>{tab.label}</span>
                           {tab.count !== null && (
-                            <span className="text-sm font-space font-bold tabular-nums text-zinc-400">{tab.count}</span>
+                            <span className="text-[15px] font-space font-bold tabular-nums text-zinc-400">{tab.count}</span>
                           )}
                           <span
-                            className={`absolute left-0 right-0 -bottom-[1px] h-[2px] rounded-full bg-white transition-opacity ${
+                            className={`absolute left-0 right-0 -bottom-[1px] h-[2.5px] rounded-full bg-white transition-opacity ${
                               isActive ? 'opacity-100' : 'opacity-0'
                             }`}
                           />
@@ -420,7 +414,7 @@ export function AiStudioShellClient({
 
             {activeHub === 'spend_usage' && (
               <div className="space-y-8">
-                <div className="border-b border-white/[0.08]" role="tablist" aria-label="Spend and usage tabs">
+                <div className="border-b border-white/[0.09]" role="tablist" aria-label="Spend and usage tabs">
                   <div className="flex items-center gap-8 overflow-x-auto scrollbar-hide">
                     {(
                       [
@@ -444,7 +438,7 @@ export function AiStudioShellClient({
                           role="tab"
                           aria-selected={isActive}
                           onClick={() => setSpendTab(tab.id)}
-                          className={`relative flex items-baseline gap-2.5 pt-1 pb-3.5 text-base sm:text-[17px] tracking-tight transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          className={`relative flex items-baseline gap-2.5 pt-1 pb-4 text-[17px] sm:text-lg tracking-tight transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             isActive
                               ? tab.alert ? 'text-red-400 font-bold' : 'text-white font-bold'
                               : 'text-zinc-400 hover:text-zinc-100 font-semibold'
@@ -452,12 +446,12 @@ export function AiStudioShellClient({
                         >
                           <span>{tab.label}</span>
                           {tab.count !== null && (
-                            <span className={`text-sm font-space font-bold tabular-nums ${tab.alert ? 'text-red-400' : 'text-zinc-400'}`}>
+                            <span className={`text-[15px] font-space font-bold tabular-nums ${tab.alert ? 'text-red-400' : 'text-zinc-400'}`}>
                               {tab.count}
                             </span>
                           )}
                           <span
-                            className={`absolute left-0 right-0 -bottom-[1px] h-[2px] rounded-full transition-opacity ${
+                            className={`absolute left-0 right-0 -bottom-[1px] h-[2.5px] rounded-full transition-opacity ${
                               isActive ? `${tab.alert ? 'bg-red-400' : 'bg-white'} opacity-100` : 'opacity-0'
                             }`}
                           />
@@ -511,10 +505,6 @@ export function AiStudioShellClient({
             )}
           </div>
         </div>
-
-        {activeHub === 'overview' && (
-          <StudioVariantBar variant={uxVariant} onChange={setUxVariant} />
-        )}
       </main>
     </div>
   );

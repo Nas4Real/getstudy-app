@@ -433,7 +433,7 @@ export function AiStudioOperationsClient({
         <>
           <section
             aria-labelledby="endpoints-heading"
-            className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
+            className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <h2 id="endpoints-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -632,7 +632,7 @@ export function AiStudioOperationsClient({
           {canApproveEndpoint && (
             <section
               aria-labelledby="register-endpoint-heading"
-              className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
+              className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
             >
               <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
@@ -747,7 +747,7 @@ export function AiStudioOperationsClient({
 
                 <div className="grid gap-4 md:grid-cols-3">
                   <div>
-                    <label htmlFor="endpoint-id-input" className="block text-xs font-semibold text-zinc-400">
+                    <label htmlFor="endpoint-id-input" className="block text-[15px] font-semibold text-zinc-200">
                       Endpoint ID
                     </label>
                     <input
@@ -761,7 +761,7 @@ export function AiStudioOperationsClient({
                     />
                   </div>
                   <div>
-                    <label htmlFor="endpoint-provider-input" className="block text-xs font-semibold text-zinc-400">
+                    <label htmlFor="endpoint-provider-input" className="block text-[15px] font-semibold text-zinc-200">
                       Upstream Provider (OpenRouter ZDR)
                     </label>
                     <input
@@ -781,7 +781,7 @@ export function AiStudioOperationsClient({
                     </datalist>
                   </div>
                   <div>
-                    <label htmlFor="endpoint-model-revision-input" className="block text-xs font-semibold text-zinc-400">
+                    <label htmlFor="endpoint-model-revision-input" className="block text-[15px] font-semibold text-zinc-200">
                       Pinned OpenRouter Model Slug
                     </label>
                     <input
@@ -804,7 +804,7 @@ export function AiStudioOperationsClient({
 
                 <div className="grid gap-4 md:grid-cols-3">
                   <div>
-                    <label htmlFor="endpoint-input-price" className="block text-xs font-semibold text-zinc-400">
+                    <label htmlFor="endpoint-input-price" className="block text-[15px] font-semibold text-zinc-200">
                       Input Price (nano-USD/tok)
                     </label>
                     <input
@@ -823,7 +823,7 @@ export function AiStudioOperationsClient({
                   </div>
 
                   <div>
-                    <label htmlFor="endpoint-output-price" className="block text-xs font-semibold text-zinc-400">
+                    <label htmlFor="endpoint-output-price" className="block text-[15px] font-semibold text-zinc-200">
                       Output Price (nano-USD/tok)
                     </label>
                     <input
@@ -846,7 +846,7 @@ export function AiStudioOperationsClient({
                   </div>
 
                   <div>
-                    <label htmlFor="endpoint-status-select" className="block text-xs font-semibold text-zinc-400">
+                    <label htmlFor="endpoint-status-select" className="block text-[15px] font-semibold text-zinc-200">
                       Status
                     </label>
                     <select
@@ -865,7 +865,7 @@ export function AiStudioOperationsClient({
 
                 <div className="grid gap-4 md:grid-cols-[1fr_auto] items-end">
                   <div>
-                    <label htmlFor="studio-ops-reason" className="block text-xs font-semibold text-zinc-400">
+                    <label htmlFor="studio-ops-reason" className="block text-[15px] font-semibold text-zinc-200">
                       Audit Reason (required)
                     </label>
                     <input
@@ -907,7 +907,7 @@ export function AiStudioOperationsClient({
                     <div className="mt-4 space-y-4">
                       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                         <div>
-                          <label htmlFor="endpoint-modality-select" className="block text-xs font-semibold text-zinc-400">
+                          <label htmlFor="endpoint-modality-select" className="block text-[15px] font-semibold text-zinc-200">
                             Modality
                           </label>
                           <select
@@ -922,7 +922,7 @@ export function AiStudioOperationsClient({
                           </select>
                         </div>
                         <div>
-                          <label htmlFor="endpoint-capability-select" className="block text-xs font-semibold text-zinc-400">
+                          <label htmlFor="endpoint-capability-select" className="block text-[15px] font-semibold text-zinc-200">
                             Capability
                           </label>
                           <select
@@ -937,7 +937,7 @@ export function AiStudioOperationsClient({
                           </select>
                         </div>
                         <div>
-                          <label htmlFor="endpoint-region-input" className="block text-xs font-semibold text-zinc-400">
+                          <label htmlFor="endpoint-region-input" className="block text-[15px] font-semibold text-zinc-200">
                             Region
                           </label>
                           <input
@@ -950,7 +950,7 @@ export function AiStudioOperationsClient({
                           />
                         </div>
                         <div>
-                          <label htmlFor="endpoint-retention-input" className="block text-xs font-semibold text-zinc-400">
+                          <label htmlFor="endpoint-retention-input" className="block text-[15px] font-semibold text-zinc-200">
                             Retention Policy
                           </label>
                           <input
@@ -966,7 +966,7 @@ export function AiStudioOperationsClient({
 
                       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                         <div>
-                          <label htmlFor="endpoint-max-rpm" className="block text-xs font-semibold text-zinc-400">
+                          <label htmlFor="endpoint-max-rpm" className="block text-[15px] font-semibold text-zinc-200">
                             Max RPM
                           </label>
                           <input
@@ -980,7 +980,7 @@ export function AiStudioOperationsClient({
                           />
                         </div>
                         <div>
-                          <label htmlFor="endpoint-max-tpm" className="block text-xs font-semibold text-zinc-400">
+                          <label htmlFor="endpoint-max-tpm" className="block text-[15px] font-semibold text-zinc-200">
                             Max TPM
                           </label>
                           <input
@@ -994,7 +994,7 @@ export function AiStudioOperationsClient({
                           />
                         </div>
                         <div>
-                          <label htmlFor="endpoint-max-concurrency" className="block text-xs font-semibold text-zinc-400">
+                          <label htmlFor="endpoint-max-concurrency" className="block text-[15px] font-semibold text-zinc-200">
                             Max Concurrency
                           </label>
                           <input
@@ -1008,7 +1008,7 @@ export function AiStudioOperationsClient({
                           />
                         </div>
                         <div>
-                          <label htmlFor="endpoint-expires-at-input" className="block text-xs font-semibold text-zinc-400">
+                          <label htmlFor="endpoint-expires-at-input" className="block text-[15px] font-semibold text-zinc-200">
                             Expiry (ISO UTC)
                           </label>
                           <input
@@ -1089,7 +1089,7 @@ export function AiStudioOperationsClient({
         <>
           <section
             aria-labelledby="budget-ops-heading"
-            className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
+            className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
           >
             <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <h2 id="budget-ops-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -1204,7 +1204,7 @@ export function AiStudioOperationsClient({
 
                   <div className="grid gap-3 md:grid-cols-[1fr_auto_auto] items-end">
                     <div>
-                      <label htmlFor="studio-budget-reason" className="block text-xs font-semibold text-zinc-400">
+                      <label htmlFor="studio-budget-reason" className="block text-[15px] font-semibold text-zinc-200">
                         Reason (1,000,000 µUSD = $1.00)
                       </label>
                       <input

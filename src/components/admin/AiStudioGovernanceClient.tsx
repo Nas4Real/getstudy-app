@@ -228,12 +228,12 @@ export function AiStudioGovernanceClient({
   }
 
   const fieldClass =
-    'mt-1.5 w-full rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors';
+    'mt-2 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-3 text-base text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none transition-colors';
 
   return (
     <section
       aria-labelledby="governance-heading"
-      className="rounded-2xl bg-[#09090b] border border-white/[0.09] overflow-hidden"
+      className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
     >
       <div className="px-6 py-5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
         <h2 id="governance-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
@@ -264,7 +264,7 @@ export function AiStudioGovernanceClient({
             type="button"
             disabled={busy || !selectedRevisionId}
             onClick={() => void loadGovernance(selectedRevisionId)}
-            className="h-10 rounded-xl bg-white hover:bg-zinc-200 px-5 text-sm font-semibold text-black transition-colors disabled:opacity-50 cursor-pointer"
+            className="h-11 rounded-full bg-white hover:bg-zinc-200 px-6 text-[15px] font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
           >
             Inspect Governance
           </button>
@@ -508,7 +508,7 @@ export function AiStudioGovernanceClient({
                     />
                   </label>
                 </div>
-                <label className="block text-xs font-semibold text-zinc-400">
+                <label className="block text-[15px] font-semibold text-zinc-200">
                   Audit Reason
                   <input
                     type="text"
@@ -568,7 +568,7 @@ export function AiStudioGovernanceClient({
                     />
                   </label>
                 </div>
-                <label className="block text-xs font-semibold text-zinc-400">
+                <label className="block text-[15px] font-semibold text-zinc-200">
                   Review Rationale
                   <input
                     type="text"
