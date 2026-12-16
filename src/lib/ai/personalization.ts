@@ -8,6 +8,9 @@ export interface StudentTutorMemory {
   readonly studyNotes: string;
   readonly hasCustomMemory: boolean;
   readonly updatedAt: string | null;
+  readonly privacyEpoch?: number;
+  readonly memoryOptIn?: boolean;
+  readonly displayName?: string;
 }
 
 export interface StudentTutorMemoryInput {
@@ -16,6 +19,7 @@ export interface StudentTutorMemoryInput {
   readonly courseFirst: boolean;
   readonly studyGoal: string;
   readonly studyNotes: string;
+  readonly displayName?: string;
 }
 
 export class PersonalizationError extends Error {
@@ -29,6 +33,7 @@ export class PersonalizationError extends Error {
 
 export const MAX_STUDY_GOAL_CHARS = 400;
 export const MAX_STUDY_NOTES_CHARS = 1200;
+export const MAX_DISPLAY_NAME_CHARS = 80;
 
 export const DEFAULT_STUDENT_TUTOR_MEMORY: StudentTutorMemory = Object.freeze({
   language: 'fr',
@@ -175,4 +180,49 @@ export function formatStudentMemoryContext(memory: Pick<StudentTutorMemory, 'stu
     parts.push(`study_notes=${serializeSafe(memory.studyNotes.trim())}`);
   }
   return parts.length > 0 ? parts.join('; ') : null;
+}
+
+export interface StudentPreferenceInspectorEntry {
+  readonly key: string;
+  readonly value: string;
+  readonly source: 'explicit_saved' | 'default';
+  readonly whyUsed: string;
+}
+
+/**
+ * Builds a transparent F38 "why used" inspector list for the student's editable profile
+ * without exposing internal IDs or dumping raw notes into model system prompts.
+ */
+export function buildPreferenceInspectorSummary(
+  memory: StudentTutorMemory,
+): readonly StudentPreferenceInspectorEntry[] {
+  const entries: StudentPreferenceInspectorEntry[] = [
+    {
+      key: 'language',
+      value: memory.language,
+      source: memory.language !== 'fr' ? 'explicit_saved' : 'default',
+      whyUsed: memory.language !== 'fr' ? 'Explicitly saved by you in Study Memory' : 'Default GetStudy language',
+    },
+    {
+      key: 'depth',
+      value: memory.depth,
+      source: memory.depth !== 'standard' ? 'explicit_saved' : 'default',
+      whyUsed: memory.depth !== 'standard' ? 'Explicitly saved by you in Study Memory' : 'Default explanation depth',
+    },
+    {
+      key: 'courseFirst',
+      value: String(memory.courseFirst),
+      source: !memory.courseFirst ? 'explicit_saved' : 'default',
+      whyUsed: memory.courseFirst ? 'Course-first grounding enabled' : 'Explicitly relaxed by you in Study Memory',
+    },
+  ];
+  if (memory.displayName && memory.displayName.trim().length > 0) {
+    entries.push({
+      key: 'displayName',
+      value: memory.displayName.trim().slice(0, MAX_DISPLAY_NAME_CHARS),
+      source: 'explicit_saved',
+      whyUsed: 'Optional personal name explicitly provided by you (never inferred)',
+    });
+  }
+  return entries;
 }

@@ -16,9 +16,11 @@ interface LatexMathProps {
 export const LatexMath: React.FC<LatexMathProps> = memo(
   ({ math, displayMode = false, className = '' }) => {
     return (
-      <Suspense fallback={<span className={`inline-math-container ${className}`}>{math}</span>}>
-        <LazyLatexMathEngine math={math} displayMode={displayMode} className={className} />
-      </Suspense>
+      <bdi dir="ltr" className={displayMode ? 'block' : 'inline'}>
+        <Suspense fallback={<span className={`inline-math-container ${className}`}>{math}</span>}>
+          <LazyLatexMathEngine math={math} displayMode={displayMode} className={className} />
+        </Suspense>
+      </bdi>
     );
   }
 );
@@ -67,11 +69,15 @@ export const RichMathText: React.FC<RichMathTextProps> = memo(({ text, className
   }, [text, hasMath]);
 
   if (!segments) {
-    return <span className={className}>{text}</span>;
+    return (
+      <span dir="auto" className={className}>
+        {text}
+      </span>
+    );
   }
 
   return (
-    <span className={className}>
+    <span dir="auto" className={className}>
       {segments.map((seg, idx) => {
         if (seg.type === 'text') {
           return <React.Fragment key={idx}>{seg.value}</React.Fragment>;

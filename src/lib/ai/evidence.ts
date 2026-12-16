@@ -5,7 +5,7 @@ import { projectFixtureTurn } from './fixture-turn.ts';
 import { classifyTutorRequest } from './tutor-context.ts';
 import { AccountReadError, projectAccountSnapshot, renderAccountReceipt, validateScheduleWindow } from './account-reads.ts';
 import { pdfResponse } from './pdf.ts';
-import { eventCursor, runStream } from './events.ts';
+import { eventCursor, isNonTerminalRunState, runStream } from './events.ts';
 
 export type Operation = { kind: 'run' } | { kind: 'tutor' } | {kind:'account-read'; resource:string} | { kind: 'source' | 'snapshot' | 'cancel' | 'events'; id: string }
   | { kind: 'account-export' }
@@ -38,7 +38,7 @@ function project(data: Json, submission = false) {
   if (data === null) return missing();
   if (!data || typeof data !== 'object' || Array.isArray(data)) return unavailable();
   if (!('error' in data)) {
-    const pending = submission && (data.state === 'queued' || data.state === 'running');
+    const pending = submission && typeof data.state === 'string' && isNonTerminalRunState(data.state);
     return reply(pending ? 202 : 200, data);
   }
   switch (data.error) {

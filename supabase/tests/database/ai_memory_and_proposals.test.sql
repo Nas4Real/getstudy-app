@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(66);
+select plan(73);
 
 -- Seed two isolated students, an anonymous user, live/expired sessions, and owned subjects
 insert into auth.users (id, created_at, is_anonymous) values
@@ -769,6 +769,58 @@ select is(
   (select count(*)::int from public.tasks where owner_id = '1a111111-1111-4111-8111-111111111111' and title in ('Atomic Subtask 1 Valid', 'Atomic Subtask 2 DeletedSubj')),
   0,
   'S4-F1: decompose_task confirmation leaves 0 orphan subtasks when pre-validation fails on a later subtask'
+);
+
+-- 10. Sprint 5 (T5.5 / T5.6): clear_ai_tutor_preferences bumps privacy_epoch synchronously,
+--     anon/expired sessions fail closed on privacy RPCs, and privacy disable works under kill switches
+reset role;
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+
+select is(
+  (public.save_ai_tutor_preferences('en', 'concise', true, 'Sprint 5 goal', 'notes')->>'language'),
+  'en',
+  'T5.5: save preferences before testing epoch bump on clear'
+);
+
+select is(
+  (public.clear_ai_tutor_preferences()->>'cleared')::boolean
+  and ((public.get_ai_privacy_state()->>'privacyEpoch')::bigint >= 1),
+  true,
+  'T5.5: clear_ai_tutor_preferences synchronously bumps owner_privacy_epoch'
+);
+
+-- Expired session fails closed on privacy RPCs
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111112","is_anonymous":false}';
+select is(public.get_ai_privacy_state(), null, 'T5.6: expired session returns null on get_ai_privacy_state');
+select is(
+  public.write_scoped_ai_preference('exp-ev', 'depth', 'concise', 1, 1, 's1', true)->>'status',
+  'denied',
+  'T5.6: expired session denied on write_scoped_ai_preference'
+);
+
+-- Pause Student A account AI and verify write_scoped_ai_preference is blocked (S5-R1-F2)
+-- while revoke_ai_preference_key & disable_ai_memory_privacy STILL succeed (privacy rights never blocked!)
+reset role;
+update course_ai.account_quotas
+   set ai_paused = true
+ where user_id = '1a111111-1111-4111-8111-111111111111';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+select is(
+  public.write_scoped_ai_preference('paused-ev', 'depth', 'concise', 1, 1, 's-paused', true)->>'error',
+  'account_ai_paused',
+  'S5-R1-F2: write_scoped_ai_preference is blocked under account_ai_paused kill switch'
+);
+select is(
+  public.revoke_ai_preference_key('depth', 's-paused')->>'status',
+  'revoked',
+  'S5-R1-F2: revoke_ai_preference_key still succeeds under account_ai_paused kill switch'
+);
+select is(
+  public.disable_ai_memory_privacy()->>'status',
+  'disabled',
+  'T5.5/T5.6: student disable_ai_memory_privacy succeeds even under account_ai_paused kill switch'
 );
 
 reset role;

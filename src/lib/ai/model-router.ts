@@ -2032,7 +2032,10 @@ export function resolveOperationExecutionPlan(
         input.publishedConfig.profileOverrides?.[effectiveProfile]?.['verify.v2'] ??
         input.publishedConfig.profileOverrides?.[baseProfile]?.['verify.v2'] ??
         {};
-      const v2EndpointId = criticOverride.endpointId ?? criticOpBase?.endpointId ?? null;
+      const v2EndpointId =
+        'endpointId' in criticOverride
+          ? (criticOverride.endpointId ?? null)
+          : (criticOpBase?.endpointId ?? null);
       if (!v2EndpointId) {
         return deny('independent_critic_endpoint_missing', ['verify.v2']);
       }

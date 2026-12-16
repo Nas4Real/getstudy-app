@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(30);
+select plan(33);
 insert into auth.users(id,created_at,raw_app_meta_data) values
   ('63000000-0000-4000-8000-000000000001',now(),'{"getstudy_ai_fixture":true}'),
   ('63000000-0000-4000-8000-000000000002',now(),'{}');
@@ -111,6 +111,16 @@ reset role;
 select is((select state from course_ai.run_jobs where id=:'stale'),'failed','worker terminalizes revoked work');
 select ok(not exists(select from course_ai.run_jobs where owner_id=auth.uid()
   and (query_label is not null or query_terms is not null)),'terminal jobs retain no search input');
+-- Sprint 5 (T5.1 / T5.6): cross-tenant run isolation & direct run_jobs denial
+insert into auth.sessions(id,user_id) values
+  ('63000000-0000-4000-8000-000000000004','63000000-0000-4000-8000-000000000002');
+set local role authenticated;
+set local request.jwt.claims = '{"session_id":"63000000-0000-4000-8000-000000000004","sub":"63000000-0000-4000-8000-000000000002"}';
+select is(public.course_ai_snapshot(:'job'), null, 'T5.6: Student B cannot inspect Student A run snapshot');
+select is(public.course_ai_cancel(:'job'), null, 'T5.6: Student B cannot cancel Student A run');
+select throws_ok($$select * from course_ai.run_jobs$$, '42501', null, 'T5.6: authenticated role cannot directly query course_ai.run_jobs');
+reset role;
+
 update storage.objects set version='changed' where id=current_setting('test.doc')::uuid;
 select is_empty($$select from course_ai.run_jobs where source_id=current_setting('test.source')::uuid$$,
   'retirement erases all dependent jobs');

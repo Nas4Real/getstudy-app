@@ -1,0 +1,1496 @@
+[
+  {
+    "id": "global",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "matching_subject",
+    "expected": "short",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math"
+    },
+    "now": 10
+  },
+  {
+    "id": "wrong_subject",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "physics"
+    },
+    "now": 10
+  },
+  {
+    "id": "matching_chapter",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "chapter": "fourier"
+    },
+    "now": 10
+  },
+  {
+    "id": "other_chapter",
+    "expected": "short",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "chapter": "probability"
+    },
+    "now": 10
+  },
+  {
+    "id": "unknown_chapter",
+    "expected": "short",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math"
+    },
+    "now": 10
+  },
+  {
+    "id": "day_active",
+    "expected": "short",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 4,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "day_expired",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 4,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 11
+  },
+  {
+    "id": "day_future",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 4,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 9
+  },
+  {
+    "id": "overlap_ambiguous",
+    "expected": null,
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 4,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "chapter": "fourier"
+    },
+    "now": 10
+  },
+  {
+    "id": "overlap_same_value",
+    "expected": "short",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 4,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math"
+    },
+    "now": 10
+  },
+  {
+    "id": "new_global_preserves_exception",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 9,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "chapter": "fourier"
+    },
+    "now": 10
+  },
+  {
+    "id": "new_same_scope",
+    "expected": "short",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "equal_sequence_conflict",
+    "expected": null,
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "explicit_over_inferred",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": false,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math"
+    },
+    "now": 10
+  },
+  {
+    "id": "inferred_only",
+    "expected": "short",
+    "records": [
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": false,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "current_override",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 4,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10,
+    "current": "steps"
+  },
+  {
+    "id": "required_policy",
+    "expected": "hint",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 4,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10,
+    "current": "full",
+    "required": "hint"
+  },
+  {
+    "id": "off",
+    "expected": null,
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10,
+    "enabled": false
+  },
+  {
+    "id": "off_current",
+    "expected": "short",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10,
+    "enabled": false,
+    "current": "short"
+  },
+  {
+    "id": "suppressed",
+    "expected": null,
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10,
+    "suppressed": true
+  },
+  {
+    "id": "audience_mismatch",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "casual",
+        "seq": 2,
+        "scope": {
+          "audience": "self"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "audience": "teacher"
+    },
+    "now": 10
+  },
+  {
+    "id": "event_context",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 2,
+        "scope": {
+          "event": "exam1"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "event": "exam1"
+    },
+    "now": 10
+  },
+  {
+    "id": "event_cancelled",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 2,
+        "scope": {
+          "event": "exam1"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "document_revision",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 2,
+        "scope": {
+          "doc_version": "v1"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "doc_version": "v2"
+    },
+    "now": 10
+  },
+  {
+    "id": "condition_missing",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 2,
+        "scope": {
+          "activity": "revision"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "conjunction",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 2,
+        "scope": {
+          "subject": "math",
+          "activity": "revision"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "activity": "exam"
+    },
+    "now": 10
+  },
+  {
+    "id": "conjunction_match",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 2,
+        "scope": {
+          "subject": "math",
+          "activity": "revision"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "activity": "revision"
+    },
+    "now": 10
+  },
+  {
+    "id": "narrow_time",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 0,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "partial_time_overlap",
+    "expected": null,
+    "records": [
+      {
+        "value": "short",
+        "seq": 1,
+        "scope": {},
+        "start": 8,
+        "end": 12,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 2,
+        "scope": {},
+        "start": 10,
+        "end": 14,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "same_value_incomparable",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "steps",
+        "seq": 1,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 2,
+        "scope": {
+          "activity": "revision"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "activity": "revision"
+    },
+    "now": 10
+  },
+  {
+    "id": "time_and_scope_subset",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 0,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math"
+    },
+    "now": 10
+  },
+  {
+    "id": "other_owner",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 9,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "v",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "inactive",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 9,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "superseded"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "policy_block",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 9,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active",
+        "allowed": false
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "unrelated_key",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "FR",
+        "seq": 9,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active",
+        "key": "language"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "empty",
+    "expected": null,
+    "records": [],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "all_out_of_scope",
+    "expected": null,
+    "records": [
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "chapter": "probability"
+    },
+    "now": 10
+  },
+  {
+    "id": "expired_only",
+    "expected": null,
+    "records": [
+      {
+        "value": "short",
+        "seq": 4,
+        "scope": {},
+        "start": 10,
+        "end": 11,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 11
+  },
+  {
+    "id": "source_order",
+    "expected": "short",
+    "records": [
+      {
+        "value": "short",
+        "seq": 3,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "detail",
+        "seq": 2,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "session_scope",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "session": "s1"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "session": "s2"
+    },
+    "now": 10
+  },
+  {
+    "id": "future_narrow",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 11,
+        "end": 12,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math"
+    },
+    "now": 10
+  },
+  {
+    "id": "explicit_same_predicate",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": false,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "inferred_global_explicit_narrow",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "short",
+        "seq": 9,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": false,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "chapter": "fourier"
+    },
+    "now": 10
+  },
+  {
+    "id": "strict_missing_scope",
+    "expected": null,
+    "records": [
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "same_scope_older_narrow",
+    "expected": "steps",
+    "records": [
+      {
+        "value": "short",
+        "seq": 9,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "chapter": "fourier"
+    },
+    "now": 10
+  },
+  {
+    "id": "unknown_audience",
+    "expected": null,
+    "records": [
+      {
+        "value": "casual",
+        "seq": 2,
+        "scope": {
+          "audience": "self"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "prior_same_scope_time_expired",
+    "expected": "detail",
+    "records": [
+      {
+        "value": "detail",
+        "seq": 1,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 5,
+        "scope": {},
+        "start": 2,
+        "end": 10,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {},
+    "now": 10
+  },
+  {
+    "id": "multiple_inferred",
+    "expected": null,
+    "records": [
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {
+          "activity": "revision"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": false,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": false,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "math",
+      "activity": "revision"
+    },
+    "now": 10
+  },
+  {
+    "id": "explicit_other_scope_not_blocking",
+    "expected": "short",
+    "records": [
+      {
+        "value": "steps",
+        "seq": 3,
+        "scope": {
+          "subject": "math",
+          "chapter": "fourier"
+        },
+        "start": 0,
+        "end": 999,
+        "explicit": true,
+        "owner": "u",
+        "status": "active"
+      },
+      {
+        "value": "short",
+        "seq": 2,
+        "scope": {},
+        "start": 0,
+        "end": 999,
+        "explicit": false,
+        "owner": "u",
+        "status": "active"
+      }
+    ],
+    "context": {
+      "subject": "physics"
+    },
+    "now": 10
+  }
+]

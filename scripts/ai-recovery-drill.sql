@@ -64,8 +64,26 @@ insert into course_ai.pages values(:'source',1,null,'Exercice 12','native');
   update storage.objects set version='after' where id=:'doc';
   select course_ai.reconcile_retirements() as clean \gset
   select course_ai.reconcile_retirements() as repeated \gset
+
+  -- Sprint 5 (T5.5): verify privacy-tombstone restore reconciliation leaves 0 resurrected deleted preferences.
+  insert into course_ai.owner_privacy_state(owner_id, privacy_epoch, memory_enabled)
+    values(:'owner', 1, false) on conflict (owner_id) do update set privacy_epoch = 1, memory_enabled = false;
+  insert into course_ai.revoked_memory_events(owner_id, event_key_hash, revoked_at_epoch)
+    values(:'owner', course_ai.privacy_key_hash('drill-deleted-ev'), 1) on conflict do nothing;
+  insert into course_ai.scoped_preferences(
+    owner_id, event_key_hash, payload_digest, pref_key, pref_value,
+    source_key_hash, seq, privacy_epoch, explicit_consent
+  ) values (
+    :'owner', course_ai.privacy_key_hash('drill-deleted-ev'), course_ai.privacy_key_hash('p'),
+    'name', 'resurrected_drill_value', course_ai.privacy_key_hash('drill-src'), 1, 0, true
+  );
+  select course_ai.reconcile_privacy_tombstones() as privacy_reconciled \gset
+  select :'privacy_reconciled'::boolean
+    and not exists (select 1 from course_ai.scoped_preferences where owner_id = :'owner') as privacy_clean \gset
+
   select :'exposed'::boolean and :'active'::boolean and :'rejected'::boolean
     and :'stale'::boolean and :'kept'::boolean
     and :'intact'::boolean and :'blocked'::boolean and :'purged'::boolean
-    and :'denied'::boolean and :'clean'::boolean and :'repeated'::boolean;
+    and :'denied'::boolean and :'clean'::boolean and :'repeated'::boolean
+    and :'privacy_clean'::boolean;
 \endif

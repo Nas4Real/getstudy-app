@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(25);
+select plan(43);
 
 -- All Storage rows are synthetic, scoped and rolled back. The HTTP test
 -- separately exercises actual file deletion through the Storage API.
@@ -109,5 +109,169 @@ select is_empty($$select from course_ai.sources where document_id=current_settin
   'cleanup remains effective after access is revoked');
 select ok(exists(select from course_ai.retirements where generation_key=
   course_ai.generation_key(current_setting('test.doc')::uuid,'v2')), 'new generation receives a distinct denial');
+
+-- ============================================================================
+-- Sprint 5 (T5.5 / F42, F62, F63): Privacy Revocation Epochs, 5/5 Adversarial
+-- Deletion Cases, Opaque Tombstones & DB Restore Non-Resurrection Replay
+-- ============================================================================
+
+-- 1. All 6 privacy tables enforce FORCE ROW LEVEL SECURITY and revoke all direct API grants
+select ok(
+  (select count(*) = 6 and bool_and(c.relrowsecurity and c.relforcerowsecurity)
+     from pg_class c
+     join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'course_ai'
+      and c.relname in (
+        'owner_privacy_state',
+        'revoked_preference_keys',
+        'revoked_memory_sources',
+        'revoked_memory_events',
+        'scoped_preferences',
+        'preference_key_watermarks'
+      )),
+  'T5.5: all 6 privacy epoch/tombstone tables enforce FORCE ROW LEVEL SECURITY'
+);
+
+select ok(
+  not exists (
+    select 1
+      from pg_proc p
+      cross join (values ('anon'), ('authenticated'), ('service_role')) a(role_name)
+     where p.pronamespace = 'course_ai'::regnamespace
+       and p.proname in ('reconcile_privacy_tombstones', 'can_publish_for_privacy_epoch', 'get_owner_privacy_epoch')
+       and has_function_privilege(a.role_name, p.oid, 'EXECUTE')
+  ),
+  'T5.5: internal privacy epoch & restore helpers are uncallable by API roles'
+);
+
+-- Seed a live session for Student B (user 2) to test cross-owner non-oracle isolation
+insert into auth.sessions(id, user_id, not_after) values
+  ('23000000-0000-4000-8000-000000000004', '23000000-0000-4000-8000-000000000002', now() + interval '1 hour');
+
+set local role authenticated;
+set local request.jwt.claims = '{"session_id":"23000000-0000-4000-8000-000000000003","sub":"23000000-0000-4000-8000-000000000001"}';
+
+-- Write e1 and e2 for key='name'
+select is(
+  public.write_scoped_ai_preference('e1', 'name', 'synthetic_private_name', 1, 0, 'm1', true)->>'status',
+  'committed',
+  'T5.5: initial scoped preference write e1 commits at epoch 0'
+);
+select is(
+  public.write_scoped_ai_preference('e2', 'name', 'synthetic_replacement', 2, 0, 'm2', true)->>'status',
+  'committed',
+  'T5.5: replacement scoped preference write e2 commits at epoch 0'
+);
+select is(
+  public.write_scoped_ai_preference('e1', 'name', 'synthetic_private_name', 1, 0, 'm1', true)->>'status',
+  'duplicate',
+  'T5.5: same owner identical retry returns duplicate while active'
+);
+select is(
+  public.write_scoped_ai_preference('e1', 'name', 'mutated_value', 1, 0, 'm1', true)->>'status',
+  'collision',
+  'T5.5: same owner mutated idempotency replay returns collision'
+);
+
+-- Adversarial Case 1 (other_owner_no_event_oracle): Student B probing Student A's event key e1 gets ZERO oracle!
+set local request.jwt.claims = '{"session_id":"23000000-0000-4000-8000-000000000004","sub":"23000000-0000-4000-8000-000000000002"}';
+select is(
+  public.write_scoped_ai_preference('e1', 'name', 'other_val', 1, 99, 'm1', true)->>'status',
+  'denied',
+  'T5.5 Case 1: wrong epoch/owner fails before idempotency lookup (zero event oracle)'
+);
+
+-- Switch back to Student A and revoke key='name' (synchronous epoch 0 -> 1 + physical deletion + opaque tombstones)
+set local request.jwt.claims = '{"session_id":"23000000-0000-4000-8000-000000000003","sub":"23000000-0000-4000-8000-000000000001"}';
+select is(
+  public.revoke_ai_preference_key('name', 'm2')->>'privacyEpoch',
+  '1',
+  'T5.5: revoke_ai_preference_key bumps owner_privacy_epoch synchronously from 0 to 1'
+);
+
+-- Adversarial Case 2 (raw_idempotency_payload_removed): 0 raw rows remain in scoped_preferences for key='name'
+reset role;
+select is_empty(
+  $$select 1 from course_ai.scoped_preferences where owner_id = '23000000-0000-4000-8000-000000000001' and pref_key = 'name'$$,
+  'T5.5 Case 2: raw preference and idempotency payload rows physically purged on revoke'
+);
+select is(
+  course_ai.can_publish_for_privacy_epoch('23000000-0000-4000-8000-000000000001', 0),
+  false,
+  'T5.5: pending async job captured at epoch 0 is fenced from publishing after revoke'
+);
+
+-- Adversarial Case 3 (old_identical_retry_denied): retrying e1 at epoch 0 OR epoch 1 is denied
+set local role authenticated;
+set local request.jwt.claims = '{"session_id":"23000000-0000-4000-8000-000000000003","sub":"23000000-0000-4000-8000-000000000001"}';
+select is(
+  public.write_scoped_ai_preference('e1', 'name', 'synthetic_private_name', 1, 0, 'm1', true)->>'status',
+  'denied',
+  'T5.5 Case 3: old identical retry e1 at epoch 0 is denied after revocation'
+);
+
+-- S5-R1-F1 regression: a stale explicit-fresh write (seq <= watermark) MUST NOT strip revoked_preference_keys!
+select is(
+  public.write_scoped_ai_preference('e-stale-fresh', 'name', 'stale_val', 2, 1, 'm-stale', true)->>'status',
+  'stale',
+  'S5-R1-F1: stale explicit-fresh write (seq=2 <= watermark=2) returns stale'
+);
+select is(
+  public.write_scoped_ai_preference('e-non-explicit', 'name', 'sneaky_val', 3, 1, 'm-sneaky', false)->>'error',
+  'key_revoked_reconsent_required',
+  'S5-R1-F1: revoked_preference_keys stays intact after stale write so non-explicit write is still denied'
+);
+
+-- Fresh explicit re-consent commits at epoch 1, while old source lineage m1 stays permanently blocked!
+select is(
+  public.write_scoped_ai_preference('e3', 'name', 'new_name', 3, 1, 'm3', true)->>'status',
+  'committed',
+  'T5.5: fresh explicit re-consent e3 from new source m3 commits at epoch 1'
+);
+-- Adversarial Case 4 (old_source_lineage_blocked_after_reconsent): re-extracting from old source m1 is STILL denied!
+select is(
+  public.write_scoped_ai_preference('e4', 'name', 'resurrected_from_m1', 4, 1, 'm1', true)->>'status',
+  'denied',
+  'T5.5 Case 4: re-extraction from previously revoked source lineage m1 stays denied after re-consent'
+);
+
+-- Adversarial Case 5 (disabled_retry_denied): disabling memory blocks even fresh explicit retries
+select is(
+  public.disable_ai_memory_privacy()->>'memoryEnabled',
+  'false',
+  'T5.5: disable_ai_memory_privacy atomically disables memory and bumps epoch'
+);
+select is(
+  public.write_scoped_ai_preference('e3', 'name', 'new_name', 3, 1, 'm3', true)->>'status',
+  'denied',
+  'T5.5 Case 5: retry after disable_ai_memory_privacy is denied before idempotency lookup'
+);
+
+-- Simulate DB restore resurrection of deleted scoped preference + reconcile_privacy_tombstones() cleanup
+reset role;
+insert into course_ai.scoped_preferences (
+  owner_id, event_key_hash, payload_digest, pref_key, pref_value,
+  source_key_hash, seq, privacy_epoch, explicit_consent
+) values (
+  '23000000-0000-4000-8000-000000000001',
+  course_ai.privacy_key_hash('e1'),
+  course_ai.privacy_key_hash('resurrected'),
+  'name',
+  'synthetic_private_name',
+  course_ai.privacy_key_hash('m1'),
+  1,
+  0,
+  true
+);
+select course_ai.reconcile_privacy_tombstones() as reconciled \gset
+select is(
+  :'reconciled'::boolean
+  and not exists (
+    select 1 from course_ai.scoped_preferences where owner_id = '23000000-0000-4000-8000-000000000001'
+  ),
+  true,
+  'T5.5: restore tombstone replay purges resurrected deleted preferences to 0 rows before serving'
+);
+
 select * from finish();
 rollback;

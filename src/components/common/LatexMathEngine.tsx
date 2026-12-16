@@ -1,6 +1,7 @@
 import React, { useMemo, memo } from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
+import { KATEX_SAFE_OPTIONS, validateSafeLatexInput } from '@/lib/security/math-render-safety';
 
 export interface LatexMathEngineProps {
   math: string;
@@ -45,6 +46,9 @@ function normalizeLatex(input: string): string {
 }
 
 function renderKatexCached(math: string, displayMode: boolean): string | null {
+  const safety = validateSafeLatexInput(math);
+  if (!safety.safe) return null;
+
   const cacheKey = `${displayMode ? 'D' : 'I'}:${math}`;
   const cached = katexRenderCache.get(cacheKey);
   if (cached !== undefined) return cached;
@@ -53,10 +57,8 @@ function renderKatexCached(math: string, displayMode: boolean): string | null {
   try {
     const normalized = normalizeLatex(math);
     html = katex.renderToString(normalized, {
+      ...KATEX_SAFE_OPTIONS,
       displayMode,
-      throwOnError: false,
-      trust: false,
-      strict: false,
     });
   } catch {
     return null;
