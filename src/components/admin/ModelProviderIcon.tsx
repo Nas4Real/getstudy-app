@@ -29,59 +29,17 @@ export function detectModelVendor(provider?: string | null, modelRevision?: stri
   return 'local';
 }
 
-const VENDOR_META: Readonly<
-  Record<ModelVendor, { readonly label: string; readonly bg: string; readonly color: string }>
-> = {
-  openai: {
-    label: 'OpenAI',
-    bg: 'bg-emerald-500/15 border-emerald-500/35',
-    color: 'text-emerald-300',
-  },
-  anthropic: {
-    label: 'Anthropic',
-    bg: 'bg-amber-500/15 border-amber-500/35',
-    color: 'text-amber-300',
-  },
-  google: {
-    label: 'Google',
-    bg: 'bg-sky-500/15 border-sky-500/35',
-    color: 'text-sky-300',
-  },
-  meta: {
-    label: 'Meta',
-    bg: 'bg-blue-500/15 border-blue-500/35',
-    color: 'text-blue-300',
-  },
-  mistral: {
-    label: 'Mistral',
-    bg: 'bg-orange-500/15 border-orange-500/35',
-    color: 'text-orange-300',
-  },
-  deepseek: {
-    label: 'DeepSeek',
-    bg: 'bg-indigo-500/15 border-indigo-500/35',
-    color: 'text-indigo-300',
-  },
-  qwen: {
-    label: 'Qwen',
-    bg: 'bg-violet-500/15 border-violet-500/35',
-    color: 'text-violet-300',
-  },
-  nvidia: {
-    label: 'NVIDIA',
-    bg: 'bg-lime-500/15 border-lime-500/35',
-    color: 'text-lime-300',
-  },
-  openrouter: {
-    label: 'OpenRouter',
-    bg: 'bg-white/[0.08] border-white/[0.18]',
-    color: 'text-white',
-  },
-  local: {
-    label: 'Local Retrieval',
-    bg: 'bg-zinc-800/80 border-white/[0.15]',
-    color: 'text-zinc-200',
-  },
+const VENDOR_LABELS: Readonly<Record<ModelVendor, string>> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  meta: 'Meta',
+  mistral: 'Mistral',
+  deepseek: 'DeepSeek',
+  qwen: 'Qwen',
+  nvidia: 'NVIDIA',
+  openrouter: 'OpenRouter',
+  local: 'Local Retrieval',
 };
 
 function renderVendorGlyph(vendor: ModelVendor) {
@@ -180,13 +138,14 @@ export function ModelProviderBadge({
   size = 'md',
 }: ModelProviderBadgeProps) {
   const vendor = detectModelVendor(provider, modelRevision);
-  const meta = VENDOR_META[vendor];
-  const dim = size === 'sm' ? 'h-9 w-9 rounded-xl' : 'h-11 w-11 rounded-xl';
+  const label = VENDOR_LABELS[vendor];
+  const dim = size === 'sm' ? 'h-9 w-9 rounded-xl' : 'h-10 w-10 rounded-xl';
   return (
     <span
-      title={meta.label}
-      aria-label={meta.label}
-      className={`inline-flex items-center justify-center border shrink-0 ${dim} ${meta.bg} ${meta.color}`}
+      role="img"
+      title={label}
+      aria-label={label}
+      className={`inline-flex items-center justify-center border border-white/[0.12] bg-[#000000] text-zinc-200 shrink-0 ${dim}`}
     >
       {renderVendorGlyph(vendor)}
     </span>

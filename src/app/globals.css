@@ -363,14 +363,14 @@ select:focus-visible {
   .event-card:hover, button:active { transform: none !important; }
 }
 
-/* Explicit Plus Jakarta Sans enforcement for inputs, buttons, and placeholders */
+/* Explicit Plus Jakarta Sans enforcement for inputs, buttons, and placeholders (preserving explicit font-mono fields) */
 .font-jakarta,
-.font-jakarta input,
-.font-jakarta button,
-.font-jakarta textarea,
-.font-jakarta select,
-.font-jakarta input::placeholder,
-.font-jakarta textarea::placeholder {
+.font-jakarta input:not(.font-mono),
+.font-jakarta button:not(.font-mono),
+.font-jakarta textarea:not(.font-mono),
+.font-jakarta select:not(.font-mono),
+.font-jakarta input:not(.font-mono)::placeholder,
+.font-jakarta textarea:not(.font-mono)::placeholder {
   font-family: "Plus Jakarta Sans", sans-serif !important;
 }
 

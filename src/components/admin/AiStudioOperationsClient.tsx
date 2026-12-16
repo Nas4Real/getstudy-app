@@ -59,14 +59,14 @@ interface AiStudioOperationsClientProps {
 function getEndpointStatusBadge(status: string): string {
   switch (status) {
     case 'approved':
-      return 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300';
+      return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300';
     case 'quarantined':
     case 'approval_expired':
-      return 'bg-amber-500/15 border-amber-500/40 text-amber-200';
+      return 'bg-amber-500/10 border-amber-500/30 text-amber-200';
     case 'revoked':
-      return 'bg-red-500/15 border-red-500/40 text-red-300';
+      return 'bg-red-500/10 border-red-500/35 text-red-300';
     default:
-      return 'bg-white/[0.08] border-white/[0.16] text-zinc-200';
+      return 'bg-black border-white/[0.12] text-zinc-300';
   }
 }
 
@@ -410,35 +410,36 @@ export function AiStudioOperationsClient({
     if (ok) resetEndpointForm();
   }
 
+  const fieldClass =
+    'mt-1.5 w-full h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors';
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-7">
       {statusMessage && (
         <p
           role={statusMessage.kind === 'error' ? 'alert' : 'status'}
           aria-live="polite"
           className={
             statusMessage.kind === 'ok'
-              ? 'rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-5 py-3.5 text-sm sm:text-[15px] font-semibold text-emerald-200'
-              : 'rounded-xl border border-red-500/40 bg-red-500/15 px-5 py-3.5 text-sm sm:text-[15px] font-semibold text-red-200'
+              ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-200'
+              : 'rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-sm font-semibold text-red-200'
           }
         >
           {statusMessage.text}
         </p>
       )}
 
-      {/* ==================== MODELS & ENDPOINTS VIEW ==================== */}
       {view === 'models' && (
         <>
-          {/* Block 1: Registered Models List */}
           <section
             aria-labelledby="endpoints-heading"
-            className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+            className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
-            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="endpoints-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+              <h2 id="endpoints-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
                 Registered Models ({endpoints.length})
               </h2>
-              <div className="flex flex-wrap items-center gap-3 text-sm font-medium text-zinc-400">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-zinc-400 tabular-nums">
                 <span className={routingReadyCount > 0 ? 'text-emerald-300 font-semibold' : ''}>
                   {routingReadyCount} routing-ready
                 </span>
@@ -448,7 +449,7 @@ export function AiStudioOperationsClient({
             </div>
 
             {endpoints.length > 0 && (
-              <div className="px-6 py-3.5 bg-black/40 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+              <div className="px-6 py-3.5 bg-[#000000]/40 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
                 <div className="relative flex-1 min-w-[200px] max-w-sm">
                   <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -457,7 +458,7 @@ export function AiStudioOperationsClient({
                     value={endpointSearch}
                     onChange={e => setEndpointSearch(e.target.value)}
                     placeholder="Filter by ID, provider, or slug..."
-                    className="w-full rounded-xl border border-white/[0.14] bg-[#000000] pl-10 pr-3.5 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none"
+                    className="w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] pl-10 pr-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors"
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter models by status">
@@ -474,9 +475,9 @@ export function AiStudioOperationsClient({
                       type="button"
                       onClick={() => setEndpointFilter(opt.id)}
                       aria-pressed={endpointFilter === opt.id}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                      className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                         endpointFilter === opt.id
-                          ? 'border-white/40 bg-white text-black'
+                          ? 'border-white bg-white text-black'
                           : 'border-white/[0.12] bg-[#000000] text-zinc-300 hover:border-white/25 hover:text-white'
                       }`}
                     >
@@ -488,7 +489,7 @@ export function AiStudioOperationsClient({
             )}
 
             {endpoints.length === 0 ? (
-              <p className="px-6 py-8 text-base text-zinc-400">
+              <p className="px-6 py-8 text-sm text-zinc-400">
                 No external models registered yet. AI runs in local retrieval-only mode ($0 spend).
               </p>
             ) : filteredEndpoints.length === 0 ? (
@@ -496,150 +497,149 @@ export function AiStudioOperationsClient({
                 No registered models match the current filter.
               </p>
             ) : (
-              <div className="divide-y divide-white/[0.08]">
+              <div className="divide-y divide-white/[0.06]">
                 {filteredEndpoints.map(ep => {
                   const routingEval = evaluatePrimaryRoutingEligibility(ep, fetchedAtUtc);
                   return (
-                  <div
-                    key={ep.endpointId}
-                    className="px-6 py-5 flex flex-wrap items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
-                  >
-                    <div className="flex items-center gap-4 min-w-0">
-                      <ModelProviderBadge provider={ep.provider} modelRevision={ep.modelRevision} />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-base sm:text-[17px] font-bold text-white">
-                            {ep.endpointId}
-                          </span>
-                          <span
-                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold ${getEndpointStatusBadge(ep.approvalStatus)}`}
-                          >
-                            {ep.approvalStatus}
-                          </span>
-                          {routingEval.eligible ? (
-                            <span className="inline-flex rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-bold text-emerald-300">
-                              Routing Ready
+                    <div
+                      key={ep.endpointId}
+                      className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
+                    >
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <ModelProviderBadge provider={ep.provider} modelRevision={ep.modelRevision} />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm sm:text-base font-bold text-white">
+                              {ep.endpointId}
                             </span>
-                          ) : (
                             <span
-                              title={routingEval.reasons.join('; ')}
-                              className="inline-flex rounded-full border border-white/[0.12] bg-white/[0.04] px-2.5 py-0.5 text-xs font-semibold text-zinc-400"
+                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${getEndpointStatusBadge(ep.approvalStatus)}`}
                             >
-                              Not Routable
+                              {ep.approvalStatus}
                             </span>
+                            {routingEval.eligible ? (
+                              <span className="inline-flex rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-300">
+                                Routing Ready
+                              </span>
+                            ) : (
+                              <span
+                                title={routingEval.reasons.join('; ')}
+                                className="inline-flex rounded-full border border-white/[0.12] bg-black px-2.5 py-0.5 text-xs font-medium text-zinc-400"
+                              >
+                                Not Routable
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-sm text-zinc-300 truncate">
+                            {ep.provider} · <span className="font-mono text-xs text-zinc-200">{ep.modelRevision}</span>
+                          </p>
+                          <p className="mt-0.5 text-xs text-zinc-400 tabular-nums">
+                            In {formatNanoUsdPerMillion(ep.inputNanoUsdPerToken)} · Out{' '}
+                            {formatNanoUsdPerMillion(ep.outputNanoUsdPerToken)} ·{' '}
+                            <span className="text-zinc-200 font-semibold">
+                              {formatCostPerThousandTurns(ep.inputNanoUsdPerToken, ep.outputNanoUsdPerToken)}
+                            </span>{' '}
+                            · {ep.region} · {ep.modality}/{ep.capabilityClass ?? 'routine_tutor'}
+                          </p>
+                          {!routingEval.eligible ? (
+                            <p className="mt-1 text-xs text-zinc-500">
+                              {routingEval.reasons[0]}
+                            </p>
+                          ) : routingEval.warnings.length > 0 ? (
+                            <p className="mt-1 text-xs text-amber-300/90">
+                              {routingEval.warnings[0]}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {(canDisable || canApproveEndpoint) && (
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {canApproveEndpoint && (
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => loadEndpointIntoForm(ep)}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+                          {canApproveEndpoint && ep.approvalStatus !== 'approved' && (
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => {
+                                const trimmed = requireReason();
+                                if (!trimmed) return;
+                                void postAdmin(
+                                  `endpoint:approve:${ep.endpointId}`,
+                                  `/api/admin/ai/endpoints/${encodeURIComponent(ep.endpointId)}/status`,
+                                  { approvalStatus: 'approved', stepUpConfirmed, reason: trimmed },
+                                );
+                              }}
+                              className="rounded-full border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              Approve (aal2)
+                            </button>
+                          )}
+                          {canDisable && ep.approvalStatus !== 'quarantined' && (
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => {
+                                const trimmed = requireReason();
+                                if (!trimmed) return;
+                                void postAdmin(
+                                  `endpoint:quarantine:${ep.endpointId}`,
+                                  `/api/admin/ai/endpoints/${encodeURIComponent(ep.endpointId)}/status`,
+                                  { approvalStatus: 'quarantined', stepUpConfirmed: false, reason: trimmed },
+                                );
+                              }}
+                              className="rounded-full border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 px-3.5 py-1.5 text-xs font-semibold text-amber-200 transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              Quarantine
+                            </button>
+                          )}
+                          {canDisable && ep.approvalStatus !== 'revoked' && (
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => {
+                                const trimmed = requireReason();
+                                if (!trimmed) return;
+                                void postAdmin(
+                                  `endpoint:revoke:${ep.endpointId}`,
+                                  `/api/admin/ai/endpoints/${encodeURIComponent(ep.endpointId)}/status`,
+                                  { approvalStatus: 'revoked', stepUpConfirmed: false, reason: trimmed },
+                                );
+                              }}
+                              className="rounded-full border border-red-500/35 bg-red-500/10 hover:bg-red-500/20 px-3.5 py-1.5 text-xs font-semibold text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              Revoke
+                            </button>
                           )}
                         </div>
-                        <p className="mt-1 text-sm text-zinc-300 truncate">
-                          {ep.provider} · <span className="font-mono text-zinc-200">{ep.modelRevision}</span>
-                        </p>
-                        <p className="mt-0.5 text-xs sm:text-sm text-zinc-400 tabular-nums">
-                          In {formatNanoUsdPerMillion(ep.inputNanoUsdPerToken)} · Out{' '}
-                          {formatNanoUsdPerMillion(ep.outputNanoUsdPerToken)} ·{' '}
-                          <span className="text-zinc-200 font-semibold">
-                            {formatCostPerThousandTurns(ep.inputNanoUsdPerToken, ep.outputNanoUsdPerToken)}
-                          </span>{' '}
-                          · {ep.region} · {ep.modality}/{ep.capabilityClass ?? 'routine_tutor'}
-                        </p>
-                        {!routingEval.eligible ? (
-                          <p className="mt-1 text-xs text-zinc-500">
-                            {routingEval.reasons[0]}
-                          </p>
-                        ) : routingEval.warnings.length > 0 ? (
-                          <p className="mt-1 text-xs text-amber-300/90">
-                            {routingEval.warnings[0]}
-                          </p>
-                        ) : null}
-                      </div>
+                      )}
                     </div>
-
-                    {(canDisable || canApproveEndpoint) && (
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        {canApproveEndpoint && (
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() => loadEndpointIntoForm(ep)}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-3.5 py-2 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                            <span>Edit</span>
-                          </button>
-                        )}
-                        {canApproveEndpoint && ep.approvalStatus !== 'approved' && (
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() => {
-                              const trimmed = requireReason();
-                              if (!trimmed) return;
-                              void postAdmin(
-                                `endpoint:approve:${ep.endpointId}`,
-                                `/api/admin/ai/endpoints/${encodeURIComponent(ep.endpointId)}/status`,
-                                { approvalStatus: 'approved', stepUpConfirmed, reason: trimmed },
-                              );
-                            }}
-                            className="rounded-xl border border-emerald-500/45 bg-emerald-500/20 hover:bg-emerald-500/30 px-3.5 py-2 text-sm font-bold text-emerald-200 disabled:opacity-50 cursor-pointer"
-                          >
-                            Approve (aal2)
-                          </button>
-                        )}
-                        {canDisable && ep.approvalStatus !== 'quarantined' && (
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() => {
-                              const trimmed = requireReason();
-                              if (!trimmed) return;
-                              void postAdmin(
-                                `endpoint:quarantine:${ep.endpointId}`,
-                                `/api/admin/ai/endpoints/${encodeURIComponent(ep.endpointId)}/status`,
-                                { approvalStatus: 'quarantined', stepUpConfirmed: false, reason: trimmed },
-                              );
-                            }}
-                            className="rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 px-3.5 py-2 text-sm font-bold text-amber-200 disabled:opacity-50 cursor-pointer"
-                          >
-                            Quarantine
-                          </button>
-                        )}
-                        {canDisable && ep.approvalStatus !== 'revoked' && (
-                          <button
-                            type="button"
-                            disabled={busyKey !== null}
-                            onClick={() => {
-                              const trimmed = requireReason();
-                              if (!trimmed) return;
-                              void postAdmin(
-                                `endpoint:revoke:${ep.endpointId}`,
-                                `/api/admin/ai/endpoints/${encodeURIComponent(ep.endpointId)}/status`,
-                                { approvalStatus: 'revoked', stepUpConfirmed: false, reason: trimmed },
-                              );
-                            }}
-                            className="rounded-xl border border-red-500/45 bg-red-500/20 hover:bg-red-500/30 px-3.5 py-2 text-sm font-bold text-red-200 disabled:opacity-50 cursor-pointer"
-                          >
-                            Revoke
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
                   );
                 })}
               </div>
             )}
           </section>
 
-          {/* Block 2: Register / Update Model Endpoint Form (Owner Only) */}
           {canApproveEndpoint && (
             <section
               aria-labelledby="register-endpoint-heading"
-              className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+              className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
             >
-              <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
+              <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <ModelProviderBadge provider={epProvider} modelRevision={epModelRevision} size="sm" />
                   <h2
                     id="register-endpoint-heading"
-                    className="text-base font-extrabold uppercase tracking-[0.06em] text-white"
+                    className="text-[13px] font-bold uppercase tracking-wider text-zinc-300"
                   >
                     {isEditingExistingEndpoint
                       ? `Update Model Endpoint (${epEndpointId})`
@@ -650,23 +650,22 @@ export function AiStudioOperationsClient({
                   <button
                     type="button"
                     onClick={resetEndpointForm}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.10] px-3.5 py-1.5 text-sm font-semibold text-white cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer"
                   >
-                    <RotateCcw className="w-4 h-4" />
+                    <RotateCcw className="w-3.5 h-3.5" />
                     <span>New Model</span>
                   </button>
                 )}
               </div>
 
               <form onSubmit={handleSubmitEndpoint} className="p-6 space-y-5">
-                {/* Curated OpenRouter Pinned Presets (Safe Drafts — zero auto-submit) */}
                 {!isEditingExistingEndpoint && (
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span className="text-sm font-bold text-zinc-200">OpenRouter Pinned Model Catalog</span>
-                        <span className="ml-2 text-xs text-zinc-400">
-                          Click any model to prefill as a safe Draft ($0 until approved &amp; published)
+                        <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">OpenRouter Pinned Model Catalog</span>
+                        <span className="ml-2 text-xs text-zinc-500">
+                          Prefills as a safe Draft ($0 until approved &amp; published)
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5" role="group" aria-label="Preset category">
@@ -681,10 +680,10 @@ export function AiStudioOperationsClient({
                             type="button"
                             onClick={() => setPresetCategoryFilter(cat.id)}
                             aria-pressed={presetCategoryFilter === cat.id}
-                            className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                            className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
                               presetCategoryFilter === cat.id
-                                ? 'border-white/40 bg-white text-black'
-                                : 'border-white/[0.12] bg-[#000000] text-zinc-300 hover:text-white'
+                                ? 'border-white bg-white text-black'
+                                : 'border-white/[0.12] bg-[#000000] text-zinc-300 hover:border-white/25 hover:text-white'
                             }`}
                           >
                             {cat.label}
@@ -706,8 +705,8 @@ export function AiStudioOperationsClient({
                             onClick={() => applyPreset(preset)}
                             className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer flex flex-col justify-between gap-2.5 ${
                               isSelected
-                                ? 'border-emerald-400/60 bg-emerald-500/10'
-                                : 'border-white/[0.14] bg-[#000000] hover:border-white/35 hover:bg-white/[0.03]'
+                                ? 'border-white/50 bg-white/[0.06]'
+                                : 'border-white/[0.10] bg-[#000000] hover:border-white/25 hover:bg-white/[0.02]'
                             }`}
                           >
                             <div className="flex items-start gap-3 min-w-0">
@@ -718,22 +717,22 @@ export function AiStudioOperationsClient({
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="text-sm font-bold text-white truncate">{preset.label}</span>
-                                  <span className="rounded-md border border-white/[0.12] bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-bold text-zinc-300 shrink-0">
+                                  <span className="text-sm font-semibold text-white truncate">{preset.label}</span>
+                                  <span className="rounded-md border border-white/[0.10] bg-[#050507] px-1.5 py-0.5 text-[10px] font-semibold text-zinc-400 shrink-0">
                                     {preset.provider}
                                   </span>
                                 </div>
-                                <p className="mt-0.5 font-mono text-[11px] text-zinc-400 truncate">
+                                <p className="mt-0.5 font-mono text-[11px] text-zinc-500 truncate">
                                   {preset.modelRevision}
                                 </p>
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/[0.08] text-[11px] tabular-nums">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/[0.06] text-[11px] font-mono tabular-nums">
                               <span className="text-zinc-400">
                                 {formatNanoUsdPerMillion(inNum)} / {formatNanoUsdPerMillion(outNum)}
                               </span>
-                              <span className="font-bold text-emerald-300">
+                              <span className="font-semibold text-zinc-200">
                                 {preset.modality === 'text'
                                   ? formatCostPerThousandTurns(inNum, outNum)
                                   : preset.tierLabel}
@@ -746,10 +745,9 @@ export function AiStudioOperationsClient({
                   </div>
                 )}
 
-                {/* Core Row 1: Identity */}
                 <div className="grid gap-4 md:grid-cols-3">
                   <div>
-                    <label htmlFor="endpoint-id-input" className="block text-sm font-bold text-zinc-200">
+                    <label htmlFor="endpoint-id-input" className="block text-xs font-semibold text-zinc-400">
                       Endpoint ID
                     </label>
                     <input
@@ -759,11 +757,11 @@ export function AiStudioOperationsClient({
                       value={epEndpointId}
                       onChange={e => setEpEndpointId(e.target.value)}
                       placeholder="openrouter-gpt-4-1-mini"
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 font-mono text-sm text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                      className={`${fieldClass} font-mono`}
                     />
                   </div>
                   <div>
-                    <label htmlFor="endpoint-provider-input" className="block text-sm font-bold text-zinc-200">
+                    <label htmlFor="endpoint-provider-input" className="block text-xs font-semibold text-zinc-400">
                       Upstream Provider (OpenRouter ZDR)
                     </label>
                     <input
@@ -774,7 +772,7 @@ export function AiStudioOperationsClient({
                       value={epProvider}
                       onChange={e => setEpProvider(e.target.value)}
                       placeholder="OpenAI"
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 text-sm sm:text-[15px] text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                      className={fieldClass}
                     />
                     <datalist id="openrouter-provider-suggestions">
                       {UPSTREAM_PROVIDER_SUGGESTIONS.map(host => (
@@ -783,7 +781,7 @@ export function AiStudioOperationsClient({
                     </datalist>
                   </div>
                   <div>
-                    <label htmlFor="endpoint-model-revision-input" className="block text-sm font-bold text-zinc-200">
+                    <label htmlFor="endpoint-model-revision-input" className="block text-xs font-semibold text-zinc-400">
                       Pinned OpenRouter Model Slug
                     </label>
                     <input
@@ -793,21 +791,20 @@ export function AiStudioOperationsClient({
                       value={epModelRevision}
                       onChange={e => setEpModelRevision(e.target.value)}
                       placeholder="openai/gpt-4.1-mini-2025-04-14"
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 font-mono text-sm text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                      className={`${fieldClass} font-mono`}
                     />
                   </div>
                 </div>
 
                 {endpointFormWarnings.length > 0 && (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs sm:text-sm text-amber-200">
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
                     {endpointFormWarnings.join(' ')}
                   </div>
                 )}
 
-                {/* Core Row 2: Pricing & Status */}
                 <div className="grid gap-4 md:grid-cols-3">
                   <div>
-                    <label htmlFor="endpoint-input-price" className="block text-sm font-bold text-zinc-200">
+                    <label htmlFor="endpoint-input-price" className="block text-xs font-semibold text-zinc-400">
                       Input Price (nano-USD/tok)
                     </label>
                     <input
@@ -816,9 +813,9 @@ export function AiStudioOperationsClient({
                       inputMode="numeric"
                       value={epInputNanoUsd}
                       onChange={e => setEpInputNanoUsd(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                      className={`${fieldClass} font-mono`}
                     />
-                    <span className="mt-1 block text-xs font-medium text-zinc-400">
+                    <span className="mt-1 block text-xs text-zinc-500 font-mono">
                       {endpointFormValidation.inPrice !== null
                         ? formatNanoUsdPerMillion(endpointFormValidation.inPrice)
                         : 'Invalid number'}
@@ -826,7 +823,7 @@ export function AiStudioOperationsClient({
                   </div>
 
                   <div>
-                    <label htmlFor="endpoint-output-price" className="block text-sm font-bold text-zinc-200">
+                    <label htmlFor="endpoint-output-price" className="block text-xs font-semibold text-zinc-400">
                       Output Price (nano-USD/tok)
                     </label>
                     <input
@@ -835,9 +832,9 @@ export function AiStudioOperationsClient({
                       inputMode="numeric"
                       value={epOutputNanoUsd}
                       onChange={e => setEpOutputNanoUsd(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                      className={`${fieldClass} font-mono`}
                     />
-                    <span className="mt-1 block text-xs font-medium text-zinc-400">
+                    <span className="mt-1 block text-xs text-zinc-500 font-mono">
                       {endpointFormValidation.outPrice !== null
                         ? `${formatNanoUsdPerMillion(endpointFormValidation.outPrice)}${
                             endpointFormValidation.inPrice !== null && epModality === 'text'
@@ -849,14 +846,14 @@ export function AiStudioOperationsClient({
                   </div>
 
                   <div>
-                    <label htmlFor="endpoint-status-select" className="block text-sm font-bold text-zinc-200">
+                    <label htmlFor="endpoint-status-select" className="block text-xs font-semibold text-zinc-400">
                       Status
                     </label>
                     <select
                       id="endpoint-status-select"
                       value={epApprovalStatus}
                       onChange={e => setEpApprovalStatus(e.target.value as StudioEndpointStatus)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 text-sm sm:text-[15px] font-semibold text-white focus:border-white/40 focus:outline-none"
+                      className={fieldClass}
                     >
                       <option value="draft">Draft (safe default)</option>
                       <option value="approved">Approved (requires MFA aal2)</option>
@@ -866,10 +863,9 @@ export function AiStudioOperationsClient({
                   </div>
                 </div>
 
-                {/* Core Row 3: Reason + MFA */}
                 <div className="grid gap-4 md:grid-cols-[1fr_auto] items-end">
                   <div>
-                    <label htmlFor="studio-ops-reason" className="block text-sm font-bold text-zinc-200">
+                    <label htmlFor="studio-ops-reason" className="block text-xs font-semibold text-zinc-400">
                       Audit Reason (required)
                     </label>
                     <input
@@ -879,28 +875,27 @@ export function AiStudioOperationsClient({
                       value={reason}
                       onChange={e => setReason(e.target.value)}
                       placeholder="e.g. Add OpenRouter draft endpoint for testing"
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 text-sm sm:text-[15px] text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                      className={fieldClass}
                     />
                   </div>
 
-                  <label className="flex items-center gap-2.5 rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                  <label className="flex items-center gap-2.5 h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-4 text-xs font-semibold text-zinc-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={stepUpConfirmed}
                       onChange={e => setStepUpConfirmed(e.target.checked)}
-                      className="h-4 w-4 accent-emerald-400"
+                      className="h-4 w-4 accent-white"
                     />
                     <span>MFA (aal2)</span>
                   </label>
                 </div>
 
-                {/* Progressive Disclosure: Limits, Region, Modality & ZDR */}
                 <div className="border-t border-white/[0.08] pt-4">
                   <button
                     type="button"
                     onClick={() => setShowAdvancedEndpoint(prev => !prev)}
                     aria-expanded={showAdvancedEndpoint}
-                    className="inline-flex items-center gap-2 text-sm font-bold text-zinc-300 hover:text-white cursor-pointer"
+                    className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer"
                   >
                     <ChevronDown
                       className={`w-4 h-4 transition-transform ${showAdvancedEndpoint ? 'rotate-180' : ''}`}
@@ -912,14 +907,14 @@ export function AiStudioOperationsClient({
                     <div className="mt-4 space-y-4">
                       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                         <div>
-                          <label htmlFor="endpoint-modality-select" className="block text-sm font-semibold text-zinc-300">
+                          <label htmlFor="endpoint-modality-select" className="block text-xs font-semibold text-zinc-400">
                             Modality
                           </label>
                           <select
                             id="endpoint-modality-select"
                             value={epModality}
                             onChange={e => setEpModality(e.target.value as StudioModality)}
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white focus:border-white/35 focus:outline-none"
                           >
                             {STUDIO_MODALITIES.map(m => (
                               <option key={m} value={m}>{m}</option>
@@ -927,14 +922,14 @@ export function AiStudioOperationsClient({
                           </select>
                         </div>
                         <div>
-                          <label htmlFor="endpoint-capability-select" className="block text-sm font-semibold text-zinc-300">
+                          <label htmlFor="endpoint-capability-select" className="block text-xs font-semibold text-zinc-400">
                             Capability
                           </label>
                           <select
                             id="endpoint-capability-select"
                             value={epCapabilityClass}
                             onChange={e => setEpCapabilityClass(e.target.value as StudioCapabilityClass)}
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white focus:border-white/35 focus:outline-none"
                           >
                             {STUDIO_CAPABILITY_CLASSES.map(c => (
                               <option key={c} value={c}>{c}</option>
@@ -942,7 +937,7 @@ export function AiStudioOperationsClient({
                           </select>
                         </div>
                         <div>
-                          <label htmlFor="endpoint-region-input" className="block text-sm font-semibold text-zinc-300">
+                          <label htmlFor="endpoint-region-input" className="block text-xs font-semibold text-zinc-400">
                             Region
                           </label>
                           <input
@@ -951,11 +946,11 @@ export function AiStudioOperationsClient({
                             required
                             value={epRegion}
                             onChange={e => setEpRegion(e.target.value)}
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </div>
                         <div>
-                          <label htmlFor="endpoint-retention-input" className="block text-sm font-semibold text-zinc-300">
+                          <label htmlFor="endpoint-retention-input" className="block text-xs font-semibold text-zinc-400">
                             Retention Policy
                           </label>
                           <input
@@ -964,14 +959,14 @@ export function AiStudioOperationsClient({
                             required
                             value={epRetentionPolicy}
                             onChange={e => setEpRetentionPolicy(e.target.value)}
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </div>
                       </div>
 
                       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                         <div>
-                          <label htmlFor="endpoint-max-rpm" className="block text-sm font-semibold text-zinc-300">
+                          <label htmlFor="endpoint-max-rpm" className="block text-xs font-semibold text-zinc-400">
                             Max RPM
                           </label>
                           <input
@@ -981,11 +976,11 @@ export function AiStudioOperationsClient({
                             value={epMaxRpm}
                             onChange={e => setEpMaxRpm(e.target.value)}
                             placeholder="60"
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </div>
                         <div>
-                          <label htmlFor="endpoint-max-tpm" className="block text-sm font-semibold text-zinc-300">
+                          <label htmlFor="endpoint-max-tpm" className="block text-xs font-semibold text-zinc-400">
                             Max TPM
                           </label>
                           <input
@@ -995,11 +990,11 @@ export function AiStudioOperationsClient({
                             value={epMaxTpm}
                             onChange={e => setEpMaxTpm(e.target.value)}
                             placeholder="60000"
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </div>
                         <div>
-                          <label htmlFor="endpoint-max-concurrency" className="block text-sm font-semibold text-zinc-300">
+                          <label htmlFor="endpoint-max-concurrency" className="block text-xs font-semibold text-zinc-400">
                             Max Concurrency
                           </label>
                           <input
@@ -1009,11 +1004,11 @@ export function AiStudioOperationsClient({
                             value={epMaxConcurrency}
                             onChange={e => setEpMaxConcurrency(e.target.value)}
                             placeholder="4"
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </div>
                         <div>
-                          <label htmlFor="endpoint-expires-at-input" className="block text-sm font-semibold text-zinc-300">
+                          <label htmlFor="endpoint-expires-at-input" className="block text-xs font-semibold text-zinc-400">
                             Expiry (ISO UTC)
                           </label>
                           <input
@@ -1022,18 +1017,18 @@ export function AiStudioOperationsClient({
                             required
                             value={epExpiresAt}
                             onChange={e => setEpExpiresAt(e.target.value)}
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </div>
                       </div>
 
-                      <label className="flex items-center gap-3 rounded-xl border border-white/[0.12] bg-[#000000] px-4 py-3 text-sm font-semibold text-zinc-200 cursor-pointer">
+                      <label className="flex items-center gap-3 rounded-xl border border-white/[0.12] bg-[#000000] px-4 py-3 text-sm font-medium text-zinc-200 cursor-pointer">
                         <input
                           id="endpoint-private-data-approved"
                           type="checkbox"
                           checked={epPrivateDataApproved}
                           onChange={e => setEpPrivateDataApproved(e.target.checked)}
-                          className="h-4 w-4 accent-emerald-400"
+                          className="h-4 w-4 accent-white"
                         />
                         <span>Private student data approved (Zero Data Retention verified)</span>
                       </label>
@@ -1041,40 +1036,39 @@ export function AiStudioOperationsClient({
                   )}
                 </div>
 
-                {/* Validation & Submit Row */}
-                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.10] pt-5">
-                  <div className="flex items-center gap-2.5 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
+                  <div className="flex items-center gap-2 text-sm">
                     {epEndpointId.trim() === '' && epModelRevision.trim() === '' ? (
                       <span className="text-zinc-400">
                         Enter an Endpoint ID and pinned model slug to register.
                       </span>
                     ) : endpointFormValidation.valid ? (
                       <>
-                        <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-                        <span className="font-semibold text-emerald-300">Valid model definition</span>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="font-medium text-emerald-300">Valid model definition</span>
                       </>
                     ) : (
                       <>
-                        <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
-                        <span className="font-semibold text-red-300">
+                        <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                        <span className="font-medium text-red-300">
                           {endpointFormValidation.errors[0]}
                         </span>
                       </>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2.5">
                     <button
                       type="button"
                       onClick={resetEndpointForm}
-                      className="rounded-xl border border-white/[0.14] px-4 py-2.5 text-sm font-semibold text-zinc-300 hover:text-white cursor-pointer"
+                      className="rounded-full border border-white/[0.14] px-4 py-2 text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
                     >
                       Reset
                     </button>
                     <button
                       type="submit"
                       disabled={busyKey !== null || !endpointFormValidation.valid}
-                      className="rounded-full bg-white hover:bg-zinc-200 px-6 py-2.5 text-sm font-bold text-black transition-colors disabled:opacity-45 cursor-pointer"
+                      className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-xs font-bold text-black transition-colors disabled:opacity-45 cursor-pointer"
                     >
                       {busyKey?.startsWith('endpoint:upsert:')
                         ? 'Saving...'
@@ -1095,10 +1089,10 @@ export function AiStudioOperationsClient({
         <>
           <section
             aria-labelledby="budget-ops-heading"
-            className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+            className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
-            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="budget-ops-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+              <h2 id="budget-ops-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
                 Monthly Budget Caps ({budget.periodKeyUtc})
               </h2>
               {canManageBudget && (
@@ -1118,7 +1112,7 @@ export function AiStudioOperationsClient({
                       reason: trimmed,
                     });
                   }}
-                  className="rounded-xl border border-red-500/45 bg-red-500/20 hover:bg-red-500/30 px-4 py-2 text-sm font-bold text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
+                  className="rounded-full border border-red-500/35 bg-red-500/15 hover:bg-red-500/25 px-4 py-1.5 text-xs font-bold text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   Emergency $0 Cap Freeze
                 </button>
@@ -1126,31 +1120,28 @@ export function AiStudioOperationsClient({
             </div>
 
             <div className="p-6 space-y-6">
-              {/* Live Spend Summary Strip */}
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
                   <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Active Cap</p>
-                  <p className="mt-1.5 font-mono text-xl font-extrabold text-white tabular-nums">
+                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
                     {budget.policyConfigured ? formatMicroUsd(budget.globalCapMicroUsd) : '$0.000000'}
                   </p>
                 </div>
-                <div className="rounded-xl border bg-[#000000] border-emerald-500/35 p-4">
-                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-400">Settled</p>
-                  <p className="mt-1.5 font-mono text-xl font-extrabold text-white tabular-nums">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
+                  <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Settled</p>
+                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
                     {formatMicroUsd(budget.settledMicroUsd)}
                   </p>
                 </div>
-                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
                   <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Reserved</p>
-                  <p className="mt-1.5 font-mono text-xl font-extrabold text-white tabular-nums">
+                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
                     {formatMicroUsd(budget.reservedMicroUsd)}
                   </p>
                 </div>
                 <div
-                  className={`rounded-xl border p-4 ${
-                    budget.uncertainMicroUsd > 0
-                      ? 'border-red-500/40 bg-[#000000]'
-                      : 'border-white/[0.10] bg-[#000000]'
+                  className={`rounded-xl border bg-[#000000] p-4 ${
+                    budget.uncertainMicroUsd > 0 ? 'border-red-500/35' : 'border-white/[0.08]'
                   }`}
                 >
                   <p
@@ -1160,7 +1151,7 @@ export function AiStudioOperationsClient({
                   >
                     Uncertain
                   </p>
-                  <p className="mt-1.5 font-mono text-xl font-extrabold text-white tabular-nums">
+                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
                     {formatMicroUsd(budget.uncertainMicroUsd)}
                   </p>
                 </div>
@@ -1169,51 +1160,51 @@ export function AiStudioOperationsClient({
               {canManageBudget ? (
                 <div className="space-y-4 border-t border-white/[0.08] pt-5">
                   <div className="grid gap-4 md:grid-cols-4">
-                    <label className="text-sm font-bold text-zinc-200">
+                    <label className="text-xs font-semibold text-zinc-400">
                       Global Cap (µUSD)
                       <input
                         type="text"
                         inputMode="numeric"
                         value={globalCap}
                         onChange={e => setGlobalCap(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                        className={`${fieldClass} font-mono`}
                       />
                     </label>
-                    <label className="text-sm font-bold text-zinc-200">
+                    <label className="text-xs font-semibold text-zinc-400">
                       Student Pool (µUSD)
                       <input
                         type="text"
                         inputMode="numeric"
                         value={studentPool}
                         onChange={e => setStudentPool(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                        className={`${fieldClass} font-mono`}
                       />
                     </label>
-                    <label className="text-sm font-bold text-zinc-200">
+                    <label className="text-xs font-semibold text-zinc-400">
                       Shared Pool (µUSD)
                       <input
                         type="text"
                         inputMode="numeric"
                         value={sharedPool}
                         onChange={e => setSharedPool(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                        className={`${fieldClass} font-mono`}
                       />
                     </label>
-                    <label className="text-sm font-bold text-zinc-200">
+                    <label className="text-xs font-semibold text-zinc-400">
                       Per-Account Cap (µUSD)
                       <input
                         type="text"
                         inputMode="numeric"
                         value={defaultAccountCap}
                         onChange={e => setDefaultAccountCap(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                        className={`${fieldClass} font-mono`}
                       />
                     </label>
                   </div>
 
-                  <div className="grid gap-4 md:grid-cols-[1fr_auto_auto] items-end">
+                  <div className="grid gap-3 md:grid-cols-[1fr_auto_auto] items-end">
                     <div>
-                      <label htmlFor="studio-budget-reason" className="block text-sm font-bold text-zinc-200">
+                      <label htmlFor="studio-budget-reason" className="block text-xs font-semibold text-zinc-400">
                         Reason (1,000,000 µUSD = $1.00)
                       </label>
                       <input
@@ -1223,15 +1214,15 @@ export function AiStudioOperationsClient({
                         value={reason}
                         onChange={e => setReason(e.target.value)}
                         placeholder="e.g. Monthly pilot budget update or $0 freeze"
-                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 text-sm sm:text-[15px] text-white placeholder:text-zinc-500"
+                        className={fieldClass}
                       />
                     </div>
-                    <label className="flex items-center gap-2 rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                    <label className="flex items-center gap-2 h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-4 text-xs font-semibold text-zinc-200 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={stepUpConfirmed}
                         onChange={e => setStepUpConfirmed(e.target.checked)}
-                        className="h-4 w-4 accent-emerald-400"
+                        className="h-4 w-4 accent-white"
                       />
                       <span>MFA (aal2)</span>
                     </label>
@@ -1262,7 +1253,7 @@ export function AiStudioOperationsClient({
                           reason: trimmed,
                         });
                       }}
-                      className="rounded-full bg-white hover:bg-zinc-200 px-6 py-2.5 text-sm font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
+                      className="h-11 rounded-full bg-white hover:bg-zinc-200 px-5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
                     >
                       {busyKey === 'budget:set' ? 'Updating...' : 'Apply Budget Policy'}
                     </button>
@@ -1276,22 +1267,17 @@ export function AiStudioOperationsClient({
             </div>
           </section>
 
-          {/* Block 2: Reconciliation Queue */}
           <section
             aria-labelledby="reconcile-heading"
             className={`rounded-2xl bg-[#050507] border overflow-hidden ${
-              uncertainAttempts.length > 0 ? 'border-red-500/40' : 'border-white/[0.16]'
+              uncertainAttempts.length > 0 ? 'border-red-500/35' : 'border-white/[0.12]'
             }`}
           >
-            <div
-              className={`px-6 py-4 bg-[#000000] border-b flex items-center justify-between ${
-                uncertainAttempts.length > 0 ? 'border-red-500/25' : 'border-white/[0.12]'
-              }`}
-            >
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex items-center justify-between">
               <h2
                 id="reconcile-heading"
-                className={`text-base font-extrabold uppercase tracking-[0.06em] ${
-                  uncertainAttempts.length > 0 ? 'text-red-400' : 'text-white'
+                className={`text-[13px] font-bold uppercase tracking-wider ${
+                  uncertainAttempts.length > 0 ? 'text-red-400' : 'text-zinc-300'
                 }`}
               >
                 Pending Reconciliations ({uncertainAttempts.length})
@@ -1299,38 +1285,38 @@ export function AiStudioOperationsClient({
             </div>
 
             {!canReconcile ? (
-              <p className="px-6 py-6 text-base text-zinc-400">
+              <p className="px-6 py-6 text-sm text-zinc-400">
                 Owner role required to reconcile timed-out attempts.
               </p>
             ) : uncertainAttempts.length === 0 ? (
-              <p className="px-6 py-6 text-base text-zinc-400">
+              <p className="px-6 py-6 text-sm text-zinc-400">
                 All provider calls are settled. No timed-out charges pending.
               </p>
             ) : (
-              <div className="divide-y divide-white/[0.08]">
+              <div className="divide-y divide-white/[0.06]">
                 {uncertainAttempts.map(att => {
                   const draft = getDraft(att);
                   return (
                     <div key={att.attemptId} className="p-6 space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                        <span className="font-mono font-bold text-white">{att.attemptId}</span>
-                        <span className="font-mono text-zinc-300">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-semibold text-white">{att.attemptId}</span>
+                        <span className="font-mono text-zinc-400">
                           {att.endpointId} · Reserved {formatMicroUsd(att.reservedMicroUsd)} · HTTP{' '}
                           {att.httpStatus ?? 'timeout'}
                         </span>
                       </div>
                       <div className="grid gap-3 md:grid-cols-[1fr_auto_auto_auto_auto] items-end">
-                        <label className="text-sm font-semibold text-zinc-300">
+                        <label className="text-xs font-semibold text-zinc-400">
                           Receipt ID
                           <input
                             type="text"
                             value={draft.receiptId}
                             onChange={e => updateDraft(att, { receiptId: e.target.value })}
                             placeholder="gen-..."
-                            className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white"
+                            className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </label>
-                        <label className="text-sm font-semibold text-zinc-300">
+                        <label className="text-xs font-semibold text-zinc-400">
                           Outcome
                           <select
                             value={draft.finalState}
@@ -1339,30 +1325,30 @@ export function AiStudioOperationsClient({
                                 finalState: e.target.value === 'settled' ? 'settled' : 'failed_unbilled',
                               })
                             }
-                            className="mt-1.5 block rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2.5 text-sm text-white"
+                            className="mt-1.5 block h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white focus:border-white/35 focus:outline-none"
                           >
                             <option value="failed_unbilled">Unbilled</option>
                             <option value="settled">Settled</option>
                           </select>
                         </label>
-                        <label className="text-sm font-semibold text-zinc-300">
+                        <label className="text-xs font-semibold text-zinc-400">
                           In Tokens
                           <input
                             type="text"
                             inputMode="numeric"
                             value={draft.inputTokens}
                             onChange={e => updateDraft(att, { inputTokens: e.target.value })}
-                            className="mt-1.5 w-24 rounded-xl border border-white/[0.16] bg-[#000000] px-3 py-2.5 font-mono text-sm text-white"
+                            className="mt-1.5 w-24 h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </label>
-                        <label className="text-sm font-semibold text-zinc-300">
+                        <label className="text-xs font-semibold text-zinc-400">
                           Out Tokens
                           <input
                             type="text"
                             inputMode="numeric"
                             value={draft.outputTokens}
                             onChange={e => updateDraft(att, { outputTokens: e.target.value })}
-                            className="mt-1.5 w-24 rounded-xl border border-white/[0.16] bg-[#000000] px-3 py-2.5 font-mono text-sm text-white"
+                            className="mt-1.5 w-24 h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                           />
                         </label>
                         <button
@@ -1393,7 +1379,7 @@ export function AiStudioOperationsClient({
                               },
                             );
                           }}
-                          className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2.5 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
+                          className="h-10 rounded-full bg-white hover:bg-zinc-200 px-5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
                         >
                           Reconcile (aal2)
                         </button>

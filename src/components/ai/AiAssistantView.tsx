@@ -13,10 +13,13 @@ import { ask, openCitation } from './ask';
 const SourcePicker = lazy(() => import('./SourcePicker').then(m => ({ default: m.SourcePicker })));
 const TutorMemoryDrawer = lazy(() => import('./TutorMemoryDrawer').then(m => ({ default: m.TutorMemoryDrawer })));
 const ActionProposalDrawer = lazy(() => import('./ActionProposalDrawer').then(m => ({ default: m.ActionProposalDrawer })));
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
+
 const quickActions = [
-  { title: 'Search Documents', icon: 'lucide:file-text', color: 'text-amber-400', kind: 'document' },
-  { title: 'Browse Chapters', icon: 'lucide:graduation-cap', color: 'text-sky-400', kind: 'chapter' },
-  { title: 'Upload to Documents', icon: 'lucide:upload', color: 'text-pink-400', kind: 'upload' },
+  { title: 'Search Documents', icon: 'lucide:file-text', kind: 'document' },
+  { title: 'Browse Chapters', icon: 'lucide:graduation-cap', kind: 'chapter' },
+  { title: 'Upload to Documents', icon: 'lucide:upload', kind: 'upload' },
 ] as const;
 
 function time() {
@@ -154,22 +157,22 @@ export function AiAssistantView() {
 
     return (
       <div className={`w-full ${maxWidthClass} mx-auto`}>
-        <div className="bg-[#050507] border border-white/[0.09] focus-within:border-white/[0.22] rounded-2xl p-3.5 sm:p-4 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.95),inset_0_1px_0_0_rgba(255,255,255,0.06)] transition-colors">
+        <div className="bg-[#050507] border border-white/[0.12] focus-within:border-white/35 rounded-2xl p-3.5 sm:p-4 transition-colors">
           {attachedFiles.length > 0 && (
-            <div className="flex flex-wrap gap-2 px-2 pb-3">
+            <div className="flex flex-wrap gap-2 px-1 pb-3">
               {attachedFiles.map((file) => (
                 <div
                   key={file.id}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-[13px] text-zinc-100"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black border border-white/[0.12] text-[13px] text-zinc-100"
                 >
-                  <iconify-icon icon="lucide:file-text" width="15" className="text-zinc-300" />
+                  <iconify-icon icon="lucide:file-text" width="14" className="text-zinc-400" />
                   <span className="font-semibold max-w-[200px] truncate">{file.name}</span>
-                  <span className="text-zinc-400 text-xs tabular-nums">{file.kind}</span>
+                  <span className="text-zinc-500 text-xs capitalize">{file.kind}</span>
                   <button
                     type="button"
                     onClick={() => selectSource()}
                     aria-label="Remove attachment"
-                    className="text-zinc-400 hover:text-red-400 transition-colors ml-0.5 cursor-pointer"
+                    className={`text-zinc-400 hover:text-red-400 transition-colors ml-0.5 cursor-pointer rounded ${FOCUS_RING}`}
                   >
                     <iconify-icon icon="lucide:x" width="14" />
                   </button>
@@ -192,43 +195,29 @@ export function AiAssistantView() {
               }
             }}
             placeholder={placeholderText}
-            className="w-full bg-transparent text-white font-geist text-[15.5px] sm:text-[16px] placeholder:text-zinc-400 focus:outline-none resize-none px-2 py-1 leading-relaxed"
+            className="w-full bg-transparent text-white text-[15px] sm:text-[15.5px] placeholder:text-zinc-500 focus:outline-none resize-none px-1.5 py-1 leading-relaxed caret-white"
           />
 
-          <div className="flex items-center justify-between pt-3 mt-1.5 border-t border-white/[0.06] px-1 gap-2">
-            <div className="flex items-center gap-2.5">
-              {/* Bigger Circular Voice Input Button (Left) with Custom Acoustic Waveform Logo */}
+          <div className="flex items-center justify-between pt-3 mt-1.5 border-t border-white/[0.08] px-0.5 gap-2">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 disabled
-                className="group relative w-11 h-11 rounded-full bg-[#08080c] hover:bg-white/[0.06] border border-white/[0.12] hover:border-[#facc15]/50 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)] flex items-center justify-center transition-all cursor-not-allowed opacity-50 active:scale-95"
+                className="w-10 h-10 rounded-full bg-black border border-white/[0.10] text-zinc-500 flex items-center justify-center cursor-not-allowed opacity-50"
                 aria-label="Voice input"
                 title="Voice input is unavailable"
               >
-                <svg
-                  width="21"
-                  height="21"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  xmlns="http://www.w3.org/2000/svg"
-                  aria-hidden="true"
-                  className="transition-transform duration-200 group-hover:scale-110"
-                >
-                  <rect x="2.5" y="9.5" width="2.4" height="5" rx="1.2" fill="currentColor" className="text-zinc-400 group-hover:text-zinc-200 transition-colors" />
-                  <rect x="6.7" y="6" width="2.4" height="12" rx="1.2" fill="currentColor" className="text-white/85 group-hover:text-white transition-colors" />
-                  <rect x="10.8" y="3" width="2.4" height="18" rx="1.2" fill="#facc15" />
-                  <rect x="14.9" y="6" width="2.4" height="12" rx="1.2" fill="currentColor" className="text-white/85 group-hover:text-white transition-colors" />
-                  <rect x="19.1" y="9.5" width="2.4" height="5" rx="1.2" fill="currentColor" className="text-zinc-400 group-hover:text-zinc-200 transition-colors" />
-                </svg>
+                <iconify-icon icon="lucide:mic-off" width="16" />
               </button>
 
               <button
                 type="button"
                 onClick={() => setPicker('document')}
-                className="h-11 inline-flex items-center gap-2 px-4 rounded-full bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.08] hover:border-white/[0.16] text-zinc-200 hover:text-white text-[14px] font-semibold transition-all cursor-pointer"
-                title="Attach file" aria-label="Attach file"
+                className={`h-10 inline-flex items-center gap-2 px-4 rounded-full bg-black hover:bg-white/[0.06] border border-white/[0.12] hover:border-white/25 text-zinc-200 hover:text-white text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
+                title="Attach file"
+                aria-label="Attach file"
               >
-                <iconify-icon icon="lucide:paperclip" width="16" />
+                <iconify-icon icon="lucide:paperclip" width="15" />
                 <span>Attach</span>
                 {attachedFiles.length > 0 && (
                   <span className="text-xs font-space font-bold text-white tabular-nums">({attachedFiles.length})</span>
@@ -236,43 +225,50 @@ export function AiAssistantView() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setGenerateAnswers((prev) => !prev)}
-              aria-pressed={generateAnswers}
-              className={`h-9 inline-flex items-center gap-1.5 px-3 rounded-full border text-[12.5px] font-space font-semibold transition-colors cursor-pointer ${
-                generateAnswers
-                  ? 'bg-emerald-500/12 border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/20'
-                  : 'bg-white/[0.03] border-white/[0.10] text-zinc-300 hover:border-white/[0.20]'
-              }`}
-              title={
-                generateAnswers
-                  ? 'AI Tutor draft mode: generates course-cited drafts from your passages when enabled in AI Studio.'
-                  : 'Search only mode: returns verbatim course passages without calling any AI model.'
-              }
-            >
-              <span className={`w-1.5 h-1.5 rounded-full ${generateAnswers ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
-              <span>{generateAnswers ? 'AI Tutor' : 'Search only'}</span>
-            </button>
-            {isThinking ? <button onClick={stopSearch} aria-label="Stop search" className="rounded-full bg-white text-black p-3">
-              <iconify-icon icon="lucide:square" width="20" />
-            </button> : (
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => handleSend()}
-                disabled={!canSend}
-                className={`w-11 h-11 rounded-full flex items-center justify-center transition-all active:scale-95 ${
-                  canSend
-                    ? 'bg-white hover:bg-zinc-200 text-black shadow-[0_4px_20px_rgba(255,255,255,0.2)] cursor-pointer'
-                    : 'bg-white/[0.04] border border-white/[0.08] text-zinc-500 cursor-not-allowed'
+                onClick={() => setGenerateAnswers((prev) => !prev)}
+                aria-pressed={generateAnswers}
+                className={`h-10 inline-flex items-center gap-2 px-3.5 rounded-full border text-xs font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                  generateAnswers
+                    ? 'bg-emerald-500/[0.10] border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/[0.16]'
+                    : 'bg-black border-white/[0.12] text-zinc-300 hover:border-white/25 hover:text-white'
                 }`}
-                aria-label="Send message"
-                title="Send message"
+                title={
+                  generateAnswers
+                    ? 'AI Tutor draft mode: generates course-cited drafts from your passages when enabled in AI Studio.'
+                    : 'Search only mode: returns verbatim course passages without calling any AI model.'
+                }
               >
-                <iconify-icon icon="lucide:arrow-up" width="20" />
+                <span className={`w-1.5 h-1.5 rounded-full ${generateAnswers ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
+                <span>{generateAnswers ? 'AI Tutor' : 'Search only'}</span>
               </button>
-            )}
+              {isThinking ? (
+                <button
+                  type="button"
+                  onClick={stopSearch}
+                  aria-label="Stop search"
+                  className={`w-10 h-10 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  <iconify-icon icon="lucide:square" width="16" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleSend()}
+                  disabled={!canSend}
+                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${FOCUS_RING} ${
+                    canSend
+                      ? 'bg-white hover:bg-zinc-200 text-black active:scale-95 cursor-pointer'
+                      : 'bg-black border border-white/[0.10] text-zinc-600 cursor-not-allowed'
+                  }`}
+                  aria-label="Send message"
+                  title="Send message"
+                >
+                  <iconify-icon icon="lucide:arrow-up" width="18" />
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -282,37 +278,24 @@ export function AiAssistantView() {
   return (
     <div
       style={{ fontFamily: '"Plus Jakarta Sans", sans-serif' }}
-      className="flex h-full w-full overflow-hidden relative bg-black font-jakarta"
+      className="flex h-full w-full overflow-hidden relative bg-black text-white font-jakarta"
     >
-      {/* Subtle Background Architectural Blueprint Grid (Exact Match to Landing Page) */}
-      <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
-        <div
-          className="absolute inset-0 opacity-[0.04]"
-          style={{
-            backgroundImage: `
-              linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
-              linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px)
-            `,
-            backgroundSize: '72px 72px',
-          }}
-        />
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,black_80%)] opacity-75" />
-      </div>
-      {/* FOCUS WORKSPACE */}
-      <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden relative z-10">
-        {/* Clean Obsidian Header with Responsive Feature Page Switcher */}
-        <header className="px-5 sm:px-8 py-3.5 shrink-0 flex items-center justify-between gap-x-4 gap-y-2.5 border-b border-white/[0.06] bg-black/90 backdrop-blur-md flex-wrap 2xl:flex-nowrap">
-          <div className="order-1 flex items-center gap-3 min-w-0 shrink-0">
-            <h1 className="text-2xl sm:text-[26px] font-bold font-space text-white tracking-tight whitespace-nowrap leading-none">
+      <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
+        <header className="px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-10">
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-none mb-1.5 sm:mb-2">
               AI Assistant
             </h1>
+            <p className="text-sm font-medium text-zinc-400">
+              Search your uploaded courses, chapters, and study drafts.
+            </p>
           </div>
 
-          <div className="order-2 2xl:order-3 flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => setIsMemoryDrawerOpen(true)}
-              className="h-10 flex items-center gap-2 px-3.5 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.08] hover:border-white/[0.16] text-sm font-semibold transition-all cursor-pointer"
+              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/25 text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
               aria-label="Open tutor memory and preferences"
             >
               <iconify-icon icon="lucide:sliders-horizontal" width="15" />
@@ -322,7 +305,7 @@ export function AiAssistantView() {
             <button
               type="button"
               onClick={() => setIsActionDrawerOpen(true)}
-              className="h-10 flex items-center gap-2 px-3.5 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.08] hover:border-white/[0.16] text-sm font-semibold transition-all cursor-pointer"
+              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/25 text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
               aria-label="Draft account action"
             >
               <iconify-icon icon="lucide:check-square" width="15" />
@@ -332,17 +315,17 @@ export function AiAssistantView() {
             <button
               type="button"
               onClick={() => setIsHistorySidebarOpen((prev) => !prev)}
-              className={`h-10 flex items-center gap-2 px-4 rounded-full border text-sm font-semibold transition-all cursor-pointer ${
+              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
                 isHistorySidebarOpen
-                  ? 'bg-white/[0.09] text-white border-white/20'
-                  : 'bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.08] hover:border-white/[0.16]'
+                  ? 'bg-white/[0.08] text-white border-white/25'
+                  : 'bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/25'
               }`}
               aria-label={isHistorySidebarOpen ? 'Hide conversation history' : 'Open conversation history'}
               aria-expanded={isHistorySidebarOpen}
             >
-              <iconify-icon icon="lucide:history" width="16" />
+              <iconify-icon icon="lucide:history" width="15" />
               <span>History</span>
-              <span className="text-xs font-space font-bold text-zinc-200 bg-white/[0.06] px-2 py-0.5 rounded-full tabular-nums">
+              <span className="text-xs font-space font-bold text-zinc-300 bg-white/[0.06] px-2 py-0.5 rounded-full tabular-nums">
                 {conversations.length}
               </span>
             </button>
@@ -350,7 +333,7 @@ export function AiAssistantView() {
             <button
               type="button"
               onClick={handleCreateNewChat}
-              className="h-10 bg-white hover:bg-zinc-100 text-zinc-950 px-5 sm:px-6 rounded-full text-sm font-bold flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-[0_4px_20px_rgba(255,255,255,0.14)]"
+              className={`h-10 bg-white hover:bg-zinc-200 text-black px-5 rounded-full text-sm font-bold inline-flex items-center gap-2 transition-colors active:scale-95 cursor-pointer ${FOCUS_RING}`}
             >
               <iconify-icon icon="lucide:plus" width="16" />
               <span>New Chat</span>
@@ -359,26 +342,23 @@ export function AiAssistantView() {
         </header>
 
         {isStarterState ? (
-          /* Vertically Centered Focus Starter */
-          <div className="flex-1 flex flex-col items-center justify-center px-5 sm:px-8 pb-12">
-            <div className="w-full max-w-[780px] flex flex-col items-center">
-              <h2 className="text-3xl sm:text-[42px] font-extrabold font-space text-white tracking-[-0.03em] text-center mb-8 leading-tight">
-                What are we working{' '}
-                <span className="font-serif italic font-normal text-[#facc15]">on?</span>
+          <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-8 pb-12">
+            <div className="w-full max-w-[760px] flex flex-col items-center">
+              <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight text-center mb-6 leading-tight">
+                Ask about your courses
               </h2>
 
-              {renderComposer('max-w-[780px]', 'Ask about your course, e.g. Trouve l’exercice 3 dans «Algèbre»…')}
+              {renderComposer('max-w-[760px]', 'Ask about your course, e.g. Trouve l’exercice 3 dans «Algèbre»…')}
 
-              {/* Minimal Action Chips */}
-              <div className="flex flex-wrap items-center justify-center gap-2.5 mt-6">
-                {quickActions.map((qa, idx) => (
+              <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
+                {quickActions.map((qa) => (
                   <button
-                    key={idx}
+                    key={qa.kind}
                     type="button"
                     onClick={() => setPicker(qa.kind)}
-                    className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-full bg-[#050507] hover:bg-white/[0.06] border border-white/[0.08] hover:border-white/[0.18] text-[13.5px] sm:text-sm font-semibold text-zinc-200 hover:text-white transition-all cursor-pointer shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)]"
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#050507] hover:bg-white/[0.06] border border-white/[0.12] hover:border-white/25 text-sm font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
                   >
-                    <iconify-icon icon={qa.icon} width="15" className={qa.color} />
+                    <iconify-icon icon={qa.icon} width="15" className="text-white/60" />
                     <span>{qa.title}</span>
                   </button>
                 ))}
@@ -386,48 +366,46 @@ export function AiAssistantView() {
             </div>
           </div>
         ) : (
-          /* Editorial Thread Stream */
           <>
-            <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-6 sm:py-8 scrollbar-hide">
-              <div className="w-full max-w-[820px] mx-auto flex flex-col gap-8">
+            <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 sm:py-8 scrollbar-hide">
+              <div className="w-full max-w-[800px] mx-auto flex flex-col gap-7">
                 {visibleMessages.map((msg) => (
                   <div
                     key={msg.id}
                     className={`flex flex-col w-full ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
                   >
                     {msg.sender === 'user' ? (
-                      <div className="max-w-[84%] bg-[#08080b] border border-white/[0.09] text-white rounded-2xl px-5 py-3.5 font-jakarta shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]">
+                      <div className="max-w-[84%] bg-[#050507] border border-white/[0.12] text-white rounded-2xl px-5 py-3.5">
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 mb-2.5">
                             {msg.attachments.map((f) => (
                               <span
                                 key={f.id}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs font-space text-zinc-200"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black border border-white/[0.10] text-xs font-medium text-zinc-200"
                               >
-                                <iconify-icon icon="lucide:file-text" width="13" />
+                                <iconify-icon icon="lucide:file-text" width="13" className="text-zinc-400" />
                                 {f.name}
                               </span>
                             ))}
                           </div>
                         )}
-                        <p className="text-[15.5px] sm:text-[16.5px] leading-relaxed font-normal text-white/95 whitespace-pre-wrap break-words">{msg.text}</p>
+                        <p className="text-[15px] sm:text-[15.5px] leading-relaxed font-normal text-white/95 whitespace-pre-wrap break-words">{msg.text}</p>
                       </div>
                     ) : (
                       <div className="w-full group" aria-live="polite">
-                        <div className="flex items-center justify-between mb-2.5">
+                        <div className="flex items-center justify-between mb-2">
                           <div className="flex items-center gap-2.5">
-                            <span className="text-[#facc15] text-lg leading-none">✦</span>
-                            <span className="text-[17.5px] sm:text-[18.5px] text-white font-space font-bold tracking-tight">
+                            <span className="text-sm font-bold text-white tracking-tight">
                               GetStudy AI
                             </span>
-                            <span className="text-[13.5px] text-zinc-500 font-space font-semibold tabular-nums tracking-[-0.01em]">
+                            <span className="text-xs text-zinc-500 font-space font-semibold tabular-nums">
                               {msg.timestamp}
                             </span>
                           </div>
                           <button
                             type="button"
                             onClick={() => handleCopyMessage(msg)}
-                            className="opacity-70 group-hover:opacity-100 text-zinc-400 hover:text-white text-[13px] font-medium inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-white/[0.06] transition-all cursor-pointer"
+                            className={`opacity-70 group-hover:opacity-100 text-zinc-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
                           >
                             <iconify-icon
                               icon={copiedMessageId === msg.id ? 'lucide:check' : 'lucide:copy'}
@@ -438,15 +416,15 @@ export function AiAssistantView() {
                           </button>
                         </div>
 
-                        <p className="text-[15.5px] sm:text-[16.5px] font-jakarta font-normal leading-[1.72] tracking-[-0.004em] text-zinc-200 whitespace-pre-line">
+                        <p className="text-[15px] sm:text-[15.5px] font-normal leading-[1.7] text-zinc-200 whitespace-pre-line">
                           {msg.text}
                         </p>
                         {msg.generation?.mode === 'generated' && (
                           (msg.generation.status === 'no_evidence' ||
                             msg.generation.status === 'insufficient_evidence' ||
                             msg.generation.blocks.length === 0) ? (
-                            <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-amber-400/[0.06] p-4 space-y-1.5">
-                              <div className="text-xs font-space font-semibold text-amber-200">
+                            <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-[#050507] p-4 space-y-1.5">
+                              <div className="text-xs font-semibold text-amber-300">
                                 {msg.generation.modelRevision} · Insufficient course evidence
                               </div>
                               <p className="text-sm text-zinc-200 leading-relaxed">
@@ -455,23 +433,20 @@ export function AiAssistantView() {
                               </p>
                             </div>
                           ) : (
-                            <div className="mt-3.5 space-y-3 rounded-2xl border border-white/[0.14] bg-[#060809] p-4">
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                <span className="inline-flex items-center gap-1.5 font-space font-semibold text-sky-300">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
-                                  <span>
-                                    {msg.generation.modelRevision}
-                                    {msg.generation.usedBackup ? ' (backup)' : ''}
-                                  </span>
+                            <div className="mt-3.5 space-y-3.5 rounded-2xl border border-white/[0.12] bg-[#050507] p-5">
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.08] text-xs text-zinc-400">
+                                <span className="font-mono text-zinc-300">
+                                  {msg.generation.modelRevision}
+                                  {msg.generation.usedBackup ? ' (backup)' : ''}
                                 </span>
-                                <span className="text-zinc-400 font-space">
+                                <span>
                                   {formatScopedVerificationLabel(msg.generation.verification)}
                                 </span>
                               </div>
                               {msg.generation.blocks.map((block, idx) => {
                                 if (block.type === 'text_block') {
                                   return (
-                                    <div key={idx} dir="auto" className="text-[15.5px] leading-[1.72] text-zinc-100 whitespace-pre-line">
+                                    <div key={idx} dir="auto" className="text-[15px] leading-[1.7] text-zinc-100 whitespace-pre-line">
                                       <RichMathText text={block.text} />
                                     </div>
                                   );
@@ -502,13 +477,13 @@ export function AiAssistantView() {
                                     key={idx}
                                     className={`rounded-xl border px-3.5 py-2.5 text-sm ${
                                       block.variant === 'warning'
-                                        ? 'border-amber-400/35 bg-amber-400/[0.07] text-amber-100'
+                                        ? 'border-amber-400/30 bg-black text-amber-200'
                                         : block.variant === 'tip'
-                                          ? 'border-emerald-400/30 bg-emerald-500/[0.07] text-emerald-100'
-                                          : 'border-white/[0.12] bg-white/[0.03] text-zinc-200'
+                                          ? 'border-emerald-500/30 bg-black text-emerald-200'
+                                          : 'border-white/[0.10] bg-black text-zinc-200'
                                     }`}
                                   >
-                                    <strong className="block font-semibold mb-0.5">{block.title}</strong>
+                                    <strong className="block font-semibold text-white mb-0.5">{block.title}</strong>
                                     <RichMathText text={block.text} />
                                   </div>
                                 );
@@ -517,7 +492,7 @@ export function AiAssistantView() {
                           )
                         )}
                         {msg.generation?.mode === 'fallback_excerpts_only' && (
-                          <p className="mt-2 text-xs text-zinc-400 font-space">
+                          <p className="mt-2.5 text-xs text-zinc-400">
                             {msg.generation.reason === 'ai_disabled'
                               ? 'Excerpts only · Live AI answers are currently disabled.'
                               : msg.generation.reason === 'budget_limit'
@@ -530,20 +505,24 @@ export function AiAssistantView() {
                           </p>
                         )}
                         {msg.citations?.map(citation => (
-                          <article className="mt-4 rounded-2xl border border-white/10 bg-[#08080b] p-4" key={citation.documentId + ':' + citation.page + ':' + citation.passageNumber}>
-                            <button className="text-amber-300 font-semibold text-left hover:underline break-words"
-                              onClick={() => void openCitation(citation).catch(() => notify('Could not open this source. Check Documents.'))}>
-                              {citation.title} · p. {citation.page} ↗
+                          <article className="mt-3.5 rounded-2xl border border-white/[0.12] bg-[#050507] p-4" key={citation.documentId + ':' + citation.page + ':' + citation.passageNumber}>
+                            <button
+                              type="button"
+                              className={`inline-flex items-center gap-1.5 text-sm font-semibold text-white hover:text-zinc-300 text-left transition-colors break-words cursor-pointer ${FOCUS_RING}`}
+                              onClick={() => void openCitation(citation).catch(() => notify('Could not open this source. Check Documents.'))}
+                            >
+                              <span>{citation.title} · p. {citation.page}</span>
+                              <iconify-icon icon="lucide:arrow-up-right" width="14" className="text-zinc-400 shrink-0" />
                             </button>
                             {citation.continuations?.filter(c => c.position === 'before').map(cont => (
-                              <p key={`before:${cont.page}:${cont.passageNumber}`} className="mt-2 text-xs text-zinc-400 border-l-2 border-white/10 pl-3 whitespace-pre-wrap break-words">
+                              <p key={`before:${cont.page}:${cont.passageNumber}`} className="mt-2 text-xs text-zinc-400 border-l border-white/[0.12] pl-3 whitespace-pre-wrap break-words">
                                 {cont.excerpt}
                               </p>
                             ))}
-                            <blockquote className="mt-2 text-zinc-200 whitespace-pre-wrap break-words">{citation.excerpt}</blockquote>
+                            <blockquote className="mt-2 text-sm leading-relaxed text-zinc-200 whitespace-pre-wrap break-words">{citation.excerpt}</blockquote>
                             {citation.continuations?.filter(c => c.position === 'after').map(cont => (
-                              <p key={`after:${cont.page}:${cont.passageNumber}`} className="mt-2 text-sm text-zinc-300 border-l-2 border-amber-400/30 pl-3 whitespace-pre-wrap break-words">
-                                <span className="block text-[11px] uppercase tracking-wider text-zinc-500 mb-0.5">
+                              <p key={`after:${cont.page}:${cont.passageNumber}`} className="mt-2 text-sm text-zinc-300 border-l border-white/[0.16] pl-3 whitespace-pre-wrap break-words">
+                                <span className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-500 mb-0.5">
                                   Continued · p. {cont.page}
                                 </span>
                                 {cont.excerpt}
@@ -552,56 +531,71 @@ export function AiAssistantView() {
                           </article>
                         ))}
                         {msg.choices?.map(doc => (
-                          <button key={doc.documentId} className="mt-2 block rounded-xl border border-white/10 p-3 text-left hover:bg-white/5"
-                            disabled={isThinking} onClick={() => handleSend(msg.question, { id: doc.documentId, kind: 'document', name: doc.title })}>
-                            {doc.title} · {doc.fileName}{doc.subjectName ? ` · ${doc.subjectName}` : ''}
+                          <button
+                            key={doc.documentId}
+                            type="button"
+                            className={`mt-2 w-full rounded-xl border border-white/[0.12] bg-[#050507] hover:bg-white/[0.04] hover:border-white/25 px-4 py-3 text-left text-sm text-zinc-100 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                            disabled={isThinking}
+                            onClick={() => handleSend(msg.question, { id: doc.documentId, kind: 'document', name: doc.title })}
+                          >
+                            <span className="font-semibold text-white">{doc.title}</span>
+                            <span className="text-zinc-400"> · {doc.fileName}{doc.subjectName ? ` · ${doc.subjectName}` : ''}</span>
                           </button>
                         ))}
-                        {msg.retry && <button disabled={isThinking} className="mt-2 underline" onClick={() => handleSend(msg.question, msg.source ?? source, msg.requestIdempotencyKey)}>Retry</button>}
+                        {msg.retry && (
+                          <button
+                            type="button"
+                            disabled={isThinking}
+                            className={`mt-3 inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.06] px-4 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                            onClick={() => handleSend(msg.question, msg.source ?? source, msg.requestIdempotencyKey)}
+                          >
+                            Retry
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
                 ))}
 
-                {isThinking && <p role="status">Searching course material…</p>}
+                {isThinking && (
+                  <p role="status" className="text-sm font-medium text-zinc-400">
+                    Searching course material…
+                  </p>
+                )}
                 <div ref={messagesEndRef} />
               </div>
             </div>
 
-            <div className="px-5 sm:px-8 pb-6 pt-2 shrink-0 bg-gradient-to-t from-black via-black to-transparent">
-              {renderComposer('max-w-[820px]', 'Search for another passage…')}
+            <div className="px-4 sm:px-8 pb-6 pt-3 shrink-0 border-t border-white/[0.06] bg-black">
+              {renderComposer('max-w-[800px]', 'Search for another passage…')}
             </div>
           </>
         )}
       </div>
-      {picker && <Suspense fallback={<p role="status">Loading sources…</p>}>
+      {picker && <Suspense fallback={<p role="status" className="sr-only">Loading sources…</p>}>
         <SourcePicker initial={picker} onPick={selectSource} close={() => setPicker(undefined)} />
       </Suspense>}
-      {isMemoryDrawerOpen && <Suspense fallback={<p role="status">Loading preferences…</p>}>
+      {isMemoryDrawerOpen && <Suspense fallback={<p role="status" className="sr-only">Loading preferences…</p>}>
         <TutorMemoryDrawer onClose={() => setIsMemoryDrawerOpen(false)} />
       </Suspense>}
-      {isActionDrawerOpen && <Suspense fallback={<p role="status">Loading actions…</p>}>
+      {isActionDrawerOpen && <Suspense fallback={<p role="status" className="sr-only">Loading actions…</p>}>
         <ActionProposalDrawer onClose={() => setIsActionDrawerOpen(false)} />
       </Suspense>}
-      {/* ===================================================================== */}
-      {/* HISTORY DRAWER (Closed by default — opens cleanly on click)           */}
-      {/* ===================================================================== */}
       {isHistorySidebarOpen && (
         <Dialog modal label="Conversation history" onClose={() => setIsHistorySidebarOpen(false)}>
           <div
-            className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[120] flex justify-end animate-in fade-in duration-150 font-jakarta"
+            className="fixed inset-0 bg-black/85 z-[120] flex justify-end font-jakarta"
             onClick={() => setIsHistorySidebarOpen(false)}
           >
             <aside
               aria-label="Conversation history"
               onClick={(e) => e.stopPropagation()}
-              className="w-[88vw] max-w-[380px] h-[calc(100vh-24px)] m-3 rounded-2xl border border-white/[0.09] bg-[#050507] shadow-[-24px_0_64px_rgba(0,0,0,0.95),inset_0_1px_0_0_rgba(255,255,255,0.06)] flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
+              className="w-[88vw] max-w-[380px] h-[calc(100vh-24px)] m-3 rounded-2xl border border-white/[0.14] bg-[#050507] flex flex-col overflow-hidden"
             >
-              {/* Drawer Header */}
-              <div className="px-5 py-4 border-b border-white/[0.06] flex items-center justify-between">
+              <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.10] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <h2 className="text-base font-bold font-space text-white tracking-tight">History</h2>
-                  <span className="text-[13px] font-space font-semibold text-zinc-300 tabular-nums">{conversations.length}</span>
+                  <h2 className="text-base font-bold text-white tracking-tight">History</h2>
+                  <span className="text-xs font-space font-bold text-zinc-400 tabular-nums">{conversations.length}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -610,7 +604,7 @@ export function AiAssistantView() {
                       handleCreateNewChat();
                       setIsHistorySidebarOpen(false);
                     }}
-                    className="px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-zinc-100 hover:text-white text-xs font-bold transition-colors cursor-pointer"
+                    className={`px-3.5 py-1.5 rounded-full bg-white hover:bg-zinc-200 text-black text-xs font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
                   >
                     + New
                   </button>
@@ -618,30 +612,30 @@ export function AiAssistantView() {
                     type="button"
                     onClick={() => setIsHistorySidebarOpen(false)}
                     aria-label="Close conversation history"
-                    className="w-8 h-8 rounded-lg hover:bg-white/[0.07] text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                    className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
                   >
                     <iconify-icon icon="lucide:x" width="16" />
                   </button>
                 </div>
               </div>
 
-              {/* Search */}
-              <div className="p-4 border-b border-white/[0.06]">
-                <div className="flex items-center bg-black border border-white/[0.08] rounded-xl px-3.5 py-2.5 focus-within:border-white/25 transition-colors">
-                  <iconify-icon icon="lucide:search" width="15" className="text-zinc-400 mr-2.5 shrink-0" />
+              <div className="p-4 border-b border-white/[0.08]">
+                <div className="flex items-center bg-black border border-white/[0.12] focus-within:border-white/35 rounded-xl px-3.5 h-11 transition-colors">
+                  <iconify-icon icon="lucide:search" width="15" className="text-zinc-500 mr-2.5 shrink-0" />
                   <input
                     type="text"
+                    aria-label="Search conversations"
                     placeholder="Search history..."
                     value={searchHistory}
                     onChange={(e) => setSearchHistory(e.target.value)}
-                    className="w-full bg-transparent text-sm text-white placeholder:text-zinc-400 focus:outline-none"
+                    className="w-full bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none caret-white"
                   />
                   {searchHistory && (
                     <button
                       type="button"
                       onClick={() => setSearchHistory('')}
                       aria-label="Clear search"
-                      className="text-zinc-400 hover:text-white ml-1 cursor-pointer"
+                      className={`text-zinc-400 hover:text-white ml-1 cursor-pointer rounded ${FOCUS_RING}`}
                     >
                       <iconify-icon icon="lucide:x" width="14" />
                     </button>
@@ -649,48 +643,51 @@ export function AiAssistantView() {
                 </div>
               </div>
 
-              {/* Conversations List */}
-              <div className="flex-1 overflow-y-auto p-3.5 space-y-5 scrollbar-hide">
+              <div className="flex-1 overflow-y-auto p-3.5 scrollbar-hide">
                 {filteredConversations.length === 0 ? (
                   <div className="py-14 text-center text-sm text-zinc-400">
                     {conversations.length === 0 ? 'No conversations yet.' : `No matches for "${searchHistory}".`}
                   </div>
                 ) : (
-                    <div className="space-y-1.5">
-                      <p className="px-3 pb-2 text-xs text-zinc-400">This workspace session only. Reloading clears history.</p>
-                      {filteredConversations.map((conv) => {
-                          const isActive = conv.id === activeConvId;
-                          return (
-                            <div
-                              key={conv.id}
-                              className={`px-3.5 py-3 rounded-xl border transition-colors cursor-pointer group flex items-start justify-between gap-2 ${
-                                isActive
-                                  ? 'bg-white/[0.06] border-white/[0.14]'
-                                  : 'border-transparent hover:bg-white/[0.03]'
-                              }`}
-                            >
-                            <button type="button" className="min-w-0 flex-1 text-left" onClick={() => selectChat(conv.id)}>
-                                <div className={`text-[14.5px] font-bold truncate ${isActive ? 'text-white' : 'text-zinc-100 group-hover:text-white'}`}>
-                                  {conv.title}
-                                </div>
-                                <div className="flex items-center gap-2 mt-1 text-xs text-zinc-400">
-                                  <span className="truncate">{conv.source?.name ?? 'Document search'}</span>
-                                  <span>·</span>
-                                  <span className="font-space font-medium tabular-nums shrink-0">{conv.timestamp}</span>
-                                </div>
-                            </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteConversation(conv.id)}
-                                aria-label={`Delete ${conv.title}`}
-                                className="opacity-60 group-hover:opacity-100 focus:opacity-100 w-7 h-7 rounded-md hover:bg-red-500/10 text-zinc-400 hover:text-red-400 flex items-center justify-center transition-all shrink-0 cursor-pointer"
-                              >
-                                <iconify-icon icon="lucide:trash-2" width="14" />
-                              </button>
+                  <div className="space-y-1.5">
+                    <p className="px-3 pb-2 text-xs text-zinc-500">Session history only. Reloading clears it.</p>
+                    {filteredConversations.map((conv) => {
+                      const isActive = conv.id === activeConvId;
+                      return (
+                        <div
+                          key={conv.id}
+                          className={`px-3.5 py-3 rounded-xl border transition-colors group flex items-start justify-between gap-2 ${
+                            isActive
+                              ? 'bg-white/[0.06] border-white/[0.14]'
+                              : 'border-transparent hover:bg-white/[0.03]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            className={`min-w-0 flex-1 text-left cursor-pointer rounded ${FOCUS_RING}`}
+                            onClick={() => selectChat(conv.id)}
+                          >
+                            <div className={`text-sm font-semibold truncate ${isActive ? 'text-white' : 'text-zinc-200 group-hover:text-white'}`}>
+                              {conv.title}
                             </div>
-                          );
-                        })}
-                      </div>
+                            <div className="flex items-center gap-2 mt-1 text-xs text-zinc-400">
+                              <span className="truncate">{conv.source?.name ?? 'Document search'}</span>
+                              <span>·</span>
+                              <span className="font-space font-medium tabular-nums shrink-0">{conv.timestamp}</span>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteConversation(conv.id)}
+                            aria-label={`Delete ${conv.title}`}
+                            className={`opacity-60 group-hover:opacity-100 focus:opacity-100 w-7 h-7 rounded-lg hover:bg-red-500/10 text-zinc-400 hover:text-red-400 flex items-center justify-center transition-colors shrink-0 cursor-pointer ${FOCUS_RING}`}
+                          >
+                            <iconify-icon icon="lucide:trash-2" width="14" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </aside>

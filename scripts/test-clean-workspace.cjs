@@ -191,7 +191,7 @@ test('desktop calendar retains classes across views, edits, notes and attendance
   await button('New Session').click();
   await page.getByRole('tab', { name: 'Exam' }).click();
   await page.getByLabel('Session title').fill('Examen final');
-  await page.getByText('More session details').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Details', exact: true }).click();
   await page.getByLabel('Coefficient').fill('2');
   await page.getByLabel('Allowed materials').fill('Calculatrice');
   await page.getByLabel('Format guidelines').fill('Justifier les réponses');

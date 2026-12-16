@@ -10,7 +10,9 @@ import { useResource } from '../workspace/useResource';
 import type { Source } from './ChatProvider';
 
 const size = 20;
-const pill = 'rounded-full px-4 py-2 border border-white/10 hover:bg-white/10 disabled:opacity-40';
+const FOCUS_RING =
+  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
+const secondaryPill = `rounded-full px-4 py-2 border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] hover:border-white/25 text-xs font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${FOCUS_RING}`;
 
 export function SourcePicker({ onPick, close, initial }: {
   onPick: (source: Source) => void;
@@ -57,45 +59,105 @@ export function SourcePicker({ onPick, close, initial }: {
       invalidateCache(['documents:']);
     }} />;
 
-  return <Dialog label="Choose a source" onClose={close}>
-    <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-5 text-white">
-      <div className="w-full max-w-lg rounded-2xl bg-[#08080b] border border-white/10 p-5 text-sm">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-xl font-space font-bold">Choose a source</h2>
-          <button onClick={close} aria-label="Close sources"><iconify-icon icon="lucide:x" width="20" /></button>
-        </div>
-        <div className="flex gap-2 mb-4">
-          {(['document', 'chapter', 'upload'] as const).map(tab =>
-            <button key={tab} className={pill + (tab === kind ? ' bg-white/10' : '')} aria-pressed={tab === kind}
-              onClick={() => { setKind(tab); setPage(0); setTerm(''); }}>
-              {tab === 'chapter' ? 'Chapters' : tab === 'document' ? 'Documents' : 'Upload'}
-            </button>)}
-        </div>
-        <form className="flex gap-2" key={kind} onSubmit={event => {
-          event.preventDefault();
-          setTerm(String(new FormData(event.currentTarget).get('title') ?? ''));
-          setPage(0);
-        }}>
-          <input data-autofocus name="title" maxLength={120} aria-label="Search by title" placeholder="Search by title"
-            className="bg-black flex-1 border border-white/10 rounded-xl px-3" />
-          <button className={pill}>Search</button>
-        </form>
-        <div className="my-3 overflow-y-auto max-h-[45vh]">
-          {pending ? <p role="status">Loading…</p> : error ?
-            <p role="alert">Couldn’t load sources. <button onClick={refresh}>Retry</button></p> :
-            value?.length ? value.slice(0, size).map(row =>
-              <button key={row.id} className="text-left w-full block hover:bg-white/5 p-3 rounded-xl"
-                onClick={() => { onPick(row); close(); }}>
-                <span className="block truncate">{row.name}</span>
-                <span className="block truncate text-zinc-400">{row.detail}</span>
-              </button>) : <p className="py-5 text-zinc-400">No matching sources.</p>}
-        </div>
-        <div className="flex items-center justify-between">
-          <button className={pill} disabled={pending || !page} onClick={() => setPage(page - 1)}>Previous</button>
-          <span>Page {page + 1}</span>
-          <button className={pill} disabled={pending || !!error || (value?.length ?? 0) <= size} onClick={() => setPage(page + 1)}>Next</button>
-        </div>
+  return (
+    <Dialog label="Choose a source" onClose={close}>
+      <div
+        className="fixed inset-0 bg-black/85 z-[120] flex items-center justify-center p-4 text-white font-jakarta"
+        onClick={close}
+      >
+        <section
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-lg rounded-2xl bg-[#050507] border border-white/[0.14] overflow-hidden flex flex-col text-sm"
+        >
+          <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.10] flex items-center justify-between gap-4">
+            <h2 className="text-lg font-bold text-white tracking-tight">Choose a source</h2>
+            <button
+              type="button"
+              onClick={close}
+              aria-label="Close sources"
+              className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
+            >
+              <iconify-icon icon="lucide:x" width="16" />
+            </button>
+          </div>
+
+          <div className="px-6 py-5 space-y-4">
+            <div className="flex gap-2">
+              {(['document', 'chapter', 'upload'] as const).map(tab => (
+                <button
+                  key={tab}
+                  type="button"
+                  aria-pressed={tab === kind}
+                  onClick={() => { setKind(tab); setPage(0); setTerm(''); }}
+                  className={`rounded-full px-4 py-2 border text-xs font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
+                    tab === kind
+                      ? 'bg-white text-black border-white'
+                      : 'bg-[#000000] border-white/[0.14] text-zinc-300 hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  {tab === 'chapter' ? 'Chapters' : tab === 'document' ? 'Documents' : 'Upload'}
+                </button>
+              ))}
+            </div>
+
+            <form
+              className="flex gap-2"
+              key={kind}
+              onSubmit={event => {
+                event.preventDefault();
+                setTerm(String(new FormData(event.currentTarget).get('title') ?? ''));
+                setPage(0);
+              }}
+            >
+              <input
+                data-autofocus
+                name="title"
+                maxLength={120}
+                aria-label="Search by title"
+                placeholder="Search by title..."
+                className="bg-black flex-1 h-11 border border-white/[0.12] focus:border-white/35 rounded-xl px-3.5 text-sm text-white placeholder:text-zinc-500 transition-colors"
+              />
+              <button
+                type="submit"
+                className={`h-11 rounded-full px-5 bg-white hover:bg-zinc-200 text-black text-xs font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
+              >
+                Search
+              </button>
+            </form>
+
+            <div className="overflow-y-auto max-h-[42vh] rounded-xl border border-white/[0.10] bg-black divide-y divide-white/[0.06] scrollbar-hide">
+              {pending ? (
+                <p role="status" className="px-4 py-6 text-center text-sm text-zinc-400">Loading…</p>
+              ) : error ? (
+                <p role="alert" className="px-4 py-6 text-center text-sm text-red-300">
+                  Couldn’t load sources.{' '}
+                  <button type="button" onClick={refresh} className="underline text-white cursor-pointer">Retry</button>
+                </p>
+              ) : value?.length ? (
+                value.slice(0, size).map(row => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    className={`text-left w-full block hover:bg-white/[0.04] px-4 py-3 transition-colors cursor-pointer ${FOCUS_RING}`}
+                    onClick={() => { onPick(row); close(); }}
+                  >
+                    <span className="block font-semibold text-white truncate">{row.name}</span>
+                    {row.detail && <span className="block text-xs text-zinc-400 truncate mt-0.5">{row.detail}</span>}
+                  </button>
+                ))
+              ) : (
+                <p className="px-4 py-8 text-center text-sm text-zinc-500">No matching sources.</p>
+              )}
+            </div>
+          </div>
+
+          <div className="px-6 py-4 bg-[#000000] border-t border-white/[0.10] flex items-center justify-between">
+            <button type="button" className={secondaryPill} disabled={pending || !page} onClick={() => setPage(page - 1)}>Previous</button>
+            <span className="text-xs font-space font-semibold text-zinc-400 tabular-nums">Page {page + 1}</span>
+            <button type="button" className={secondaryPill} disabled={pending || !!error || (value?.length ?? 0) <= size} onClick={() => setPage(page + 1)}>Next</button>
+          </div>
+        </section>
       </div>
-    </div>
-  </Dialog>;
+    </Dialog>
+  );
 }

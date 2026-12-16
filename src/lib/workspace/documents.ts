@@ -17,6 +17,49 @@ export const documentCategories = {
 } as const;
 export type DocumentCategory = keyof typeof documentCategories;
 export type DocumentFolder = Pick<Tables<'document_folders'>, 'id' | 'name'>;
+export interface DocumentFolderPathOption {
+  id: string | null;
+  name: string;
+  parentId: string | null;
+  path: string;
+}
+
+export async function readAllDocumentFolders(client: Client): Promise<DocumentFolderPathOption[]> {
+  const rows = check(
+    await client
+      .from('document_folders')
+      .select('id,name,parent_id')
+      .order('name')
+      .order('id')
+  ) ?? [];
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const resolvePath = (id: string): string => {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    let currentId: string | null = id;
+    while (currentId && !seen.has(currentId)) {
+      seen.add(currentId);
+      const node = byId.get(currentId);
+      if (!node) break;
+      parts.unshift(node.name);
+      currentId = node.parent_id;
+    }
+    return ['Documents', ...parts].join(' / ');
+  };
+  const options: DocumentFolderPathOption[] = [
+    { id: null, name: 'Documents', parentId: null, path: 'Documents' },
+    ...rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      parentId: row.parent_id,
+      path: resolvePath(row.id),
+    })),
+  ];
+  return [
+    options[0],
+    ...options.slice(1).sort((a, b) => a.path.localeCompare(b.path)),
+  ];
+}
 export interface DocumentUploadData {
   title: string;
   subjectId: string | null;

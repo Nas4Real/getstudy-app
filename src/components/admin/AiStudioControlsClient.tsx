@@ -51,13 +51,13 @@ function getRevisionStatusBadge(status: string): string {
   switch (status) {
     case 'published':
     case 'active':
-      return 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300';
+      return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300';
     case 'validated':
-      return 'bg-sky-500/15 border-sky-500/40 text-sky-300';
+      return 'bg-sky-500/10 border-sky-500/30 text-sky-300';
     case 'superseded':
-      return 'bg-amber-500/15 border-amber-500/40 text-amber-200';
+      return 'bg-amber-500/10 border-amber-500/30 text-amber-200';
     default:
-      return 'bg-white/[0.08] border-white/[0.16] text-zinc-200';
+      return 'bg-black border-white/[0.12] text-zinc-300';
   }
 }
 
@@ -374,41 +374,40 @@ export function AiStudioControlsClient({
   const disabledSwitchesCount = emergencyControls.filter(c => c.disabled).length;
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-7">
       {statusMessage && (
         <p
           role={statusMessage.kind === 'error' ? 'alert' : 'status'}
           aria-live="polite"
           className={
             statusMessage.kind === 'ok'
-              ? 'rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-5 py-3.5 text-sm sm:text-[15px] font-semibold text-emerald-200'
-              : 'rounded-xl border border-red-500/40 bg-red-500/15 px-5 py-3.5 text-sm sm:text-[15px] font-semibold text-red-200'
+              ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-200'
+              : 'rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-sm font-semibold text-red-200'
           }
         >
           {statusMessage.text}
         </p>
       )}
 
-      {/* ==================== ROUTING & DRAFTS VIEW ==================== */}
       {view === 'routing' && (
         <>
           {canEdit && (
             <section
               aria-labelledby="draft-editor-heading"
-              className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+              className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
             >
-              <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
+              <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <h2
                     id="draft-editor-heading"
-                    className="text-base font-extrabold uppercase tracking-[0.06em] text-white"
+                    className="text-[13px] font-bold uppercase tracking-wider text-zinc-300"
                   >
                     {editingRevision
                       ? `Editing Draft v${editingRevision.versionNumber}`
                       : 'Model Selection & Draft Configuration'}
                   </h2>
                   {editingRevision && (
-                    <span className="rounded-full border border-sky-500/40 bg-sky-500/15 px-3 py-0.5 text-xs font-bold text-sky-300">
+                    <span className="rounded-full border border-white/[0.14] bg-[#050507] px-2.5 py-0.5 text-xs font-semibold text-zinc-200">
                       Rev {editingRevision.draftRevision}
                     </span>
                   )}
@@ -419,9 +418,9 @@ export function AiStudioControlsClient({
                     <button
                       type="button"
                       onClick={resetDraftEditor}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.10] px-3.5 py-2 text-sm font-semibold text-white cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer"
                     >
-                      <X className="w-4 h-4" />
+                      <X className="w-3.5 h-3.5" />
                       <span>Cancel Edit</span>
                     </button>
                   )}
@@ -437,23 +436,22 @@ export function AiStudioControlsClient({
                         reason: trimmed,
                       });
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.10] px-4 py-2 text-sm font-bold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] px-4 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
                   >
-                    <Plus className="w-4 h-4" />
+                    <Plus className="w-3.5 h-3.5" />
                     <span>{busyKey === 'draft:create' ? 'Creating...' : 'Create Local-Only Draft'}</span>
                   </button>
                 </div>
               </div>
 
               <form onSubmit={handleSubmitDraftEditor} className="p-6 space-y-6">
-                {/* Primary & Backup OpenRouter Model Selectors with Eligibility & Cost Preview */}
                 <div className="grid gap-5 md:grid-cols-2">
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="draft-primary-endpoint" className="block text-sm font-bold text-zinc-200">
+                      <label htmlFor="draft-primary-endpoint" className="block text-xs font-semibold text-zinc-400">
                         Primary Tutor Model (OpenRouter)
                       </label>
-                      <span className="text-xs font-semibold text-zinc-400 tabular-nums">
+                      <span className="text-xs font-space font-semibold text-zinc-500 tabular-nums">
                         {partitionedRouting.eligiblePrimary.length} routing-ready
                       </span>
                     </div>
@@ -466,7 +464,7 @@ export function AiStudioControlsClient({
                         id="draft-primary-endpoint"
                         value={primaryEndpointId}
                         onChange={e => handlePrimaryChange(e.target.value)}
-                        className="flex-1 min-w-0 rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-3 text-sm sm:text-[15px] font-medium text-white focus:border-white/40 focus:outline-none"
+                        className="flex-1 min-w-0 h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm font-medium text-white focus:border-white/35 focus:outline-none transition-colors"
                       >
                         <option value="">None — Local Retrieval Only ($0)</option>
                         {primaryEndpointId && !endpointMap.has(primaryEndpointId) && (
@@ -501,10 +499,10 @@ export function AiStudioControlsClient({
 
                     {selectedPrimaryEndpoint && primaryEligibility && (
                       <div
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 bg-[#000000] ${
                           primaryEligibility.eligible
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                            : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                            ? 'border-emerald-500/30 text-emerald-200'
+                            : 'border-amber-500/35 text-amber-200'
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
@@ -512,7 +510,7 @@ export function AiStudioControlsClient({
                             {selectedPrimaryEndpoint.provider} · {selectedPrimaryEndpoint.region} ·{' '}
                             {selectedPrimaryEndpoint.retentionPolicy}
                           </span>
-                          <span className="tabular-nums">
+                          <span className="tabular-nums font-mono">
                             {formatNanoUsdPerMillion(selectedPrimaryEndpoint.inputNanoUsdPerToken)} /{' '}
                             {formatNanoUsdPerMillion(selectedPrimaryEndpoint.outputNanoUsdPerToken)} (
                             {formatCostPerThousandTurns(
@@ -534,13 +532,13 @@ export function AiStudioControlsClient({
                     )}
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="draft-backup-endpoint" className="block text-sm font-bold text-zinc-200">
+                      <label htmlFor="draft-backup-endpoint" className="block text-xs font-semibold text-zinc-400">
                         Backup Fallback Model (OpenRouter)
                       </label>
                       {primaryEndpointId && (
-                        <span className="text-xs font-semibold text-zinc-400 tabular-nums">
+                        <span className="text-xs font-space font-semibold text-zinc-500 tabular-nums">
                           {partitionedRouting.eligibleBackup.length} compatible
                         </span>
                       )}
@@ -555,7 +553,7 @@ export function AiStudioControlsClient({
                         value={backupEndpointId}
                         disabled={!primaryEndpointId}
                         onChange={e => setBackupEndpointId(e.target.value)}
-                        className="flex-1 min-w-0 rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-3 text-sm sm:text-[15px] font-medium text-white focus:border-white/40 focus:outline-none disabled:opacity-45"
+                        className="flex-1 min-w-0 h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm font-medium text-white focus:border-white/35 focus:outline-none disabled:opacity-45 transition-colors"
                       >
                         <option value="">None (No Fallback)</option>
                         {backupEndpointId &&
@@ -592,10 +590,10 @@ export function AiStudioControlsClient({
 
                     {selectedBackupEndpoint && backupEligibility && (
                       <div
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+                        className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 bg-[#000000] ${
                           backupEligibility.eligible
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                            : 'border-red-500/35 bg-red-500/10 text-red-200'
+                            ? 'border-emerald-500/30 text-emerald-200'
+                            : 'border-red-500/35 text-red-200'
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
@@ -603,7 +601,7 @@ export function AiStudioControlsClient({
                             {selectedBackupEndpoint.provider} · {selectedBackupEndpoint.region} ·{' '}
                             {selectedBackupEndpoint.retentionPolicy}
                           </span>
-                          <span className="tabular-nums">
+                          <span className="tabular-nums font-mono">
                             {formatNanoUsdPerMillion(selectedBackupEndpoint.inputNanoUsdPerToken)} /{' '}
                             {formatNanoUsdPerMillion(selectedBackupEndpoint.outputNanoUsdPerToken)} (
                             {formatCostPerThousandTurns(
@@ -626,11 +624,10 @@ export function AiStudioControlsClient({
                   </div>
                 </div>
 
-                {/* Essential Retrieval Toggle + Audit Reason */}
                 <div className="grid gap-5 md:grid-cols-2 items-end">
-                  <label className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.12] bg-[#000000] px-4 py-3.5 cursor-pointer">
+                  <label className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.12] bg-[#000000] px-4 py-3 cursor-pointer">
                     <div>
-                      <span className="block text-[15px] font-bold text-white">Dense Semantic Fallback</span>
+                      <span className="block text-sm font-semibold text-white">Dense Semantic Fallback</span>
                       <span className="block text-xs text-zinc-400">
                         Use local embeddings when keyword search is sparse
                       </span>
@@ -640,12 +637,12 @@ export function AiStudioControlsClient({
                       type="checkbox"
                       checked={denseFallbackEnabled}
                       onChange={e => setDenseFallbackEnabled(e.target.checked)}
-                      className="h-5 w-5 rounded border-zinc-600 bg-black accent-emerald-400 shrink-0"
+                      className="h-4 w-4 accent-white shrink-0"
                     />
                   </label>
 
                   <div>
-                    <label htmlFor="studio-audit-reason" className="block text-sm font-bold text-zinc-200">
+                    <label htmlFor="studio-audit-reason" className="block text-xs font-semibold text-zinc-400">
                       Change Reason (required)
                     </label>
                     <input
@@ -655,18 +652,17 @@ export function AiStudioControlsClient({
                       value={reason}
                       onChange={e => setReason(e.target.value)}
                       placeholder="e.g. Assign primary model or tune RRF ranking"
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-3 text-sm sm:text-[15px] text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                      className="mt-1.5 w-full h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors"
                     />
                   </div>
                 </div>
 
-                {/* Progressive Disclosure: Advanced Retrieval, Prompts & Guardrails */}
                 <div className="border-t border-white/[0.08] pt-4">
                   <button
                     type="button"
                     onClick={() => setShowAdvancedRetrieval(prev => !prev)}
                     aria-expanded={showAdvancedRetrieval}
-                    className="inline-flex items-center gap-2 text-sm font-bold text-zinc-300 hover:text-white cursor-pointer"
+                    className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer"
                   >
                     <ChevronDown
                       className={`w-4 h-4 transition-transform ${showAdvancedRetrieval ? 'rotate-180' : ''}`}
@@ -677,7 +673,7 @@ export function AiStudioControlsClient({
                   {showAdvancedRetrieval && (
                     <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                       <div>
-                        <label htmlFor="draft-rrf-k" className="block text-sm font-semibold text-zinc-300">
+                        <label htmlFor="draft-rrf-k" className="block text-xs font-semibold text-zinc-400">
                           RRF K (1–200)
                         </label>
                         <input
@@ -686,12 +682,12 @@ export function AiStudioControlsClient({
                           inputMode="numeric"
                           value={rrfKInput}
                           onChange={e => setRrfKInput(e.target.value)}
-                          className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                          className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                         />
                       </div>
 
                       <div>
-                        <label htmlFor="draft-max-spans" className="block text-sm font-semibold text-zinc-300">
+                        <label htmlFor="draft-max-spans" className="block text-xs font-semibold text-zinc-400">
                           Max Evidence Spans (1–12)
                         </label>
                         <input
@@ -700,12 +696,12 @@ export function AiStudioControlsClient({
                           inputMode="numeric"
                           value={maxSpansInput}
                           onChange={e => setMaxSpansInput(e.target.value)}
-                          className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                          className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                         />
                       </div>
 
                       <div>
-                        <label htmlFor="draft-prompt-version" className="block text-sm font-semibold text-zinc-300">
+                        <label htmlFor="draft-prompt-version" className="block text-xs font-semibold text-zinc-400">
                           Prompt Version
                         </label>
                         <input
@@ -714,18 +710,18 @@ export function AiStudioControlsClient({
                           maxLength={32}
                           value={promptVersion}
                           onChange={e => setPromptVersion(e.target.value)}
-                          className="mt-1.5 w-full rounded-xl border border-white/[0.14] bg-[#000000] px-3.5 py-2.5 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                          className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                         />
                       </div>
 
-                      <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 py-2.5 self-end cursor-pointer">
-                        <span className="text-sm font-semibold text-zinc-200">Epoch Cache</span>
+                      <label className="flex items-center justify-between gap-3 h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 self-end cursor-pointer">
+                        <span className="text-sm font-medium text-zinc-200">Epoch Cache</span>
                         <input
                           id="draft-epoch-cache"
                           type="checkbox"
                           checked={epochCacheEnabled}
                           onChange={e => setEpochCacheEnabled(e.target.checked)}
-                          className="h-4 w-4 accent-emerald-400"
+                          className="h-4 w-4 accent-white"
                         />
                       </label>
 
@@ -744,30 +740,29 @@ export function AiStudioControlsClient({
                   )}
                 </div>
 
-                {/* Action Footer */}
-                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.10] pt-5">
-                  <div className="flex items-center gap-2.5 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
+                  <div className="flex items-center gap-2 text-sm">
                     {draftCandidate.valid ? (
                       <>
-                        <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-                        <span className="font-semibold text-emerald-300">Ready to save</span>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="font-medium text-emerald-300">Ready to save</span>
                       </>
                     ) : (
                       <>
-                        <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
-                        <span className="font-semibold text-red-300">{draftCandidate.errors[0]}</span>
+                        <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                        <span className="font-medium text-red-300">{draftCandidate.errors[0]}</span>
                       </>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     {canPublish && (
-                      <label className="flex items-center gap-2 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 py-2 text-sm font-semibold text-zinc-200 cursor-pointer">
+                      <label className="flex items-center gap-2 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 py-2 text-xs font-semibold text-zinc-200 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={stepUpConfirmed}
                           onChange={e => setStepUpConfirmed(e.target.checked)}
-                          className="h-4 w-4 accent-emerald-400"
+                          className="h-4 w-4 accent-white"
                         />
                         <span>MFA (aal2)</span>
                       </label>
@@ -775,15 +770,15 @@ export function AiStudioControlsClient({
                     <button
                       type="button"
                       onClick={resetDraftEditor}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.14] px-3.5 py-2.5 text-sm font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.05] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] px-4 py-2 text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
                     >
-                      <RotateCcw className="w-4 h-4" />
+                      <RotateCcw className="w-3.5 h-3.5" />
                       <span>Reset</span>
                     </button>
                     <button
                       type="submit"
                       disabled={busyKey !== null || !draftCandidate.valid}
-                      className="rounded-full bg-white hover:bg-zinc-200 px-6 py-2.5 text-sm font-bold text-black transition-colors disabled:opacity-45 cursor-pointer"
+                      className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-xs font-bold text-black transition-colors disabled:opacity-45 cursor-pointer"
                     >
                       {busyKey?.startsWith('draft:')
                         ? 'Saving...'
@@ -797,26 +792,25 @@ export function AiStudioControlsClient({
             </section>
           )}
 
-          {/* Block 2: Saved Config Revisions */}
           <section
             aria-labelledby="revisions-heading"
-            className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+            className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
-            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="revisions-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+              <h2 id="revisions-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
                 Config Revisions ({revisions.length})
               </h2>
-              <span className="text-sm font-medium text-zinc-400">
+              <span className="text-xs font-space font-semibold text-zinc-400 tabular-nums">
                 Generation {activeGeneration}
               </span>
             </div>
 
             {revisions.length === 0 ? (
-              <p className="px-6 py-8 text-base text-zinc-400">
+              <p className="px-6 py-8 text-sm text-zinc-400">
                 No configuration revisions yet. Create a draft above to get started.
               </p>
             ) : (
-              <div className="divide-y divide-white/[0.08]">
+              <div className="divide-y divide-white/[0.06]">
                 {revisions.map(rev => {
                   const reviewReady =
                     rev.reviewCurrent &&
@@ -831,31 +825,31 @@ export function AiStudioControlsClient({
                   return (
                     <div
                       key={rev.revisionId}
-                      className={`px-6 py-5 flex flex-wrap items-center justify-between gap-4 transition-colors ${
-                        isEditingThis ? 'bg-white/[0.05]' : 'hover:bg-white/[0.02]'
+                      className={`px-6 py-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${
+                        isEditingThis ? 'bg-white/[0.04]' : 'hover:bg-white/[0.02]'
                       }`}
                     >
-                      <div className="flex items-center gap-4 min-w-0">
+                      <div className="flex items-center gap-3.5 min-w-0">
                         <ModelProviderBadge
                           provider={primaryEp?.provider}
                           modelRevision={primaryEp?.modelRevision ?? (cfg.routing.routineTutorEndpointId ?? 'local')}
                         />
                         <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <span className="text-base sm:text-[17px] font-bold text-white">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm sm:text-base font-bold font-space text-white">
                               v{rev.versionNumber}
                             </span>
                             <span
-                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold ${getRevisionStatusBadge(rev.status)}`}
+                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${getRevisionStatusBadge(rev.status)}`}
                             >
                               {rev.status}
                             </span>
                             {reviewReady ? (
-                              <span className="rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-xs font-bold text-emerald-300">
+                              <span className="rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-0.5 text-xs font-semibold text-emerald-300">
                                 Approved
                               </span>
                             ) : (
-                              <span className="text-xs font-medium text-zinc-400">
+                              <span className="text-xs font-medium text-zinc-500">
                                 {rev.validationPassed ? 'Needs review' : 'Not validated'}
                               </span>
                             )}
@@ -865,12 +859,12 @@ export function AiStudioControlsClient({
                             {cfg.routing.routineTutorBackupEndpointId
                               ? ` → ${cfg.routing.routineTutorBackupEndpointId}`
                               : ''}{' '}
-                            <span className="text-zinc-500">
+                            <span className="text-zinc-500 font-mono text-xs">
                               · k={cfg.retrieval.rrfK} · {cfg.retrieval.maxEvidenceSpans} spans
                             </span>
                           </p>
                           {rev.validationErrors.length > 0 && (
-                            <p className="mt-1 text-sm font-semibold text-red-300">
+                            <p className="mt-1 text-xs font-semibold text-red-300">
                               {rev.validationErrors.join('; ')}
                             </p>
                           )}
@@ -878,13 +872,13 @@ export function AiStudioControlsClient({
                       </div>
 
                       {(canEdit || canPublish || onInspectRevision) && (
-                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                           {onInspectRevision && (
                             <button
                               type="button"
                               disabled={busyKey !== null}
                               onClick={() => onInspectRevision(rev.revisionId)}
-                              className="rounded-xl border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-3.5 py-2 text-sm font-semibold text-zinc-200 disabled:opacity-50 cursor-pointer"
+                              className="rounded-full border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-zinc-200 transition-colors disabled:opacity-50 cursor-pointer"
                             >
                               Review
                             </button>
@@ -895,9 +889,9 @@ export function AiStudioControlsClient({
                                 type="button"
                                 disabled={busyKey !== null}
                                 onClick={() => loadRevisionIntoEditor(rev)}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-3.5 py-2 text-sm font-semibold text-white disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
                               >
-                                <Edit3 className="w-4 h-4" />
+                                <Edit3 className="w-3.5 h-3.5" />
                                 <span>Edit Config</span>
                               </button>
                               <button
@@ -910,7 +904,7 @@ export function AiStudioControlsClient({
                                     'POST',
                                   )
                                 }
-                                className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 px-3.5 py-2 text-sm font-bold text-emerald-200 disabled:opacity-50 cursor-pointer"
+                                className="rounded-full border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 transition-colors disabled:opacity-50 cursor-pointer"
                               >
                                 Validate
                               </button>
@@ -935,7 +929,7 @@ export function AiStudioControlsClient({
                                   },
                                 );
                               }}
-                              className="rounded-full bg-emerald-400 hover:bg-emerald-300 px-4 py-2 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
+                              className="rounded-full bg-white hover:bg-zinc-200 px-4 py-1.5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
                             >
                               Publish (aal2)
                             </button>
@@ -955,7 +949,7 @@ export function AiStudioControlsClient({
                                   reason: trimmed,
                                 });
                               }}
-                              className="rounded-xl border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 px-3.5 py-2 text-sm font-bold text-red-200 disabled:opacity-50 cursor-pointer"
+                              className="rounded-full border border-red-500/35 bg-red-500/10 hover:bg-red-500/20 px-3.5 py-1.5 text-xs font-semibold text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
                             >
                               Rollback (aal2)
                             </button>
@@ -971,37 +965,32 @@ export function AiStudioControlsClient({
         </>
       )}
 
-      {/* ==================== KILL-SWITCHES & AUDIT VIEW ==================== */}
       {view === 'safety' && (
         <>
           <section
             aria-labelledby="controls-heading"
             className={`rounded-2xl bg-[#050507] border overflow-hidden ${
-              disabledSwitchesCount > 0 ? 'border-red-500/40' : 'border-emerald-500/35'
+              disabledSwitchesCount > 0 ? 'border-red-500/35' : 'border-white/[0.12]'
             }`}
           >
-            <div
-              className={`px-6 py-4 bg-[#000000] border-b flex flex-wrap items-center justify-between gap-3 ${
-                disabledSwitchesCount > 0 ? 'border-red-500/25' : 'border-emerald-500/25'
-              }`}
-            >
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <h2
                 id="controls-heading"
-                className={`text-base font-extrabold uppercase tracking-[0.06em] ${
-                  disabledSwitchesCount > 0 ? 'text-red-400' : 'text-emerald-400'
+                className={`text-[13px] font-bold uppercase tracking-wider ${
+                  disabledSwitchesCount > 0 ? 'text-red-400' : 'text-zinc-300'
                 }`}
               >
                 Emergency Kill-Switches
               </h2>
-              <span className="text-sm font-semibold text-zinc-300">
+              <span className="text-xs font-medium text-zinc-400">
                 Disabling applies immediately
               </span>
             </div>
 
             {(canDisable || canPublish) && (
-              <div className="px-6 py-4 bg-black/30 border-b border-white/[0.08] grid gap-3 md:grid-cols-[1fr_auto] items-end">
+              <div className="px-6 py-4 bg-[#000000]/40 border-b border-white/[0.08] grid gap-3 md:grid-cols-[1fr_auto] items-end">
                 <div>
-                  <label htmlFor="safety-audit-reason" className="block text-sm font-bold text-zinc-200">
+                  <label htmlFor="safety-audit-reason" className="block text-xs font-semibold text-zinc-400">
                     Reason for switch change
                   </label>
                   <input
@@ -1011,16 +1000,16 @@ export function AiStudioControlsClient({
                     value={reason}
                     onChange={e => setReason(e.target.value)}
                     placeholder="e.g. Incident pause or authorized re-enable"
-                    className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2.5 text-sm sm:text-[15px] text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                    className="mt-1.5 w-full h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors"
                   />
                 </div>
                 {canPublish && (
-                  <label className="flex items-center gap-2.5 rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                  <label className="flex items-center gap-2.5 h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-4 text-xs font-semibold text-zinc-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={stepUpConfirmed}
                       onChange={e => setStepUpConfirmed(e.target.checked)}
-                      className="h-4 w-4 accent-emerald-400"
+                      className="h-4 w-4 accent-white"
                     />
                     <span>MFA (aal2) for re-enable</span>
                   </label>
@@ -1028,7 +1017,7 @@ export function AiStudioControlsClient({
               </div>
             )}
 
-            <div className="divide-y divide-white/[0.08]">
+            <div className="divide-y divide-white/[0.06]">
               {emergencyControls.map(ctrl => {
                 const nextDisabled = !ctrl.disabled;
                 const allowed = nextDisabled ? canDisable : canPublish;
@@ -1036,28 +1025,28 @@ export function AiStudioControlsClient({
                 return (
                   <div
                     key={ctrl.controlKey}
-                    className="px-6 py-5 flex flex-wrap items-center justify-between gap-4"
+                    className="px-6 py-4 flex flex-wrap items-center justify-between gap-4"
                   >
                     <div>
                       <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="text-base sm:text-[17px] font-bold text-white">
+                        <span className="text-sm sm:text-[15px] font-semibold text-white">
                           {humanControlTitle(ctrl.controlKey)}
                         </span>
-                        <span className="font-mono text-xs text-zinc-400">{ctrl.controlKey}</span>
+                        <span className="font-mono text-xs text-zinc-500">{ctrl.controlKey}</span>
                       </div>
-                      <p className="mt-1 text-sm text-zinc-400">{ctrl.reason}</p>
+                      <p className="mt-1 text-xs sm:text-sm text-zinc-400">{ctrl.reason}</p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                       <span
-                        className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-sm font-bold ${
+                        className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
                           ctrl.disabled
-                            ? 'border-red-500/40 bg-red-500/15 text-red-300'
-                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            ? 'border-red-500/35 bg-red-500/10 text-red-300'
+                            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                         }`}
                       >
                         <span
-                          className={`w-2 h-2 rounded-full ${ctrl.disabled ? 'bg-red-400' : 'bg-emerald-400'}`}
+                          className={`w-1.5 h-1.5 rounded-full ${ctrl.disabled ? 'bg-red-400' : 'bg-emerald-400'}`}
                           aria-hidden="true"
                         />
                         {ctrl.disabled ? 'DISABLED (BLOCKED)' : 'ENABLED'}
@@ -1080,8 +1069,8 @@ export function AiStudioControlsClient({
                             }}
                             className={
                               nextDisabled
-                                ? 'rounded-xl border border-red-500/45 bg-red-500/20 hover:bg-red-500/30 px-4 py-2 text-sm font-bold text-red-200 disabled:opacity-50 cursor-pointer'
-                                : 'rounded-xl border border-emerald-500/45 bg-emerald-500/20 hover:bg-emerald-500/30 px-4 py-2 text-sm font-bold text-emerald-200 disabled:opacity-50 cursor-pointer'
+                                ? 'rounded-full border border-red-500/35 bg-red-500/15 hover:bg-red-500/25 px-4 py-1.5 text-xs font-bold text-red-200 transition-colors disabled:opacity-50 cursor-pointer'
+                                : 'rounded-full border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 px-4 py-1.5 text-xs font-bold text-emerald-200 transition-colors disabled:opacity-50 cursor-pointer'
                             }
                           >
                             {busyKey === actionKey
@@ -1091,7 +1080,7 @@ export function AiStudioControlsClient({
                                 : 'Re-enable (aal2)'}
                           </button>
                         ) : (
-                          <span className="text-sm text-zinc-500">Read-only</span>
+                          <span className="text-xs text-zinc-500">Read-only</span>
                         ))}
                     </div>
                   </div>
@@ -1100,13 +1089,12 @@ export function AiStudioControlsClient({
             </div>
           </section>
 
-          {/* Block 2: Immutable Audit Log */}
           <section
             aria-labelledby="audit-heading"
-            className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+            className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
           >
-            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="audit-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+              <h2 id="audit-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
                 Immutable Audit Log
               </h2>
               {canExport && (
@@ -1114,27 +1102,27 @@ export function AiStudioControlsClient({
                   type="button"
                   disabled={busyKey !== null}
                   onClick={() => void handleExportAuditCsv()}
-                  className="inline-flex items-center gap-2 rounded-full bg-white hover:bg-zinc-200 px-4 py-2 text-sm font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center gap-2 rounded-full bg-white hover:bg-zinc-200 px-4 py-1.5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
                 >
-                  <Download className="w-4 h-4" />
+                  <Download className="w-3.5 h-3.5" />
                   <span>{busyKey === 'audit:export' ? 'Exporting...' : 'Export Audit CSV'}</span>
                 </button>
               )}
             </div>
 
             {recentAudit.length === 0 ? (
-              <p className="px-6 py-8 text-base text-zinc-400">No administrative actions recorded yet.</p>
+              <p className="px-6 py-8 text-sm text-zinc-400">No administrative actions recorded yet.</p>
             ) : (
-              <div className="divide-y divide-white/[0.08]">
+              <div className="divide-y divide-white/[0.06]">
                 {recentAudit.map(ev => (
                   <div
                     key={ev.eventId}
                     className="px-6 py-4 flex flex-wrap items-start justify-between gap-3 hover:bg-white/[0.02]"
                   >
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="font-mono text-sm font-bold text-white">{ev.action}</span>
-                        <span className="rounded-full bg-white/[0.08] px-2.5 py-0.5 text-xs font-bold text-zinc-200">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-semibold text-white">{ev.action}</span>
+                        <span className="rounded-full border border-white/[0.10] bg-black px-2.5 py-0.5 text-xs font-medium text-zinc-300">
                           {ev.actorRole}
                         </span>
                       </div>
@@ -1143,7 +1131,7 @@ export function AiStudioControlsClient({
                         {ev.targetType}:{ev.targetId}
                       </p>
                     </div>
-                    <span className="font-mono text-xs text-zinc-400 shrink-0 tabular-nums">
+                    <span className="font-mono text-xs text-zinc-500 shrink-0 tabular-nums">
                       {ev.createdAt.replace('T', ' ').slice(0, 19)} UTC
                     </span>
                   </div>

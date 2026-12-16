@@ -227,16 +227,19 @@ export function AiStudioGovernanceClient({
     }
   }
 
+  const fieldClass =
+    'mt-1.5 w-full rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 py-2.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors';
+
   return (
     <section
       aria-labelledby="governance-heading"
-      className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+      className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
     >
-      <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-4">
-        <h2 id="governance-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+      <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
+        <h2 id="governance-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
           Evaluation Runs &amp; Release Approvals
         </h2>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <label htmlFor="governance-rev-select" className="sr-only">
             Select revision
           </label>
@@ -245,7 +248,7 @@ export function AiStudioGovernanceClient({
             value={selectedRevisionId}
             onChange={e => setSelectedRevisionId(e.target.value)}
             disabled={busy || revisions.length === 0}
-            className="rounded-xl border border-white/[0.16] bg-[#000000] px-4 py-2 text-sm font-semibold text-white focus:border-white/40 focus:outline-none"
+            className="h-10 rounded-xl border border-white/[0.12] bg-[#050507] px-3.5 text-sm font-medium text-white focus:border-white/35 focus:outline-none"
           >
             {revisions.length === 0 ? (
               <option value="">No revisions</option>
@@ -261,7 +264,7 @@ export function AiStudioGovernanceClient({
             type="button"
             disabled={busy || !selectedRevisionId}
             onClick={() => void loadGovernance(selectedRevisionId)}
-            className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-sm font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
+            className="h-10 rounded-full bg-white hover:bg-zinc-200 px-5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
           >
             Inspect Governance
           </button>
@@ -274,8 +277,8 @@ export function AiStudioGovernanceClient({
             role={feedback.kind === 'error' ? 'alert' : 'status'}
             className={`rounded-xl border px-4 py-3 text-sm font-semibold ${
               feedback.kind === 'error'
-                ? 'border-red-500/40 bg-red-500/15 text-red-200'
-                : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                ? 'border-red-500/35 bg-red-500/10 text-red-200'
+                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
             }`}
           >
             {feedback.message}
@@ -283,35 +286,33 @@ export function AiStudioGovernanceClient({
         )}
 
         {!snapshot ? (
-          <p className="text-base text-zinc-400">
-            Select a configuration revision above and click <strong className="text-white">Inspect Governance</strong> to view its evaluation proof and approval status.
+          <p className="text-sm text-zinc-400">
+            Select a configuration revision above and click <strong className="text-white">Inspect Governance</strong> to view evaluation proof and approval status.
           </p>
         ) : (
           <div className="space-y-6">
             <div
-              className={`rounded-xl border p-5 space-y-3 ${
-                snapshot.reviewCurrent
-                  ? 'border-emerald-500/40 bg-[#000000]'
-                  : 'border-red-500/40 bg-[#000000]'
+              className={`rounded-xl border p-5 space-y-3 bg-[#000000] ${
+                snapshot.reviewCurrent ? 'border-white/[0.12]' : 'border-red-500/35'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-4 text-sm sm:text-[15px] text-zinc-200">
+                <div className="flex flex-wrap items-center gap-4 text-sm text-zinc-300">
                   <span>
-                    Revision <strong className="text-white">v{snapshot.versionNumber}</strong> (r{snapshot.draftRevision})
+                    Revision <strong className="text-white font-space">v{snapshot.versionNumber}</strong> (r{snapshot.draftRevision})
                   </span>
                   <span>
                     Status <strong className="text-white">{snapshot.status}</strong>
                   </span>
                   <span>
-                    Generation <strong className="text-white">{snapshot.activeGeneration}</strong>
+                    Generation <strong className="text-white font-space">{snapshot.activeGeneration}</strong>
                   </span>
                 </div>
                 <span
-                  className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-sm font-bold ${
+                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${
                     snapshot.reviewCurrent
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : 'border-red-500/40 bg-red-500/15 text-red-300'
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border-red-500/35 bg-red-500/10 text-red-300'
                   }`}
                 >
                   Review Current: {snapshot.reviewCurrent ? 'YES' : 'NO'}
@@ -323,31 +324,33 @@ export function AiStudioGovernanceClient({
             </div>
 
             <div className="grid gap-5 lg:grid-cols-2">
-              <div className="rounded-xl border border-white/[0.12] bg-[#000000] p-5">
-                <h3 className="text-sm font-extrabold uppercase tracking-[0.06em] text-zinc-300">
-                  Evaluation Runs ({snapshot.evaluationRuns.length})
-                </h3>
+              <div className="rounded-xl border border-white/[0.10] bg-[#000000] overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-white/[0.08]">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                    Evaluation Runs ({snapshot.evaluationRuns.length})
+                  </h3>
+                </div>
                 {snapshot.evaluationRuns.length === 0 ? (
-                  <p className="mt-3 text-sm text-zinc-400">No evaluation runs recorded yet.</p>
+                  <p className="p-5 text-sm text-zinc-400">No evaluation runs recorded yet.</p>
                 ) : (
-                  <ul className="mt-3 space-y-3">
+                  <ul className="divide-y divide-white/[0.06]">
                     {snapshot.evaluationRuns.map(run => (
-                      <li key={run.evaluationRunId} className="rounded-xl border border-white/[0.10] bg-[#050507] p-3.5">
+                      <li key={run.evaluationRunId} className="px-5 py-3.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-sm font-bold text-white">
+                          <span className="font-mono text-xs font-semibold text-white">
                             {run.corpusId} · {run.scorerVersion}
                           </span>
                           <span
-                            className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                            className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                               run.passed
-                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                                : 'border-red-500/40 bg-red-500/15 text-red-300'
+                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                : 'border-red-500/35 bg-red-500/10 text-red-300'
                             }`}
                           >
                             {run.passed ? 'PASS' : 'FAIL'}
                           </span>
                         </div>
-                        <p className="mt-1.5 text-sm text-zinc-300">{run.reason}</p>
+                        <p className="mt-1 text-sm text-zinc-300">{run.reason}</p>
                         <p className="mt-1 font-mono text-xs text-zinc-500">
                           {run.createdAt} · gen {run.baseGeneration}
                         </p>
@@ -357,29 +360,31 @@ export function AiStudioGovernanceClient({
                 )}
               </div>
 
-              <div className="rounded-xl border border-white/[0.12] bg-[#000000] p-5">
-                <h3 className="text-sm font-extrabold uppercase tracking-[0.06em] text-zinc-300">
-                  Release Decisions ({snapshot.releaseApprovals.length})
-                </h3>
+              <div className="rounded-xl border border-white/[0.10] bg-[#000000] overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-white/[0.08]">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                    Release Decisions ({snapshot.releaseApprovals.length})
+                  </h3>
+                </div>
                 {snapshot.releaseApprovals.length === 0 ? (
-                  <p className="mt-3 text-sm text-zinc-400">No approval or rejection recorded yet.</p>
+                  <p className="p-5 text-sm text-zinc-400">No approval or rejection recorded yet.</p>
                 ) : (
-                  <ul className="mt-3 space-y-3">
+                  <ul className="divide-y divide-white/[0.06]">
                     {snapshot.releaseApprovals.map(item => (
-                      <li key={item.approvalId} className="rounded-xl border border-white/[0.10] bg-[#050507] p-3.5">
+                      <li key={item.approvalId} className="px-5 py-3.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-bold text-white">{item.approverRole}</span>
+                          <span className="text-sm font-semibold text-white">{item.approverRole}</span>
                           <span
-                            className={`rounded-full border px-2.5 py-0.5 text-xs font-bold uppercase ${
+                            className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase ${
                               item.decision === 'approved'
-                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                                : 'border-red-500/40 bg-red-500/15 text-red-300'
+                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                : 'border-red-500/35 bg-red-500/10 text-red-300'
                             }`}
                           >
                             {item.decision}
                           </span>
                         </div>
-                        <p className="mt-1.5 text-sm text-zinc-300">{item.rationale}</p>
+                        <p className="mt-1 text-sm text-zinc-300">{item.rationale}</p>
                         <p className="mt-1 font-mono text-xs text-zinc-500">
                           {item.createdAt} · gen {item.baseGeneration}
                         </p>
@@ -393,36 +398,36 @@ export function AiStudioGovernanceClient({
             {canRecordEval && (
               <form
                 onSubmit={handleRecordEvaluation}
-                className="space-y-4 rounded-xl border border-white/[0.12] bg-[#000000] p-5"
+                className="space-y-4 rounded-xl border border-white/[0.10] bg-[#050507] p-5"
               >
-                <h3 className="text-base font-bold text-white">Record Evaluation Run (Evaluator · aal2)</h3>
+                <h3 className="text-sm font-bold text-white">Record Evaluation Run (Evaluator · aal2)</h3>
                 <div className="grid gap-4 md:grid-cols-3">
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Corpus ID
                     <input
                       type="text"
                       required
                       value={corpusId}
                       onChange={e => setCorpusId(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 text-sm text-white"
+                      className={fieldClass}
                     />
                   </label>
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Scorer Version
                     <input
                       type="text"
                       required
                       value={scorerVersion}
                       onChange={e => setScorerVersion(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 text-sm text-white"
+                      className={fieldClass}
                     />
                   </label>
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Outcome
                     <select
                       value={evalPassed ? 'pass' : 'fail'}
                       onChange={e => setEvalPassed(e.target.value === 'pass')}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 text-sm text-white"
+                      className={fieldClass}
                     >
                       <option value="pass">PASS</option>
                       <option value="fail">FAIL</option>
@@ -430,103 +435,103 @@ export function AiStudioGovernanceClient({
                   </label>
                 </div>
                 <div className="grid gap-4 md:grid-cols-2">
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Corpus SHA-256 (64 hex)
                     <input
                       type="text"
                       required
                       value={corpusDigest}
                       onChange={e => setCorpusDigest(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 font-mono text-sm text-white"
+                      className={`${fieldClass} font-mono`}
                     />
                   </label>
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Report SHA-256 (64 hex)
                     <input
                       type="text"
                       required
                       value={reportDigest}
                       onChange={e => setReportDigest(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 font-mono text-sm text-white"
+                      className={`${fieldClass} font-mono`}
                     />
                   </label>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-5">
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Total
                     <input
                       type="number"
                       min={1}
                       value={totalCases}
                       onChange={e => setTotalCases(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3 py-2 text-sm text-white"
+                      className={fieldClass}
                     />
                   </label>
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Passed
                     <input
                       type="number"
                       min={0}
                       value={passedCases}
                       onChange={e => setPassedCases(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3 py-2 text-sm text-white"
+                      className={fieldClass}
                     />
                   </label>
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Wrong Top
                     <input
                       type="number"
                       min={0}
                       value={wrongTopPages}
                       onChange={e => setWrongTopPages(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3 py-2 text-sm text-white"
+                      className={fieldClass}
                     />
                   </label>
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Extra Pages
                     <input
                       type="number"
                       min={0}
                       value={extraPages}
                       onChange={e => setExtraPages(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3 py-2 text-sm text-white"
+                      className={fieldClass}
                     />
                   </label>
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     False Refusals
                     <input
                       type="number"
                       min={0}
                       value={falseRefusals}
                       onChange={e => setFalseRefusals(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3 py-2 text-sm text-white"
+                      className={fieldClass}
                     />
                   </label>
                 </div>
-                <label className="block text-sm font-semibold text-zinc-300">
+                <label className="block text-xs font-semibold text-zinc-400">
                   Audit Reason
                   <input
                     type="text"
                     required
                     value={evalReason}
                     onChange={e => setEvalReason(e.target.value)}
-                    className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 text-sm text-white"
+                    className={fieldClass}
                   />
                 </label>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <label className="flex items-center gap-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="flex items-center gap-2.5 text-sm font-medium text-zinc-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={evalStepUp}
                       onChange={e => setEvalStepUp(e.target.checked)}
-                      className="h-4 w-4 accent-emerald-400"
+                      className="h-4 w-4 accent-white"
                     />
                     Confirm MFA (aal2)
                   </label>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="rounded-full bg-white hover:bg-zinc-200 px-6 py-2.5 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
+                    className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     Record Evaluation Run
                   </button>
@@ -537,56 +542,56 @@ export function AiStudioGovernanceClient({
             {canApproveRelease && (
               <form
                 onSubmit={handleSubmitApproval}
-                className="space-y-4 rounded-xl border border-white/[0.12] bg-[#000000] p-5"
+                className="space-y-4 rounded-xl border border-white/[0.10] bg-[#050507] p-5"
               >
-                <h3 className="text-base font-bold text-white">Submit Release Decision (Evaluator · aal2)</h3>
+                <h3 className="text-sm font-bold text-white">Submit Release Decision (Evaluator · aal2)</h3>
                 <div className="grid gap-4 md:grid-cols-2">
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Decision
                     <select
                       value={approvalDecision}
                       onChange={e => setApprovalDecision(e.target.value as 'approved' | 'rejected')}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 text-sm text-white"
+                      className={fieldClass}
                     >
                       <option value="approved">Approved</option>
                       <option value="rejected">Rejected</option>
                     </select>
                   </label>
-                  <label className="text-sm font-semibold text-zinc-300">
+                  <label className="text-xs font-semibold text-zinc-400">
                     Evaluation Run ID
                     <input
                       type="text"
                       required={approvalDecision === 'approved'}
                       value={approvalEvalId}
                       onChange={e => setApprovalEvalId(e.target.value)}
-                      className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 font-mono text-sm text-white"
+                      className={`${fieldClass} font-mono`}
                     />
                   </label>
                 </div>
-                <label className="block text-sm font-semibold text-zinc-300">
+                <label className="block text-xs font-semibold text-zinc-400">
                   Review Rationale
                   <input
                     type="text"
                     required
                     value={approvalRationale}
                     onChange={e => setApprovalRationale(e.target.value)}
-                    className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 text-sm text-white"
+                    className={fieldClass}
                   />
                 </label>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <label className="flex items-center gap-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="flex items-center gap-2.5 text-sm font-medium text-zinc-200 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={approvalStepUp}
                       onChange={e => setApprovalStepUp(e.target.checked)}
-                      className="h-4 w-4 accent-emerald-400"
+                      className="h-4 w-4 accent-white"
                     />
                     Confirm MFA (aal2)
                   </label>
                   <button
                     type="submit"
                     disabled={busy}
-                    className="rounded-full bg-white hover:bg-zinc-200 px-6 py-2.5 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
+                    className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     Record Release Decision
                   </button>

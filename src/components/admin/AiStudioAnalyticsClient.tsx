@@ -350,19 +350,21 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
   const showSummary = view === 'all' || view === 'summary';
   const showAccounts = (view === 'all' || view === 'accounts') && canReadAccounts;
 
+  const fieldClass =
+    'mt-1.5 w-full h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors';
+
   return (
-    <div className="space-y-8">
-      {/* Block 1: Monthly Overview & Model Breakdown */}
+    <div className="space-y-7">
       {showSummary && (
       <section
         aria-labelledby="analytics-heading"
-        className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden"
+        className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden"
       >
-        <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-4">
-          <h2 id="analytics-heading" className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
+        <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
+          <h2 id="analytics-heading" className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
             Operations Analytics &amp; Per-Account Cost Control
           </h2>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <label htmlFor="analytics-period-input" className="sr-only">
               UTC Month (YYYY-MM)
             </label>
@@ -372,13 +374,13 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
               value={periodInput}
               onChange={e => handlePeriodChange(e.target.value)}
               placeholder="2026-12"
-              className="w-32 rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+              className="w-28 h-10 rounded-xl border border-white/[0.12] bg-[#050507] px-3 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
             />
             <button
               type="button"
               onClick={refreshSummary}
               disabled={busy !== null}
-              className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-sm font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
+              className="h-10 rounded-full bg-white hover:bg-zinc-200 px-5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
             >
               {busy === 'summary' ? 'Loading…' : 'Refresh Analytics'}
             </button>
@@ -390,22 +392,22 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
             <p
               role="status"
               aria-live="polite"
-              className="rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-3 text-sm font-semibold text-zinc-100"
+              className="rounded-xl border border-white/[0.12] bg-[#000000] px-4 py-3 text-sm font-medium text-zinc-100"
             >
               {statusMessage}
             </p>
           )}
 
           {!summary ? (
-            <p className="text-base text-zinc-400">Analytics summary is currently unavailable.</p>
+            <p className="text-sm text-zinc-400">Analytics summary is currently unavailable.</p>
           ) : (
             <>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
                   <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">
                     Committed ({summary.periodKey})
                   </p>
-                  <p className="mt-1.5 font-mono text-xl font-extrabold text-white tabular-nums">
+                  <p className="mt-1.5 font-mono text-lg font-bold text-white tabular-nums">
                     {formatMicroUsd(summary.budget.committedExposureMicroUsd)}
                   </p>
                   <p className="mt-1 text-xs text-zinc-400">
@@ -418,9 +420,9 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
                   <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Model Calls</p>
-                  <p className="mt-1.5 text-xl font-extrabold text-white tabular-nums">
+                  <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
                     {summary.attempts.total} attempts
                   </p>
                   <p className="mt-1 text-xs text-zinc-400">
@@ -433,9 +435,9 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
                   <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">Runs &amp; Unit Cost</p>
-                  <p className="mt-1.5 text-xl font-extrabold text-white tabular-nums">
+                  <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
                     {summary.runs.distinctRuns} runs
                   </p>
                   <p className="mt-1 text-xs text-zinc-400">
@@ -448,23 +450,23 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                   </p>
                 </div>
 
-                <div className="rounded-xl border border-white/[0.10] bg-[#000000] p-4">
+                <div className="rounded-xl border border-white/[0.08] bg-[#000000] p-4">
                   <p className="text-xs font-bold uppercase tracking-wider text-zinc-400">AI Accounts</p>
-                  <p className="mt-1.5 text-xl font-extrabold text-white tabular-nums">
-                    <span className="text-emerald-400">{summary.runs.activeAiAccounts} active</span>
-                    <span className="text-zinc-500"> · </span>
-                    <span className={summary.runs.pausedAiAccounts > 0 ? 'text-red-400' : 'text-zinc-300'}>
+                  <p className="mt-1.5 font-space text-lg font-bold text-white tabular-nums">
+                    <span>{summary.runs.activeAiAccounts} active</span>
+                    <span className="text-zinc-600"> · </span>
+                    <span className={summary.runs.pausedAiAccounts > 0 ? 'text-red-400' : 'text-zinc-400'}>
                       {summary.runs.pausedAiAccounts} paused
                     </span>
                   </p>
-                  <p className="mt-1 text-xs text-zinc-400">
+                  <p className="mt-1 text-xs text-zinc-400 tabular-nums">
                     {summary.runs.outcomes.excerpts} excerpts · {summary.runs.outcomes.no_evidence} no evidence
                   </p>
                 </div>
               </div>
 
               <div className="border-t border-white/[0.08] pt-5">
-                <h3 className="text-sm font-extrabold uppercase tracking-[0.06em] text-zinc-300">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
                   Spend by Model
                 </h3>
                 {summary.modelBreakdown.length === 0 ? (
@@ -472,7 +474,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                     No model calls recorded in {summary.periodKey}.
                   </p>
                 ) : (
-                  <div className="mt-3 divide-y divide-white/[0.08] rounded-xl border border-white/[0.10] bg-[#000000]">
+                  <div className="mt-3 divide-y divide-white/[0.06] rounded-xl border border-white/[0.10] bg-[#000000]">
                     {summary.modelBreakdown.map(row => (
                       <div
                         key={row.endpointId}
@@ -481,15 +483,15 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                         <div className="flex items-center gap-3 min-w-0">
                           <ModelProviderBadge provider={row.provider} modelRevision={row.modelRevision} size="sm" />
                           <div className="min-w-0">
-                            <p className="text-sm font-bold text-white truncate">{row.endpointId}</p>
+                            <p className="text-sm font-semibold text-white truncate">{row.endpointId}</p>
                             <p className="text-xs text-zinc-400 truncate">
-                              {row.provider ?? 'unknown'} · {row.modelRevision ?? '—'}
+                              {row.provider ?? 'unknown'} · <span className="font-mono">{row.modelRevision ?? '—'}</span>
                             </p>
                           </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-5 font-mono text-sm tabular-nums">
-                          <span className="text-zinc-300">{row.attemptCount} calls</span>
-                          <span className="text-emerald-300">{formatMicroUsd(row.spentMicroUsd)}</span>
+                        <div className="flex flex-wrap items-center gap-5 font-mono text-xs sm:text-sm tabular-nums">
+                          <span className="text-zinc-400">{row.attemptCount} calls</span>
+                          <span className="text-white">{formatMicroUsd(row.spentMicroUsd)}</span>
                           {row.uncertainMicroUsd > 0 && (
                             <span className="text-red-300">
                               {formatMicroUsd(row.uncertainMicroUsd)} pending
@@ -507,13 +509,18 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
       </section>
       )}
 
-      {/* Block 2: Owner-Only Per-Account Usage & Quota Control */}
       {showAccounts && (
-        <section className="rounded-2xl bg-[#050507] border border-white/[0.16] overflow-hidden">
-          <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.12] flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-base font-extrabold uppercase tracking-[0.06em] text-white">
-              Per-Account Usage &amp; Quotas
-            </h3>
+        <section className="rounded-2xl bg-[#050507] border border-white/[0.12] overflow-hidden">
+          <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+            {view === 'accounts' ? (
+              <h2 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+                Per-Account Usage &amp; Quotas
+              </h2>
+            ) : (
+              <h3 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+                Per-Account Usage &amp; Quotas
+              </h3>
+            )}
             <div className="flex flex-wrap items-center gap-2.5">
               {view === 'accounts' && (
                 <>
@@ -526,7 +533,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                     value={periodInput}
                     onChange={e => handlePeriodChange(e.target.value)}
                     placeholder="2026-12"
-                    className="w-32 rounded-xl border border-white/[0.16] bg-[#000000] px-3.5 py-2 font-mono text-sm text-white focus:border-white/40 focus:outline-none"
+                    className="w-28 h-10 rounded-xl border border-white/[0.12] bg-[#050507] px-3 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
                   />
                 </>
               )}
@@ -534,7 +541,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                 type="button"
                 onClick={() => loadAccountUsage(null)}
                 disabled={busy !== null}
-                className="rounded-full bg-white hover:bg-zinc-200 px-4 py-2 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
+                className="h-10 rounded-full bg-white hover:bg-zinc-200 px-4 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {busy === 'accounts' ? 'Loading…' : 'Load Account Usage (Audited)'}
               </button>
@@ -543,7 +550,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                   type="button"
                   onClick={exportAccountUsageCsv}
                   disabled={busy !== null}
-                  className="rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
+                  className="h-10 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] px-4 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   {busy === 'export' ? 'Exporting…' : 'Export Usage CSV'}
                 </button>
@@ -556,41 +563,41 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
               <p
                 role="status"
                 aria-live="polite"
-                className="rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-3 text-sm font-semibold text-zinc-100"
+                className="rounded-xl border border-white/[0.12] bg-[#000000] px-4 py-3 text-sm font-medium text-zinc-100"
               >
                 {statusMessage}
               </p>
             )}
             {accounts === null ? (
-              <p className="text-sm sm:text-[15px] text-zinc-400">
+              <p className="text-sm text-zinc-400">
                 Click <strong className="text-white">Load Account Usage (Audited)</strong> to inspect per-account spend and manage individual caps or AI-only pauses.
               </p>
             ) : accounts.length === 0 ? (
-              <p className="text-sm sm:text-[15px] text-zinc-400">
+              <p className="text-sm text-zinc-400">
                 No account AI usage or quota overrides recorded for this month.
               </p>
             ) : (
               <div className="space-y-4">
-                <div className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.10] bg-[#000000]">
+                <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.10] bg-[#000000]">
                   {accounts.map(acc => (
                     <div
                       key={acc.accountId}
                       className="px-5 py-4 flex flex-wrap items-center justify-between gap-4"
                     >
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <span className="font-mono text-sm font-bold text-white">{acc.accountId}</span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-semibold text-white">{acc.accountId}</span>
                           <span
-                            className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                            className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
                               acc.aiPaused
-                                ? 'border-red-500/40 bg-red-500/15 text-red-300'
-                                : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                ? 'border-red-500/35 bg-red-500/10 text-red-300'
+                                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                             }`}
                           >
                             {acc.aiPaused ? 'AI Paused' : 'Active'}
                           </span>
                         </div>
-                        <p className="mt-1 text-sm text-zinc-400 tabular-nums">
+                        <p className="mt-1 text-xs sm:text-sm text-zinc-400 tabular-nums">
                           Exposure <strong className="text-white font-mono">{formatMicroUsd(acc.committedExposureMicroUsd)}</strong> · Cap{' '}
                           <span className="font-mono text-zinc-200">
                             {acc.effectiveCapMicroUsd !== null
@@ -604,7 +611,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                         type="button"
                         onClick={() => inspectAccount(acc.accountId)}
                         disabled={busy !== null}
-                        className="rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
+                        className="rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] px-4 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
                       >
                         Inspect
                       </button>
@@ -616,7 +623,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                     type="button"
                     onClick={() => loadAccountUsage(nextCursor)}
                     disabled={busy !== null}
-                    className="rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
+                    className="rounded-full border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-4 py-2 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     Load Next Page
                   </button>
@@ -625,13 +632,13 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
             )}
 
             {selectedDetail && (
-              <div className="rounded-xl border border-white/[0.14] bg-[#000000] p-5 space-y-4">
+              <div className="rounded-xl border border-white/[0.12] bg-[#050507] p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-3.5">
                   <div>
-                    <h4 className="text-base font-bold text-white">
+                    <h4 className="text-sm font-bold text-white">
                       Account <span className="font-mono">{selectedDetail.accountId}</span>
                     </h4>
-                    <p className="mt-0.5 text-sm text-zinc-400 tabular-nums">
+                    <p className="mt-0.5 text-xs text-zinc-400 tabular-nums">
                       {selectedDetail.periodKey} · Exposure{' '}
                       {formatMicroUsd(selectedDetail.totals.committedExposureMicroUsd)} · Available:{' '}
                       {selectedDetail.totals.availableMicroUsd !== null
@@ -642,7 +649,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                   <button
                     type="button"
                     onClick={() => setSelectedDetail(null)}
-                    className="rounded-xl border border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] px-3.5 py-1.5 text-sm font-semibold text-white cursor-pointer"
+                    className="rounded-full border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer"
                   >
                     Close
                   </button>
@@ -651,7 +658,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                 {canManageBudgets && (
                   <form onSubmit={saveAccountQuota} className="grid gap-4 md:grid-cols-2">
                     <div>
-                      <label htmlFor="quota-cap-input" className="block text-sm font-bold text-zinc-200">
+                      <label htmlFor="quota-cap-input" className="block text-xs font-semibold text-zinc-400">
                         Scoped Cap (micro-USD)
                       </label>
                       <input
@@ -659,11 +666,11 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                         type="text"
                         value={quotaCapMicroUsd}
                         onChange={e => setQuotaCapMicroUsd(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 font-mono text-sm text-white"
+                        className={`${fieldClass} font-mono`}
                       />
                     </div>
                     <div>
-                      <label htmlFor="quota-expiry-input" className="block text-sm font-bold text-zinc-200">
+                      <label htmlFor="quota-expiry-input" className="block text-xs font-semibold text-zinc-400">
                         Override Expiry (ISO UTC, optional)
                       </label>
                       <input
@@ -672,11 +679,11 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                         value={quotaExpiresAt}
                         onChange={e => setQuotaExpiresAt(e.target.value)}
                         placeholder="2026-12-31T23:59:59Z"
-                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 font-mono text-sm text-white"
+                        className={`${fieldClass} font-mono`}
                       />
                     </div>
                     <div className="md:col-span-2">
-                      <label htmlFor="quota-reason-input" className="block text-sm font-bold text-zinc-200">
+                      <label htmlFor="quota-reason-input" className="block text-xs font-semibold text-zinc-400">
                         Audit Reason (required)
                       </label>
                       <input
@@ -685,24 +692,24 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                         value={quotaReason}
                         onChange={e => setQuotaReason(e.target.value)}
                         placeholder="Scoped pilot cap or AI-only pause reason"
-                        className="mt-1.5 w-full rounded-xl border border-white/[0.16] bg-[#050507] px-3.5 py-2.5 text-sm text-white"
+                        className={fieldClass}
                       />
                     </div>
-                    <label className="flex items-center gap-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                    <label className="flex items-center gap-2.5 text-sm font-medium text-zinc-200 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={quotaAiPaused}
                         onChange={e => setQuotaAiPaused(e.target.checked)}
-                        className="h-4 w-4 accent-red-400"
+                        className="h-4 w-4 accent-white"
                       />
                       Pause AI only (manual workspace stays active)
                     </label>
-                    <label className="flex items-center gap-2.5 text-sm font-semibold text-zinc-200 cursor-pointer">
+                    <label className="flex items-center gap-2.5 text-sm font-medium text-zinc-200 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={quotaStepUp}
                         onChange={e => setQuotaStepUp(e.target.checked)}
-                        className="h-4 w-4 accent-emerald-400"
+                        className="h-4 w-4 accent-white"
                       />
                       Confirm MFA (aal2)
                     </label>
@@ -710,7 +717,7 @@ export function AiStudioAnalyticsClient({ view = 'all', actorRole, initialSummar
                       <button
                         type="submit"
                         disabled={busy !== null}
-                        className="rounded-full bg-white hover:bg-zinc-200 px-6 py-2.5 text-sm font-bold text-black disabled:opacity-50 cursor-pointer"
+                        className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
                       >
                         {busy === 'quota' ? 'Saving…' : 'Save Scoped Account Quota'}
                       </button>
