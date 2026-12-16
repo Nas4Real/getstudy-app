@@ -160,7 +160,7 @@ export function checkStudentUiContainment(rootDir = defaultRoot) {
 
   // BUG-10: Scan client components under src/components/** to forbid importing server-only AI runtime modules.
   const FORBIDDEN_CLIENT_SERVER_AI_RE =
-    /^src\/lib\/ai\/(?:live-tutor|model-router|openrouter-gateway|runtime-ledger|tutor-output|http|evidence|events|scientific-tools|studio-api|studio-http|studio\/.+)\.ts$/;
+    /^src\/lib\/ai\/(?:live-tutor|model-router|openrouter-gateway|runtime-ledger|tutor-output|http|evidence|events|scientific-tools|index-dedup-cache|study-workflows|beta-governance|studio-api|studio-http|studio\/.+)\.ts$/;
   const componentsDir = path.join(rootDir, 'src/components');
   if (existsSync(componentsDir)) {
     const clientVisited = new Set();
