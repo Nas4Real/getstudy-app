@@ -1,4 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["lhr1"]
+  "regions": ["cdg1"],
+  "crons": [
+    {
+      "path": "/api/cron/prune-telemetry",
+      "schedule": "0 3 * * *"
+    }
+  ]
 }

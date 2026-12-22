@@ -1,0 +1,4 @@
+# Pin LF line endings for SHA-256 verified test fixtures so digests remain byte-identical across Windows and Linux checkouts.
+scripts/fixtures/memory-selector-cases.json text eol=lf
+scripts/fixtures/science-pilot/cases.jsonl text eol=lf
+scripts/fixtures/science-pilot/gold.jsonl text eol=lf

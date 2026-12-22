@@ -23,7 +23,18 @@ import { browserSupabase } from '@/lib/supabase/client';
 import { curriculumPageSize, readCurriculumSummaries } from '@/lib/workspace/curriculum';
 import { useResource } from '../workspace/useResource';
 import { useWorkspace } from '../workspace/WorkspaceContext';
-import { CurriculumChapters, CurriculumPagination } from './CurriculumChapters';
+import { CurriculumPagination } from './CurriculumChapters';
+import { SubjectTableRow } from './SubjectTableRow';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
+
+export type CurriculumSummaryMap = Awaited<ReturnType<typeof readCurriculumSummaries>>;
+export type CurriculumSummaryEntry = CurriculumSummaryMap extends Map<string, infer V> ? readonly [string, V] : never;
+
+export interface InitialCurriculumOverview {
+  readonly filterKey: string;
+  readonly subjectIdsKey: string;
+  readonly entries: readonly CurriculumSummaryEntry[];
+}
 
 interface SubjectsViewProps {
   subjects: SubjectData[];
@@ -32,18 +43,8 @@ interface SubjectsViewProps {
   onUpdateLevel: (chapterId: string, level: ChapterLevel) => Promise<void>;
   startNewSubject?: boolean;
   onOpenNewSession?: (prefill: { title: string; subjectId: string }) => void;
+  initialOverview?: InitialCurriculumOverview;
 }
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
 
 const LEVEL_ORDER: ChapterLevel[] = ['not_started', 'beginner', 'intermediate', 'mastered'];
 
@@ -133,7 +134,7 @@ const parseSearchQueryFromUrl = (p: SearchParamReader): string => {
 };
 
 export const SubjectsView: React.FC<SubjectsViewProps> = ({
-  subjects, onAddSubject, onAddChapter, onUpdateLevel, startNewSubject, onOpenNewSession,
+  subjects, onAddSubject, onAddChapter, onUpdateLevel, startNewSubject, onOpenNewSession, initialOverview,
 }) => {
   const { user } = useWorkspace();
   const searchParams = useSearchParams();
@@ -164,10 +165,28 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
     summaries: await readCurriculumSummaries(browserSupabase(), subjects.map((subject) => subject.id), filters),
     filterKey, subjectIdsKey, chapterVersionsKey,
   }), [subjects, filters, filterKey, subjectIdsKey, chapterVersionsKey]);
+  const initialOverviewData = useMemo(() => {
+    if (
+      !initialOverview ||
+      initialOverview.filterKey !== filterKey ||
+      initialOverview.subjectIdsKey !== subjectIdsKey ||
+      chapterVersionsKey !== '{}'
+    ) {
+      return undefined;
+    }
+    return {
+      summaries: new Map(initialOverview.entries),
+      filterKey,
+      subjectIdsKey,
+      chapterVersionsKey,
+    };
+  }, [initialOverview, filterKey, subjectIdsKey, chapterVersionsKey]);
+
   const overview = useResource(loadOverview, 0, {
     ownerId: user.id,
     key: `curriculum:overview:${filterKey}:${subjectIdsKey}:${chapterVersionsKey}`,
     staleTimeMs: 30_000,
+    initialData: initialOverviewData,
   });
   const summaries = overview.value?.subjectIdsKey === subjectIdsKey ? overview.value.summaries : undefined;
   const overviewLoading = searching || !summaries || overview.value?.filterKey !== filterKey;
@@ -515,10 +534,10 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
       {/* Header — Obsidian design system matched to Tasks & Documents */}
       <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20">
         <div className="min-w-0">
-          <h1 className="text-[28px] sm:text-[34px] font-bold text-white tracking-tight leading-none mb-2">
+          <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
             Subjects
           </h1>
-          <p className="text-[15px] font-medium text-white/55">
+          <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">
             <span>{subjects.length} {subjects.length === 1 ? 'subject' : 'subjects'}</span>
               {summaries && <span> · {stats.mastered} of {stats.total} chapters exam-ready</span>}
           </p>
@@ -942,183 +961,43 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                 <>
                   <div className="divide-y divide-white/[0.06]">
                     {visibleSubjects.map((sub, idx) => {
-                      const isExpanded = courseExpanded(sub.id);
-                      const isLastCourse = idx === visibleSubjects.length - 1;
                       const summary = summaries?.get(sub.id);
                       const masteredCount = summary?.mastered_count ?? 0;
                       const totalCount = summary?.chapter_count ?? 0;
-                      const isFullyMastered = totalCount > 0 && masteredCount === totalCount;
                       const chapterCountLabel = hasChapterFilter ? (summary?.matching_count ?? 0) + ' / ' + totalCount : String(totalCount);
 
-                    return (
-                      <div key={sub.id} className="flex flex-col w-full">
-                        <button
-                          type="button"
-                          onClick={() => toggleSubject(sub.id)}
-                          aria-expanded={isExpanded}
-                          className={`grid grid-cols-1 sm:grid-cols-[1fr_130px_105px_115px_36px] items-center gap-2.5 sm:gap-4 px-5 sm:px-6 py-5 sm:py-[22px] hover:bg-white/[0.025] transition-colors cursor-pointer group w-full text-left ${FOCUS_RING} ${
-                            isLastCourse && !isExpanded ? 'rounded-b-2xl' : ''
-                          }`}
-                        >
-                          <div className="flex items-start min-w-0 sm:pr-3">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
-                                <h3 className="text-[19px] sm:text-[21px] font-extrabold text-white tracking-[-0.02em] truncate">
-                                  {sub.name}
-                                </h3>
-                                <ChevronDown
-                                  className={`sm:hidden w-[18px] h-[18px] text-white/55 shrink-0 transition-transform duration-200 ${
-                                    isExpanded ? 'rotate-180 text-white' : ''
-                                  }`}
-                                  aria-hidden="true"
-                                />
-                              </div>
-                              <span
-                                className={`text-[14.5px] sm:text-[15px] font-medium block truncate mt-1 ${
-                                  isFullyMastered ? 'text-[#facc15]' : 'text-white/85'
-                                }`}
-                              >
-                              {isFullyMastered ? 'All chapters mastered' : totalCount ? (totalCount - masteredCount) + ' to review' : 'No chapters yet'}
-                              </span>
-                              <div
-                                style={LANDING_NUMERAL_STYLE}
-                                className="flex sm:hidden items-center gap-2 text-[14px] font-semibold text-white/75 mt-2 tabular-nums"
-                              >
-                                <span className="text-white/95">
-                                  {chapterCountLabel} {totalCount === 1 ? 'chapter' : 'chapters'}
-                                </span>
-                                {sub.coefficient && (
-                                  <>
-                                    <span className="text-white/40">·</span>
-                                    <span className="text-white/90">Coeff. {sub.coefficient}</span>
-                                  </>
-                                )}
-                                <span className="text-white/40">·</span>
-                                <span className={masteredCount > 0 ? 'text-[#facc15] font-bold' : 'text-white/80'}>
-                                  {masteredCount}/{totalCount}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="hidden sm:block text-[15.5px] font-semibold text-white/95 whitespace-nowrap">
-                            <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">
-                              {chapterCountLabel}
-                            </span>{' '}
-                            {totalCount === 1 ? 'chapter' : 'chapters'}
-                          </div>
-
-                          <div
-                            style={LANDING_NUMERAL_STYLE}
-                            className="hidden sm:block text-[15.5px] font-semibold text-white/95 tabular-nums text-right whitespace-nowrap"
-                          >
-                            {sub.coefficient ? `Coeff. ${sub.coefficient}` : '—'}
-                          </div>
-
-                          <div
-                            style={LANDING_NUMERAL_STYLE}
-                            className="hidden sm:block text-[15.5px] font-medium text-white/65 tabular-nums text-right whitespace-nowrap"
-                          >
-                            <span
-                              className={
-                                masteredCount > 0
-                                  ? 'text-[#facc15] font-bold'
-                                  : 'text-white/85 font-semibold'
-                              }
-                            >
-                              {masteredCount}
-                            </span>{' '}
-                            / {totalCount}
-                          </div>
-
-                          <div className="hidden sm:flex justify-end" aria-hidden="true">
-                            <ChevronDown
-                              className={`w-[18px] h-[18px] transition-all duration-200 ${
-                                isExpanded
-                                  ? 'rotate-180 text-white'
-                                  : 'text-white/55 group-hover:text-white'
-                              }`}
-                            />
-                          </div>
-                        </button>
-
-                        {isExpanded && (
-                          <div
-                            className={`bg-[#000000] border-t border-white/[0.08] ${
-                              isLastCourse ? 'rounded-b-2xl' : ''
-                            }`}
-                          >
-                            <CurriculumChapters key={filterKey} subjectId={sub.id} name={sub.name}
-                              filters={filters} version={chapterVersions[sub.id] ?? 0}>
-                              {(visibleChapters) => <>
-                            {visibleChapters.length === 0 ? (
-                              <div className="px-5 sm:px-7 py-8 text-center">
-                                <p className="text-[14.5px] text-white/55 mb-3">
-                                  No chapters in {sub.name} yet.
-                                </p>
-                                <button
-                                  type="button"
-                                  disabled={!canAddChapter} aria-label={"Add Chapter to " + sub.name}
-                                    onClick={() => {
-                                      setDefaultSubjectForNewChapter(sub.id);
-                                    setIsNewChapterModalOpen(true);
-                                  }}
-                                  className={`px-4 py-2 rounded-full bg-[#050507] border border-white/[0.16] hover:border-white/30 text-[13.5px] font-bold text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS_RING}`}
-                                >
-                                  <Plus className="w-4 h-4" aria-hidden="true" />
-                                  <span>Add first chapter</span>
-                                </button>
-                              </div>
-                            ) : (
-                              <>
-                                <div>{visibleChapters.map((ch) => renderChapterRow(sub, ch))}</div>
-
-                                <div
-                                  className={`px-5 sm:px-7 py-3.5 border-t border-white/[0.08] bg-[#050507] flex items-center justify-between gap-3 flex-wrap ${
-                                    isLastCourse ? 'rounded-b-2xl' : ''
-                                  }`}
-                                >
-                                  <button
-                                    type="button"
-                                    disabled={!canAddChapter} aria-label={"Add Chapter to " + sub.name}
-                                    onClick={() => {
-                                      setDefaultSubjectForNewChapter(sub.id);
-                                      setIsNewChapterModalOpen(true);
-                                    }}
-                                    className={`inline-flex items-center gap-1.5 text-[14px] font-semibold text-white/65 hover:text-white transition-colors cursor-pointer py-1 ${FOCUS_RING} rounded-lg`}
-                                  >
-                                    <Plus className="w-4 h-4" aria-hidden="true" />
-                                    <span>Add chapter</span>
-                                  </button>
-
-                                  {onOpenNewSession && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const next = getNextUnmastered(visibleChapters);
-                                        onOpenNewSession({
-                                          title: next
-                                            ? `Revise ${next.title}`
-                                            : `Review ${sub.name}`,
-                                          subjectId: sub.id,
-                                        });
-                                      }}
-                                      className={`inline-flex items-center gap-1.5 text-[14px] font-semibold text-white/65 hover:text-white transition-colors cursor-pointer py-1 ${FOCUS_RING} rounded-lg`}
-                                    >
-                                      <Calendar className="w-4 h-4" aria-hidden="true" />
-                                      <span>Schedule revision</span>
-                                    </button>
-                                  )}
-                                </div>
-                              </>
-                            )}
-                              </>}
-                            </CurriculumChapters>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                      return (
+                        <SubjectTableRow
+                          key={sub.id}
+                          subject={sub}
+                          isExpanded={courseExpanded(sub.id)}
+                          isLastCourse={idx === visibleSubjects.length - 1}
+                          masteredCount={masteredCount}
+                          totalCount={totalCount}
+                          chapterCountLabel={chapterCountLabel}
+                          filterKey={filterKey}
+                          filters={filters}
+                          chapterVersion={chapterVersions[sub.id] ?? 0}
+                          canAddChapter={canAddChapter}
+                          onToggleExpand={() => toggleSubject(sub.id)}
+                          onAddChapter={() => {
+                            setDefaultSubjectForNewChapter(sub.id);
+                            setIsNewChapterModalOpen(true);
+                          }}
+                          onScheduleRevision={
+                            onOpenNewSession
+                              ? (next) =>
+                                  onOpenNewSession({
+                                    title: next ? `Revise ${next.title}` : `Review ${sub.name}`,
+                                    subjectId: sub.id,
+                                  })
+                              : undefined
+                          }
+                          getNextUnmastered={getNextUnmastered}
+                          renderChapterRow={renderChapterRow}
+                        />
+                      );
+                    })}
                   </div>
                   <CurriculumPagination label="Subject pages" page={subjectPage}
                     hasNext={subjectPage < maxPage} onChange={(page) => setPosition({ key: subjectPageKey, page })} />

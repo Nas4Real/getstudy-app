@@ -8,18 +8,22 @@ interface AlulaNavbarProps {
   onNavigateSection?: (id: string) => void;
 }
 
-export const AlulaNavbar: React.FC<AlulaNavbarProps> = React.memo(({
+type LenisWindow = Window & {
+  __lenis?: { scrollTo: (target: HTMLElement | number, options?: { offset?: number; duration?: number }) => void };
+};
+
+export const AlulaNavbar: React.FC<AlulaNavbarProps> = React.memo(function AlulaNavbar({
   onNavigateApp,
   onOpenAuth,
   onPreloadAuth,
   onNavigateSection,
-}) => {
+}: AlulaNavbarProps) {
   const scrollTo = (id: string) => {
     onNavigateSection?.(id);
     requestAnimationFrame(() => {
       const el = document.getElementById(id);
       if (el) {
-        const lenis = (window as any).__lenis;
+        const lenis = (window as LenisWindow).__lenis;
         if (lenis) {
           lenis.scrollTo(el, { offset: -80, duration: 0.8 });
         } else {
@@ -46,7 +50,7 @@ export const AlulaNavbar: React.FC<AlulaNavbarProps> = React.memo(({
           href="#home"
           onClick={(e) => {
             e.preventDefault();
-            const lenis = (window as any).__lenis;
+            const lenis = (window as LenisWindow).__lenis;
             if (lenis) {
               lenis.scrollTo(0, { duration: 0.8 });
             } else {

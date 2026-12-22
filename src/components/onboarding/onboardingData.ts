@@ -1,7 +1,15 @@
+import {
+  PLAN_CATALOG,
+  type BillingCycleId,
+  type PlanQuotaConfig,
+  type PlanTierId,
+} from '@/lib/plans/catalog';
+
+export type { PlanTierId, BillingCycleId, PlanQuotaConfig };
+export const PLAN_CONFIGS: Record<PlanTierId, PlanQuotaConfig> = PLAN_CATALOG;
+
 export type OnboardingVariant = 'shimmer' | 'aura' | 'matte';
 export type OnboardingStep = 1 | 2 | 3 | 4;
-export type PlanTierId = 'free' | 'starter' | 'pro';
-export type BillingCycleId = 'yearly' | 'monthly';
 export type WelcomeVariantId = 'monolith' | 'distinction' | 'horizon';
 export type CalendarProviderId = 'google' | 'apple' | 'outlook';
 export type StudyWindowId = 'morning' | 'afternoon' | 'evening';
@@ -14,87 +22,6 @@ export interface UploadedFileItem {
   name: string;
   sizeLabel: string;
 }
-
-export interface PlanQuotaConfig {
-  id: PlanTierId;
-  name: string;
-  tagline: string;
-  yearlyPrice: string;
-  monthlyPrice: string;
-  yearlyBillingNote: string;
-  monthlyBillingNote: string;
-  maxTimetables: number | null; // null = unlimited
-  maxCourseFiles: number | null; // null = unlimited
-  allowGoogleCal: boolean;
-  allowAllCalendars: boolean;
-  allowNotion: boolean;
-  bullets: string[];
-}
-
-export const PLAN_CONFIGS: Record<PlanTierId, PlanQuotaConfig> = {
-  free: {
-    id: 'free',
-    name: 'Free',
-    tagline: '1 timetable, 2 course PDFs & manual schedule.',
-    yearlyPrice: '$0',
-    monthlyPrice: '$0',
-    yearlyBillingNote: 'Free forever · No credit card required',
-    monthlyBillingNote: 'Free forever · No credit card required',
-    maxTimetables: 1,
-    maxCourseFiles: 2,
-    allowGoogleCal: false,
-    allowAllCalendars: false,
-    allowNotion: false,
-    bullets: [
-      '1 class timetable & manual schedule',
-      'Up to 2 course & syllabus PDF uploads',
-      'KaTeX formula flashcards & study notes',
-      'Local offline encrypted storage',
-    ],
-  },
-  starter: {
-    id: 'starter',
-    name: 'Starter',
-    tagline: 'AI scheduling, formula capture & daily revision.',
-    yearlyPrice: '$7',
-    monthlyPrice: '$9',
-    yearlyBillingNote: '7-day free trial · $0 today, then $84/yr',
-    monthlyBillingNote: '7-day free trial · $0 today, cancel anytime',
-    maxTimetables: 1,
-    maxCourseFiles: 10,
-    allowGoogleCal: true,
-    allowAllCalendars: false,
-    allowNotion: false,
-    bullets: [
-      '1 class timetable & conflict-free calendar',
-      'Up to 10 course & syllabus PDF uploads',
-      'Course & TD task board with deadline alerts',
-      'KaTeX formula flashcards & spaced recall',
-      'Exam countdowns & daily revision targets',
-    ],
-  },
-  pro: {
-    id: 'pro',
-    name: 'Pro',
-    tagline: 'Autonomous AI, live Notion & unlimited files.',
-    yearlyPrice: '$12',
-    monthlyPrice: '$16',
-    yearlyBillingNote: '7-day free trial · $0 today, then $144/yr',
-    monthlyBillingNote: '7-day free trial · $0 today, cancel anytime',
-    maxTimetables: null,
-    maxCourseFiles: null,
-    allowGoogleCal: true,
-    allowAllCalendars: true,
-    allowNotion: true,
-    bullets: [
-      'Unlimited timetables, syllabi & TD PDFs',
-      'Autonomous AI co-pilot & auto-scheduling',
-      'Full Notion, Google, Apple & Outlook sync',
-      'Unlimited LaTeX formula & proof extraction',
-      'Retention heatmaps & exam mastery vault',
-    ],
-  },
-};
 
 export const SAMPLE_COURSE_FILES: { name: string; sizeLabel: string }[] = [
   { name: 'Calculus_II_Syllabus.pdf', sizeLabel: '340 KB' },

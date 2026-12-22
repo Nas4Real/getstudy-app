@@ -1,19 +1,34 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { DashboardView } from '@/components/dashboard/DashboardView';
-import { NewTaskModal } from '@/components/modals/NewTaskModal';
-import { TaskDetailsModal } from '@/components/modals/TaskDetailsModal';
-import { SessionDetailsModal } from '@/components/modals/SessionDetailsModal';
-import { ExamDetailsModal } from '@/components/modals/ExamDetailsModal';
 import { browserSupabase } from '@/lib/supabase/client';
-import { check, getExam, getTask, loadDashboard, saveTask, setTaskCompleted } from '@/lib/workspace/data';
-import type { ExamData, SessionData, TaskData } from '@/types';
+import { check, getExam, getTask, loadDashboard, saveTask, setTaskCompleted, type DashboardData } from '@/lib/workspace/data';
+import type { ExamData, SessionData, SessionDetailSection, TaskData } from '@/types';
 import { useResource } from './useResource';
 import { useWorkspace } from './WorkspaceContext';
 
-export function DashboardPanel() {
+const NewTaskModal = lazy(() =>
+  import('@/components/modals/NewTaskModal').then((m) => ({ default: m.NewTaskModal })),
+);
+const TaskDetailsModal = lazy(() =>
+  import('@/components/modals/TaskDetailsModal').then((m) => ({ default: m.TaskDetailsModal })),
+);
+const SessionDetailsModal = lazy(() =>
+  import('@/components/modals/SessionDetailsModal').then((m) => ({ default: m.SessionDetailsModal })),
+);
+const ExamDetailsModal = lazy(() =>
+  import('@/components/modals/ExamDetailsModal').then((m) => ({ default: m.ExamDetailsModal })),
+);
+
+export function DashboardPanel({
+  initialData,
+  initialZone,
+}: {
+  initialData?: DashboardData;
+  initialZone?: string;
+}) {
   const { user, subjects, zone, notify, notifications, refreshReminders, invalidateCache, setPendingTasks } = useWorkspace();
   const router = useRouter();
   const load = useCallback(() => loadDashboard(browserSupabase(), subjects, zone), [subjects, zone]);
@@ -21,13 +36,14 @@ export function DashboardPanel() {
     ownerId: user.id,
     key: `dashboard:${zone}`,
     staleTimeMs: 30_000,
+    initialData: initialZone === zone ? initialData : undefined,
   });
   useEffect(() => {
     if (data.value) setPendingTasks(data.value.pending);
   }, [data.value, setPendingTasks]);
   const [newTask, setNewTask] = useState(false);
   const [selectedTask, setSelectedTask] = useState<TaskData>();
-  const [session, setSession] = useState<SessionData>();
+  const [sessionModal, setSessionModal] = useState<{ session: SessionData; section: SessionDetailSection }>();
   const [exam, setExam] = useState<ExamData>();
   const [error, setError] = useState('');
 
@@ -62,7 +78,7 @@ export function DashboardPanel() {
         notifications={notifications} onNavigateToNotifications={() => router.push('/notifications')}
         onOpenNewTask={() => setNewTask(true)}
         onSelectTask={(task) => { if (task.id) void perform(async () => setSelectedTask(await getTask(browserSupabase(), task.id!, subjects))); }}
-        onSelectSession={setSession}
+        onSelectSession={(item, section = 'details') => setSessionModal({ session: item, section })}
         onSelectExam={(item) => void perform(async () => {
           const client = browserSupabase();
           const row = check(await client.from('calendar_events').select('*').eq('id', item.id).single());
@@ -71,27 +87,58 @@ export function DashboardPanel() {
         onToggleTask={(task) => void perform(() => toggle(task))}
         onNavigateToTasks={() => router.push('/tasks')}
         onNavigateToCalendar={() => router.push('/calendar')} />}
-      {newTask && data.value && <NewTaskModal isOpen subjects={subjects} initialDate={data.value.date}
-        onClose={() => setNewTask(false)} onSubmit={async (task) => {
-          await saveTask(browserSupabase(), task);
-          refresh();
-          notify('Task created.');
-        }} />}
-      {selectedTask && <TaskDetailsModal isOpen task={selectedTask} onClose={() => setSelectedTask(undefined)}
-        onComplete={() => void perform(() => toggle(selectedTask))}
-        onSubtaskChange={(id, completed) => void perform(async () => {
-          const changed = check(await browserSupabase().from('subtasks').update({ completed }).eq('id', id).select('id').maybeSingle());
-          if (!changed) throw new Error('That subtask is no longer available.');
-          setSelectedTask((current) => current && current.id === selectedTask.id ? {
-            ...current, subtasks: current.subtasks?.map((step) => step.id === id ? { ...step, completed } : step),
-          } : current);
-        })}
-        onDelete={() => router.push('/tasks?task=' + selectedTask.id)} />}
-      {session && <SessionDetailsModal isOpen session={session} onClose={() => setSession(undefined)}
-        onEdit={() => openCalendarAction(session, 'edit')}
-        onDelete={() => openCalendarAction(session, 'delete')} />}
-      {exam && <ExamDetailsModal isOpen exam={exam} onClose={() => setExam(undefined)}
-        onEdit={() => openCalendarAction(exam, 'edit')} onDelete={() => openCalendarAction(exam, 'delete')} />}
+      <Suspense fallback={null}>
+        {newTask && data.value && <NewTaskModal isOpen subjects={subjects} initialDate={data.value.date}
+          onClose={() => setNewTask(false)} onSubmit={async (task) => {
+            await saveTask(browserSupabase(), task);
+            refresh();
+            notify('Task created.');
+          }} />}
+        {selectedTask && <TaskDetailsModal isOpen task={selectedTask} onClose={() => setSelectedTask(undefined)}
+          onComplete={() => void perform(() => toggle(selectedTask))}
+          onSubtaskChange={(id, completed) => void perform(async () => {
+            const changed = check(await browserSupabase().from('subtasks').update({ completed }).eq('id', id).select('id').maybeSingle());
+            if (!changed) throw new Error('That subtask is no longer available.');
+            setSelectedTask((current) => current && current.id === selectedTask.id ? {
+              ...current, subtasks: current.subtasks?.map((step) => step.id === id ? { ...step, completed } : step),
+            } : current);
+          })}
+          onDelete={() => router.push('/tasks?task=' + selectedTask.id)} />}
+        {sessionModal && <SessionDetailsModal isOpen session={sessionModal.session}
+          initialSection={sessionModal.section}
+          onClose={() => setSessionModal(undefined)}
+          onNotesChange={(eventId, notes, notesVersion) => {
+            setSessionModal((current) => current && current.session.id === eventId
+              ? { ...current, session: { ...current.session, notes, notesVersion } }
+              : current);
+            invalidateCache(['dashboard:', 'calendar:']);
+            data.refresh();
+          }}
+          onFilesCountChange={(eventId, filesCount) => {
+            setSessionModal((current) => current && current.session.id === eventId
+              ? { ...current, session: { ...current.session, filesCount } }
+              : current);
+            invalidateCache(['dashboard:', 'calendar:']);
+            data.refresh();
+          }}
+          onViewCalendar={() => {
+            const targetDate = sessionModal.session.date;
+            setSessionModal(undefined);
+            router.push('/calendar?' + new URLSearchParams({ date: targetDate }));
+          }}
+          onEdit={() => openCalendarAction(sessionModal.session, 'edit')}
+          onDelete={() => openCalendarAction(sessionModal.session, 'delete')} />}
+        {exam && <ExamDetailsModal isOpen exam={exam} onClose={() => setExam(undefined)}
+          onFilesChange={(attachedFiles) => {
+            const targetExamId = exam.id;
+            setExam((current) => current && current.id === targetExamId
+              ? { ...current, attachedFiles, filesCount: attachedFiles.length }
+              : current);
+            invalidateCache(['dashboard:', 'calendar:']);
+            data.refresh();
+          }}
+          onEdit={() => openCalendarAction(exam, 'edit')} onDelete={() => openCalendarAction(exam, 'delete')} />}
+      </Suspense>
     </div>
   );
 }

@@ -14,14 +14,25 @@ export interface QuizQuestionData {
 }
 
 
+const DELIMITED_MATH_RE = /\$|\\\(|\\\[/;
+
+function formatFormulaAsMath(formula: string | undefined, display = false): string | undefined {
+  const trimmed = formula?.trim();
+  if (!trimmed) return undefined;
+  if (DELIMITED_MATH_RE.test(trimmed)) return trimmed;
+  return display ? `$$${trimmed}$$` : `$${trimmed}$`;
+}
+
 // Only use actual answers. Small decks use self-assessment so no distractors are invented.
 export function getQuizForCard(card: FlashcardItem, cards: FlashcardItem[]): QuizQuestionData {
   const alternatives = [...new Set(cards.map(item => item.back))].filter(answer => answer !== card.back);
-  const answer = [card.back, card.formula].filter(Boolean).join(' ');
+  const displayFormula = formatFormulaAsMath(card.formula, true);
+  const inlineFormula = formatFormulaAsMath(card.formula, false);
+  const answer = [card.back, displayFormula].filter(Boolean).join('\n');
   const hints: QuizQuestionData['hints'] = [
     card.tags?.join(' · ') || card.subject,
     'Starts with ' + card.back.slice(0, 1) + '…',
-    card.formula || card.back.slice(0, Math.ceil(card.back.length / 3)) + '…',
+    inlineFormula || card.back.slice(0, Math.ceil(card.back.length / 3)) + '…',
   ];
   if (alternatives.length < 2) return {
     prompt: card.front, hints,
@@ -32,7 +43,7 @@ export function getQuizForCard(card: FlashcardItem, cards: FlashcardItem[]): Qui
     ],
   };
   const options: QuizQuestionData['options'] = [
-    { id: 'answer', label: card.back, isCorrect: true, explanation: card.formula || 'This matches your saved answer.' },
+    { id: 'answer', label: card.back, isCorrect: true, explanation: displayFormula || 'This matches your saved answer.' },
     { id: 'other', label: alternatives[0], isCorrect: false, explanation: 'This answer belongs to a different card.' },
     { id: 'another', label: alternatives[1], isCorrect: false, explanation: 'This answer belongs to a different card.' },
   ];

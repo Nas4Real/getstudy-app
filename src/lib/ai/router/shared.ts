@@ -1,0 +1,335 @@
+import { createHash } from 'node:crypto';
+import type {
+  EndpointApprovalRecord,
+  MvpRouteName,
+  RouteName,
+} from '../gateway-policy.ts';
+import type {
+  DispatchTutorResult,
+  LedgerPort,
+} from '../gateway/types.ts';
+import {
+  packEvidence,
+  validateSpan,
+  type AllowedEvidenceScope,
+  type CanonicalEvidenceSpan,
+} from '../packing.ts';
+import type { TutorPreferences, TutorPreferencesOverride } from '../tutor-context.ts';
+import {
+  verifyAcademicAnswer,
+  type AcademicVerificationReport,
+} from '../academic-verifier.ts';
+import type { ValidatedTutorProjection } from '../tutor-output.ts';
+import type { ActiveRoutingState } from '../runtime-ledger.ts';
+
+export interface AttemptTelemetry {
+  readonly role: 'primary' | 'backup';
+  readonly endpointId: string;
+  readonly provider: string;
+  readonly modelRevision: string;
+  readonly status: DispatchTutorResult['status'];
+  readonly httpStatus: number | null;
+  readonly generationId: string | null;
+  readonly settledInputTokens: number;
+  readonly settledOutputTokens: number;
+  readonly reportedMicroUsd: bigint | null;
+  readonly reason: string | null;
+}
+
+export interface ExecuteRoutedTutorInput {
+  readonly question: string;
+  readonly route: RouteName;
+  readonly routingState: ActiveRoutingState | null;
+  readonly openRouterOrigin: string | null;
+  readonly openRouterApiKey: string | null;
+  readonly allowLoopbackMock?: boolean;
+  readonly ledger: LedgerPort;
+  readonly actor: {
+    readonly userId: string;
+    readonly runId: string;
+    readonly jobId?: string | null;
+    readonly periodKey: string;
+    readonly baseIdempotencyKey: string;
+  };
+  /** Either pre-verified canonical spans or raw pack candidates + optional authorized scope. */
+  readonly canonicalSpans?: readonly CanonicalEvidenceSpan[];
+  readonly packInput?: {
+    readonly candidates: readonly CanonicalEvidenceSpan[];
+    readonly allowedScope?: AllowedEvidenceScope;
+    readonly maxChars?: number;
+  };
+  readonly preferences?: TutorPreferences;
+  readonly turnOverrides?: TutorPreferencesOverride;
+  readonly accountContextJson?: string | null;
+  readonly maxPromptChars?: number;
+  readonly maxOutputTokens?: number;
+  readonly temperature?: number;
+  readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly elapsedSecondsBeforeGeneration?: number;
+  readonly plansPerRound?: readonly number[];
+  readonly newSubquestions?: number;
+  readonly signal?: AbortSignal;
+  readonly now?: () => Date;
+}
+
+export type RoutedTutorResult =
+  | {
+      readonly mode: 'generated';
+      readonly status: 'completed' | 'partial' | 'no_evidence' | 'insufficient_evidence';
+      readonly route: MvpRouteName;
+      readonly usedBackup: boolean;
+      readonly endpointId: string;
+      readonly provider: string;
+      readonly modelRevision: string;
+      readonly generationId: string;
+      readonly projection: ValidatedTutorProjection;
+      readonly verification: AcademicVerificationReport;
+      readonly canonicalSpans: readonly CanonicalEvidenceSpan[];
+      readonly attempts: readonly AttemptTelemetry[];
+    }
+  | {
+      readonly mode: 'fallback_excerpts_only';
+      readonly reason: string;
+      readonly route: MvpRouteName | RouteName;
+      readonly usedBackup: boolean;
+      readonly fallbackSpans: readonly CanonicalEvidenceSpan[];
+      readonly verification?: AcademicVerificationReport;
+      readonly attempts: readonly AttemptTelemetry[];
+    }
+  | {
+      readonly mode: 'no_evidence';
+      readonly reason: string;
+      readonly route: MvpRouteName | RouteName;
+      readonly usedBackup: false;
+      readonly fallbackSpans: readonly [];
+      readonly attempts: readonly [];
+    };
+
+export const DEFAULT_PREFERENCES: TutorPreferences = {
+  language: 'fr',
+  depth: 'standard',
+  courseFirst: true,
+};
+export const DEFAULT_MAX_PROMPT_CHARS = 18_000;
+export const DEFAULT_MAX_PACK_CHARS = 12_000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 800;
+export const MAX_ALLOWED_OUTPUT_TOKENS = 1200;
+export const MVP_GENERATION_ROUTES = new Set<string>(['discovery', 'standard']);
+export const FORBIDDEN_MODEL_SLUG_RE =
+  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended)(?::|$)/i;
+export const VISIBLE_ASCII_KEY_RE = /^[\x21-\x7e]{1,512}$/;
+
+export function estimatePromptTokens(totalChars: number): number {
+  return Math.min(200_000, Math.max(64, Math.ceil(totalChars / 3) + 64));
+}
+
+export function makeAttemptIdempotencyKey(baseKey: string, suffix: ':primary' | ':backup'): string | null {
+  if (typeof baseKey !== 'string') return null;
+  const trimmed = baseKey.trim();
+  if (trimmed.length === 0 || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+  const maxBaseLen = 128 - suffix.length;
+  if (trimmed.length <= maxBaseLen) {
+    return `${trimmed}${suffix}`;
+  }
+  const digest = createHash('sha256').update(trimmed, 'utf8').digest('hex').slice(0, 64);
+  return `h:${digest}${suffix}`;
+}
+
+export function toTelemetry(
+  role: 'primary' | 'backup',
+  endpoint: EndpointApprovalRecord,
+  result: DispatchTutorResult,
+): AttemptTelemetry {
+  switch (result.status) {
+    case 'completed':
+    case 'partial':
+    case 'no_evidence':
+    case 'insufficient_evidence':
+      return {
+        role,
+        endpointId: endpoint.endpointId,
+        provider: endpoint.provider,
+        modelRevision: endpoint.modelRevision,
+        status: result.status,
+        httpStatus: 200,
+        generationId: result.generationId,
+        settledInputTokens: result.settledInputTokens,
+        settledOutputTokens: result.settledOutputTokens,
+        reportedMicroUsd: result.reportedMicroUsd,
+        reason: null,
+      };
+    case 'fallback_excerpts_only':
+      return {
+        role,
+        endpointId: endpoint.endpointId,
+        provider: endpoint.provider,
+        modelRevision: endpoint.modelRevision,
+        status: result.status,
+        httpStatus: 200,
+        generationId: result.generationId,
+        settledInputTokens: result.settledInputTokens,
+        settledOutputTokens: result.settledOutputTokens,
+        reportedMicroUsd: result.reportedMicroUsd,
+        reason: result.reason,
+      };
+    case 'rate_limited':
+      return {
+        role,
+        endpointId: endpoint.endpointId,
+        provider: endpoint.provider,
+        modelRevision: endpoint.modelRevision,
+        status: result.status,
+        httpStatus: result.httpStatus,
+        generationId: null,
+        settledInputTokens: 0,
+        settledOutputTokens: 0,
+        reportedMicroUsd: null,
+        reason: result.retryAfterSec !== null ? `rate_limited_retry_after_${result.retryAfterSec}` : 'rate_limited',
+      };
+    case 'provider_failed':
+      return {
+        role,
+        endpointId: endpoint.endpointId,
+        provider: endpoint.provider,
+        modelRevision: endpoint.modelRevision,
+        status: result.status,
+        httpStatus: result.httpStatus,
+        generationId: null,
+        settledInputTokens: 0,
+        settledOutputTokens: 0,
+        reportedMicroUsd: null,
+        reason: `provider_http_${result.httpStatus}`,
+      };
+    case 'denied':
+    case 'uncertain_quarantined':
+      return {
+        role,
+        endpointId: endpoint.endpointId,
+        provider: endpoint.provider,
+        modelRevision: endpoint.modelRevision,
+        status: result.status,
+        httpStatus: null,
+        generationId: null,
+        settledInputTokens: 0,
+        settledOutputTokens: 0,
+        reportedMicroUsd: null,
+        reason: result.reason,
+      };
+  }
+}
+
+export function resolveCanonicalSpans(
+  input: ExecuteRoutedTutorInput,
+  maxEvidenceSpans: number,
+): { readonly spans: readonly CanonicalEvidenceSpan[]; readonly complete: boolean } {
+  if (input.packInput) {
+    const packed = packEvidence(input.packInput.candidates, {
+      allowedScope: input.packInput.allowedScope,
+      maxSpans: maxEvidenceSpans,
+      maxChars: input.packInput.maxChars ?? DEFAULT_MAX_PACK_CHARS,
+    });
+    const dedupedById: CanonicalEvidenceSpan[] = [];
+    const seenIds = new Set<string>();
+    for (const span of packed.packed) {
+      if (seenIds.has(span.id)) continue;
+      seenIds.add(span.id);
+      dedupedById.push(span);
+    }
+    return { spans: dedupedById, complete: packed.complete };
+  }
+  const raw = input.canonicalSpans ?? [];
+  const verified: CanonicalEvidenceSpan[] = [];
+  const seenIds = new Set<string>();
+  for (const span of raw) {
+    if (verified.length >= maxEvidenceSpans) break;
+    validateSpan(span);
+    if (seenIds.has(span.id)) continue;
+    seenIds.add(span.id);
+    verified.push(span);
+  }
+  return { spans: verified, complete: true };
+}
+
+export function finalizeAcademicVerification(args: {
+  readonly dispatchResult: Extract<
+    DispatchTutorResult,
+    { readonly status: 'completed' | 'partial' | 'no_evidence' | 'insufficient_evidence' }
+  >;
+  readonly endpoint: EndpointApprovalRecord;
+  readonly route: MvpRouteName;
+  readonly usedBackup: boolean;
+  readonly canonicalSpans: readonly CanonicalEvidenceSpan[];
+  readonly attempts: readonly AttemptTelemetry[];
+  readonly courseFirst: boolean;
+  readonly question: string;
+}): RoutedTutorResult {
+  let verification: AcademicVerificationReport;
+  try {
+    verification = verifyAcademicAnswer(args.dispatchResult.projection, args.canonicalSpans, {
+      courseFirst: args.courseFirst,
+      question: args.question,
+    });
+  } catch {
+    return {
+      mode: 'fallback_excerpts_only',
+      reason: 'academic_verification_error',
+      route: args.route,
+      usedBackup: args.usedBackup,
+      fallbackSpans: args.canonicalSpans,
+      attempts: args.attempts,
+    };
+  }
+
+  if (!verification.passed || verification.status === 'validation_failed') {
+    return {
+      mode: 'fallback_excerpts_only',
+      reason: `academic_verification_failed:${verification.failureCode ?? 'unknown'}`,
+      route: args.route,
+      usedBackup: args.usedBackup,
+      fallbackSpans: args.canonicalSpans,
+      verification,
+      attempts: args.attempts,
+    };
+  }
+
+  const verifiedProjection: ValidatedTutorProjection = {
+    status: verification.status,
+    blocks: verification.verifiedBlocks,
+    rejectedBlockCount: verification.rejectedBlockCount,
+    ...(args.dispatchResult.projection.reason ? { reason: args.dispatchResult.projection.reason } : {}),
+  };
+
+  return {
+    mode: 'generated',
+    status: verification.status,
+    route: args.route,
+    usedBackup: args.usedBackup,
+    endpointId: args.endpoint.endpointId,
+    provider: args.endpoint.provider,
+    modelRevision: args.endpoint.modelRevision,
+    generationId: args.dispatchResult.generationId,
+    projection: verifiedProjection,
+    verification,
+    canonicalSpans: args.canonicalSpans,
+    attempts: args.attempts,
+  };
+}
+
+export function formatDispatchFailureReason(
+  result: DispatchTutorResult,
+  rolePrefix: 'primary' | 'backup',
+): string {
+  switch (result.status) {
+    case 'fallback_excerpts_only':
+    case 'denied':
+    case 'uncertain_quarantined':
+      return rolePrefix === 'backup' ? `backup_${result.reason}` : result.reason;
+    case 'rate_limited':
+      return `${rolePrefix}_rate_limited`;
+    case 'provider_failed':
+      return `${rolePrefix}_http_${result.httpStatus}`;
+    default:
+      return `${rolePrefix}_dispatch_failed`;
+  }
+}

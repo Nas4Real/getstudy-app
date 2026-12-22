@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
-import type { Database } from '@backend/database.types';
+import { getServiceRoleSupabase } from '../supabase/service.ts';
 import { executeRoutedTutorTurn } from './model-router.ts';
 import {
   createCourseAiLedgerPort,
@@ -372,11 +371,15 @@ export async function runLiveRoutedTutorForAsk(input: {
   if (input.serviceRpcClient) {
     rpcClient = input.serviceRpcClient;
   } else {
-    // Hoist a single service-role client per turn without attaching request abort signal
-    // so uncertain settlement RPCs still complete cleanly if the caller aborts.
-    const admin = createClient<Database>(cfg.supabaseUrl, cfg.serviceRoleKey!, {
-      auth: { persistSession: false, autoRefreshToken: false },
+    // Reuse module-scoped singleton service_role client keyed by (url, key), without
+    // attaching request abort signal so uncertain settlement RPCs still complete cleanly.
+    const admin = getServiceRoleSupabase({
+      url: cfg.supabaseUrl,
+      key: cfg.serviceRoleKey,
     });
+    if (!admin) {
+      return { mode: 'fallback_excerpts_only', reason: sanitizePublicFallbackReason('missing_service_role_key') };
+    }
     rpcClient = createPublicServiceRoleRpcAdapter(async (fn, args) => {
       const res = await admin.rpc(fn as never, (args ?? {}) as never);
       return {

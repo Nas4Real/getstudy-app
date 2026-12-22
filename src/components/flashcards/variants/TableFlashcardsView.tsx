@@ -17,17 +17,7 @@ import {
 import type { FlashcardDeck, FlashcardItem, FlashcardMastery, StudyFilterOptions } from '../../../types';
 import { reviewInterval } from '../review';
 import { RichMathText } from '../../common/LatexMath';
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../../common/uiTokens';
 
 const MASTERY_META: Record<
   FlashcardMastery,

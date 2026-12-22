@@ -108,6 +108,8 @@ export async function handleEvidence(
         headers:{'Cache-Control':'private, no-store'},
       });
     }
+    // Fixture-only loopback student owner export (see docs/ARCHITECTURE.md "Account Export Specification").
+    // Kept strictly gated by GETSTUDY_AI_FIXTURE_ORIGIN, local Supabase URL, !VERCEL, and active auth session.
     if (action.kind === 'account-export') {
       await requireEmptyBody(request,signal);
       if (signal.aborted) return timeout();
@@ -115,7 +117,7 @@ export async function handleEvidence(
       if (new URL(request.url).search || (after !== null && (!after || after.length > 96))) {
         return reply(400,{error:'invalid_request'});
       }
-      const result = await client.rpc('course_ai_account_export',{p_after:after}).throwOnError();
+      const result = await client.rpc('course_ai_account_export',{p_after:after}).abortSignal(signal).throwOnError();
       return signal.aborted ? timeout() : download(result.data,'account');
     }
     if (action.kind !== 'run' && action.kind !== 'tutor') {

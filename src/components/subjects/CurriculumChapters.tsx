@@ -43,7 +43,14 @@ export function CurriculumChapters({ subjectId, name, filters, version, children
       : undefined;
   const emptyPage = !pending && result?.chapters.length === 0 && page > 0;
   useEffect(() => {
-    if (emptyPage) setPage((current) => Math.max(0, current - 1));
+    if (!emptyPage) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) setPage((current) => Math.max(0, current - 1));
+    });
+    return () => {
+      active = false;
+    };
   }, [emptyPage]);
 
   if (error) return <p role="alert" className="p-3 text-sm text-rose-300">

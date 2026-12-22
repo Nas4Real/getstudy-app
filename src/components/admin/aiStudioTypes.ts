@@ -6,9 +6,9 @@ import {
   type StudioEndpointSummary,
 } from '../../lib/ai/studio-models.ts';
 
-export type AiStudioSectionId = 'overview' | 'models_routing' | 'spend_usage' | 'safety';
-export type ModelsRoutingSubTab = 'models' | 'routing' | 'review';
-export type SpendUsageSubTab = 'summary' | 'budgets' | 'accounts';
+export type AiStudioSectionId = 'overview' | 'profiles' | 'models_routing' | 'spend_usage' | 'safety';
+export type ModelsRoutingSubTab = 'models' | 'releases';
+export type SpendUsageSubTab = 'summary' | 'accounts' | 'simulator';
 
 export type ModelEndpointPreset = OpenRouterModelPreset;
 export const MODEL_ENDPOINT_PRESETS: readonly ModelEndpointPreset[] = OPENROUTER_MODEL_PRESETS;
@@ -155,6 +155,74 @@ export function formatMicroUsd(microUsd: number | null | undefined): string {
     return 'Unavailable';
   }
   return `$${(microUsd / 1_000_000).toFixed(6)}`;
+}
+
+const EXACT_DECIMAL_RE = /^\$?\s*([0-9]+)(?:\.([0-9]+))?$/;
+
+/**
+ * Exact decimal-string -> integer micro-USD ($1.00 = 1_000_000) without floating-point math (C09).
+ * Accepts up to 6 decimal places (e.g. "5", "5.00", "0.0025", "$12.50"). Rejects excess precision or negatives.
+ */
+export function parseExactDollarsToMicroUsd(raw: string): number | null {
+  const m = EXACT_DECIMAL_RE.exec(raw.trim());
+  if (!m) return null;
+  const whole = m[1];
+  const frac = m[2] ?? '';
+  if (frac.length > 6) return null;
+  const scaled = BigInt(whole) * 1_000_000n + BigInt(frac.padEnd(6, '0'));
+  if (scaled < 0n || scaled > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(scaled);
+}
+
+/**
+ * Exact integer micro-USD -> lossless dollar input string (always at least 2 decimals, up to 6 if sub-cent).
+ */
+export function formatMicroUsdAsInputDollars(microUsd: number): string {
+  if (!Number.isSafeInteger(microUsd) || microUsd < 0) return '0.00';
+  const whole = Math.floor(microUsd / 1_000_000);
+  const frac = String(microUsd % 1_000_000).padStart(6, '0');
+  const trimmed = frac.replace(/0+$/, '');
+  const displayFrac = trimmed.length <= 2 ? frac.slice(0, 2) : trimmed;
+  return `${whole}.${displayFrac}`;
+}
+
+/**
+ * Exact integer micro-USD -> crisp display string preserving sub-cent precision when non-zero.
+ */
+export function formatExactDisplayUsd(microUsd: number | null | undefined): string {
+  if (microUsd === null || microUsd === undefined || !Number.isSafeInteger(microUsd)) {
+    return 'Unavailable';
+  }
+  const neg = microUsd < 0;
+  const abs = Math.abs(microUsd);
+  return `${neg ? '-' : ''}$${formatMicroUsdAsInputDollars(abs)}`;
+}
+
+/**
+ * Exact decimal-string ($/1M tokens) -> integer nano-USD/token ($1.00/1M = 1_000 nano-USD/tok) without floats.
+ * Accepts up to 3 decimal places (e.g. "0.40", "1.60", "0.015").
+ */
+export function parseExactUsdPerMillionToNanoUsd(raw: string): number | null {
+  const m = EXACT_DECIMAL_RE.exec(raw.trim());
+  if (!m) return null;
+  const whole = m[1];
+  const frac = m[2] ?? '';
+  if (frac.length > 3) return null;
+  const scaled = BigInt(whole) * 1_000n + BigInt(frac.padEnd(3, '0'));
+  if (scaled < 0n || scaled > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(scaled);
+}
+
+/**
+ * Exact integer nano-USD/token -> lossless $/1M input string (e.g. 400 -> "0.40", 15 -> "0.015").
+ */
+export function formatNanoUsdAsInputPerMillion(nanoUsd: number): string {
+  if (!Number.isSafeInteger(nanoUsd) || nanoUsd < 0) return '0.00';
+  const whole = Math.floor(nanoUsd / 1_000);
+  const frac = String(nanoUsd % 1_000).padStart(3, '0');
+  const trimmed = frac.replace(/0+$/, '');
+  const displayFrac = trimmed.length <= 2 ? frac.slice(0, 2) : trimmed;
+  return `${whole}.${displayFrac}`;
 }
 
 /**

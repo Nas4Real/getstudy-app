@@ -1,10 +1,11 @@
 import { memo } from 'react';
-import { ChevronRight } from 'lucide-react';
-import type { SessionData } from '../../types';
+import { Calendar, ChevronRight, FileText, Paperclip } from 'lucide-react';
+import { formatSessionKindLabel } from '@/lib/workspace/dates';
+import type { SessionData, SessionDetailSection } from '../../types';
 
 interface TodayClassesFullWidthProps {
   classes: SessionData[];
-  onSelectSession: (session: SessionData) => void;
+  onSelectSession: (session: SessionData, section?: SessionDetailSection) => void;
   onViewCalendar: () => void;
 }
 
@@ -25,115 +26,181 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
       {/* TODAY'S SCHEDULE - MINIMAL SLATS (Unified Details, Notes & Files Popup)   */}
       {/* ========================================================================= */}
       <div className="w-full bg-[#060609] border border-white/[0.08] rounded-2xl overflow-hidden shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] flex flex-col divide-y divide-white/[0.06]">
-          {!classes.length && <button type="button" onClick={onViewCalendar}
-            className="w-full p-8 text-center text-sm text-zinc-400 hover:text-white">
-            No classes today · View calendar
-          </button>}
+        {!classes.length && (
+          <div className="py-12 sm:py-14 px-6 text-center flex flex-col items-center justify-center">
+            <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+              <Calendar className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <h3 className="text-lg sm:text-xl font-bold text-white mb-2 tracking-tight">
+              No sessions today
+            </h3>
+            <p className="text-sm text-zinc-400 max-w-sm mb-6 leading-relaxed">
+              Your schedule is clear today. Plan a revision block or review upcoming classes.
+            </p>
+            <button
+              type="button"
+              onClick={onViewCalendar}
+              className="px-6 py-2.5 rounded-full bg-white text-black text-sm font-bold hover:bg-zinc-200 transition-all shadow-md cursor-pointer inline-flex items-center gap-2 active:scale-95"
+            >
+              <span>Open Calendar</span>
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {classes.map((item) => {
-            const isCurrent = item.status === 'current';
-            const isPast = item.status === 'past';
+          const isCurrent = item.status === 'current';
+          const isPast = item.status === 'past';
+          const notesCount = item.notes?.length ?? 0;
+          const filesCount = item.filesCount ?? 0;
+          const [startLabel, endLabel] = item.time.split('–').map((part) => part.trim());
+          const liveLabel =
+            item.type === 'university' ? 'NOW IN CLASS' : item.type === 'exam' ? 'NOW IN EXAM' : 'IN PROGRESS';
 
-            return (
-              <div
-                key={item.id}
-                onClick={() => onSelectSession(item)}
-                className={`px-6 sm:px-7 py-6 sm:py-7 group transition-colors cursor-pointer flex items-center justify-between gap-3.5 sm:gap-4 ${
-                  isCurrent
-                    ? 'bg-emerald-500/[0.06] hover:bg-emerald-500/[0.085]'
-                    : 'hover:bg-white/[0.025]'
-                }`}
-              >
-                {/* Left Column: Clean Stacked Times */}
-                <div className="flex flex-col gap-1 shrink-0 min-w-[84px] sm:min-w-[92px] tabular-nums">
-                  <span className="text-base sm:text-[17px] font-bold text-white tracking-tight whitespace-nowrap">
-                    {item.time.split('–')[0]?.trim()}
+          return (
+            <div
+              key={item.id}
+              onClick={() => onSelectSession(item, 'details')}
+              className={`px-6 sm:px-7 py-6 sm:py-7 group transition-colors cursor-pointer flex items-center justify-between gap-3.5 sm:gap-4 ${
+                isCurrent
+                  ? 'bg-emerald-500/[0.06] hover:bg-emerald-500/[0.085]'
+                  : 'hover:bg-white/[0.025]'
+              }`}
+            >
+              {/* Left Column: Clean Stacked Times */}
+              <div className="flex flex-col gap-1 shrink-0 min-w-[84px] sm:min-w-[92px] tabular-nums">
+                <span className="text-base sm:text-[17px] font-bold text-white tracking-tight whitespace-nowrap">
+                  {startLabel}
+                </span>
+                <span className="text-base sm:text-[17px] font-bold text-zinc-400 tracking-tight whitespace-nowrap">
+                  {endLabel}
+                </span>
+              </div>
+
+              {/* Center Column: Large Bold Title + Clear Notes & Files Tokens */}
+              <div className="flex-1 flex flex-col gap-1.5 min-w-0 pr-1">
+                <h3 className="text-lg sm:text-[20px] font-bold text-white tracking-tight group-hover:text-zinc-100 transition-colors truncate">
+                  {item.title}
+                </h3>
+
+                <div className="flex items-center gap-1.5 sm:gap-2 text-[13.5px] sm:text-[14px] flex-wrap">
+                  <span
+                    className="font-bold shrink-0 whitespace-nowrap"
+                    style={{ color: item.subjectColor ?? '#38bdf8' }}
+                  >
+                    {formatSessionKindLabel(item.type)}
                   </span>
-                  <span className="text-base sm:text-[17px] font-bold text-zinc-400 tracking-tight whitespace-nowrap">
-                    {item.time.split('–')[1]?.trim()}
-                  </span>
-                </div>
 
-                {/* Center Column: Large Bold Title + Clear Notes & Files Tokens */}
-                <div className="flex-1 flex flex-col gap-1.5 min-w-0 pr-1">
-                  <h3 className="text-lg sm:text-[20px] font-bold text-white tracking-tight group-hover:text-zinc-100 transition-colors truncate">
-                    {item.title}
-                  </h3>
-
-                  <div className="flex items-center gap-1.5 sm:gap-2 text-[13.5px] sm:text-[14px] flex-wrap">
-                    <span
-                      className="font-bold shrink-0 whitespace-nowrap"
-                      style={{ color: item.subjectColor }}
-                    >
-                      {item.type === 'university' ? 'Class' : item.type === 'revision' ? 'Revision' : 'Exam'}
-                    </span>
-
-                  </div>
-                </div>
-
-                {/* Right Column: Prominent Status & Unified Details Action */}
-                <div className="flex flex-col items-end justify-center shrink-0 min-w-[96px] sm:min-w-[108px] text-right gap-1">
-                  {isCurrent ? (
+                  {notesCount > 0 && (
                     <>
-                      <span className="text-xs sm:text-[13px] font-extrabold text-emerald-400 uppercase tracking-wider">
-                        NOW IN CLASS
-                      </span>
+                      <span className="text-zinc-500 shrink-0" aria-hidden="true">•</span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onSelectSession(item);
+                          onSelectSession(item, 'notes');
                         }}
-                        className="text-sm sm:text-[15px] font-extrabold text-emerald-400 flex items-center gap-1 group-hover:translate-x-0.5 transition-transform cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-1.5 py-0.5 -my-0.5 rounded-md hover:bg-white/[0.06] text-white hover:text-amber-300 font-semibold transition-colors cursor-pointer group/note whitespace-nowrap"
+                        title="Open session notes"
                       >
-                        <span>Details</span>
-                        <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                        <FileText
+                          className="w-[14px] h-[14px] text-amber-400 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="tracking-normal">
+                          {notesCount === 1 ? '1 Note' : `${notesCount} Notes`}
+                        </span>
                       </button>
                     </>
-                  ) : isPast ? (
+                  )}
+
+                  {filesCount > 0 && (
                     <>
-                      <span className="text-xs sm:text-[13px] font-bold text-zinc-500 uppercase tracking-wider">
-                        COMPLETED
-                      </span>
+                      <span className="text-zinc-500 shrink-0" aria-hidden="true">•</span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onSelectSession(item);
+                          onSelectSession(item, 'files');
                         }}
-                        className="text-sm sm:text-[15px] font-bold text-zinc-400 group-hover:text-white flex items-center gap-1 group-hover:translate-x-0.5 transition-[color,transform] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-1.5 py-0.5 -my-0.5 rounded-md hover:bg-white/[0.06] text-white hover:text-cyan-300 font-semibold transition-colors cursor-pointer group/file whitespace-nowrap"
+                        title="Open attached files"
                       >
-                        <span>Details</span>
-                        <ChevronRight className="w-4 h-4" aria-hidden="true" />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <span
-                        className="text-xs sm:text-[13px] font-extrabold uppercase tracking-wider"
-                        style={{ color: item.subjectColor }}
-                      >
-                        {item.room || item.subject}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectSession(item);
-                        }}
-                        className="text-sm sm:text-[15px] font-bold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform cursor-pointer"
-                        style={{ color: item.subjectColor }}
-                      >
-                        <span>Details</span>
-                        <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                        <Paperclip
+                          className="w-3.5 h-3.5 text-cyan-400 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="tracking-normal">
+                          {filesCount === 1 ? '1 File' : `${filesCount} Files`}
+                        </span>
                       </button>
                     </>
                   )}
                 </div>
               </div>
-            );
-          })}
-      </div>
 
+              {/* Right Column: Prominent Status & Unified Details Action */}
+              <div className="flex flex-col items-end justify-center shrink-0 min-w-[96px] sm:min-w-[108px] text-right gap-1">
+                {isCurrent ? (
+                  <>
+                    <span className="text-xs sm:text-[13px] font-extrabold text-emerald-400 uppercase tracking-wider whitespace-nowrap">
+                      {liveLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectSession(item, 'details');
+                      }}
+                      className="text-sm sm:text-[15px] font-extrabold text-emerald-400 flex items-center gap-1 group-hover:translate-x-0.5 transition-transform cursor-pointer"
+                    >
+                      <span>Details</span>
+                      <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </>
+                ) : isPast ? (
+                  <>
+                    <span className="text-xs sm:text-[13px] font-bold text-zinc-500 uppercase tracking-wider whitespace-nowrap">
+                      COMPLETED
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectSession(item, 'details');
+                      }}
+                      className="text-sm sm:text-[15px] font-bold text-zinc-400 group-hover:text-white flex items-center gap-1 group-hover:translate-x-0.5 transition-[color,transform] cursor-pointer"
+                    >
+                      <span>Details</span>
+                      <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span
+                      className="text-xs sm:text-[13px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap"
+                      style={{ color: item.subjectColor ?? '#38bdf8' }}
+                    >
+                      {item.startsIn ?? 'UPCOMING'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectSession(item, 'details');
+                      }}
+                      className="text-sm sm:text-[15px] font-bold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform cursor-pointer"
+                      style={{ color: item.subjectColor ?? '#38bdf8' }}
+                    >
+                      <span>Details</span>
+                      <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </section>
   );
 });

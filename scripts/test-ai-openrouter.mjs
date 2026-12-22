@@ -7,8 +7,10 @@ import {
   OpenRouterGatewayError,
   buildOpenRouterTutorRequest,
   dispatchTutorViaOpenRouter,
+  interpretOpenRouterTransportOutcome,
   parseDecimalUsdToMicroUsd,
   parseOpenRouterGenerationReceipt,
+  validateBilledTutorChoice,
   validateOpenRouterOrigin,
 } from '../src/lib/ai/openrouter-gateway.ts';
 
@@ -849,4 +851,221 @@ test('dispatchTutorViaOpenRouter enforces reserve->claim->fetch->settle->validat
     assert.equal(settleArgs.modelRevisionDrift, false);
     assert.equal(settleArgs.suspiciousZeroCost, true);
   });
+});
+
+test('G2 transport-settlement separation replays billed, unbilled, timeout, malformed, uncertain, and phase cancellations without double charges', async () => {
+  const span = makeSpan();
+  const prompt = makeCompiledPrompt(span);
+  function makeStatefulG2Ledger(initialState = 'reserved') {
+    const events = [];
+    let state = initialState;
+    return {
+      events,
+      getState: () => state,
+      async reserve(args) {
+        events.push({ op: 'reserve', args });
+        return { attemptId: 'att-g2-1', reservedMicroUsd: 500n };
+      },
+      async claim(attemptId, userId) {
+        events.push({ op: 'claim', attemptId, userId });
+        if (state !== 'reserved') {
+          return { error: 'already_dispatched' };
+        }
+        state = 'sending';
+        return { attemptId, state: 'sending' };
+      },
+      async settle(args) {
+        events.push({ op: 'settle', args });
+        state = args.outcome === 'uncertain' ? 'uncertain_quarantined' : args.outcome;
+        return { attemptId: args.attemptId, state, settledMicroUsd: 0n, backupAuthorized: true };
+      },
+    };
+  }
+
+  // 1. Pure interpreter & choice validator replay table
+  assert.equal(
+    interpretOpenRouterTransportOutcome({ kind: 'transport_error' }, 'deepseek/deepseek-v4.1-flash').kind,
+    'uncertain',
+  );
+  assert.deepEqual(
+    interpretOpenRouterTransportOutcome({ kind: 'body_read_error', retryAfterSec: null }, 'deepseek/deepseek-v4.1-flash'),
+    { kind: 'uncertain', reason: 'oversized_or_unreadable_200_body', httpStatus: 200, retryAfterSec: null },
+  );
+  assert.deepEqual(
+    interpretOpenRouterTransportOutcome({ kind: 'http_non_200', httpStatus: 503, retryAfterSec: null }, 'deepseek/deepseek-v4.1-flash'),
+    { kind: 'failed_unbilled', httpStatus: 503, retryAfterSec: null },
+  );
+  assert.deepEqual(
+    interpretOpenRouterTransportOutcome(
+      { kind: 'http_200', bodyText: JSON.stringify({ error: { code: 429, message: 'slow down' } }), retryAfterSec: 12 },
+      'deepseek/deepseek-v4.1-flash',
+    ),
+    { kind: 'failed_unbilled', httpStatus: 429, retryAfterSec: 12 },
+  );
+  assert.equal(
+    interpretOpenRouterTransportOutcome({ kind: 'http_200', bodyText: 'not-json', retryAfterSec: null }, 'deepseek/deepseek-v4.1-flash').kind,
+    'uncertain',
+  );
+  const billedInterp = interpretOpenRouterTransportOutcome(
+    {
+      kind: 'http_200',
+      retryAfterSec: null,
+      bodyText: JSON.stringify({
+        id: 'gen-replay-1',
+        model: 'deepseek/deepseek-v4.1-flash',
+        usage: { prompt_tokens: 80, completion_tokens: 20, cost: '0.0001' },
+        choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ outcome: 'no_evidence', blocks: [] }) } }],
+      }),
+    },
+    'deepseek/deepseek-v4.1-flash',
+  );
+  assert.equal(billedInterp.kind, 'billed');
+  assert.equal(billedInterp.receipt.reportedMicroUsd, 100n);
+  const validatedChoice = validateBilledTutorChoice(billedInterp.parsed, billedInterp.receipt, [span]);
+  assert.equal(validatedChoice.status, 'no_evidence');
+  const starvedChoice = validateBilledTutorChoice(
+    { choices: [{ finish_reason: 'length', message: { content: '' } }] },
+    billedInterp.receipt,
+    [span],
+  );
+  assert.equal(starvedChoice.status, 'fallback_excerpts_only');
+  assert.equal(starvedChoice.reason, 'truncated_output');
+  assert.equal(starvedChoice.reasoningStarved, true);
+
+  // 2. Cancellation before reserve: 0 ledger calls, 0 transport calls
+  const acBeforeReserve = new AbortController();
+  acBeforeReserve.abort();
+  const ledgerPre = makeStatefulG2Ledger();
+  let transportCalls = 0;
+  const rPre = await dispatchTutorViaOpenRouter({
+    origin: 'https://openrouter.ai',
+    apiKey: 'k',
+    endpoint: approvedEndpoint(),
+    compiledPrompt: prompt,
+    canonicalSpans: [span],
+    ledger: ledgerPre,
+    transport: {
+      async sendChatCompletion() {
+        transportCalls += 1;
+        return { kind: 'transport_error' };
+      },
+    },
+    actor: { userId: 'u-1', runId: 'r-1', periodKey: '2026-12', idempotencyKey: 'g2-cancel-pre' },
+    route: 'standard',
+    maxOutputTokens: 600,
+    estInputTokens: 500,
+    signal: acBeforeReserve.signal,
+    now: NOW,
+  });
+  assert.equal(rPre.status, 'denied');
+  assert.equal(rPre.reason, 'aborted_before_dispatch');
+  assert.equal(rPre.backupEligible, false);
+  assert.equal(ledgerPre.events.length, 0);
+  assert.equal(transportCalls, 0);
+
+  // 3. Aborted idempotent replay when another worker already owns 'sending': claim() rejects without settling or clobbering!
+  const acReplay = new AbortController();
+  const liveLedger = makeStatefulG2Ledger('sending');
+  const rReplay = await dispatchTutorViaOpenRouter({
+    origin: 'https://openrouter.ai',
+    apiKey: 'k',
+    endpoint: approvedEndpoint(),
+    compiledPrompt: prompt,
+    canonicalSpans: [span],
+    ledger: {
+      async reserve(args) {
+        const res = await liveLedger.reserve(args);
+        acReplay.abort();
+        return res;
+      },
+      claim: liveLedger.claim,
+      settle: liveLedger.settle,
+    },
+    transport: {
+      async sendChatCompletion() {
+        transportCalls += 1;
+        return { kind: 'transport_error' };
+      },
+    },
+    actor: { userId: 'u-1', runId: 'r-1', periodKey: '2026-12', idempotencyKey: 'g2-cancel-replay' },
+    route: 'standard',
+    maxOutputTokens: 600,
+    estInputTokens: 500,
+    signal: acReplay.signal,
+    now: NOW,
+  });
+  assert.equal(rReplay.status, 'denied');
+  assert.equal(rReplay.reason, 'already_dispatched');
+  assert.equal(rReplay.backupEligible, false);
+  assert.deepEqual(liveLedger.events.map((e) => e.op), ['reserve', 'claim']);
+  assert.equal(liveLedger.getState(), 'sending');
+  assert.equal(transportCalls, 0);
+
+  // 4. Cancellation after winning claim (before network): settles owned attempt as failed_unbilled once, never hits network
+  const acAfterClaim = new AbortController();
+  const baseLedgerAfterClaim = makeStatefulG2Ledger();
+  const rAfterClaim = await dispatchTutorViaOpenRouter({
+    origin: 'https://openrouter.ai',
+    apiKey: 'k',
+    endpoint: approvedEndpoint(),
+    compiledPrompt: prompt,
+    canonicalSpans: [span],
+    ledger: {
+      reserve: baseLedgerAfterClaim.reserve,
+      async claim(attemptId, userId) {
+        const res = await baseLedgerAfterClaim.claim(attemptId, userId);
+        acAfterClaim.abort();
+        return res;
+      },
+      settle: baseLedgerAfterClaim.settle,
+    },
+    transport: {
+      async sendChatCompletion() {
+        transportCalls += 1;
+        return { kind: 'transport_error' };
+      },
+    },
+    actor: { userId: 'u-1', runId: 'r-1', periodKey: '2026-12', idempotencyKey: 'g2-cancel-post-claim' },
+    route: 'standard',
+    maxOutputTokens: 600,
+    estInputTokens: 500,
+    signal: acAfterClaim.signal,
+    now: NOW,
+  });
+  assert.equal(rAfterClaim.status, 'denied');
+  assert.equal(rAfterClaim.reason, 'aborted_before_dispatch');
+  assert.equal(rAfterClaim.backupEligible, false);
+  assert.deepEqual(baseLedgerAfterClaim.events.map((e) => e.op), ['reserve', 'claim', 'settle']);
+  assert.equal(baseLedgerAfterClaim.events[2].args.outcome, 'failed_unbilled');
+  assert.equal(baseLedgerAfterClaim.events[2].args.httpStatus, null);
+  assert.equal(transportCalls, 0);
+
+  // 5. Rejecting injected transport MUST still settle claimed attempt as uncertain (never strand 'sending')
+  const ledgerReject = makeStatefulG2Ledger();
+  const rReject = await dispatchTutorViaOpenRouter({
+    origin: 'https://openrouter.ai',
+    apiKey: 'k',
+    endpoint: approvedEndpoint(),
+    compiledPrompt: prompt,
+    canonicalSpans: [span],
+    ledger: ledgerReject,
+    transport: {
+      async sendChatCompletion() {
+        transportCalls += 1;
+        throw new Error('simulated transport crash');
+      },
+    },
+    actor: { userId: 'u-1', runId: 'r-1', periodKey: '2026-12', idempotencyKey: 'g2-reject-once' },
+    route: 'standard',
+    maxOutputTokens: 600,
+    estInputTokens: 500,
+    now: NOW,
+  });
+  assert.equal(rReject.status, 'uncertain_quarantined');
+  assert.equal(rReject.reason, 'transport_timeout_or_uncertain_outcome');
+  assert.equal(rReject.backupEligible, false);
+  assert.equal(transportCalls, 1);
+  assert.deepEqual(ledgerReject.events.map((e) => e.op), ['reserve', 'claim', 'settle']);
+  assert.equal(ledgerReject.events[2].args.outcome, 'uncertain');
+  assert.equal(ledgerReject.getState(), 'uncertain_quarantined');
 });

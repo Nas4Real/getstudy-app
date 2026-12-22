@@ -65,52 +65,70 @@ export function useResource<T>(
     const isForced = revision !== prev.revision || version !== prev.version;
     lastLoadedRef.current = { revision, version, ownerId };
 
-    if (ownerChanged) {
-      seededInitialRef.current = { seeded: false, data: initialData };
-      setValue(undefined);
-    }
+    queueMicrotask(() => {
+      if (!active || seq !== seqRef.current) return;
 
-    if (ownerId && cacheKey) {
-      const freshServerProps =
-        initialData !== undefined &&
-        !isForced &&
-        (!seededInitialRef.current.seeded || seededInitialRef.current.data !== initialData);
-
-      if (freshServerProps) {
-        const isFirstSeed = !seededInitialRef.current.seeded;
-        seededInitialRef.current = { seeded: true, data: initialData };
-        if (isFirstSeed) {
-          workspaceCache.seed(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
-        } else {
-          // Fresh server bootstrap arrived (e.g. router.refresh): update cache directly instead of re-fetching.
-          workspaceCache.set(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
-          setValue(initialData);
-          setError('');
-          setPending(false);
-          return () => {
-            active = false;
-          };
-        }
+      if (ownerChanged) {
+        seededInitialRef.current = { seeded: false, data: initialData };
+        setValue(undefined);
       }
 
-      if (!isForced) {
-        const hit = workspaceCache.peek<T>(ownerId, cacheKey);
-        if (hit) {
-          setValue(hit.value);
-          setError('');
-          if (hit.fresh) {
+      if (ownerId && cacheKey) {
+        const freshServerProps =
+          initialData !== undefined &&
+          !isForced &&
+          (!seededInitialRef.current.seeded || seededInitialRef.current.data !== initialData);
+
+        if (freshServerProps) {
+          const isFirstSeed = !seededInitialRef.current.seeded;
+          seededInitialRef.current = { seeded: true, data: initialData };
+          if (isFirstSeed) {
+            workspaceCache.seed(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
+          } else {
+            // Fresh server bootstrap arrived (e.g. router.refresh): update cache directly instead of re-fetching.
+            workspaceCache.set(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
+            setValue(initialData);
+            setError('');
             setPending(false);
-            return () => {
-              active = false;
-            };
+            return;
           }
         }
+
+        if (!isForced) {
+          const hit = workspaceCache.peek<T>(ownerId, cacheKey);
+          if (hit) {
+            setValue(hit.value);
+            setError('');
+            if (hit.fresh) {
+              setPending(false);
+              return;
+            }
+          }
+        }
+
+        setPending(true);
+        setError('');
+        void workspaceCache
+          .fetch(ownerId, cacheKey, load, { staleTimeMs, maxAgeMs, force: isForced })
+          .then(
+            (data) => {
+              if (active && seq === seqRef.current) setValue(data);
+            },
+            (cause: unknown) => {
+              if (active && seq === seqRef.current) {
+                setError(cause instanceof Error ? cause.message : 'Could not load this screen.');
+              }
+            },
+          )
+          .finally(() => {
+            if (active && seq === seqRef.current) setPending(false);
+          });
+        return;
       }
 
       setPending(true);
       setError('');
-      void workspaceCache
-        .fetch(ownerId, cacheKey, load, { staleTimeMs, maxAgeMs, force: isForced })
+      void load()
         .then(
           (data) => {
             if (active && seq === seqRef.current) setValue(data);
@@ -124,28 +142,8 @@ export function useResource<T>(
         .finally(() => {
           if (active && seq === seqRef.current) setPending(false);
         });
+    });
 
-      return () => {
-        active = false;
-      };
-    }
-
-    setPending(true);
-    setError('');
-    void load()
-      .then(
-        (data) => {
-          if (active && seq === seqRef.current) setValue(data);
-        },
-        (cause: unknown) => {
-          if (active && seq === seqRef.current) {
-            setError(cause instanceof Error ? cause.message : 'Could not load this screen.');
-          }
-        },
-      )
-      .finally(() => {
-        if (active && seq === seqRef.current) setPending(false);
-      });
     return () => {
       active = false;
     };

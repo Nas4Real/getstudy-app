@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 
@@ -141,7 +142,7 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
               aria-label="Close memory preferences"
               className="w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
-              <iconify-icon icon="lucide:x" width="16" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 

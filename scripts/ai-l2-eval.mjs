@@ -1,7 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { localEngine } from './ai-fixture-parser.mjs';
+import { existsSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { rankAndFilterHybridPassages } from '../src/lib/ai/hybrid-retrieval.ts';
+import { E5_SMALL_SPACE, validateUnitVector } from '../src/lib/ai/retrieval.ts';
+import { buildLocalDockerEnv, execTargetPsqlSync, localEngine, resolveLocalTestTarget } from './local-test-target.mjs';
 
 const VALID_CATEGORIES = new Set([
   'identifier_exact',
@@ -551,26 +556,16 @@ export function buildRollbackEvalSql(corpus) {
   ].join('\n');
 }
 
-export function runLocalSqlEvalOnCorpus(corpus) {
+export function runLocalSqlEvalOnCorpus(corpus, targetOverride = undefined) {
   const sql = buildRollbackEvalSql(corpus);
-  const env = Object.fromEntries(
-    ['PATH', 'SystemRoot', 'USERPROFILE', 'HOME', 'TEMP', 'TMP']
-      .filter(k => process.env[k])
-      .map(k => [k, process.env[k]]),
-  );
-  const stdout = execFileSync(
-    'docker',
-    ['--host', localEngine, 'exec', '-i', 'supabase_db_GetStudy', 'psql', '-XAtq', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],
-    {
-      input: sql,
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 15000,
-      maxBuffer: 4 * 1024 * 1024,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env,
-    },
-  );
+  const target = resolveLocalTestTarget(targetOverride);
+  const stdout = execTargetPsqlSync(target, {
+    input: sql,
+    flags: ['-XAtq'],
+    timeout: 15000,
+    maxBuffer: 4 * 1024 * 1024,
+    minimalEnv: true,
+  });
   const lines = stdout.trimEnd().split(/\r?\n/);
   if (lines[lines.length - 1] !== '__L2_ROLLED_BACK__') {
     throw new Error('unconfirmed rolled-back transaction');
@@ -666,5 +661,424 @@ export function buildStudioEvalDigest(report, corpusId = 'fr-dev-30') {
     metrics,
     reportDigest,
     passed,
+  };
+}
+
+export function buildRollbackLexicalFeaturesSql(corpus) {
+  validateCorpus(corpus);
+  const b64 = Buffer.from(JSON.stringify(corpus), 'utf8').toString('base64');
+  return [
+    'BEGIN;',
+    'SET LOCAL client_min_messages = warning;',
+    'SET LOCAL lock_timeout = \'1s\';',
+    'SET LOCAL statement_timeout = \'10s\';',
+    'SET LOCAL idle_in_transaction_session_timeout = \'10s\';',
+    'SET LOCAL search_path = \'\';',
+    'DO $$ BEGIN',
+    '  IF current_database() <> \'postgres\' OR current_user <> \'postgres\' OR inet_server_addr() IS NOT NULL THEN',
+    '    RAISE EXCEPTION \'local_stack_required\';',
+    '  END IF;',
+    'END $$;',
+    'CREATE TEMP TABLE pg_temp.l2_pages (course_id text NOT NULL, page integer NOT NULL, sheet_label text);',
+    'CREATE TEMP TABLE pg_temp.l2_passages (course_id text NOT NULL, page integer NOT NULL, lo integer NOT NULL, piece text NOT NULL, label text, labels text[] NOT NULL DEFAULT \'{}\'::text[], terms tsvector NOT NULL);',
+    'CREATE TEMP TABLE pg_temp.l2_queries (ord integer NOT NULL, id text NOT NULL, course_id text NOT NULL, question text NOT NULL);',
+    'WITH payload AS (',
+    `  SELECT convert_from(decode('${b64}', 'base64'), 'UTF8')::jsonb AS doc`,
+    '),',
+    'course_pages AS (',
+    '  SELECT c->>\'id\' AS course_id, array_agg((p->>\'page\')::integer ORDER BY (p->>\'page\')::integer) AS pages, course_ai.compute_sheet_labels(array_agg(p->>\'text\' ORDER BY (p->>\'page\')::integer)) AS sheets',
+    '  FROM payload, jsonb_array_elements(payload.doc->\'courses\') AS c, jsonb_array_elements(c->\'pages\') AS p',
+    '  GROUP BY c->>\'id\'',
+    '),',
+    'inserted_sheet_pages AS (',
+    '  INSERT INTO pg_temp.l2_pages(course_id, page, sheet_label)',
+    '  SELECT cp.course_id, u.page, u.sheet_label FROM course_pages cp, LATERAL unnest(cp.pages, cp.sheets) AS u(page, sheet_label) RETURNING 1',
+    '),',
+    'chunked_pages AS (',
+    '  SELECT c->>\'id\' AS course_id, (p->>\'page\')::integer AS page, gs.pos AS lo, substring(p->>\'text\' FROM gs.pos + 1 FOR least(1000, length(p->>\'text\') - gs.pos)) AS piece',
+    '  FROM payload, jsonb_array_elements(payload.doc->\'courses\') AS c, jsonb_array_elements(c->\'pages\') AS p, LATERAL generate_series(0, greatest(length(p->>\'text\') - 1, 0), 1000) AS gs(pos)',
+    '),',
+    'inserted_pages AS (',
+    '  INSERT INTO pg_temp.l2_passages(course_id, page, lo, piece, label, labels, terms)',
+    '  SELECT course_id, page, lo, piece, course_ai.identifier(piece), course_ai.passage_identifiers(piece), to_tsvector(\'pg_catalog.french\', course_ai.lexical_text(piece))',
+    '  FROM chunked_pages RETURNING 1',
+    '),',
+    'inserted_queries AS (',
+    '  INSERT INTO pg_temp.l2_queries(ord, id, course_id, question)',
+    '  SELECT q.ord::integer, q.val->>\'id\', q.val->>\'courseId\', q.val->>\'question\'',
+    '  FROM payload, jsonb_array_elements(payload.doc->\'queries\') WITH ORDINALITY AS q(val, ord) RETURNING 1',
+    ')',
+    'SELECT (SELECT count(*) FROM inserted_sheet_pages) + (SELECT count(*) FROM inserted_pages) + (SELECT count(*) FROM inserted_queries);',
+    'WITH evaluated AS (',
+    '  SELECT q.ord, q.id, q.course_id, q.question, course_ai.identifier(q.question) AS q_label, course_ai.french_query(q.question) AS q_terms',
+    '  FROM pg_temp.l2_queries q',
+    '),',
+    'features AS (',
+    '  SELECT e.ord, jsonb_build_object(',
+    '    \'id\', e.id,',
+    '    \'courseId\', e.course_id,',
+    '    \'isIdentifier\', e.q_label IS NOT NULL,',
+    '    \'candidates\', coalesce((',
+    '      SELECT jsonb_agg(jsonb_build_object(',
+    '        \'page\', p.page,',
+    '        \'lo\', p.lo,',
+    '        \'text\', p.piece,',
+    '        \'lexicalScore\', CASE WHEN numnode(e.q_terms) BETWEEN 1 AND 63 AND e.q_terms @@ p.terms THEN ts_rank_cd(p.terms, e.q_terms) ELSE 0 END',
+    '      ) ORDER BY p.page, p.lo)',
+    '      FROM pg_temp.l2_passages p WHERE p.course_id = e.course_id',
+    '    ), \'[]\'::jsonb)',
+    '  ) AS row_json',
+    '  FROM evaluated e',
+    ')',
+    'SELECT \'__L2_HYBRID_FEATURES__\' || coalesce(jsonb_agg(row_json ORDER BY ord), \'[]\'::jsonb)::text FROM features;',
+    'ROLLBACK;',
+    '\\echo __L2_ROLLED_BACK__',
+  ].join('\n');
+}
+
+function defaultHfCacheDir() {
+  const envHome = process.env.GETSTUDY_HF_CACHE_DIR || process.env.HF_HOME;
+  if (envHome && existsSync(envHome)) return envHome;
+  const userHome = path.join(os.homedir(), '.cache', 'huggingface');
+  return existsSync(userHome) ? userHome : null;
+}
+
+export function chunkTextByCodepoints(text, chunkSize = 1000) {
+  const codepoints = Array.from(text);
+  if (codepoints.length === 0) {
+    return [{ lo: 0, text: '' }];
+  }
+  const chunks = [];
+  for (let pos = 0; pos < codepoints.length; pos += chunkSize) {
+    chunks.push({ lo: pos, text: codepoints.slice(pos, pos + chunkSize).join('') });
+  }
+  return chunks;
+}
+
+function resolveSafeBindDir(rawDir) {
+  if (!rawDir || typeof rawDir !== 'string') return null;
+  const resolved = path.resolve(rawDir);
+  if (/[\x00-\x1f\x7f,]/.test(resolved)) return null;
+  return resolved;
+}
+
+export function embedBatchWithOfflineDockerE5(passageTexts, queryTexts, options = {}) {
+  const started = performance.now();
+  const image = options.dockerImage ?? process.env.GETSTUDY_LOCAL_E5_IMAGE ?? 'getstudy-semantic-cached-local:latest';
+  const hfDir = resolveSafeBindDir(options.hfCacheDir ?? defaultHfCacheDir());
+  if (!hfDir || !existsSync(path.join(hfDir, 'hub', 'models--intfloat--multilingual-e5-small'))) {
+    return {
+      available: false,
+      reason: 'encoder_cache_missing',
+      model: E5_SMALL_SPACE.model,
+      revision: E5_SMALL_SPACE.revision,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    };
+  }
+
+  const pyScript = [
+    'import json, sys',
+    'from index_pdf import E5_MODEL, E5_REVISION, load_embedding_model, embed_text',
+    'payload = json.loads(sys.stdin.read())',
+    'model = load_embedding_model()',
+    'p_vecs = embed_text(model, payload["passages"], "passage: ") if payload["passages"] else []',
+    'q_vecs = embed_text(model, payload["queries"], "query: ") if payload["queries"] else []',
+    'print("__E5_OUT__" + json.dumps({"model": E5_MODEL, "revision": E5_REVISION, "passages": p_vecs, "queries": q_vecs}))',
+  ].join('\n');
+
+  try {
+    const raw = execFileSync(
+      'docker',
+      [
+        '--host',
+        localEngine,
+        'run',
+        '--rm',
+        '-i',
+        '--pull=never',
+        '--network',
+        'none',
+        '-e',
+        'USER=getstudy',
+        '-e',
+        'HOME=/tmp',
+        '-e',
+        'HF_HOME=/models',
+        '-e',
+        'HF_HUB_OFFLINE=1',
+        '--mount',
+        `type=bind,source=${hfDir.replace(/\\/g, '/')},target=/models,readonly`,
+        '--entrypoint',
+        'python',
+        image,
+        '-c',
+        pyScript,
+      ],
+      {
+        input: JSON.stringify({ passages: passageTexts, queries: queryTexts }),
+        encoding: 'utf8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: options.timeoutMs ?? 90_000,
+        maxBuffer: 32 * 1024 * 1024,
+        env: buildLocalDockerEnv(process.env, { minimal: true }),
+      },
+    );
+    const marker = raw.split(/\r?\n/).find((line) => line.startsWith('__E5_OUT__'));
+    if (!marker) {
+      return {
+        available: false,
+        reason: 'encoder_empty_output',
+        model: E5_SMALL_SPACE.model,
+        revision: E5_SMALL_SPACE.revision,
+        latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      };
+    }
+    const parsed = JSON.parse(marker.slice('__E5_OUT__'.length));
+    if (parsed.model !== E5_SMALL_SPACE.model || parsed.revision !== E5_SMALL_SPACE.revision) {
+      return {
+        available: false,
+        reason: 'encoder_version_mismatch',
+        model: String(parsed.model ?? 'unknown'),
+        revision: String(parsed.revision ?? 'unknown'),
+        latencyMs: Math.round((performance.now() - started) * 100) / 100,
+      };
+    }
+    const passages = parsed.passages.map((vec) => Array.from(validateUnitVector(vec, E5_SMALL_SPACE)));
+    const queries = parsed.queries.map((vec) => Array.from(validateUnitVector(vec, E5_SMALL_SPACE)));
+    return {
+      available: true,
+      model: parsed.model,
+      revision: parsed.revision,
+      passages,
+      queries,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    };
+  } catch {
+    return {
+      available: false,
+      reason: 'encoder_unavailable',
+      model: E5_SMALL_SPACE.model,
+      revision: E5_SMALL_SPACE.revision,
+      latencyMs: Math.round((performance.now() - started) * 100) / 100,
+    };
+  }
+}
+
+export function runHybridEvalFromFeatures(corpus, lexicalResultsById, featureRows, embeddingResult, policyOverride = undefined) {
+  const digest = corpusSha256(corpus);
+  if (!embeddingResult || !embeddingResult.available) {
+    return {
+      schemaVersion: 'getstudy-l2-mode-report-v1',
+      mode: 'hybrid',
+      status: 'untested',
+      encoderAvailable: false,
+      reason: embeddingResult?.reason ?? 'encoder_unavailable',
+      model: embeddingResult?.model ?? E5_SMALL_SPACE.model,
+      revision: embeddingResult?.revision ?? E5_SMALL_SPACE.revision,
+      corpusSha256: digest,
+      latencyMs: embeddingResult?.latencyMs ?? 0,
+      report: null,
+    };
+  }
+
+  const started = performance.now();
+  const expectedPassageKeys = [];
+  for (const c of corpus.courses) {
+    for (const p of c.pages) {
+      for (const chunk of chunkTextByCodepoints(p.text, 1000)) {
+        expectedPassageKeys.push(`${c.id}:${p.page}:${chunk.lo}`);
+      }
+    }
+  }
+  if (
+    !Array.isArray(embeddingResult.passages) ||
+    !Array.isArray(embeddingResult.queries) ||
+    embeddingResult.passages.length !== expectedPassageKeys.length ||
+    embeddingResult.queries.length !== corpus.queries.length
+  ) {
+    return {
+      schemaVersion: 'getstudy-l2-mode-report-v1',
+      mode: 'hybrid',
+      status: 'untested',
+      encoderAvailable: false,
+      reason: 'embedding_count_mismatch',
+      model: embeddingResult.model ?? E5_SMALL_SPACE.model,
+      revision: embeddingResult.revision ?? E5_SMALL_SPACE.revision,
+      corpusSha256: digest,
+      latencyMs: embeddingResult.latencyMs ?? 0,
+      report: null,
+    };
+  }
+
+  const passageVecByKey = new Map(
+    expectedPassageKeys.map((key, idx) => [key, embeddingResult.passages[idx]]),
+  );
+  const queryVecById = new Map(corpus.queries.map((q, idx) => [q.id, embeddingResult.queries[idx]]));
+  const featuresById = new Map(featureRows.map((row) => [row.id, row]));
+
+  const rawResults = [];
+  for (const q of corpus.queries) {
+    const feat = featuresById.get(q.id);
+    if (!feat || feat.isIdentifier) {
+      rawResults.push(lexicalResultsById.get(q.id) ?? { id: q.id, outcome: 'no_evidence', pages: [] });
+      continue;
+    }
+    const qv = queryVecById.get(q.id);
+    const candidates = feat.candidates.map((cand, idx) => {
+      const pv = passageVecByKey.get(`${q.courseId}:${cand.page}:${cand.lo}`);
+      let dense = null;
+      if (qv && pv && qv.length === pv.length) {
+        let dot = 0;
+        for (let i = 0; i < qv.length; i += 1) dot += qv[i] * pv[i];
+        dense = dot;
+      }
+      return {
+        document_id: q.courseId,
+        title: q.courseId,
+        page_number: cand.page,
+        passage_number: idx + 1,
+        passage: cand.text,
+        mime_type: 'application/pdf',
+        extraction_method: 'embedded_text',
+        lexical_score: Number(cand.lexicalScore) || 0,
+        dense_score: dense,
+        lexical_rank: null,
+        dense_rank: null,
+        embedding_space_id: 'e5-small-v1',
+      };
+    });
+
+    const lexSorted = [...candidates]
+      .filter((r) => r.lexical_score > 0)
+      .sort((a, b) => b.lexical_score - a.lexical_score || a.page_number - b.page_number);
+    lexSorted.forEach((r, idx) => {
+      r.lexical_rank = idx + 1;
+    });
+    const denseSorted = [...candidates]
+      .filter((r) => typeof r.dense_score === 'number')
+      .sort((a, b) => b.dense_score - a.dense_score || a.page_number - b.page_number);
+    denseSorted.forEach((r, idx) => {
+      r.dense_rank = idx + 1;
+    });
+
+    const ranked = rankAndFilterHybridPassages(q.question, candidates, {
+      expectedEmbeddingSpaceId: 'e5-small-v1',
+      policy: { ...(policyOverride ?? {}), limit: 6 },
+    });
+    const pages = [...new Set(ranked.passages.map((row) => row.page_number))];
+    rawResults.push({
+      id: q.id,
+      outcome: pages.length > 0 ? 'excerpts' : 'no_evidence',
+      pages,
+    });
+  }
+
+  const report = scoreRetrievalRun(corpus, rawResults, 6);
+  const totalMs = Math.round(((embeddingResult.latencyMs ?? 0) + (performance.now() - started)) * 100) / 100;
+  return {
+    schemaVersion: 'getstudy-l2-mode-report-v1',
+    mode: 'hybrid',
+    status: 'tested',
+    encoderAvailable: true,
+    reason: null,
+    model: embeddingResult.model,
+    revision: embeddingResult.revision,
+    corpusSha256: digest,
+    latencyMs: totalMs,
+    report,
+  };
+}
+
+export function runLocalMultiModeEvalOnCorpus(corpus, options = {}) {
+  validateCorpus(corpus);
+  const digest = corpusSha256(corpus);
+  const target = resolveLocalTestTarget(options.targetOverride);
+
+  // 1. Lexical-only SQL mode (always tested against live local Postgres, zero encoder)
+  const lexStart = performance.now();
+  const lexSql = buildRollbackEvalSql(corpus);
+  const lexStdout = execTargetPsqlSync(target, {
+    input: lexSql,
+    flags: ['-XAtq'],
+    timeout: 15000,
+    maxBuffer: 4 * 1024 * 1024,
+    minimalEnv: true,
+  });
+  const lexLines = lexStdout.trimEnd().split(/\r?\n/);
+  if (lexLines[lexLines.length - 1] !== '__L2_ROLLED_BACK__') {
+    throw new Error('unconfirmed rolled-back transaction');
+  }
+  const lexMarker = lexLines.find((line) => line.startsWith('__L2_RESULT__'));
+  const lexRawResults = JSON.parse(lexMarker.slice('__L2_RESULT__'.length));
+  const lexicalReport = scoreRetrievalRun(corpus, lexRawResults, 6);
+  const lexicalMs = Math.round((performance.now() - lexStart) * 100) / 100;
+  const lexicalResultsById = new Map(lexRawResults.map((r) => [r.id, r]));
+
+  // 2. Encoder-unavailable mode (explicitly recorded as untested — never passes hybrid silently)
+  const encoderUnavailable = runHybridEvalFromFeatures(
+    corpus,
+    lexicalResultsById,
+    [],
+    {
+      available: false,
+      reason: 'encoder_unavailable',
+      model: E5_SMALL_SPACE.model,
+      revision: E5_SMALL_SPACE.revision,
+      latencyMs: 0,
+    },
+  );
+
+  // 3. Hybrid mode (SQL lexical features + pinned local E5 embeddings + rankAndFilterHybridPassages)
+  const featSql = buildRollbackLexicalFeaturesSql(corpus);
+  const featStdout = execTargetPsqlSync(target, {
+    input: featSql,
+    flags: ['-XAtq'],
+    timeout: 15000,
+    maxBuffer: 8 * 1024 * 1024,
+    minimalEnv: true,
+  });
+  const featLines = featStdout.trimEnd().split(/\r?\n/);
+  if (featLines[featLines.length - 1] !== '__L2_ROLLED_BACK__') {
+    throw new Error('unconfirmed rolled-back hybrid feature transaction');
+  }
+  const featMarker = featLines.find((line) => line.startsWith('__L2_HYBRID_FEATURES__'));
+  const featureRows = JSON.parse(featMarker.slice('__L2_HYBRID_FEATURES__'.length));
+
+  const passageTexts = [];
+  for (const c of corpus.courses) {
+    for (const p of c.pages) {
+      for (const chunk of chunkTextByCodepoints(p.text, 1000)) {
+        passageTexts.push(chunk.text);
+      }
+    }
+  }
+  const queryTexts = corpus.queries.map((q) => q.question);
+  const embedFn = options.embedBatch ?? embedBatchWithOfflineDockerE5;
+  const embeddingResult = embedFn(passageTexts, queryTexts, options);
+  const hybrid = runHybridEvalFromFeatures(
+    corpus,
+    lexicalResultsById,
+    featureRows,
+    embeddingResult,
+    options.policyOverride,
+  );
+
+  return {
+    schemaVersion: 'getstudy-l2-multimode-eval-v1',
+    corpusSha256: digest,
+    lexical: {
+      schemaVersion: 'getstudy-l2-mode-report-v1',
+      mode: 'lexical_only',
+      status: 'tested',
+      encoderAvailable: false,
+      reason: null,
+      model: null,
+      revision: null,
+      corpusSha256: digest,
+      latencyMs: lexicalMs,
+      report: lexicalReport,
+    },
+    hybrid,
+    encoderUnavailable,
   };
 }

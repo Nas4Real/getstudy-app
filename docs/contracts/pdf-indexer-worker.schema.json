@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getstudy.app/contracts/pdf-indexer-worker.schema.json",
+  "title": "GetStudy PDF Indexer Worker Contract (v1)",
+  "description": "Language-neutral contract between the isolated PDF/image parser sandbox and the queue supervisor (Python or future Rust worker).",
+  "type": "object",
+  "required": ["pages", "passages"],
+  "additionalProperties": false,
+  "properties": {
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": ["page", "width", "height", "rotation", "regions"],
+        "additionalProperties": false,
+        "properties": {
+          "page": { "type": "integer", "minimum": 1, "maximum": 200 },
+          "width": { "type": "number", "minimum": 0.01, "maximum": 100000 },
+          "height": { "type": "number", "minimum": 0.01, "maximum": 100000 },
+          "rotation": { "type": "integer", "enum": [0, 90, 180, 270] },
+          "regions": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "required": ["kind", "x0", "y0", "x1", "y1"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "type": "string", "enum": ["figure", "graph", "table", "equation"] },
+                "x0": { "type": "number", "minimum": 0, "maximum": 1 },
+                "y0": { "type": "number", "minimum": 0, "maximum": 1 },
+                "x1": { "type": "number", "minimum": 0, "maximum": 1 },
+                "y1": { "type": "number", "minimum": 0, "maximum": 1 },
+                "label": { "type": "string", "minLength": 1, "maxLength": 80 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "passages": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1500,
+      "items": {
+        "type": "object",
+        "required": ["page_number", "passage_number", "passage", "extraction_method"],
+        "additionalProperties": false,
+        "properties": {
+          "page_number": { "type": "integer", "minimum": 1, "maximum": 200 },
+          "passage_number": { "type": "integer", "minimum": 1, "maximum": 1500 },
+          "passage": { "type": "string", "minLength": 1, "maxLength": 2000 },
+          "extraction_method": { "type": "string", "enum": ["embedded_text", "ocr"] }
+        }
+      }
+    }
+  }
+}

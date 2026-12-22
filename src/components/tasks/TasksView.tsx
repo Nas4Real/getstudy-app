@@ -1,6 +1,26 @@
 import React, { useState, useEffect, useRef } from 'react';
+import {
+  BookOpen,
+  Calendar,
+  Check,
+  ClipboardCheck,
+  Clock,
+  FilePenLine,
+  FilterX,
+  FlaskConical,
+  FolderKanban,
+  Layers,
+  MoreVertical,
+  PartyPopper,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Timer,
+  Trash2,
+} from 'lucide-react';
 import type { TaskData } from '../../types';
 import { printDate, shiftDate } from '@/lib/workspace/dates';
+import { NUMERAL_STYLE as LANDING_NUMERAL_STYLE } from '../common/uiTokens';
 
 export type TaskFilter = 'pending' | 'completed' | 'all';
 
@@ -70,17 +90,24 @@ export const TasksView: React.FC<TasksViewProps> = ({
   }, [activeMenuTaskId]);
 
   useEffect(() => {
-    setTransitioningTasks((active) => {
-      const settled = Object.entries(active).filter(([id, transition]) => {
-        if (transition.phase !== 'finished') return false;
-        const saved = tasks.find((task) => task.id === id);
-        return !saved || Boolean(saved.completed) === transition.task.completed;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      setTransitioningTasks((activeTransitions) => {
+        const settled = Object.entries(activeTransitions).filter(([id, transition]) => {
+          if (transition.phase !== 'finished') return false;
+          const saved = tasks.find((task) => task.id === id);
+          return !saved || Boolean(saved.completed) === transition.task.completed;
+        });
+        if (!settled.length) return activeTransitions;
+        const next = { ...activeTransitions };
+        for (const [id] of settled) delete next[id];
+        return next;
       });
-      if (!settled.length) return active;
-      const next = { ...active };
-      for (const [id] of settled) delete next[id];
-      return next;
     });
+    return () => {
+      active = false;
+    };
   }, [tasks, transitioningTasks]);
 
   function later(action: () => void, delay: number) {
@@ -171,10 +198,6 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const isTodayAllExiting = todayTasks.length > 0 && todayTasks.every((t) => transitioningTasks[t.id]?.phase === 'exiting');
   const isLaterAllExiting = laterTasks.length > 0 && laterTasks.every((t) => transitioningTasks[t.id]?.phase === 'exiting');
 
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
   const getSectionBoxProps = (section: 'overdue' | 'today' | 'later') => {
     if (section === 'overdue') {
       return {
@@ -215,28 +238,28 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
 
     return (
       <span
-        className={`inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl border transition-colors shrink-0 whitespace-nowrap ${badgeSurfaceClass}`}
+        className={`inline-flex items-center gap-2.5 px-4 py-2 rounded-xl border transition-colors shrink-0 whitespace-nowrap ${badgeSurfaceClass}`}
       >
-        <span className="inline-flex items-end gap-[3px] h-3.5" aria-hidden="true">
+        <span className="inline-flex items-end gap-[3px] h-4" aria-hidden="true">
           <span
-            className={`w-[3px] h-1.5 rounded-full ${
+            className={`w-[3.5px] h-2 rounded-full ${
               activeBars >= 1 ? barActiveColor : 'bg-white/15'
             }`}
           />
           <span
-            className={`w-[3px] h-2.5 rounded-full ${
+            className={`w-[3.5px] h-3 rounded-full ${
               activeBars >= 2 ? barActiveColor : 'bg-white/15'
             }`}
           />
           <span
-            className={`w-[3px] h-3.5 rounded-full ${
+            className={`w-[3.5px] h-4 rounded-full ${
               activeBars >= 3 ? barActiveColor : 'bg-white/15'
             }`}
           />
         </span>
         <span
           style={LANDING_NUMERAL_STYLE}
-          className="text-[12px] font-bold uppercase tracking-[0.08em] leading-none"
+          className="text-[13.5px] font-extrabold uppercase tracking-[0.08em] leading-none"
         >
           {task.priority}
         </span>
@@ -244,28 +267,32 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
     );
   };
 
-  const getCategoryIcon = (type?: string): string => {
+  const getCategoryIcon = (type?: string) => {
     const t = (type || '').toLowerCase();
-    if (t.includes('read')) return 'lucide:book-open';
-    if (t.includes('project')) return 'lucide:folder-kanban';
-    if (t.includes('revis')) return 'lucide:rotate-ccw';
-    if (t.includes('lab')) return 'lucide:flask-conical';
-    return 'lucide:file-pen-line';
+    if (t.includes('read')) return BookOpen;
+    if (t.includes('project')) return FolderKanban;
+    if (t.includes('revis')) return RotateCcw;
+    if (t.includes('lab')) return FlaskConical;
+    return FilePenLine;
   };
 
   const renderTaskMetaRow = (task: TaskItem) => {
+    const CategoryIcon = getCategoryIcon(task.type);
     return (
       <>
-        {task.subjectId && <span className="truncate text-sm" style={{ color: task.subjectColor }}>{task.subject}</span>}
+        {task.subjectId && (
+          <span
+            className="truncate text-[15px] sm:text-[15.5px] font-bold tracking-tight"
+            style={{ color: task.subjectColor }}
+          >
+            {task.subject}
+          </span>
+        )}
         {task.type && (
           <>
             <span className="w-[1px] h-4 bg-white/[0.16] shrink-0" aria-hidden="true" />
             <span className="inline-flex items-center gap-2 text-[15px] sm:text-[15.5px] font-semibold text-white/90 tracking-tight">
-              <iconify-icon
-                icon={getCategoryIcon(task.type)}
-                width="16"
-                className="text-white/55 shrink-0"
-              />
+              <CategoryIcon className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
               <span>{task.type}</span>
             </span>
           </>
@@ -277,11 +304,7 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
               style={LANDING_NUMERAL_STYLE}
               className="inline-flex items-center gap-2 text-[15px] sm:text-[15.5px] font-semibold text-white/80 tabular-nums tracking-tight"
             >
-              <iconify-icon
-                icon="lucide:timer"
-                width="16"
-                className="text-white/55 shrink-0"
-              />
+              <Timer className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
               <span>{task.estimatedTime}</span>
             </span>
           </>
@@ -339,14 +362,13 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
                   : 'border-zinc-600 group-hover/chk:border-white bg-transparent'
               }`}
             >
-              <iconify-icon
-                icon="lucide:check"
-                width="14"
-                className={`text-black font-extrabold stroke-[3] transition-all duration-200 transform ${
+              <Check
+                className={`w-3.5 h-3.5 text-black font-extrabold stroke-[3] transition-all duration-200 transform ${
                   task.completed
                     ? 'scale-100 opacity-100 rotate-0'
                     : 'scale-0 opacity-0 -rotate-45'
                 }`}
+                aria-hidden="true"
               />
             </div>
           </button>
@@ -389,11 +411,11 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
                     : 'text-white/85'
                 }`}
               >
-                <iconify-icon
-                  icon={task.section === 'overdue' ? 'lucide:clock' : 'lucide:calendar'}
-                  width="16"
-                  className="shrink-0"
-                />
+                {task.section === 'overdue' ? (
+                  <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Calendar className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
                 {formatDueDateDisplay(task.dueDate, workspaceDate)}
               </span>
 
@@ -418,7 +440,7 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
               }`}
               title="Task options"
             >
-              <iconify-icon icon="lucide:more-vertical" width="19" />
+              <MoreVertical className="w-[19px] h-[19px]" aria-hidden="true" />
             </button>
 
             {/* Floating Options Menu */}
@@ -437,7 +459,7 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
                   }}
                   className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors text-left cursor-pointer"
                 >
-                  <iconify-icon icon="lucide:pencil" width="14" className="text-zinc-400" />
+                  <Pencil className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
                   Edit Task
                 </button>
 
@@ -450,7 +472,7 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
                   }}
                   className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-lg transition-colors text-left cursor-pointer"
                 >
-                  <iconify-icon icon="lucide:trash-2" width="14" className="text-red-400" />
+                  <Trash2 className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
                   Remove
                 </button>
               </div>
@@ -470,15 +492,15 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
       {/* Header */}
       <header className="px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] bg-black/95 sticky top-0 z-10">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-none mb-1.5 sm:mb-2">Tasks</h1>
-          <p className="text-sm font-medium text-zinc-400">Manage your pending assignments and to-dos.</p>
+          <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">Tasks</h1>
+          <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">Manage your pending assignments and to-dos.</p>
         </div>
         <div className="flex items-center gap-3">
           <button
             onClick={onOpenNewTask}
             className="bg-white hover:bg-zinc-200 text-black px-5 sm:px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 transition-all shadow-sm active:scale-95 cursor-pointer"
           >
-            <iconify-icon icon="lucide:plus" width="16" />
+            <Plus className="w-4 h-4" aria-hidden="true" />
             <span>New Task</span>
           </button>
         </div>
@@ -566,7 +588,7 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
           totalCount === 0 ? (
             <div className="py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
               <div className="w-16 h-16 rounded-3xl bg-[#060609] border border-white/[0.08] flex items-center justify-center text-cyan-400 mb-4 shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)]">
-                <iconify-icon icon="lucide:clipboard-check" width="32" />
+                <ClipboardCheck className="w-8 h-8" aria-hidden="true" />
               </div>
               <h3 className="text-lg sm:text-xl font-bold text-white tracking-tight mb-2">
                 No tasks on your plate yet
@@ -579,14 +601,14 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
                 onClick={onOpenNewTask}
                 className="px-6 py-3 rounded-full bg-white text-black font-bold text-[14px] hover:bg-zinc-200 transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95"
               >
-                <iconify-icon icon="lucide:plus" width="16" />
+                <Plus className="w-4 h-4" aria-hidden="true" />
                 <span>Create Your First Task</span>
               </button>
             </div>
           ) : filter === 'pending' && pendingCount === 0 && completedCount > 0 ? (
             <div className="py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
               <div className="w-16 h-16 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-4 shadow-xl shadow-emerald-500/5">
-                <iconify-icon icon="lucide:party-popper" width="32" />
+                <PartyPopper className="w-8 h-8" aria-hidden="true" />
               </div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[12px] font-bold tracking-wide uppercase mb-3">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
@@ -611,7 +633,7 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
                   onClick={onOpenNewTask}
                   className="px-5 py-2.5 rounded-full bg-white text-black font-bold text-sm hover:bg-zinc-200 transition-all shadow-sm cursor-pointer active:scale-95 flex items-center gap-1.5"
                 >
-                  <iconify-icon icon="lucide:plus" width="15" />
+                  <Plus className="w-[15px] h-[15px]" aria-hidden="true" />
                   <span>New Task</span>
                 </button>
               </div>
@@ -619,7 +641,7 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
           ) : (
             <div className="py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
               <div className="w-16 h-16 rounded-3xl bg-[#060609] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)]">
-                <iconify-icon icon="lucide:filter-x" width="30" />
+                <FilterX className="w-[30px] h-[30px]" aria-hidden="true" />
               </div>
               <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2">
                 No tasks matching this filter
@@ -632,7 +654,7 @@ const LANDING_NUMERAL_STYLE: React.CSSProperties = {
                 onClick={() => handleFilterChange('all')}
                 className="px-6 py-2.5 sm:py-3 rounded-full bg-[#060609] border border-white/[0.1] hover:border-white/[0.2] hover:bg-white/[0.05] text-white text-sm font-bold transition-all shadow-md active:scale-95 cursor-pointer flex items-center gap-2"
               >
-                <iconify-icon icon="lucide:layers" width="16" className="text-cyan-400" />
+                <Layers className="w-4 h-4 text-cyan-400" aria-hidden="true" />
                 <span>Show All Tasks ({totalCount})</span>
               </button>
             </div>

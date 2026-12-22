@@ -2,12 +2,18 @@
 
 import { useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { SubjectsView } from '@/components/subjects/SubjectsView';
+import { SubjectsView, type InitialCurriculumOverview } from '@/components/subjects/SubjectsView';
 import { browserSupabase } from '@/lib/supabase/client';
 import { check, toSubject } from '@/lib/workspace/data';
 import { useWorkspace } from './WorkspaceContext';
 
-export function SubjectsPanel({ startNewSubject }: { startNewSubject?: boolean }) {
+export function SubjectsPanel({
+  startNewSubject,
+  initialOverview,
+}: {
+  startNewSubject?: boolean;
+  initialOverview?: InitialCurriculumOverview;
+}) {
   const { subjects, refreshSubjects, invalidateCache, notify } = useWorkspace();
   const router = useRouter();
   const curriculumSubjects = useMemo(() => subjects.map(toSubject), [subjects]);
@@ -15,6 +21,7 @@ export function SubjectsPanel({ startNewSubject }: { startNewSubject?: boolean }
     <div className="flex h-full min-h-0 flex-col">
       <SubjectsView subjects={curriculumSubjects}
         startNewSubject={startNewSubject}
+        initialOverview={initialOverview}
         onAddSubject={async (subject) => {
           check(await browserSupabase().from('subjects').insert({
             name: subject.name, color: subject.color, code: subject.code, professor: subject.professor, coefficient: subject.coefficient,

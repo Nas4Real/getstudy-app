@@ -1,6 +1,7 @@
 import React, { memo } from 'react';
 import { X, CalendarPlus } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import type { ChapterData, ChapterLevel, SubjectData } from '../../types';
 
 interface ChapterDetailsModalProps {
@@ -11,17 +12,6 @@ interface ChapterDetailsModalProps {
   onLevelChange?: (level: ChapterLevel) => void;
   onScheduleRevision?: (chapter: ChapterData, subject: SubjectData) => void;
 }
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
 
 const LEVEL_ORDER: ChapterLevel[] = ['not_started', 'beginner', 'intermediate', 'mastered'];
 

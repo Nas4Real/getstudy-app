@@ -17,6 +17,13 @@
   --color-border-panel: 39 39 42;
   --color-text-muted: 161 161 170;
   --color-text-subtle: 150 150 160;
+  --surface-obsidian: #050507;
+  --surface-frame: #000000;
+  --border-hairline: rgba(255, 255, 255, 0.14);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --danger-bg: rgba(239, 68, 68, 0.15);
+  --danger-border: rgba(239, 68, 68, 0.35);
+  --danger-text: #f87171;
 }
 
 .accent-gradient {
@@ -90,12 +97,11 @@ html {
 .antialiased {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  backface-visibility: hidden;
 }
 
 @layer base {
   body {
-    font-family: "Plus Jakarta Sans", sans-serif;
+    font-family: var(--font-jakarta), "Plus Jakarta Sans", sans-serif;
     margin: 0;
     padding: 0;
     background-color: rgb(var(--color-base));
@@ -106,6 +112,13 @@ html {
   aside, nav {
     color: #ffffff;
   }
+}
+
+/* Crisp geometric numeric typography for admin KPIs, prices, limits, and inputs */
+.font-num {
+  font-family: var(--font-space), "Space Grotesk", var(--font-jakarta), "Plus Jakarta Sans", sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
 }
 
 /* ==========================================================================
@@ -327,19 +340,107 @@ html {
   outline-offset: 3px;
 }
 
-input,
-textarea,
-select {
+/* Monochrome Admin Dashboard browser surfaces (focus ring, selection, caret, high-contrast legibility floor) */
+[data-admin-shell="true"],
+[data-admin-shell="true"] input:not(.font-mono),
+[data-admin-shell="true"] button:not(.font-mono),
+[data-admin-shell="true"] textarea:not(.font-mono),
+[data-admin-shell="true"] select:not(.font-mono),
+[data-admin-shell="true"] input:not(.font-mono)::placeholder,
+[data-admin-shell="true"] textarea:not(.font-mono)::placeholder {
+  font-family: var(--admin-font-family, "Plus Jakarta Sans", sans-serif);
+}
+[data-admin-shell="true"] :where(button, a[href], [tabindex], summary):focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 2px;
+}
+[data-admin-shell="true"] ::selection {
+  background-color: #ffffff;
+  color: #000000;
+}
+[data-admin-shell="true"] input,
+[data-admin-shell="true"] textarea {
+  caret-color: #ffffff;
+}
+[data-admin-shell="true"] .text-zinc-400 {
+  color: #d4d4d8;
+}
+[data-admin-shell="true"] .text-zinc-500 {
+  color: #c4c4cc;
+}
+[data-admin-shell="true"] .text-xs {
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+[data-admin-shell="true"] .text-sm {
+  font-size: 15.5px;
+  line-height: 1.55;
+}
+/* Align Admin card depth, hairlines, and danger red to GetStudy student webapp tokens */
+[data-admin-shell="true"] main section.rounded-2xl,
+[data-admin-shell="true"] main aside.rounded-2xl {
+  background-color: #060609;
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.8), inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+}
+[data-admin-shell="true"] .text-rose-400 {
+  color: #f87171;
+}
+[data-admin-shell="true"] .bg-rose-400 {
+  background-color: #f87171;
+}
+[data-admin-shell="true"] .bg-rose-500 {
+  background-color: #ef4444;
+}
+
+@keyframes admin-tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes admin-crumb-enter {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.admin-tab-transition {
+  animation: admin-tab-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.admin-crumb-transition {
+  animation: admin-crumb-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-tab-transition,
+  .admin-crumb-transition {
+    animation: none;
+  }
+}
+
+input:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible),
+select:focus:not(:focus-visible) {
   outline: none;
 }
 
-input:focus,
 input:focus-visible,
-textarea:focus,
 textarea:focus-visible,
-select:focus,
 select:focus-visible {
-  outline: none !important;
+  outline: 2px solid rgba(255, 255, 255, 0.45);
+  outline-offset: 1px;
 }
 
 @media (max-width: 1023px) {
@@ -371,7 +472,7 @@ select:focus-visible {
 .font-jakarta select:not(.font-mono),
 .font-jakarta input:not(.font-mono)::placeholder,
 .font-jakarta textarea:not(.font-mono)::placeholder {
-  font-family: "Plus Jakarta Sans", sans-serif !important;
+  font-family: var(--font-jakarta), "Plus Jakarta Sans", sans-serif !important;
 }
 
 /* Landing-page-only accessibility & focus overrides */
@@ -436,13 +537,6 @@ select:focus-visible {
   }
 }
 
-
-/* Onboarding Whisper-Subtle Specular Border Sheen */
-@property --ob-beam-angle {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
 
 .ob-conic-border {
   border: 1px solid rgba(255, 255, 255, 0.1);

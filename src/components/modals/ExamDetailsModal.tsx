@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React from 'react';
 import {
   X,
   Clock,
@@ -7,10 +7,14 @@ import {
   Info,
   Trash2,
   Pencil,
-  Check,
 } from 'lucide-react';
+import { formatSessionKindLabel, printDate } from '@/lib/workspace/dates';
+import { browserSupabase } from '@/lib/supabase/client';
+import { readExamAttachedFiles } from '@/lib/workspace/data';
 import { Dialog } from '../common/Dialog';
-import type { ChapterLevel, ExamData } from '../../types';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
+import { EventFilesSection } from './EventFilesSection';
+import type { ChapterLevel, ExamData, SessionAttachedFile } from '../../types';
 
 interface ExamDetailsModalProps {
   isOpen: boolean;
@@ -18,19 +22,10 @@ interface ExamDetailsModalProps {
   onClose: () => void;
   onEdit?: (exam?: ExamData) => void;
   onDelete?: () => void;
+  onFilesChange?: (files: SessionAttachedFile[]) => void;
   deleteLabel?: string;
   extraActions?: React.ReactNode;
 }
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
 
 const CHAPTER_LEVEL_META: Record<
   ChapterLevel,
@@ -73,6 +68,7 @@ export const ExamDetailsModal: React.FC<ExamDetailsModalProps> = ({
   onClose,
   onEdit,
   onDelete,
+  onFilesChange,
   deleteLabel = 'Delete',
   extraActions,
 }) => {
@@ -90,7 +86,21 @@ export const ExamDetailsModal: React.FC<ExamDetailsModalProps> = ({
       ? 'bg-amber-400'
       : 'bg-white/45';
 
-  const typeLabel = exam.type === 'Devoir Surveillé' ? 'DS' : exam.type;
+  const rawTypeLabel =
+    exam.type === 'Devoir Surveillé'
+      ? 'DS'
+      : exam.type
+        ? formatSessionKindLabel(exam.type)
+        : undefined;
+  const titleAlreadyHasExam = /\b(exam|ds|devoir|partiel|final)\b/i.test(exam.title);
+  const typeLabel =
+    rawTypeLabel && !(rawTypeLabel === 'Exam' && titleAlreadyHasExam)
+      ? rawTypeLabel
+      : undefined;
+  const formattedDate =
+    exam.date && /^\d{4}-\d{2}-\d{2}$/.test(exam.date)
+      ? printDate(exam.date)
+      : exam.date;
   const showDuration =
     Boolean(exam.duration) &&
     !(exam.time || '').toLowerCase().includes((exam.duration || '').toLowerCase()) &&
@@ -187,7 +197,7 @@ export const ExamDetailsModal: React.FC<ExamDetailsModalProps> = ({
                       className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums"
                     >
                       <Calendar className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
-                      <span>{exam.date}</span>
+                      <span>{formattedDate}</span>
                     </span>
                   )}
 
@@ -337,13 +347,48 @@ export const ExamDetailsModal: React.FC<ExamDetailsModalProps> = ({
               </div>
             )}
 
-            {!!exam.formatGuidelines?.length && <ul className="list-disc pl-5 text-sm text-zinc-300">
-              {exam.formatGuidelines.map((line, index) => <li key={index}>{line}</li>)}
-            </ul>}
+            {/* Format Guidelines Section — matching Tested Chapters & Notes Obsidian rows */}
+            {!!exam.formatGuidelines?.length && (
+              <div className="pt-5 border-t border-white/[0.1] flex flex-col gap-2.5">
+                <h3 className="text-[18px] sm:text-[19px] font-extrabold text-white tracking-[-0.02em]">
+                  Format Guidelines
+                </h3>
+                <ul className="divide-y divide-white/[0.08]">
+                  {exam.formatGuidelines.map((line, index) => (
+                    <li
+                      key={index}
+                      className="py-3 first:pt-1.5 last:pb-0.5 flex items-baseline gap-3.5"
+                    >
+                      <span
+                        style={LANDING_NUMERAL_STYLE}
+                        className="text-[13.5px] font-bold text-white/50 tabular-nums shrink-0 select-none"
+                      >
+                        {String(index + 1).padStart(2, '0')}
+                      </span>
+                      <span className="text-[15.5px] font-medium text-white/90 leading-[1.55]">
+                        {line}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Revision Files & Past Exams Section (mirrors SessionUnifiedModal Files) */}
+            <EventFilesSection
+              title="Revision Files"
+              variant="exam"
+              eventId={exam.id}
+              subjectId={exam.subjectId}
+              initialFiles={exam.attachedFiles}
+              autoLoadDirect={exam.attachedFiles === undefined}
+              onReloadFiles={() => readExamAttachedFiles(browserSupabase(), exam.id)}
+              onFilesChange={onFilesChange}
+            />
           </div>
 
           {/* Solid #000000 Framed Footer */}
-          <div className="px-6 sm:px-8 py-4 border-t border-white/[0.1] bg-[#000000] flex items-center flex-wrap justify-between gap-3 shrink-0">
+          <div className="px-6 sm:px-8 py-4 border-t border-white/[0.1] bg-[#000000] flex items-center justify-between gap-3 shrink-0">
             <div>
               {extraActions}
               {onDelete && (

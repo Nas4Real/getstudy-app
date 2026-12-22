@@ -18,17 +18,7 @@ import {
   AlertCircle,
   CircleDashed,
 } from 'lucide-react';
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 
 export interface DocumentItem {
   id: string;

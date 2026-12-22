@@ -1,2 +1,7 @@
-pypdfium2==5.5.0
-Pillow==13.0.0
+# Platform-specific lockfile: linux/amd64, CPython 3.12 (ubuntu-24.04 CI) & CPython 3.13 (python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7)
+# Verified with: pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r pdf-indexer-requirements.txt
+pillow==13.0.0 \
+    --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca \
+    --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582
+pypdfium2==5.5.0 \
+    --hash=sha256:bec21d833404ca771f02fa5cefb0b73e2148f05cbdb3b5b9989bdd51d9b5cbac

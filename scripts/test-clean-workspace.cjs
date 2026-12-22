@@ -4,19 +4,18 @@ const { randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { chromium, expect } = require('playwright/test');
 const { createClient } = require('@supabase/supabase-js');
+const { readVerifiedSupabaseStatus, resolveLocalTestTarget } = require('./local-test-target.mjs');
 
-const app = 'http://127.0.0.1:' + Number(process.env.GETSTUDY_TEST_PORT ?? 3100);
-const api = 'http://127.0.0.1:55421';
+const target = resolveLocalTestTarget();
+const app = target.appUrl;
+const api = target.apiUrl;
 function data({ data, error }) {
   if (error) throw error;
   return data;
 }
 
 async function workspace(t, allowSearch = false, allowTools = false) {
-  const status = JSON.parse(execFileSync(process.env.SUPABASE_CLI || 'supabase', ['status', '-o', 'json'], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-  }));
-  assert.equal(status.API_URL, api);
+  const { status } = readVerifiedSupabaseStatus();
   const admin = createClient(api, status.SERVICE_ROLE_KEY, { auth: { persistSession: false } });
   const email = 'ui-' + randomUUID() + '@example.com';
   const password = randomUUID() + '!9Q';
@@ -146,7 +145,7 @@ test('signed-in navigation, personal data and mobile controls', async (t) => {
 
 test('desktop calendar retains classes across views, edits, notes and attendance', async (t) => {
   const { page, button, errors } = await workspace(t);
-  await page.getByRole('button', { name: /No classes today/ }).click();
+  await page.getByRole('button', { name: 'Open Calendar', exact: true }).click();
   await expect(page).toHaveURL(app + '/calendar');
   await button('Subjects').click();
   await button('New Subject').first().click();

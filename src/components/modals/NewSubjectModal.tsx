@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, memo } from 'react';
 import { X, Plus, Minus, SlidersHorizontal, Hash, User } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import type { SubjectData } from '../../types';
 
 interface NewSubjectModalProps {
@@ -8,17 +9,6 @@ interface NewSubjectModalProps {
   onClose: () => void;
   onSubmit: (subject: Omit<SubjectData, 'id' | 'chapters'>) => Promise<void>;
 }
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
 
 const QUICK_COEFFS = [1, 2, 3, 4, 5] as const;
 
@@ -245,8 +235,7 @@ const NewSubjectModalComponent: React.FC<NewSubjectModalProps> = ({
 
                   <button
                     type="button"
-                    role="radio"
-                    aria-checked={isCustomCoeff}
+                    aria-pressed={isCustomCoeff}
                     aria-haspopup="dialog"
                     aria-expanded={customOpen}
                     aria-label={

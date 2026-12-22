@@ -3,23 +3,32 @@ import {
   X,
   Plus,
   Undo2,
+  ArrowUpRight,
   Clock,
   MapPin,
   User,
-  Check,
   Trash2,
   Pencil,
 } from 'lucide-react';
+import { browserSupabase } from '@/lib/supabase/client';
+import { saveSessionNotes } from '@/lib/workspace/data';
+import { formatSessionKindLabel } from '@/lib/workspace/dates';
 import { Dialog } from '../common/Dialog';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
+import { EventFilesSection } from './EventFilesSection';
 import { useWorkspace } from '../workspace/WorkspaceContext';
-import type { SessionData } from '../../types';
+import type { SessionData, SessionDetailSection } from '../../types';
 
 interface SessionDetailsModalProps {
   isOpen: boolean;
   session: SessionData | null;
+  initialSection?: SessionDetailSection;
   onClose: () => void;
   onEdit: (session?: SessionData) => void;
   onDelete: () => void;
+  onViewCalendar?: () => void;
+  onNotesChange?: (eventId: string, notes: string[], notesVersion: number) => void;
+  onFilesCountChange?: (eventId: string, count: number) => void;
   deleteLabel?: string;
   extraActions?: React.ReactNode;
 }
@@ -27,41 +36,103 @@ interface SessionDetailsModalProps {
 export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
   isOpen,
   session,
+  initialSection = 'details',
   onClose,
   onEdit,
   onDelete,
+  onViewCalendar,
+  onNotesChange,
+  onFilesCountChange,
   deleteLabel = 'Delete',
   extraActions,
 }) => {
-  const { user, notify } = useWorkspace();
-  const key = 'getstudy:session-notes:' + user.id + ':' + session?.id;
-  const [notes, setNotes] = useState<string[]>([]);
+  const { notify, invalidateCache } = useWorkspace();
+  const [notes, setNotes] = useState<string[]>(() => session?.notes ?? []);
+  const [notesVersion, setNotesVersion] = useState<number>(() => session?.notesVersion ?? 0);
+  const [savingNotes, setSavingNotes] = useState(false);
+  const [notesError, setNotesError] = useState('');
+  const [noteConflict, setNoteConflict] = useState<{ serverNotes: string[]; serverVersion: number } | null>(null);
+  const activeEventIdRef = useRef<string | undefined>(session?.id);
   useEffect(() => {
+    activeEventIdRef.current = session?.id;
+  }, [session?.id]);
+  const syncedVersion = session?.notesVersion ?? 0;
+  const notesSyncKey = `${session?.id ?? ''}:${syncedVersion}`;
+  const [prevNotesSyncKey, setPrevNotesSyncKey] = useState(notesSyncKey);
+
+  if (prevNotesSyncKey !== notesSyncKey) {
+    setPrevNotesSyncKey(notesSyncKey);
+    setNotes(session?.notes ?? []);
+    setNotesVersion(syncedVersion);
+    setSavingNotes(false);
+    setNotesError('');
+    setNoteConflict(null);
+  }
+
+  async function persistNotes(next: string[]) {
+    const targetEventId = session?.id;
+    if (!targetEventId || savingNotes) return false;
+    const expectedVersion = notesVersion;
+    setSavingNotes(true);
+    setNotesError('');
     try {
-      const stored = JSON.parse(localStorage.getItem(key) ?? '[]');
-      setNotes(Array.isArray(stored) ? stored.filter(note => typeof note === 'string') : []);
-    } catch { setNotes([]); }
-  }, [key]);
-  function saveNotes(next: string[]) {
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-      setNotes(next);
+      const outcome = await saveSessionNotes(browserSupabase(), targetEventId, next, expectedVersion);
+      if (outcome.status === 'conflict') {
+        invalidateCache(['dashboard:', 'calendar:']);
+        if (activeEventIdRef.current === targetEventId) {
+          setNoteConflict({ serverNotes: outcome.notes, serverVersion: outcome.notesVersion });
+          setNotesError('Notes were updated in another tab. Your draft was kept.');
+        }
+        return false;
+      }
+      invalidateCache(['dashboard:', 'calendar:']);
+      onNotesChange?.(targetEventId, outcome.notes, outcome.notesVersion);
+      if (activeEventIdRef.current !== targetEventId) {
+        return true;
+      }
+      setNotes(outcome.notes);
+      setNotesVersion(outcome.notesVersion);
+      setNoteConflict(null);
       return true;
-    } catch {
-      notify('Could not save notes in this browser.');
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'Could not save notes.';
+      if (activeEventIdRef.current === targetEventId) {
+        setNotesError(message);
+      }
+      notify(message);
       return false;
+    } finally {
+      if (activeEventIdRef.current === targetEventId) {
+        setSavingNotes(false);
+      }
     }
   }
   const [newNoteText, setNewNoteText] = useState('');
   const [showNoteInput, setShowNoteInput] = useState(false);
 
   const notesSectionRef = useRef<HTMLDivElement>(null);
+  const filesSectionRef = useRef<HTMLDivElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
+  const openNoteSyncKey = `${isOpen ? 'open' : 'closed'}:${session?.id ?? ''}`;
+  const [prevOpenNoteSyncKey, setPrevOpenNoteSyncKey] = useState(openNoteSyncKey);
+  if (prevOpenNoteSyncKey !== openNoteSyncKey) {
+    setPrevOpenNoteSyncKey(openNoteSyncKey);
     setNewNoteText('');
     setShowNoteInput(false);
-  }, [session?.id, isOpen]);
+  }
+
+  useEffect(() => {
+    if (isOpen && initialSection === 'notes') {
+      requestAnimationFrame(() => {
+        notesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    } else if (isOpen && initialSection === 'files') {
+      requestAnimationFrame(() => {
+        filesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  }, [session?.id, isOpen, initialSection]);
 
   useEffect(() => {
     if (showNoteInput) {
@@ -73,6 +144,7 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
 
   const accent = session.subjectColor || '#38bdf8';
   const canSubmitNote = newNoteText.trim().length > 0;
+  const kindLabel = formatSessionKindLabel(session.type);
   const roomLabel = session.room || 'Room TBA';
   const instructorLabel = session.professor || 'Professor not set';
   const descriptionText =
@@ -80,9 +152,13 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
 
   const statusText =
     session.status === 'current'
-      ? 'In progress'
+      ? session.type === 'university'
+        ? 'In class'
+        : 'In progress'
       : session.status === 'past'
       ? 'Completed'
+      : session.startsIn
+      ? session.startsIn.charAt(0) + session.startsIn.slice(1).toLowerCase()
       : 'Upcoming';
 
   const statusColorClass =
@@ -97,11 +173,13 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
     setShowNoteInput(false);
   };
 
-  const handleNoteSubmit = (e: React.FormEvent) => {
+  const handleNoteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const targetEventId = session?.id;
     const trimmed = newNoteText.trim();
-    if (!trimmed) return;
-    if (!saveNotes([...notes, trimmed])) return;
+    if (!targetEventId || !trimmed || savingNotes) return;
+    const ok = await persistNotes([...notes, trimmed]);
+    if (!ok || activeEventIdRef.current !== targetEventId) return;
     setNewNoteText('');
     setShowNoteInput(false);
   };
@@ -129,17 +207,21 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
                 </h2>
                 <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-2 text-[14px]">
                   <span className="font-bold" style={{ color: accent }}>
-                    {session.type}
+                    {kindLabel}
                   </span>
                   <span className="text-zinc-600" aria-hidden="true">·</span>
                   <span className={statusColorClass}>{statusText}</span>
-                  <span className="text-zinc-600" aria-hidden="true">·</span>
-                  <span
-                    style={LANDING_NUMERAL_STYLE}
-                    className="font-semibold text-zinc-400 tabular-nums"
-                  >
-                    {session.date}
-                  </span>
+                  {session.duration && (
+                    <>
+                      <span className="text-zinc-600" aria-hidden="true">·</span>
+                      <span
+                        style={LANDING_NUMERAL_STYLE}
+                        className="font-semibold text-zinc-400 tabular-nums"
+                      >
+                        {session.duration}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -187,7 +269,7 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
             <div ref={notesSectionRef} className="pt-5 border-t border-white/[0.06] flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-[20px] sm:text-[21px] font-extrabold text-white tracking-[-0.02em] leading-tight">
-                  Notes on this device
+                  Notes
                 </h3>
 
                 {showNoteInput ? (
@@ -200,17 +282,51 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
                   >
                     <Undo2 className="w-4 h-4" aria-hidden="true" />
                   </button>
-                ) : (
+                ) : notes.length < 50 ? (
                   <button
                     type="button"
+                    disabled={savingNotes}
                     onClick={() => setShowNoteInput(true)}
-                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 -mr-2 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.06] text-[14px] font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
+                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 -mr-2 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.06] text-[14px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
                   >
                     <Plus className="w-4 h-4" aria-hidden="true" />
                     <span>Add note</span>
                   </button>
+                ) : (
+                  <span className="text-[12.5px] font-semibold text-zinc-500">Limit reached (50)</span>
                 )}
               </div>
+
+              {noteConflict ? (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-amber-500/[0.08] border border-amber-500/25 px-3.5 py-2.5 flex items-center justify-between gap-3 text-[13px] text-amber-200"
+                >
+                  <span>Notes were updated in another tab. Your draft was kept.</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextNotes = noteConflict.serverNotes;
+                      const nextVersion = noteConflict.serverVersion;
+                      setNotes(nextNotes);
+                      setNotesVersion(nextVersion);
+                      setNoteConflict(null);
+                      setNotesError('');
+                      if (session.id) {
+                        invalidateCache(['dashboard:', 'calendar:']);
+                        onNotesChange?.(session.id, nextNotes, nextVersion);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-lg bg-white text-black text-[12px] font-bold hover:bg-zinc-200 transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+                  >
+                    Load latest
+                  </button>
+                </div>
+              ) : notesError ? (
+                <p role="alert" className="text-[13px] text-rose-300">
+                  {notesError}
+                </p>
+              ) : null}
 
               <div className="flex flex-col gap-3">
                 {notes.length > 0 ? (
@@ -231,16 +347,15 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
                             {note}
                           </p>
                         </div>
-                        {(
-                          <button
-                            type="button"
-                            onClick={() => saveNotes(notes.filter((_, i) => i !== idx))}
-                            aria-label="Remove note"
-                            className={`w-7 h-7 -mr-1 -mt-0.5 rounded-lg text-zinc-500 hover:text-white hover:bg-white/[0.08] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer shrink-0 ${FOCUS_RING}`}
-                          >
-                            <X className="w-[15px] h-[15px]" aria-hidden="true" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={savingNotes}
+                          onClick={() => void persistNotes(notes.filter((_, i) => i !== idx))}
+                          aria-label="Remove note"
+                          className={`w-7 h-7 -mr-1 -mt-0.5 rounded-lg text-zinc-500 hover:text-white hover:bg-white/[0.08] flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer disabled:opacity-40 shrink-0 ${FOCUS_RING}`}
+                        >
+                          <X className="w-[15px] h-[15px]" aria-hidden="true" />
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -252,12 +367,14 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
 
                 {showNoteInput && (
                   <form
-                    onSubmit={handleNoteSubmit}
+                    onSubmit={(e) => void handleNoteSubmit(e)}
                     className="flex items-center gap-2 rounded-xl bg-[#000000] border border-white/[0.1] focus-within:border-white/25 pl-4 pr-2 py-2 transition-colors"
                   >
                     <input
                       ref={noteInputRef}
                       type="text"
+                      maxLength={1000}
+                      disabled={savingNotes}
                       value={newNoteText}
                       onChange={(e) => setNewNoteText(e.target.value)}
                       onKeyDown={(e) => {
@@ -269,39 +386,73 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
                       }}
                       placeholder="Write a note for this session..."
                       aria-label="Add session note"
-                      className="flex-1 h-9 bg-transparent text-[15px] text-white placeholder:text-zinc-500 focus:outline-none caret-white min-w-0"
+                      className="flex-1 h-9 bg-transparent text-[15px] text-white placeholder:text-zinc-500 focus:outline-none caret-white min-w-0 disabled:opacity-60"
                     />
                     <button
                       type="submit"
-                      disabled={!canSubmitNote}
+                      disabled={!canSubmitNote || savingNotes}
                       className={`px-4 py-1.5 rounded-full text-[13px] font-bold transition-colors shrink-0 ${FOCUS_RING} ${
-                        canSubmitNote
+                        canSubmitNote && !savingNotes
                           ? 'bg-white text-black hover:bg-zinc-200 cursor-pointer'
                           : 'bg-white/10 text-zinc-500 cursor-not-allowed'
                       }`}
                     >
-                      Add
+                      {savingNotes ? 'Saving…' : 'Add'}
                     </button>
                   </form>
                 )}
               </div>
             </div>
 
+            {/* Attached Files Section */}
+            <EventFilesSection
+              eventId={session.id}
+              subjectId={session.subjectId}
+              sectionRef={filesSectionRef}
+              onFilesChange={(nextFiles) => {
+                if (session.id) onFilesCountChange?.(session.id, nextFiles.length);
+              }}
+            />
+
           </div>
 
           {/* Footer */}
-          <div className="px-6 sm:px-8 py-4 border-t border-white/[0.06] bg-[#000000] flex items-center flex-wrap justify-between gap-3">
-            {extraActions}
-              <button
-                type="button"
-                onClick={onDelete}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 -ml-2.5 rounded-lg text-[14px] font-semibold text-white/55 hover:text-red-400 hover:bg-red-500/[0.08] transition-colors cursor-pointer ${FOCUS_RING}`}
-              >
-                <Trash2 className="w-4 h-4" aria-hidden="true" />
-                <span>{deleteLabel}</span>
-              </button>
+          <div className="px-6 sm:px-8 py-4 border-t border-white/[0.06] bg-[#000000] flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {extraActions}
+              {onViewCalendar ? (
+                <button
+                  type="button"
+                  onClick={onViewCalendar}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 -ml-2.5 rounded-lg text-[14px] font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  <span>Open timetable</span>
+                  <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onDelete}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 -ml-2.5 rounded-lg text-[14px] font-semibold text-white/55 hover:text-red-400 hover:bg-red-500/[0.08] transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  <span>{deleteLabel}</span>
+                </button>
+              )}
+            </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
+              {onViewCalendar && (
+                <button
+                  type="button"
+                  onClick={onDelete}
+                  aria-label="Delete session"
+                  title="Delete session"
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-[13.5px] font-semibold text-white/55 hover:text-red-400 hover:bg-red-500/[0.08] transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
               {onEdit && (
                 <button
                   type="button"
@@ -326,17 +477,6 @@ export const SessionDetailsModal: React.FC<SessionDetailsModalProps> = ({
     </Dialog>
   );
 };
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
 const MODAL_CONTAIN_STYLE: React.CSSProperties = {
   contain: 'layout paint style',
 };
-
-const FOCUS_RING =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';

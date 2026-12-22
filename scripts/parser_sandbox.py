@@ -160,8 +160,10 @@ class DockerDocumentSandbox:
 
         if status == 2:
             raise PdfContentError("Document is unreadable or exceeds an extraction limit")
-        if status in (124, 137):
-            raise RuntimeError("Document parser exceeded a resource limit")
+        if status == 137:
+            raise PdfContentError("Document parser exceeded its memory limit")
+        if status == 124:
+            raise RuntimeError("Document parser exceeded its time limit")
         if status:
             raise RuntimeError(f"Document parser sandbox exited with status {status}")
         return output

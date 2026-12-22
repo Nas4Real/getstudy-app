@@ -609,3 +609,114 @@ test('T4.8 & T4.6: refine_task, decompose_task, create_exam validators, operatio
   assert.equal(diffPreview.diff.savingsMicroUsd, 500n);
   assert.equal(diffPreview.baselineFunding.fundingFeeBps, 550);
 });
+
+test('G1 characterization: validateProposalInput enforces identical normalization, boundaries, and rejection codes across all 6 actions', () => {
+  const validSubject = '3A111111-1111-4111-8111-111111111111';
+  const validTask = '4B222222-2222-4222-8222-222222222222';
+
+  // 1. Accepted & normalized canonical outputs across all 6 actions
+  const createTask = validateProposalInput({
+    actionKind: 'create_task',
+    clientRequestId: 'g1-task-0001',
+    payload: { title: '  Solve TD3  ', dueDate: '2026-12-21', subjectId: validSubject, description: '  Line 1\nLine 2  ' },
+  });
+  assert.deepEqual(createTask.payload, {
+    description: 'Line 1\nLine 2',
+    dueDate: '2026-12-21',
+    priority: 'medium',
+    subjectId: validSubject.toLowerCase(),
+    title: 'Solve TD3',
+  });
+  assert.equal(createTask.summary, 'Create task: Solve TD3 (2026-12-21)');
+
+  const refineTask = validateProposalInput({
+    actionKind: 'refine_task',
+    clientRequestId: 'g1-refine-0001',
+    payload: { targetTaskId: validTask, title: 'Refine TD3', dueDate: '2026-12-22', priority: 'high' },
+  });
+  assert.equal(refineTask.payload.targetTaskId, validTask.toLowerCase());
+  assert.equal(refineTask.summary, 'Refine task: Refine TD3 (2026-12-22)');
+
+  const decompose = validateProposalInput({
+    actionKind: 'decompose_task',
+    clientRequestId: 'g1-decomp-0001',
+    payload: {
+      parentTaskId: validTask,
+      subtasks: Array.from({ length: 8 }, (_, idx) => ({ title: `Step ${idx + 1}`, dueDate: '2026-12-23' })),
+    },
+  });
+  assert.equal(decompose.payload.subtasks.length, 8);
+  assert.equal(decompose.summary, 'Decompose task: 8 concrete subtasks');
+
+  const session = validateProposalInput({
+    actionKind: 'create_session',
+    clientRequestId: 'g1-sess-0001',
+    payload: {
+      title: 'Revision',
+      subjectId: validSubject,
+      startsAt: '2026-12-21T10:00:00.999Z',
+      endsAt: '2026-12-21T10:01:00.000Z',
+      timeZone: 'UTC',
+      room: '  ',
+    },
+  });
+  assert.equal(session.payload.kind, 'revision');
+  assert.equal(session.payload.startsAt, '2026-12-21T10:00:00Z');
+  assert.equal(session.payload.room, null);
+
+  const exam = validateProposalInput({
+    actionKind: 'create_exam',
+    clientRequestId: 'g1-exam-0001',
+    payload: {
+      title: 'Midterm',
+      subjectId: validSubject,
+      startsAt: '2026-12-21T08:00:00Z',
+      endsAt: '2026-12-22T08:00:00Z',
+      timeZone: 'Europe/Paris',
+    },
+  });
+  assert.equal(exam.payload.kind, 'exam');
+
+  const flashcard = validateProposalInput({
+    actionKind: 'create_flashcard',
+    clientRequestId: 'g1-card-0001',
+    payload: { front: '  Q  ', back: '  A  ', chapterNumber: 999, tags: [] },
+  });
+  assert.deepEqual(flashcard.payload, {
+    back: 'A',
+    chapterNumber: 999,
+    formula: null,
+    front: 'Q',
+    note: '',
+    subjectId: null,
+    tags: ['Active Recall'],
+  });
+
+  // 2. Boundary & malformed rejection codes table
+  const invalidCases = [
+    ['invalid_action_kind', { actionKind: 'delete_everything', clientRequestId: 'g1-bad-0001', payload: {} }],
+    ['operation_disabled', { actionKind: 'revision_plan', clientRequestId: 'g1-bad-0002', payload: {} }],
+    ['invalid_client_request_id', { actionKind: 'create_task', clientRequestId: 'short', payload: {} }],
+    ['invalid_task_title', { actionKind: 'create_task', clientRequestId: 'g1-bad-0003', payload: { title: 'x'.repeat(241), dueDate: '2026-12-21' } }],
+    ['invalid_due_date', { actionKind: 'create_task', clientRequestId: 'g1-bad-0004', payload: { title: 'Ok', dueDate: '2026-02-30' } }],
+    ['invalid_priority', { actionKind: 'create_task', clientRequestId: 'g1-bad-0005', payload: { title: 'Ok', dueDate: '2026-12-21', priority: 'urgent' } }],
+    ['invalid_target_task_id', { actionKind: 'refine_task', clientRequestId: 'g1-bad-0006', payload: { title: 'Ok', dueDate: '2026-12-21' } }],
+    ['invalid_parent_task_id', { actionKind: 'decompose_task', clientRequestId: 'g1-bad-0007', payload: { subtasks: [{ title: 'S', dueDate: '2026-12-21' }] } }],
+    ['invalid_subtasks', { actionKind: 'decompose_task', clientRequestId: 'g1-bad-0008', payload: { parentTaskId: validTask, subtasks: Array.from({ length: 9 }, () => ({ title: 'S', dueDate: '2026-12-21' })) } }],
+    ['invalid_session_kind', { actionKind: 'create_exam', clientRequestId: 'g1-bad-0009', payload: { title: 'E', kind: 'revision', subjectId: validSubject, startsAt: '2026-12-21T08:00:00Z', endsAt: '2026-12-21T09:00:00Z', timeZone: 'UTC' } }],
+    ['subject_required_for_session', { actionKind: 'create_session', clientRequestId: 'g1-bad-0010', payload: { title: 'S', startsAt: '2026-12-21T08:00:00Z', endsAt: '2026-12-21T09:00:00Z', timeZone: 'UTC' } }],
+    ['invalid_session_times', { actionKind: 'create_session', clientRequestId: 'g1-bad-0011', payload: { title: 'S', subjectId: validSubject, startsAt: '2026-12-21T08:00:00Z', endsAt: '2026-12-21T08:00:59Z', timeZone: 'UTC' } }],
+    ['invalid_room', { actionKind: 'create_session', clientRequestId: 'g1-bad-0012', payload: { title: 'S', subjectId: validSubject, startsAt: '2026-12-21T08:00:00Z', endsAt: '2026-12-21T09:00:00Z', timeZone: 'UTC', room: 123 } }],
+    ['invalid_flashcard_front', { actionKind: 'create_flashcard', clientRequestId: 'g1-bad-0013', payload: { front: '', back: 'A' } }],
+    ['invalid_chapter_number', { actionKind: 'create_flashcard', clientRequestId: 'g1-bad-0014', payload: { front: 'Q', back: 'A', chapterNumber: 1000 } }],
+    ['invalid_flashcard_tags', { actionKind: 'create_flashcard', clientRequestId: 'g1-bad-0015', payload: { front: 'Q', back: 'A', tags: Array.from({ length: 13 }, (_, i) => `t${i}`) } }],
+    ['invalid_summary', { actionKind: 'create_task', clientRequestId: 'g1-bad-0016', summary: 'Bad\u0007bell', payload: { title: 'Ok', dueDate: '2026-12-21' } }],
+  ];
+  for (const [expectedCode, input] of invalidCases) {
+    assert.throws(
+      () => validateProposalInput(input),
+      (err) => err instanceof AccountProposalError && err.code === expectedCode,
+      `expected ${expectedCode}`,
+    );
+  }
+});

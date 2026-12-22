@@ -45,8 +45,13 @@ DROPPED_OPERATOR_EQ_RE = re.compile(
 BROKEN_FRACTION_STACK_RE = re.compile(r"(?:^|\n)[ \t]*[a-zA-Z0-9]{1,3}[ \t]*\n[ \t]*[—–_\-]{1,4}[ \t]*\n[ \t]*[a-zA-Z0-9]{1,3}[ \t]*(?:\n|$)")
 DANGLING_MATH_OP_RE = re.compile(r"(?:[∫∑∏√∂∇]|(?<![=<>!])=)[ \t]*(?:\n|$)")
 PDF_STREAM_RE = re.compile(rb"stream(?:\r\n|\n)(.*?)endstream", re.DOTALL)
-PDF_FLATE_TOKEN_RE = re.compile(rb"/FlateDecode\b")
+PDF_NAME_HEX_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
+PDF_FLATE_TOKEN_RE = re.compile(rb"/(?:FlateDecode|Fl)\b")
+PDF_INDIRECT_FILTER_RE = re.compile(rb"/Filter\s+(\d+)\s+(\d+)\s+R\b")
+PDF_HIGH_RISK_FILTER_RE = re.compile(rb"/(?:JBIG2Decode|LZWDecode)\b")
 MAX_FLATE_FILTER_CHAIN = 4
+MAX_PDF_STREAMS = 2_000
+MAX_HIGH_RISK_STREAM_BYTES = 1_048_576
 MAX_STREAM_HEADER_LOOKBACK = 65_536
 CAPTION_PATTERN = re.compile(
     r"^\s*((?:fig(?:ure)?\.?|graphique|graph|tableau|table|[ée]quation)\s+"
@@ -123,13 +128,14 @@ def image_text(file_bytes, mime_type, geometry=None, profiles=None, *, source_sh
 
 
 def _extract_enclosing_stream_dict(file_bytes, stream_start):
-    """Locate the enclosing object dictionary immediately preceding `stream`."""
+    """Locate and canonicalize the enclosing object dictionary immediately preceding `stream`."""
     lookback = max(0, stream_start - MAX_STREAM_HEADER_LOOKBACK)
     window = file_bytes[lookback:stream_start]
     last_endobj = window.rfind(b"endobj")
     if last_endobj != -1:
         window = window[last_endobj + 6:]
-    return window
+    # Decode PDF Name hex escapes (e.g. /Fl#61teDecode -> /FlateDecode) before filter inspection.
+    return PDF_NAME_HEX_RE.sub(lambda m: bytes([int(m.group(1), 16)]), window)
 
 
 def _decompress_bounded_flate(raw_bytes, max_stream_bytes):
@@ -144,6 +150,17 @@ def _decompress_bounded_flate(raw_bytes, max_stream_bytes):
     return combined
 
 
+def _resolve_indirect_filter_target(file_bytes, obj_num, gen_num):
+    """Best-effort bounded lookup for indirect `/Filter <n> <g> R` object definitions."""
+    marker = obj_num + b" " + gen_num + b" obj"
+    pos = file_bytes.find(marker)
+    if pos == -1:
+        return b""
+    end = file_bytes.find(b"endobj", pos, pos + 4096)
+    snippet = file_bytes[pos : end if end != -1 else pos + 4096]
+    return PDF_NAME_HEX_RE.sub(lambda m: bytes([int(m.group(1), 16)]), snippet)
+
+
 def check_pdf_decompression_bounds(
     file_bytes,
     *,
@@ -152,18 +169,30 @@ def check_pdf_decompression_bounds(
 ):
     """Fail closed before PDFium parses single- or multi-layer FlateDecode decompression bombs."""
     total_decompressed = 0
+    stream_count = 0
     for match in PDF_STREAM_RE.finditer(file_bytes):
+        stream_count += 1
+        if stream_count > MAX_PDF_STREAMS:
+            raise ValueError("PDF stream count exceeds safety limit")
         header = _extract_enclosing_stream_dict(file_bytes, match.start())
-        flate_layers = len(PDF_FLATE_TOKEN_RE.findall(header))
-        if flate_layers == 0:
-            continue
-        if flate_layers > MAX_FLATE_FILTER_CHAIN:
-            raise ValueError("PDF stream filter chain exceeds safety limit")
+        filter_spec = header
+        indirect_ref = PDF_INDIRECT_FILTER_RE.search(header)
+        if indirect_ref is not None:
+            filter_spec = header + b" " + _resolve_indirect_filter_target(
+                file_bytes, indirect_ref.group(1), indirect_ref.group(2)
+            )
         raw_stream = match.group(1)
         if raw_stream.endswith(b"\r\n"):
             raw_stream = raw_stream[:-2]
         elif raw_stream.endswith(b"\n") or raw_stream.endswith(b"\r"):
             raw_stream = raw_stream[:-1]
+        if PDF_HIGH_RISK_FILTER_RE.search(filter_spec) and len(raw_stream) > MAX_HIGH_RISK_STREAM_BYTES:
+            raise ValueError("PDF stream uses an oversized high-risk filter")
+        flate_layers = len(PDF_FLATE_TOKEN_RE.findall(filter_spec))
+        if flate_layers == 0:
+            continue
+        if flate_layers > MAX_FLATE_FILTER_CHAIN:
+            raise ValueError("PDF stream filter chain exceeds safety limit")
         if not raw_stream:
             continue
         current = raw_stream

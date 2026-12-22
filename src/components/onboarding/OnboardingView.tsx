@@ -1,6 +1,7 @@
 import { useSetupFiles } from './useSetupFiles';
+import { browserSupabase } from '@/lib/supabase/client';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { LazyMotion, MotionConfig, domMax, m, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   Upload,
   Check,
@@ -26,6 +27,7 @@ import {
 } from './onboardingData';
 import { Step4Variants } from './Step4Variants';
 import { UploadedFilesList } from './UploadedFilesList';
+import { OnboardingWelcomeStage } from './OnboardingWelcomeStage';
 
 
 interface OnboardingViewProps {
@@ -91,7 +93,7 @@ const PillarCornerNotch: React.FC<{
       </svg>
       <div className="absolute top-[11px] right-[18px] flex items-center gap-2 text-black font-black text-base sm:text-[17px] font-jakarta tracking-tight">
         <AnimatePresence mode="wait" initial={false}>
-          <motion.span
+          <m.span
             key={`${tone}-${billingCycle}`}
             initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 3 }}
             animate={{ opacity: 1, y: 0 }}
@@ -99,7 +101,7 @@ const PillarCornerNotch: React.FC<{
             transition={{ duration: 0.18 }}
           >
             {label}
-          </motion.span>
+          </m.span>
         </AnimatePresence>
         <BrandStarSvg className="w-[17px] h-[17px] text-black" />
       </div>
@@ -241,13 +243,24 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   const [loaderVariant] = useState<WelcomeLoaderVariant>(parseWelcomeLoaderFromUrl);
   const [isDraggingTimetable, setIsDraggingTimetable] = useState(false);
   const [isDraggingCourses, setIsDraggingCourses] = useState(false);
-  const setup = useSetupFiles(ownerId);
-  const { timetableFiles, setTimetableFiles, courseFiles, setCourseFiles,
-    canAddMoreTimetables, canAddMoreCourses, busy:isBuildingWorkspace } = setup;
-  const handleDroppedTimetables = (files:FileList|null) => setup.select('schedule',files);
-  const handleDroppedCourses = (files:FileList|null) => setup.select('course',files);
-  const pickTimetable = () => setup.timetable.current?.click();
-  const pickCourse = () => setup.courses.current?.click();
+  const {
+    timetableFiles,
+    setTimetableFiles,
+    courseFiles,
+    setCourseFiles,
+    canAddMoreTimetables,
+    canAddMoreCourses,
+    busy: isBuildingWorkspace,
+    select: selectSetupFiles,
+    save: saveSetupFiles,
+    timetable: timetableInputRef,
+    courses: coursesInputRef,
+    error: setupError,
+  } = useSetupFiles(ownerId);
+  const handleDroppedTimetables = (files: FileList | null) => selectSetupFiles('schedule', files);
+  const handleDroppedCourses = (files: FileList | null) => selectSetupFiles('course', files);
+  const pickTimetable = () => timetableInputRef.current?.click();
+  const pickCourse = () => coursesInputRef.current?.click();
 
   // Step 4: Study Rhythm / Exam Target / Auto-Build Cockpit
   const [step4Config, setStep4Config] = useState<Step4ConfigState>(() => ({
@@ -270,6 +283,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     []
   );
 
+  const welcomeTimerRef = useRef<number | null>(null);
+
   const goToStep = (nextStep: OnboardingStep) => {
     if (nextStep > 1 && !hasChosenPlan) return;
     if (welcomeTimerRef.current) {
@@ -280,9 +295,6 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     setStep(nextStep);
     syncUrl(variant, nextStep, selectedPlan);
   };
-
-
-  const welcomeTimerRef = useRef<number | null>(null);
 
   const handleWelcomeContinue = useCallback(() => {
     if (welcomeTimerRef.current) {
@@ -311,11 +323,18 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
   useEffect(() => {
     if (activatingPlan && !isWelcomeDirect) {
+      let active = true;
       if (prefersReducedMotion) {
-        setLoadPercent(100);
-        return;
+        queueMicrotask(() => {
+          if (active) setLoadPercent(100);
+        });
+        return () => {
+          active = false;
+        };
       }
-      setLoadPercent(0);
+      queueMicrotask(() => {
+        if (active) setLoadPercent(0);
+      });
       const start = Date.now();
       const duration = 2050;
       const interval = window.setInterval(() => {
@@ -324,12 +343,22 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         setLoadPercent(p);
         if (p >= 100) window.clearInterval(interval);
       }, 35);
-      return () => window.clearInterval(interval);
+      return () => {
+        active = false;
+        window.clearInterval(interval);
+      };
     }
   }, [activatingPlan, isWelcomeDirect, prefersReducedMotion]);
 
   const handleLaunchWorkspace = async () => {
-    if (await setup.save()) onComplete(step4Config.defaultView);
+    if (await saveSetupFiles()) {
+      try {
+        await browserSupabase().rpc('complete_onboarding');
+      } catch {
+        // Non-blocking: onboarding proceeds even before migration is applied
+      }
+      onComplete(step4Config.defaultView);
+    }
   };
   const fileCount = timetableFiles.length + courseFiles.length;
   const isAura = variant === 'aura';
@@ -365,7 +394,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           className="relative z-10 min-h-[48px] px-6 sm:px-7 py-2.5 rounded-full text-sm sm:text-base font-bold transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#facc15]"
         >
           {billingCycle === 'monthly' && (
-            <motion.div
+            <m.div
               layoutId="onboardingBillingActivePill"
               className="absolute inset-0 bg-white rounded-full -z-10"
               transition={
@@ -404,7 +433,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             className="relative z-10 min-h-[48px] px-6 sm:px-7 py-2.5 rounded-full text-sm sm:text-base font-bold transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#facc15]"
           >
             {billingCycle === 'yearly' && (
-              <motion.div
+              <m.div
                 layoutId="onboardingBillingActivePill"
                 className="absolute inset-0 bg-white rounded-full -z-10"
                 transition={
@@ -471,13 +500,15 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     billingCycle === 'yearly' ? PLAN_CONFIGS[id].yearlyPrice : PLAN_CONFIGS[id].monthlyPrice;
 
   return (
-    <div
-      data-landing="true"
-      className="relative min-h-[100dvh] w-full bg-black text-white font-jakarta selection:bg-[#facc15] selection:text-black antialiased flex flex-col justify-between overflow-hidden"
-    >
-      <input hidden type="file" accept=".pdf,.jpg,.jpeg,.png" ref={setup.timetable}
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={domMax} strict>
+        <div
+          data-landing="true"
+          className="relative min-h-[100dvh] w-full bg-black text-white font-jakarta selection:bg-[#facc15] selection:text-black antialiased flex flex-col justify-between overflow-hidden"
+        >
+      <input hidden type="file" accept=".pdf,.jpg,.jpeg,.png" ref={timetableInputRef}
         onChange={event => { handleDroppedTimetables(event.target.files); event.target.value=''; }} />
-      <input hidden type="file" multiple accept=".pdf" ref={setup.courses}
+      <input hidden type="file" multiple accept=".pdf" ref={coursesInputRef}
         onChange={event => { handleDroppedCourses(event.target.files); event.target.value=''; }} />
       <div className="absolute inset-0 pointer-events-none" aria-hidden="true">
         <div
@@ -572,180 +603,16 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         >
           <AnimatePresence mode="wait">
             {activatingPlan ? (
-              <motion.div
+              <OnboardingWelcomeStage
                 key={`welcome-${activatingPlan}`}
-                initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={
-                  prefersReducedMotion
-                    ? { opacity: 0 }
-                    : { opacity: 0, y: -14, filter: 'blur(6px)' }
-                }
-                transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
-                className="w-full max-w-4xl mx-auto py-12 sm:py-20 px-4 text-center relative select-none"
-              >
-                <div className="relative space-y-9 sm:space-y-12">
-                  <div className="absolute -top-36 left-1/2 -translate-x-1/2 w-[920px] h-[340px] rounded-full blur-3xl pointer-events-none bg-[#facc15]/[0.09]" />
-
-                  {/* Serene Floating Brand Emblem */}
-                  <div className="relative z-10 flex items-center justify-center">
-                    <div className="w-14 h-14 rounded-full border border-yellow-400/35 bg-yellow-400/[0.07] shadow-[0_0_32px_rgba(250,204,21,0.2)] flex items-center justify-center">
-                      <BrandStarSvg className="w-6 h-6 text-[#facc15]" />
-                    </div>
-                  </div>
-
-                  {/* Headline */}
-                  <div className="relative z-10 space-y-5 max-w-3xl mx-auto">
-                    <h2 className="text-4xl sm:text-6xl md:text-7xl font-extrabold text-white tracking-tight leading-[1.06]">
-                      Begin your highest
-                      <span className="block sm:inline font-serif italic font-normal text-[#facc15] sm:ml-4">
-                        standard of study.
-                      </span>
-                    </h2>
-
-                    <p className="text-lg sm:text-2xl text-zinc-300 max-w-xl mx-auto leading-relaxed text-balance font-normal">
-                      A quiet space to think clearly, stay in flow, and do your best work.
-                    </p>
-                  </div>
-
-                  {/* Calibrated Luxury Loading System (3 Variants) */}
-                  <div className="relative z-10 pt-6 w-full max-w-sm sm:max-w-md mx-auto flex flex-col items-center">
-                    {/* VARIANT 1: TELEMETRY (Cockpit Instrument Precision) */}
-                    {loaderVariant === 'telemetry' && (
-                      <div className="w-full flex flex-col items-center gap-3.5">
-                        <div className="relative w-full">
-                          <div className="absolute -inset-x-3 -top-1.5 -bottom-1.5 bg-[#facc15]/[0.08] blur-xl rounded-full pointer-events-none" />
-                          <div className="relative h-[3px] w-full rounded-full bg-white/[0.08] overflow-hidden shadow-[inset_0_1px_1px_rgba(0,0,0,0.9)]">
-                            {isWelcomeDirect ? (
-                              <motion.div
-                                initial={{ x: '-100%' }}
-                                animate={{ x: '100%' }}
-                                transition={{
-                                  repeat: Infinity,
-                                  duration: 2.2,
-                                  ease: [0.16, 1, 0.3, 1],
-                                }}
-                                className="w-1/2 h-full rounded-full bg-gradient-to-r from-transparent via-[#facc15] to-white shadow-[0_0_18px_rgba(250,204,21,0.85)]"
-                              />
-                            ) : (
-                              <motion.div
-                                initial={{ width: '0%' }}
-                                animate={{ width: '100%' }}
-                                transition={{ duration: 3.0, ease: [0.16, 1, 0.3, 1] }}
-                                className="h-full rounded-full bg-gradient-to-r from-[#facc15]/30 via-[#facc15] to-white shadow-[0_0_18px_rgba(250,204,21,0.85)]"
-                              />
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="w-full flex items-center justify-between text-xs sm:text-[13px] font-mono tracking-wider px-0.5">
-                          <span className="text-zinc-400 uppercase tracking-[0.22em] font-medium flex items-center gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[#facc15] animate-pulse" />
-                            Preparing your workspace
-                          </span>
-                          <span className="text-[#facc15] font-bold tabular-nums">
-                            {isWelcomeDirect ? '100%' : `${loadPercent}%`}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* VARIANT 2: EDITORIAL (Minimalist Monograph & Italic Serif) */}
-                    {loaderVariant === 'editorial' && (
-                      <div className="w-full flex flex-col items-center gap-4">
-                        <div className="relative w-full max-w-xs sm:max-w-sm md:max-w-md">
-                          <div className="relative h-[2px] w-full rounded-full bg-white/[0.08] overflow-hidden">
-                            <motion.div
-                              initial={{ left: '-50%' }}
-                              animate={{ left: '100%' }}
-                              transition={{
-                                repeat: Infinity,
-                                duration: 2.2,
-                                ease: [0.35, 0.05, 0.25, 1],
-                              }}
-                              className="absolute inset-y-0 w-1/2 rounded-full bg-gradient-to-r from-transparent via-[#facc15] to-transparent shadow-[0_0_16px_rgba(250,204,21,0.85)]"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2.5 sm:gap-3 text-sm sm:text-base font-jakarta tracking-wide">
-                          <span className="font-semibold text-white/90">
-                            Preparing your workspace
-                          </span>
-                          <span className="text-[#facc15]/80 text-xs select-none">✦</span>
-                          <span className="font-serif italic font-normal text-[#facc15] text-xl sm:text-2xl tracking-tight drop-shadow-[0_0_8px_rgba(250,204,21,0.25)]">
-                            calibrating focus
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* VARIANT 3: CONSTELLATION (3-Stage Calibrated Triad) */}
-                    {loaderVariant === 'constellation' && (
-                      <div className="w-full flex flex-col items-center gap-4">
-                        {/* 3 Synchronized Segmented Hairlines */}
-                        <div className="grid grid-cols-3 gap-2.5 w-72 sm:w-80">
-                          {[0, 1, 2].map((idx) => {
-                            const isFilled = isWelcomeDirect || loadPercent >= (idx + 1) * 33;
-                            const isActive = !isWelcomeDirect && loadPercent >= idx * 33 && loadPercent < (idx + 1) * 33;
-                            return (
-                              <div
-                                key={idx}
-                                className="relative h-[2.5px] rounded-full bg-white/[0.08] overflow-hidden shadow-[inset_0_1px_1px_rgba(0,0,0,0.8)]"
-                              >
-                                {isFilled ? (
-                                  <div className="h-full w-full rounded-full bg-gradient-to-r from-[#facc15]/60 to-[#facc15] shadow-[0_0_10px_rgba(250,204,21,0.7)]" />
-                                ) : isActive ? (
-                                  <motion.div
-                                    animate={{ opacity: [0.4, 1, 0.4] }}
-                                    transition={{ repeat: Infinity, duration: 0.9 }}
-                                    className="h-full w-full rounded-full bg-[#facc15]"
-                                  />
-                                ) : null}
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        {/* Triad Live Stage Label */}
-                        <div className="h-5 flex items-center justify-center">
-                          <AnimatePresence mode="wait">
-                            <motion.p
-                              key={isWelcomeDirect ? 'ready' : Math.floor(loadPercent / 34)}
-                              initial={{ opacity: 0, y: 3 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, y: -3 }}
-                              transition={{ duration: 0.18 }}
-                              className="text-xs sm:text-[13px] font-mono uppercase tracking-[0.2em] text-zinc-300 font-medium"
-                            >
-                              {isWelcomeDirect
-                                ? 'Workspace ready · Synchronized'
-                                : loadPercent < 34
-                                ? 'Preparing setup...'
-                                : loadPercent < 68
-                                ? 'Opening your workspace...'
-                                : 'Finalizing workspace...'}
-                            </motion.p>
-                          </AnimatePresence>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="relative z-10 pt-2">
-                    <button
-                      type="button"
-                      onClick={handleWelcomeContinue}
-                      className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] hover:bg-white/[0.09] px-5 py-2.5 text-sm font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#facc15]"
-                    >
-                      <span>Continue now</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              </motion.div>
+                loaderVariant={loaderVariant}
+                isWelcomeDirect={isWelcomeDirect}
+                loadPercent={loadPercent}
+                prefersReducedMotion={Boolean(prefersReducedMotion)}
+                onContinue={handleWelcomeContinue}
+              />
             ) : (
-              <motion.div
+              <m.div
                 key={`${step}-${variant}`}
                 {...motionProps}
                 className="space-y-6 sm:space-y-7"
@@ -808,7 +675,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                             <div className="space-y-1.5">
                               <div className="h-16 flex items-center overflow-hidden">
                                 <AnimatePresence mode="wait" initial={false}>
-                                  <motion.div
+                                  <m.div
                                     key={`${tierId}-${billingCycle}`}
                                     {...priceSwapMotion}
                                     className="flex items-baseline gap-2.5"
@@ -824,13 +691,13 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                                     <span className="text-sm sm:text-base font-semibold text-zinc-200 ml-1">
                                       / month (USD)
                                     </span>
-                                  </motion.div>
+                                  </m.div>
                                 </AnimatePresence>
                               </div>
 
                               <div className="h-5 flex items-center overflow-hidden">
                                 <AnimatePresence mode="wait" initial={false}>
-                                  <motion.p
+                                  <m.p
                                     key={`${tierId}-note-${billingCycle}`}
                                     initial={
                                       prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 4 }
@@ -845,7 +712,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                                     {billingCycle === 'yearly'
                                       ? cfg.yearlyBillingNote
                                       : cfg.monthlyBillingNote}
-                                  </motion.p>
+                                  </m.p>
                                 </AnimatePresence>
                               </div>
                             </div>
@@ -1267,12 +1134,12 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   </p>
                 </>
               )}
-            </motion.div>
+            </m.div>
           )}
         </AnimatePresence>
 
         {/* Action Bar on Steps 2-4 (Step 1 uses direct 1-click pillar CTAs) */}
-        {setup.error && <p role="alert" className="pt-4 text-rose-300">{setup.error}</p>}
+        {setupError && <p role="alert" className="pt-4 text-rose-300">{setupError}</p>}
         {step > 1 && !activatingPlan && (
             <div className="mt-8 pt-6 border-t border-white/[0.07] flex items-center justify-between gap-4">
               <button
@@ -1320,7 +1187,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
       {/* Footer: Clean breathing space */}
       <footer className="relative z-10 w-full max-w-7xl mx-auto px-6 sm:px-12 py-4 min-h-[52px]" />
-    </div>
+        </div>
+      </LazyMotion>
+    </MotionConfig>
   );
 };
 

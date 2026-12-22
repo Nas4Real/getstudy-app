@@ -1,2 +1,5 @@
--r pdf-indexer-requirements.txt
+# Optional semantic query/indexing layer installed on top of the hashed worker base
+# (scripts/pdf-indexer.Dockerfile `semantic` stage inherits `FROM worker`, which already
+# installs scripts/pdf-indexer-requirements.txt with --require-hashes).
+# Outside Docker, install scripts/pdf-indexer-requirements.txt first, then this file.
 sentence-transformers==5.1.0

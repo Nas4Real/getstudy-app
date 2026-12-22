@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { localEngine } from './ai-fixture-parser.mjs';
-import { corpusSha256, runLocalSqlEvalOnCorpus } from './ai-l2-eval.mjs';
+import { corpusSha256, runLocalMultiModeEvalOnCorpus, runLocalSqlEvalOnCorpus } from './ai-l2-eval.mjs';
+import {
+  buildInheritedTargetEnv,
+  execTargetPsqlSync,
+  resolveLocalTestTarget,
+} from './local-test-target.mjs';
 import { projectAccountSnapshot } from '../src/lib/ai/account-reads.ts';
+
+const target = resolveLocalTestTarget();
 
 test('CLI rag-eval executes cleanly against live local Postgres and satisfies hard L2 safety invariants', () => {
   const result = spawnSync(process.execPath, ['scripts/getstudy-ai.mjs', 'rag-eval'], {
     encoding: 'utf8',
     timeout: 20000,
-    env: { ...process.env, OPENROUTER_API_KEY: 'NEVER_PRINT_THIS' },
+    env: buildInheritedTargetEnv(target, { ...process.env, OPENROUTER_API_KEY: 'NEVER_PRINT_THIS' }),
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '', 'rag-eval should not leak raw psql notices or docker stderr');
@@ -94,15 +100,11 @@ test('live local Postgres chunks pages longer than 1,000 codepoints and retrieve
 });
 
 test('rolled-back L2 evaluation leaves zero temp tables or persistent rows in local Postgres', () => {
-  const output = execFileSync(
-    'docker',
-    [
-      '--host', localEngine, 'exec', 'supabase_db_GetStudy',
-      'psql', '-XAtq', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1',
-      '-c', "select count(*) from pg_tables where tablename in ('l2_pages','l2_passages','l2_queries')",
-    ],
-    { encoding: 'utf8', windowsHide: true, timeout: 10000 },
-  );
+  const output = execTargetPsqlSync(target, {
+    flags: ['-XAtq'],
+    command: "select count(*) from pg_tables where tablename in ('l2_pages','l2_passages','l2_queries')",
+    timeout: 10000,
+  });
   assert.equal(output.trim(), '0');
 });
 
@@ -136,11 +138,11 @@ test('live Postgres read_my_tasks and read_my_schedule JSON round-trip matches T
     select '__PAUSED__' || (public.course_ai_fixture_read('tasks') is null)::text;
     rollback;
   `;
-  const out = execFileSync(
-    'docker',
-    ['--host', localEngine, 'exec', '-i', 'supabase_db_GetStudy', 'psql', '-XAtq', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'],
-    { input: sql, encoding: 'utf8', windowsHide: true, timeout: 10000 },
-  );
+  const out = execTargetPsqlSync(target, {
+    input: sql,
+    flags: ['-XAtq'],
+    timeout: 10000,
+  });
   const lines = out.split(/\r?\n/);
   assert.ok(lines.includes('__DENIED__true'));
   assert.ok(lines.includes('__PAUSED__true'));
@@ -174,8 +176,62 @@ test('E4 synthetic paraphrases replay against SQL only, without loading an encod
   t.diagnostic(JSON.stringify({mode:'lexical_only', ...report.summary}));
 });
 
+test('F1 multi-mode paraphrase eval separates lexical, pinned local hybrid, and encoder-unavailable outcomes', (t) => {
+  const base = JSON.parse(readFileSync('scripts/ai-l2-dev-corpus.json', 'utf8'));
+  const queries = JSON.parse(readFileSync('scripts/ai-l2-paraphrases.json', 'utf8'));
+  const paraCorpus = { ...base, queries };
+  const result = runLocalMultiModeEvalOnCorpus(paraCorpus);
+
+  assert.equal(result.corpusSha256, corpusSha256(paraCorpus));
+  // 1. Lexical-only mode stays visible and safe
+  assert.equal(result.lexical.status, 'tested');
+  assert.equal(result.lexical.report.summary.answerableTotal, 8);
+  assert.equal(result.lexical.report.summary.negativeTotal, 2);
+  assert.equal(result.lexical.report.summary.negativeFalsePositiveCount, 0);
+  assert.equal(result.lexical.report.summary.wrongPageCount, 0);
+
+  // 2. Encoder-unavailable mode explicitly marks hybrid as untested (never silently passes)
+  assert.equal(result.encoderUnavailable.status, 'untested');
+  assert.equal(result.encoderUnavailable.encoderAvailable, false);
+  assert.equal(result.encoderUnavailable.report, null);
+
+  // 3. Real pinned E5 hybrid mode when local offline cache/image is present, otherwise explicitly untested
+  assert.equal(result.hybrid.model, 'intfloat/multilingual-e5-small');
+  assert.equal(result.hybrid.revision, '614241f622f53c4eeff9890bdc4f31cfecc418b3');
+  if (result.hybrid.status === 'tested') {
+    assert.equal(result.hybrid.encoderAvailable, true);
+    assert.ok(result.hybrid.latencyMs > 0);
+    assert.ok(
+      result.hybrid.report.summary.answerablePassed >= 6,
+      `expected >= 6/8 hybrid paraphrases passed, got ${result.hybrid.report.summary.answerablePassed}`,
+    );
+    assert.equal(result.hybrid.report.summary.negativeFalsePositiveCount, 0);
+  } else {
+    assert.equal(result.hybrid.status, 'untested');
+    assert.equal(result.hybrid.report, null);
+  }
+
+  t.diagnostic(
+    JSON.stringify({
+      corpusSha256: result.corpusSha256,
+      lexical: { latencyMs: result.lexical.latencyMs, ...result.lexical.report.summary },
+      hybrid: {
+        status: result.hybrid.status,
+        model: result.hybrid.model,
+        revision: result.hybrid.revision,
+        latencyMs: result.hybrid.latencyMs,
+        summary: result.hybrid.report?.summary ?? null,
+      },
+      encoderUnavailable: {
+        status: result.encoderUnavailable.status,
+        reason: result.encoderUnavailable.reason,
+      },
+    }),
+  );
+});
+
 test('CLI eval-digest emits deterministic, secret-free Studio governance attestation payload', () => {
-  const env = { ...process.env, OPENROUTER_API_KEY: 'NEVER_PRINT_THIS' };
+  const env = buildInheritedTargetEnv(target, { ...process.env, OPENROUTER_API_KEY: 'NEVER_PRINT_THIS' });
   const r1 = spawnSync(process.execPath, ['scripts/getstudy-ai.mjs', 'eval-digest'], { encoding: 'utf8', timeout: 20000, env });
   const r2 = spawnSync(process.execPath, ['scripts/getstudy-ai.mjs', 'eval-digest'], { encoding: 'utf8', timeout: 20000, env });
   assert.equal(r1.status, 0, r1.stderr);
@@ -204,7 +260,7 @@ test('CLI eval-digest emits deterministic, secret-free Studio governance attesta
 });
 
 test('CLI l4-readiness verifies local Postgres posture cleanly and keeps goNoGo NO_GO', () => {
-  const env = { ...process.env, OPENROUTER_API_KEY: 'NEVER_PRINT_THIS' };
+  const env = buildInheritedTargetEnv(target, { ...process.env, OPENROUTER_API_KEY: 'NEVER_PRINT_THIS' });
   const r1 = spawnSync(process.execPath, ['scripts/getstudy-ai.mjs', 'l4-readiness'], { encoding: 'utf8', timeout: 25000, env });
   const r2 = spawnSync(process.execPath, ['scripts/getstudy-ai.mjs', 'l4-readiness'], { encoding: 'utf8', timeout: 25000, env });
   assert.equal(r1.status, 0, r1.stderr);

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getstudy.app/contracts/embedding-service.schema.json",
+  "title": "GetStudy Query Embedding Service Contract (v1)",
+  "description": "Authenticated POST /embed contract (`Authorization: Bearer <token>`, `redirect: error`) for self-hosted multilingual-e5-small inference (Python or future Rust/ONNX service).",
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "object",
+      "required": ["question"],
+      "additionalProperties": false,
+      "properties": {
+        "question": { "type": "string", "minLength": 1, "maxLength": 2000 }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": ["embedding", "space"],
+      "additionalProperties": false,
+      "properties": {
+        "space": { "const": "multilingual-e5-small:v1:384" },
+        "embedding": {
+          "type": "array",
+          "minItems": 384,
+          "maxItems": 384,
+          "items": { "type": "number" }
+        }
+      }
+    }
+  },
+  "required": ["request", "response"],
+  "additionalProperties": false
+}

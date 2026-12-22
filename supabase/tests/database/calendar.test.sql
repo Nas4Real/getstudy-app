@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(17);
+select plan(28);
 
 insert into auth.users (id) values
   ('00000000-0000-4000-8000-000000000011'),
@@ -105,9 +105,83 @@ select is(
   jsonb_array_length(public.get_calendar_dashboard() -> 'upcomingExams'),
   0, 'Dashboard does not expose exams from another account'
 );
+select throws_ok($$
+  select public.save_session_notes(null, array['Intrusion'], 0)
+$$, '22023', null, 'Saving session notes with a null event id is rejected');
 select ok(
   not has_function_privilege('anon', 'public.list_calendar_events(date,date)', 'EXECUTE'),
   'Anonymous callers cannot read the calendar'
+);
+select ok(
+  not has_function_privilege('anon', 'public.save_session_notes(uuid,text[],integer)', 'EXECUTE'),
+  'Anonymous callers cannot save session notes'
+);
+
+-- Switch back to owner to verify optimistic locking, bounds, and direct-update block on session notes
+set local "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000011';
+select set_config('getstudy.notes_event_id', (select id::text from public.calendar_events where title = 'Today class' limit 1), true);
+
+select throws_ok($$
+  update public.calendar_events set notes = array['Bypass'] where id = current_setting('getstudy.notes_event_id')::uuid
+$$, '42501', null, 'Direct unversioned note updates are revoked from authenticated clients');
+
+select is(
+  public.save_session_notes(current_setting('getstudy.notes_event_id')::uuid, array['Note A'], 0),
+  '{"notes": ["Note A"], "status": "saved", "notesVersion": 1}'::jsonb,
+  'Owner can save notes at expected version 0 and advances version to 1'
+);
+
+select is(
+  public.save_session_notes(current_setting('getstudy.notes_event_id')::uuid, array['Note B'], 0),
+  '{"notes": ["Note A"], "status": "conflict", "notesVersion": 1}'::jsonb,
+  'Stale tab saving at version 0 gets conflict with newer server notes and does not overwrite'
+);
+
+select is(
+  public.save_session_notes(current_setting('getstudy.notes_event_id')::uuid, array[]::text[], 1),
+  '{"notes": [], "status": "saved", "notesVersion": 2}'::jsonb,
+  'Owner can clear notes to an empty array at the current version'
+);
+
+select is(
+  public.save_session_notes(
+    current_setting('getstudy.notes_event_id')::uuid,
+    (select array_agg('Note ' || g::text) from generate_series(1, 50) g),
+    2
+  ) ->> 'status',
+  'saved',
+  'Exactly 50 notes are accepted at the boundary'
+);
+
+select throws_ok($$
+  select public.save_session_notes(
+    current_setting('getstudy.notes_event_id')::uuid,
+    (select array_agg('Note ' || g::text) from generate_series(1, 51) g),
+    3
+  )
+$$, '23514', null, '51 notes are rejected by calendar_notes_valid');
+
+select throws_ok($$
+  select public.save_session_notes(
+    current_setting('getstudy.notes_event_id')::uuid,
+    array[repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600), repeat('é', 600)],
+    3
+  )
+$$, '23514', null, 'Notes exceeding the 16KB column size limit are rejected');
+
+-- Cross-account RPC call with an explicit foreign event UUID returns not_found and leaves notes intact
+set local "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000012';
+select is(
+  public.save_session_notes(current_setting('getstudy.notes_event_id')::uuid, array['Attack'], 3),
+  '{"status": "not_found"}'::jsonb,
+  'Another student targeting an explicit foreign event UUID gets not_found'
+);
+
+set local "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000011';
+select is(
+  (select notes_version from public.calendar_events where id = current_setting('getstudy.notes_event_id')::uuid),
+  3,
+  'Owner notes_version remains unchanged after rejected cross-account save'
 );
 
 select * from finish();

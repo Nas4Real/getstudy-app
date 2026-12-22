@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlparse
 from urllib.request import Request, build_opener
 from uuid import UUID, uuid4
@@ -28,7 +28,9 @@ from parser_sandbox import DockerDocumentParser, EXTRACTION_TIMEOUT_SECONDS, Pdf
 POLL_SECONDS = 5.0
 MAX_BACKOFF_SECONDS = 60.0
 HEARTBEAT_INTERVAL_SECONDS = 30.0
-MAX_STAGED_BATCH_BYTES = 9_000_000  # Strictly below 10 MB RPC payload ceiling (§06.1)
+MAX_STAGED_BATCH_BYTES = 4_000_000  # Strictly below 4 MB staged RPC limit
+MAX_STAGED_PASSAGES_BYTES = 1_900_000  # Strictly below 2 MB passages JSON limit
+DEFAULT_LEASE_RENEW_INTERVAL_SECONDS = 45.0
 VISION_PAGE_INDEX_EST_MICRO_USD = 250
 VISUAL_EMBED_EST_MICRO_USD = 60
 VISION_EMBED_MODEL_ID = "nvidia/nemotron-3.5-embed-1b"
@@ -159,13 +161,21 @@ def build_vision_page_index_hooks(
     }
 
 
-def batch_staged_payloads(passages, embeddings=None, *, max_batch_bytes=MAX_STAGED_BATCH_BYTES):
+def batch_staged_payloads(
+    passages,
+    embeddings=None,
+    *,
+    max_batch_bytes=MAX_STAGED_BATCH_BYTES,
+    max_passages_bytes=MAX_STAGED_PASSAGES_BYTES,
+):
     """
     Splits passages + optional high-dimensional vectors (384d/768d/1536d/2048d) into staged JSON
-    batches strictly below `max_batch_bytes` (< 10 MB RPC ceiling from V8.3 §06.1).
+    batches strictly below `max_batch_bytes` AND `max_passages_bytes`.
     """
     if max_batch_bytes < 4096 or max_batch_bytes > 10_000_000:
         raise ValueError("max_batch_bytes must be between 4096 and 10000000")
+    if max_passages_bytes < 4096 or max_passages_bytes > max_batch_bytes:
+        max_passages_bytes = min(max_batch_bytes, MAX_STAGED_PASSAGES_BYTES)
     if embeddings is not None and len(embeddings) != len(passages):
         raise ValueError("embeddings length must match passages length")
     if not passages:
@@ -175,6 +185,7 @@ def batch_staged_payloads(passages, embeddings=None, *, max_batch_bytes=MAX_STAG
     cur_p = []
     cur_e = [] if embeddings is not None else None
     cur_bytes = 64  # envelope overhead
+    cur_p_bytes = 32
 
     for idx, passage in enumerate(passages):
         p_bytes = len(json.dumps(passage, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
@@ -184,21 +195,63 @@ def batch_staged_payloads(passages, embeddings=None, *, max_batch_bytes=MAX_STAG
             else 0
         )
         item_bytes = p_bytes + e_bytes + 4
-        if item_bytes + 64 > max_batch_bytes:
+        if item_bytes + 64 > max_batch_bytes or p_bytes + 32 > max_passages_bytes:
             raise ValueError(f"single passage/embedding at index {idx} exceeds max_batch_bytes ({item_bytes})")
-        if cur_p and (cur_bytes + item_bytes > max_batch_bytes):
+        if cur_p and (cur_bytes + item_bytes > max_batch_bytes or cur_p_bytes + p_bytes + 2 > max_passages_bytes):
             batches.append({"passages": cur_p, "embeddings": cur_e, "approx_bytes": cur_bytes})
             cur_p = []
             cur_e = [] if embeddings is not None else None
             cur_bytes = 64
+            cur_p_bytes = 32
         cur_p.append(passage)
         if cur_e is not None:
             cur_e.append(embeddings[idx])
         cur_bytes += item_bytes
+        cur_p_bytes += p_bytes + 2
 
     if cur_p:
         batches.append({"passages": cur_p, "embeddings": cur_e, "approx_bytes": cur_bytes})
     return batches
+
+
+class _JobLeaseRenewer:
+    """Renews a PGMQ job lease on a background timer during slow OCR/PDF extraction.
+
+    Deliberately waits `interval_seconds` before the first renewal tick so normal short
+    extractions add zero extra RPCs (preserving existing single-job call counts).
+    """
+
+    def __init__(self, indexer, job, interval_seconds=DEFAULT_LEASE_RENEW_INTERVAL_SECONDS):
+        self.indexer = indexer
+        self.job = job
+        self.interval = max(0.01, float(interval_seconds))
+        self.lease_lost = False
+        self._stop = threading.Event()
+        self._thread = None
+
+    def _run(self):
+        while not self._stop.wait(self.interval):
+            try:
+                self.indexer.renew_job(self.job)
+            except PdfLeaseLost:
+                self.lease_lost = True
+                return
+            except (OSError, ValueError) as exc:
+                print(f"Transient lease renewal error for job {self.job.get('job_id')}: {exc}", file=sys.stderr, flush=True)
+
+    def __enter__(self):
+        if self.job is not None:
+            self._thread = threading.Thread(target=self._run, name="pdf-lease-renewer", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+        if exc_type is None and self.lease_lost:
+            raise PdfLeaseLost("Lease lost during document extraction")
+        return False
 
 
 def make_worker_id():
@@ -235,10 +288,75 @@ def compute_queue_wait_ms(enqueued_at_iso, *, now_utc=None):
         return None
 
 
+_SAFE_WORKER_LOG_KEYS = frozenset({
+    "worker_id",
+    "correlation_id",
+    "job_id",
+    "document_id",
+    "attempt",
+    "retry_total",
+    "outcome",
+    "queue_wait_ms",
+    "process_ms",
+    "passage_count",
+    "error_code",
+    "consecutive_errors",
+    "previous_consecutive_errors",
+    "backoff_seconds",
+})
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+class SupabaseHttpError(ValueError):
+    """ValueError subclass preserving the upstream HTTP status code without leaking URLs."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = int(code)
+
+
+def classify_worker_exception(exc):
+    """Maps worker exceptions to strictly bounded zero-PII error codes (never raw URLs/messages)."""
+    if isinstance(exc, (HTTPError, SupabaseHttpError)):
+        code = getattr(exc, "code", 0) or 0
+        if code in (401, 403, 429):
+            return f"http_{code}"
+        if 400 <= code < 500:
+            return "http_4xx"
+        if 500 <= code < 600:
+            return "http_5xx"
+        return "http_error"
+    if isinstance(exc, URLError) and isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+        return "timeout"
+    if isinstance(exc, (TimeoutError, socket.timeout, subprocess.TimeoutExpired)):
+        return "timeout"
+    if isinstance(exc, OSError):
+        return "connection_error"
+    if isinstance(exc, ValueError):
+        return "invalid_response"
+    return "runtime_error"
+
+
+def classify_worker_outcome(error_code):
+    if error_code == "timeout":
+        return "timeout"
+    if error_code in ("http_401", "http_403", "http_429"):
+        return "denied"
+    return "unavailable"
+
+
 def log_worker_event(event, *, stream=None, **fields):
-    record = {"ts": datetime.now(timezone.utc).isoformat(), "event": event}
+    safe_event = event if isinstance(event, str) and _SAFE_TOKEN_RE.match(event) else "worker_event"
+    record = {"ts": datetime.now(timezone.utc).isoformat(), "event": safe_event}
     for key, value in fields.items():
-        if value is not None:
+        if value is None or key not in _SAFE_WORKER_LOG_KEYS:
+            continue
+        if isinstance(value, str):
+            cleaned = _CONTROL_RE.sub("", value).strip()
+            if not _SAFE_TOKEN_RE.match(cleaned):
+                continue
+            record[key] = cleaned
+        elif isinstance(value, (int, float, bool)):
             record[key] = value
     target = stream if stream is not None else sys.stdout
     print(json.dumps(record, ensure_ascii=False, separators=(",", ":")), file=target, flush=True)
@@ -298,7 +416,7 @@ def extract_in_subprocess(file_bytes, mime_type=PDF_MIME, *, include_pages=False
 
 
 class SupabaseIndexer:
-    def __init__(self, origin, key, embedding_model=None, *, extractor=None):
+    def __init__(self, origin, key, embedding_model=None, *, extractor=None, lease_renew_interval=DEFAULT_LEASE_RENEW_INTERVAL_SECONDS):
         origin, local = supabase_origin(origin)
         if not key:
             raise ValueError("Set SUPABASE_INDEXER_KEY to the worker's Supabase key")
@@ -311,6 +429,7 @@ class SupabaseIndexer:
         self.origin = origin
         self.extract = extractor
         self.embedding_model = embedding_model
+        self.lease_renew_interval = lease_renew_interval
         self.headers = {"apikey": key}
         if not key.startswith("sb_"):
             self.headers["Authorization"] = "Bearer " + key
@@ -330,8 +449,12 @@ class SupabaseIndexer:
             with self.opener.open(request, timeout=30) as response:
                 result = response.read(max_bytes + 1)
         except HTTPError as exc:
+            status_code = exc.code
             exc.close()
-            raise ValueError(f"Supabase returned HTTP {exc.code} for {request.get_method()} {path}") from None
+            raise SupabaseHttpError(
+                status_code,
+                f"Supabase returned HTTP {status_code} for {request.get_method()} {path}",
+            ) from None
         except http.client.HTTPException as exc:
             raise OSError(f"HTTP transport error for {request.get_method()} {path}: {exc}") from None
         if len(result) > max_bytes:
@@ -366,7 +489,8 @@ class SupabaseIndexer:
         )
         if job:
             self.renew_job(job)
-        extraction = self.extract(file_bytes, source["mime_type"])
+        with _JobLeaseRenewer(self, job, interval_seconds=self.lease_renew_interval):
+            extraction = self.extract(file_bytes, source["mime_type"])
         passages = extraction["passages"] if isinstance(extraction, dict) else extraction
         if job:
             self.renew_job(job)
@@ -383,6 +507,51 @@ class SupabaseIndexer:
                 embeddings.extend(embed_text(self.embedding_model, texts[first:first + 16], "passage: "))
 
         if job:
+            passages_bytes = len(json.dumps(passages, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+            embeddings_bytes = (
+                len(json.dumps(embeddings, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+                if embeddings is not None
+                else 0
+            )
+            if passages_bytes > MAX_STAGED_PASSAGES_BYTES or (passages_bytes + embeddings_bytes) > MAX_STAGED_BATCH_BYTES:
+                batches = batch_staged_payloads(
+                    passages,
+                    embeddings,
+                    max_batch_bytes=MAX_STAGED_BATCH_BYTES,
+                    max_passages_bytes=MAX_STAGED_PASSAGES_BYTES,
+                )
+                for batch_index, batch in enumerate(batches):
+                    staged = json.loads(self.request(
+                        "/rest/v1/rpc/stage_pdf_index_batch",
+                        payload={
+                            "p_job_id": job["job_id"],
+                            "p_attempt": job["attempt"],
+                            "p_batch_index": batch_index,
+                            "p_passages": batch["passages"],
+                            "p_embeddings": batch["embeddings"],
+                        },
+                        max_payload=4_500_000,
+                    ))
+                    if staged is None:
+                        raise PdfLeaseLost("Lease no longer held")
+                commit_payload = {
+                    "p_job_id": job["job_id"],
+                    "p_attempt": job["attempt"],
+                }
+                if isinstance(extraction, dict):
+                    commit_payload.update(
+                        p_source_sha256=sha256(file_bytes).hexdigest(),
+                        p_pages=extraction["pages"],
+                    )
+                published = json.loads(self.request(
+                    "/rest/v1/rpc/commit_staged_pdf_evidence_job",
+                    payload=commit_payload,
+                    max_payload=4_500_000,
+                ))
+                if published is None:
+                    raise PdfLeaseLost("Lease no longer held")
+                return published
+
             endpoint = "/rest/v1/rpc/publish_pdf_index_job"
             payload = {
                 "p_job_id": job["job_id"],
@@ -427,7 +596,14 @@ class SupabaseIndexer:
                 "p_pid": os.getpid(),
             })
         except (ValueError, OSError) as exc:
-            log_worker_event("worker_heartbeat_error", stream=sys.stderr, worker_id=worker_id, detail=str(exc)[:160])
+            err_code = classify_worker_exception(exc)
+            log_worker_event(
+                "worker_heartbeat_error",
+                stream=sys.stderr,
+                worker_id=worker_id,
+                outcome=classify_worker_outcome(err_code),
+                error_code=err_code,
+            )
 
     def record_metric(
         self,
@@ -455,7 +631,14 @@ class SupabaseIndexer:
                 "p_worker_id": worker_id,
             })
         except (ValueError, OSError) as exc:
-            log_worker_event("worker_metric_error", stream=sys.stderr, job_id=job_id, detail=str(exc)[:160])
+            err_code = classify_worker_exception(exc)
+            log_worker_event(
+                "worker_metric_error",
+                stream=sys.stderr,
+                job_id=job_id,
+                outcome=classify_worker_outcome(err_code),
+                error_code=err_code,
+            )
 
     def get_health(self):
         return json.loads(self.request("/rest/v1/rpc/get_pdf_index_health", payload={}, max_bytes=262144))
@@ -543,14 +726,18 @@ def process_next_job(indexer, *, worker_id=None, heartbeat_interval=HEARTBEAT_IN
                 error_code = "lease_lost"
 
     process_ms = max(0, int((time.monotonic() - started_monotonic) * 1000))
+    correlation_id = str(uuid4())
+    retry_total = max(0, int(job["attempt"]) - 1)
     stream = sys.stdout if metric_outcome in ("published", "source_unavailable") else sys.stderr
     log_worker_event(
         "pdf_job_completed",
         stream=stream,
         worker_id=worker_id,
+        correlation_id=correlation_id,
         job_id=job["job_id"],
         document_id=job["document_id"],
         attempt=job["attempt"],
+        retry_total=retry_total,
         outcome=metric_outcome,
         queue_wait_ms=queue_wait_ms,
         process_ms=process_ms,
@@ -569,9 +756,11 @@ def process_next_job(indexer, *, worker_id=None, heartbeat_interval=HEARTBEAT_IN
         worker_id=worker_id,
     )
     return {
+        "correlation_id": correlation_id,
         "job_id": job["job_id"],
         "document_id": job["document_id"],
         "attempt": job["attempt"],
+        "retry_total": retry_total,
         "outcome": metric_outcome,
         "queue_wait_ms": queue_wait_ms,
         "process_ms": process_ms,
@@ -675,6 +864,13 @@ def run_worker(
                 break
             try:
                 result = process_next_job(indexer, worker_id=effective_worker_id, heartbeat_interval=heartbeat_interval)
+                if consecutive_errors > 0:
+                    log_worker_event(
+                        "pdf_worker_recovered",
+                        worker_id=effective_worker_id,
+                        outcome="recovered",
+                        previous_consecutive_errors=consecutive_errors,
+                    )
                 consecutive_errors = 0
                 if result:
                     jobs_handled += 1
@@ -707,13 +903,15 @@ def run_worker(
                 delay = compute_backoff_seconds(
                     consecutive_errors, base=poll_seconds, cap=max_backoff_seconds
                 )
+                err_code = classify_worker_exception(exc)
                 log_worker_event(
                     "pdf_worker_poll_error",
                     stream=sys.stderr,
                     worker_id=effective_worker_id,
+                    outcome=classify_worker_outcome(err_code),
                     consecutive_errors=consecutive_errors,
                     backoff_seconds=delay,
-                    detail=str(exc)[:160],
+                    error_code=err_code,
                 )
                 indexer.record_heartbeat(
                     effective_worker_id,

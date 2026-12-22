@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(26);
+select plan(31);
 
 insert into auth.users (id) values
   ('00000000-0000-4000-8000-000000000031'),
@@ -155,6 +155,52 @@ select results_eq(
   $$select subject_name from public.library_documents$$,
   $$values ('Math'::text)$$,
   'Published files are searchable by their subject'
+);
+
+-- Seed 1,050 additional folders + a nested child beyond folder #1,000 to verify complete server-side paths
+insert into public.document_folders (name)
+select 'Archive ' || lpad(g::text, 4, '0') from generate_series(1, 1050) g;
+
+insert into public.document_folders (name, parent_id)
+select 'Deep Exam Notes', id from public.document_folders where name = 'Archive 1050';
+
+select results_eq(
+  $$select full_path from public.list_document_folder_paths(p_search => 'Deep Exam Notes', p_limit => 10)$$,
+  $$values ('Documents / Archive 1050 / Deep Exam Notes'::text)$$,
+  'Folder path RPC resolves full ancestry for nested folders beyond 1,000 rows'
+);
+
+select is(
+  (
+    with page1 as (
+      select * from public.list_document_folder_paths(p_limit => 100)
+    ),
+    last_row as (
+      select full_path, id from page1 offset 99 limit 1
+    ),
+    page2 as (
+      select p.* from last_row lr,
+      lateral public.list_document_folder_paths(p_limit => 100, p_cursor_path => lr.full_path, p_cursor_id => lr.id) p
+    )
+    select (select count(*)::int from page2) + (select count(*)::int from (select id from page1 intersect select id from page2) dupes) * 1000
+  ),
+  100,
+  'Keyset pagination over >1,000 folders returns full next page with zero duplicates'
+);
+
+select throws_ok($$
+  select * from public.list_document_folder_paths(p_cursor_path => 'Documents / Archive 0001')
+$$, '22023', null, 'Incomplete folder path pagination cursor is rejected');
+
+set local "request.jwt.claim.sub" = '00000000-0000-4000-8000-000000000032';
+select is_empty(
+  $$select id from public.list_document_folder_paths(p_search => 'Archive')$$,
+  'Another student cannot read owner folder paths via list_document_folder_paths'
+);
+
+select ok(
+  not has_function_privilege('anon', 'public.list_document_folder_paths(text,integer,text,uuid)', 'EXECUTE'),
+  'Anonymous callers cannot call list_document_folder_paths'
 );
 reset role;
 

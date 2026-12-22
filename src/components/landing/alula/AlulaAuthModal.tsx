@@ -1,7 +1,7 @@
 import { browserSupabase } from '@/lib/supabase/client';
 import { Dialog } from '../../common/Dialog';
 import React, { useState, useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { LazyMotion, MotionConfig, domAnimation, m, AnimatePresence } from 'framer-motion';
 import {
   X,
   Eye,
@@ -23,8 +23,6 @@ interface AlulaAuthModalProps {
   onSuccess: (mode: 'signin' | 'signup') => void;
 }
 
-const JAKARTA_FONT = '"Plus Jakarta Sans", sans-serif';
-
 export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   isOpen,
   initialMode = 'signin',
@@ -38,29 +36,53 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   const [name, setName] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [oauthLoading, setOauthLoading] = useState(false);
   const [resetSent, setResetSent] = useState(false);
-  const [error, setError] = useState(() =>
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('auth') === 'expired'
-      ? 'This link expired or was opened in a different browser. Request a new link and open it here.'
-      : '',
-  );
+  const [error, setError] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    const authParam = new URLSearchParams(window.location.search).get('auth');
+    if (authParam === 'expired') {
+      return 'This link expired or was opened in a different browser. Request a new link and open it here.';
+    }
+    if (authParam === 'cancelled') {
+      return 'Google sign-in was cancelled. You can try again or continue with email.';
+    }
+    return '';
+  });
   const [confirmation, setConfirmation] = useState(false);
+  const modalSyncKey = `${isOpen ? 'open' : 'closed'}:${initialMode}`;
+  const [prevModalSyncKey, setPrevModalSyncKey] = useState(modalSyncKey);
 
-  useEffect(() => {
+  if (prevModalSyncKey !== modalSyncKey) {
+    setPrevModalSyncKey(modalSyncKey);
     if (!isOpen) {
       setConfirmation(false);
       setResetSent(false);
       setPassword('');
       setShowPassword(false);
+      setIsLoading(false);
+      setOauthLoading(false);
       setError('');
-      return;
+    } else {
+      setMode(initialMode);
+      setConfirmation(false);
+      setResetSent(false);
+      setPassword('');
+      setShowPassword(false);
+      setIsLoading(false);
+      setOauthLoading(false);
     }
-    setMode(initialMode);
-    setConfirmation(false);
-    setResetSent(false);
-    setPassword('');
-    setShowPassword(false);
-  }, [isOpen, initialMode]);
+  }
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handlePageShow = () => {
+      setIsLoading(false);
+      setOauthLoading(false);
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, [isOpen]);
 
   const switchMode = (newMode: AuthMode) => {
     if (isLoading || newMode === mode) return;
@@ -119,6 +141,41 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     }
   }
 
+  async function handleGoogleAuth() {
+    if (isLoading || confirmation) return;
+    setError('');
+    setIsLoading(true);
+    setOauthLoading(true);
+    try {
+      const { auth } = browserSupabase();
+      const next = mode === 'signup' ? '/onboarding' : '/dashboard';
+      const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`;
+      const { data, error: oauthError } = await auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo,
+          queryParams: {
+            prompt: 'select_account',
+          },
+        },
+      });
+      if (oauthError) throw oauthError;
+      if (!data?.url) {
+        setIsLoading(false);
+        setOauthLoading(false);
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message.toLowerCase() : '';
+      if (message.includes('provider is not enabled') || message.includes('unsupported provider')) {
+        setError('Google sign-in is not enabled on this Supabase project yet.');
+      } else {
+        setError('Could not start Google sign-in. Please try again.');
+      }
+      setIsLoading(false);
+      setOauthLoading(false);
+    }
+  }
+
   const viewVariants = {
     enter: (dir: number) => ({
       x: dir > 0 ? 28 : dir < 0 ? -28 : 0,
@@ -145,27 +202,28 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
 
   return (
     <Dialog label="Account access" onClose={close}>
+    <MotionConfig reducedMotion="user">
+    <LazyMotion features={domAnimation} strict>
     <AnimatePresence>
       {isOpen && (
         <div data-landing="true" data-lenis-prevent className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-5 md:p-6 overflow-y-auto">
           {/* Ambient Deep Frosted Backdrop (Obsidian Black) */}
-          <motion.div
+          <m.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.16 }}
             onClick={close}
-            className="fixed inset-0 bg-black/90 backdrop-blur-md transform-gpu will-change-opacity"
+            className="fixed inset-0 bg-black/90"
             aria-hidden="true"
           />
 
           {/* Elevated & Spacious Modal Card (Pure Obsidian Black - 60fps GPU Composited) */}
-          <motion.div
+          <m.div
             initial={{ opacity: 0, scale: 0.97, y: 12 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            style={{ fontFamily: JAKARTA_FONT }}
             className="relative w-full max-w-[500px] rounded-3xl bg-black border border-white/[0.1] shadow-[0_32px_96px_rgba(0,0,0,0.98),inset_0_1px_0_0_rgba(255,255,255,0.08)] transform-gpu p-6 sm:p-8 md:p-10 z-10 overflow-hidden my-auto text-center font-jakarta"
           >
             {/* Top Specular Rim Reflection */}
@@ -188,7 +246,7 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
             {confirmation && <p role="status" className="my-4 text-sm text-emerald-300">Check your email and open the confirmation link in this browser.</p>}
             <div className="relative w-full overflow-hidden">
               <AnimatePresence mode="popLayout" custom={direction} initial={false}>
-                <motion.div
+                <m.div
                   key={mode}
                   custom={direction}
                   variants={viewVariants}
@@ -196,14 +254,13 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                   animate="center"
                   exit="exit"
                   transition={viewTransition}
-                  className="w-full transform-gpu will-change-transform flex flex-col text-center"
+                  className="w-full flex flex-col text-center"
                 >
                   {/* === SIGN IN VIEW === */}
                   {mode === 'signin' && (
                     <>
                       {/* Editorial Title */}
                       <h2
-                        style={{ fontFamily: JAKARTA_FONT }}
                         className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
                       >
                         Welcome back to your <br />
@@ -214,11 +271,41 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
 
                       {/* Editorial Subtitle */}
                       <p
-                        style={{ fontFamily: JAKARTA_FONT }}
                         className="text-[14.5px] sm:text-[15.5px] text-zinc-300 font-normal leading-relaxed mb-6 max-w-sm sm:max-w-md mx-auto font-jakarta"
                       >
                         All your thoughts, right where you left them.
                       </p>
+
+                      {/* Full-Width Google OAuth Button */}
+                      <div className="mb-6">
+                        <button
+                          type="button"
+                          onClick={() => void handleGoogleAuth()}
+                          disabled={isLoading || confirmation}
+                          className="h-13 sm:h-14 w-full rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] hover:border-white/25 focus-visible:outline-none focus-visible:border-white/40 focus-visible:ring-1 focus-visible:ring-white/20 text-white text-[15px] sm:text-base font-semibold font-jakarta transition-all duration-150 inline-flex items-center justify-center gap-3 cursor-pointer active:scale-[0.99] disabled:opacity-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_3px_rgba(0,0,0,0.5)] hover:shadow-[0_4px_20px_rgba(255,255,255,0.06)] group"
+                        >
+                          {oauthLoading ? (
+                            <div className="w-4.5 h-4.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                          ) : (
+                            <GoogleIcon />
+                          )}
+                          <span className="font-jakarta font-semibold group-hover:text-white transition-colors duration-150">
+                            Continue with Google
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Hairline Divider */}
+                      <div className="relative mb-6 flex items-center justify-center">
+                        <div className="absolute inset-0 flex items-center">
+                          <div className="w-full border-t border-white/[0.08]" />
+                        </div>
+                        <span
+                          className="relative bg-black px-4 text-sm sm:text-[14.5px] text-zinc-400 font-medium font-jakarta"
+                        >
+                          or continue with email
+                        </span>
+                      </div>
 
                       {/* Sign In Form */}
                       <form onSubmit={handleSubmit} className="flex flex-col gap-4 text-left font-jakarta">
@@ -226,7 +313,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                         <div className="group">
                           <label
                             htmlFor="signin-email"
-                            style={{ fontFamily: JAKARTA_FONT }}
                             className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
                           >
                             Email address
@@ -240,7 +326,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                               value={email}
                               onChange={(e) => setEmail(e.target.value)}
                               placeholder="name@example.com"
-                              style={{ fontFamily: JAKARTA_FONT }}
                               className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-4 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
                             />
                           </div>
@@ -251,7 +336,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                           <div className="flex items-center justify-between mb-2.5">
                             <label
                               htmlFor="signin-password"
-                              style={{ fontFamily: JAKARTA_FONT }}
                               className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 font-jakarta tracking-tight transition-colors duration-150"
                             >
                               Password
@@ -259,7 +343,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                             <button
                               type="button"
                               onClick={() => switchMode('forgot')}
-                              style={{ fontFamily: JAKARTA_FONT }}
                               className="text-xs sm:text-[13.5px] font-medium text-zinc-400 hover:text-white focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 rounded px-1 transition-colors duration-150 cursor-pointer font-jakarta"
                             >
                               Forgot password?
@@ -274,7 +357,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                               value={password}
                               onChange={(e) => setPassword(e.target.value)}
                               placeholder="Enter your password"
-                              style={{ fontFamily: JAKARTA_FONT }}
                               className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-12 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
                             />
                             <button
@@ -296,14 +378,13 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                         <button
                           type="submit"
                           disabled={isLoading || confirmation}
-                          style={{ fontFamily: JAKARTA_FONT }}
                           className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                         >
-                          {isLoading ? (
+                          {isLoading && !oauthLoading ? (
                             <div className="w-4.5 h-4.5 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
                           ) : (
                             <>
-                              <span style={{ fontFamily: JAKARTA_FONT }} className="font-jakarta font-bold">
+                              <span className="font-jakarta font-bold">
                                 Sign in
                               </span>
                               <ArrowRight className="w-4.5 h-4.5 stroke-[2.4] text-zinc-950 group-hover:translate-x-0.5 transition-transform duration-150" />
@@ -315,14 +396,12 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                       {/* Footer Switch */}
                       <div className="mt-6 pt-5 border-t border-white/[0.08] text-center">
                         <p
-                          style={{ fontFamily: JAKARTA_FONT }}
                           className="text-sm sm:text-[14.5px] text-zinc-300 font-jakarta"
                         >
                           Don&apos;t have an account?{' '}
                           <button
                             type="button"
                             onClick={() => switchMode('signup')}
-                            style={{ fontFamily: JAKARTA_FONT }}
                             className="font-bold text-white hover:text-zinc-200 hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 rounded px-1 transition-all cursor-pointer font-jakarta"
                           >
                             Create an account →
@@ -337,7 +416,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                     <>
                       {/* Editorial Title */}
                       <h2
-                        style={{ fontFamily: JAKARTA_FONT }}
                         className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
                       >
                         Build your personal <br />
@@ -348,19 +426,49 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
 
                       {/* Editorial Subtitle */}
                       <p
-                        style={{ fontFamily: JAKARTA_FONT }}
                         className="text-[14.5px] sm:text-[15.5px] text-zinc-300 font-normal leading-relaxed mb-6 max-w-sm sm:max-w-md mx-auto font-jakarta"
                       >
                         Your thoughts, memory, and schedule in sync.
                       </p>
 
                       {!confirmation && (
-                      <form onSubmit={handleSubmit} className="flex flex-col gap-4 text-left font-jakarta">
+                        <>
+                          {/* Full-Width Google OAuth Button */}
+                          <div className="mb-6">
+                            <button
+                              type="button"
+                              onClick={() => void handleGoogleAuth()}
+                              disabled={isLoading || confirmation}
+                              className="h-13 sm:h-14 w-full rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] hover:border-white/25 focus-visible:outline-none focus-visible:border-white/40 focus-visible:ring-1 focus-visible:ring-white/20 text-white text-[15px] sm:text-base font-semibold font-jakarta transition-all duration-150 inline-flex items-center justify-center gap-3 cursor-pointer active:scale-[0.99] disabled:opacity-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_3px_rgba(0,0,0,0.5)] hover:shadow-[0_4px_20px_rgba(255,255,255,0.06)] group"
+                            >
+                              {oauthLoading ? (
+                                <div className="w-4.5 h-4.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                              ) : (
+                                <GoogleIcon />
+                              )}
+                              <span className="font-jakarta font-semibold group-hover:text-white transition-colors duration-150">
+                                Continue with Google
+                              </span>
+                            </button>
+                          </div>
+
+                          {/* Hairline Divider */}
+                          <div className="relative mb-6 flex items-center justify-center">
+                            <div className="absolute inset-0 flex items-center">
+                              <div className="w-full border-t border-white/[0.08]" />
+                            </div>
+                            <span
+                              className="relative bg-black px-4 text-sm sm:text-[14.5px] text-zinc-400 font-medium font-jakarta"
+                            >
+                              or continue with email
+                            </span>
+                          </div>
+
+                          <form onSubmit={handleSubmit} className="flex flex-col gap-4 text-left font-jakarta">
                         {/* Full Name Field */}
                         <div className="group">
                           <label
                             htmlFor="signup-name"
-                            style={{ fontFamily: JAKARTA_FONT }}
                             className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
                           >
                             Full name
@@ -374,7 +482,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                               value={name}
                               onChange={(e) => setName(e.target.value)}
                               placeholder="Alex Morgan"
-                              style={{ fontFamily: JAKARTA_FONT }}
                               className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-4 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
                             />
                           </div>
@@ -384,7 +491,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                         <div className="group">
                           <label
                             htmlFor="signup-email"
-                            style={{ fontFamily: JAKARTA_FONT }}
                             className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
                           >
                             Email address
@@ -398,7 +504,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                               value={email}
                               onChange={(e) => setEmail(e.target.value)}
                               placeholder="name@university.edu"
-                              style={{ fontFamily: JAKARTA_FONT }}
                               className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-4 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
                             />
                           </div>
@@ -408,7 +513,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                         <div className="group">
                           <label
                             htmlFor="signup-password"
-                            style={{ fontFamily: JAKARTA_FONT }}
                             className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
                           >
                             Password
@@ -422,7 +526,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                               value={password}
                               onChange={(e) => setPassword(e.target.value)}
                               placeholder="At least 12 characters"
-                              style={{ fontFamily: JAKARTA_FONT }}
                               className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-12 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
                             />
                             <button
@@ -444,33 +547,32 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                         <button
                           type="submit"
                           disabled={isLoading || confirmation}
-                          style={{ fontFamily: JAKARTA_FONT }}
                           className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                         >
-                          {isLoading ? (
+                          {isLoading && !oauthLoading ? (
                             <div className="w-4.5 h-4.5 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
                           ) : (
                             <>
-                              <span style={{ fontFamily: JAKARTA_FONT }} className="font-jakarta font-bold">
+                              <span className="font-jakarta font-bold">
                                 Create account & get started
                               </span>
                               <ArrowRight className="w-4.5 h-4.5 stroke-[2.4] text-zinc-950 group-hover:translate-x-0.5 transition-transform duration-150" />
                             </>
                           )}
                         </button>
-                      </form>)}
+                      </form>
+                        </>
+                      )}
 
                       {/* Footer Switch */}
                       <div className="mt-6 pt-5 border-t border-white/[0.08] text-center">
                         <p
-                          style={{ fontFamily: JAKARTA_FONT }}
                           className="text-sm sm:text-[14.5px] text-zinc-300 font-jakarta"
                         >
                           Already have an account?{' '}
                           <button
                             type="button"
                             onClick={() => switchMode('signin')}
-                            style={{ fontFamily: JAKARTA_FONT }}
                             className="font-bold text-white hover:text-zinc-200 hover:underline underline-offset-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 rounded px-1 transition-all cursor-pointer font-jakarta"
                           >
                             Sign in →
@@ -485,7 +587,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                     <>
                       {/* Editorial Title */}
                       <h2
-                        style={{ fontFamily: JAKARTA_FONT }}
                         className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
                       >
                         Recover your <br />
@@ -496,7 +597,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
 
                       {/* Editorial Subtitle */}
                       <p
-                        style={{ fontFamily: JAKARTA_FONT }}
                         className="text-[14.5px] sm:text-[15.5px] text-zinc-300 font-normal leading-relaxed mb-6 max-w-sm sm:max-w-md mx-auto font-jakarta"
                       >
                         Enter your email to receive a secure recovery link.
@@ -516,7 +616,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                           <div className="group">
                             <label
                               htmlFor="forgot-email"
-                              style={{ fontFamily: JAKARTA_FONT }}
                               className="block text-[14.5px] sm:text-[15.5px] font-bold text-zinc-300 group-focus-within:text-white group-hover:text-zinc-200 mb-2.5 font-jakarta tracking-tight transition-colors duration-150"
                             >
                               Email address
@@ -530,7 +629,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
                                 placeholder="name@example.com"
-                                style={{ fontFamily: JAKARTA_FONT }}
                                 className="auth-input w-full h-13 sm:h-14 rounded-2xl bg-black border border-white/[0.1] hover:border-white/25 hover:bg-white/[0.01] focus:border-white/50 focus:bg-white/[0.02] focus:ring-1 focus:ring-white/20 pl-12 pr-4 text-[15px] sm:text-base text-white placeholder:text-zinc-500 font-medium font-jakarta outline-none transition-all duration-150 shadow-[inset_0_1.5px_3px_rgba(0,0,0,0.5)]"
                               />
                             </div>
@@ -540,14 +638,13 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                           <button
                             type="submit"
                             disabled={isLoading || confirmation}
-                            style={{ fontFamily: JAKARTA_FONT }}
                             className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                           >
                             {isLoading ? (
                               <div className="w-4.5 h-4.5 border-2 border-zinc-950 border-t-transparent rounded-full animate-spin" />
                             ) : (
                               <>
-                                <span style={{ fontFamily: JAKARTA_FONT }} className="font-jakarta font-bold">
+                                <span className="font-jakarta font-bold">
                                   Send reset link
                                 </span>
                                 <ArrowRight className="w-4.5 h-4.5 stroke-[2.4] text-zinc-950 group-hover:translate-x-0.5 transition-transform duration-150" />
@@ -563,7 +660,6 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                           <button
                             type="button"
                             onClick={() => switchMode('signin')}
-                            style={{ fontFamily: JAKARTA_FONT }}
                             className="text-sm sm:text-[14.5px] text-zinc-300 hover:text-white font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 rounded px-2 py-1 transition-colors inline-flex items-center gap-1.5 font-jakarta"
                           >
                             <ArrowLeft className="w-4 h-4" />
@@ -573,13 +669,15 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                       )}
                     </>
                   )}
-                </motion.div>
+                </m.div>
               </AnimatePresence>
             </div>
-          </motion.div>
+          </m.div>
         </div>
       )}
     </AnimatePresence>
+    </LazyMotion>
+    </MotionConfig>
     </Dialog>
   );
 });
@@ -590,27 +688,54 @@ const SuccessResetMessage: React.FC<{ email: string; onBack: () => void }> = ({
   email,
   onBack,
 }) => (
-  <div style={{ fontFamily: JAKARTA_FONT }} className="flex flex-col items-center text-center py-6 font-jakarta">
+  <div className="flex flex-col items-center text-center py-6 font-jakarta">
     <div className="w-12 h-12 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mb-4">
       <Check className="w-6 h-6 stroke-[2.5]" />
     </div>
-    <h3 style={{ fontFamily: JAKARTA_FONT }} className="text-base font-bold text-white mb-1.5 font-jakarta">
+    <h3 className="text-base font-bold text-white mb-1.5 font-jakarta">
       Check your inbox
     </h3>
-    <p style={{ fontFamily: JAKARTA_FONT }} className="text-xs text-zinc-400 max-w-xs mb-6 font-jakarta">
+    <p className="text-xs text-zinc-400 max-w-xs mb-6 font-jakarta">
       If an account exists, a recovery link will arrive at{' '}
       <span className="text-zinc-200 font-medium">{email}</span>.
     </p>
     <button
       type="button"
       onClick={onBack}
-      style={{ fontFamily: JAKARTA_FONT }}
       className="inline-flex items-center gap-1.5 text-xs text-zinc-300 hover:text-white font-medium cursor-pointer transition-colors font-jakarta"
     >
       <ArrowLeft className="w-3.5 h-3.5" />
       <span>Back to Sign In</span>
     </button>
   </div>
+);
+
+const GoogleIcon: React.FC = () => (
+  <svg
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    className="w-5 h-5 shrink-0"
+    style={{ width: 20, height: 20 }}
+    aria-hidden="true"
+  >
+    <path
+      fill="#EA4335"
+      d="M12 5c1.6 0 3 .6 4.1 1.6l3.1-3.1C17.3 1.8 14.8 1 12 1 7.5 1 3.7 3.6 1.9 7.3l3.7 2.9C6.5 7.4 9 5 12 5z"
+    />
+    <path
+      fill="#4285F4"
+      d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.5h6.5c-.3 1.5-1.1 2.8-2.4 3.7l3.7 2.9c2.2-2 3.7-5 3.7-8.8z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.6 14.8c-.2-.7-.4-1.5-.4-2.3s.2-1.6.4-2.3L1.9 7.3C.7 9.7 0 12 0 14.5s.7 4.8 1.9 7.2l3.7-2.9z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 23c3.2 0 6-1.1 8-3l-3.7-2.9c-1.1.7-2.5 1.2-4.3 1.2-3 0-5.5-2-6.4-4.8L1.9 16.4C3.7 20.4 7.5 23 12 23z"
+    />
+  </svg>
 );
 
 AlulaAuthModal.displayName = 'AlulaAuthModal';

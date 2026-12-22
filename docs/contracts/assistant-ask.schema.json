@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getstudy.app/contracts/assistant-ask.schema.json",
+  "title": "GetStudy Assistant Ask HTTP Contract (v1)",
+  "description": "Wire contract for POST /api/assistant/ask (Cookie session or future Supabase JWKS Bearer gateway).",
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "object",
+      "required": ["question"],
+      "additionalProperties": false,
+      "properties": {
+        "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "documentId": { "type": "string", "format": "uuid" },
+        "chapterId": { "type": "string", "format": "uuid" },
+        "documentName": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "generate": { "type": "boolean" },
+        "clientRequestId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{8,128}$" }
+      }
+    },
+    "errorEnvelope": {
+      "type": "object",
+      "required": ["error"],
+      "additionalProperties": false,
+      "properties": {
+        "error": {
+          "type": "object",
+          "required": ["code"],
+          "additionalProperties": false,
+          "properties": {
+            "code": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "message": { "type": "string", "maxLength": 500 },
+            "details": { "type": "object" }
+          }
+        }
+      }
+    }
+  },
+  "required": ["request", "errorEnvelope"],
+  "additionalProperties": false
+}

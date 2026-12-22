@@ -1,6 +1,27 @@
-# Runs against the local GetStudy Supabase stack and removes its test account.
+# Runs against a verified local Supabase stack and removes its test accounts.
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
+$root = if ($env:GETSTUDY_TEST_WORKDIR) { $env:GETSTUDY_TEST_WORKDIR } else { Split-Path -Parent $PSScriptRoot }
+$projectId = if (Test-Path Env:GETSTUDY_TEST_PROJECT_ID) { $env:GETSTUDY_TEST_PROJECT_ID.Trim() } else { 'GetStudy' }
+if ($projectId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { throw "Invalid GETSTUDY_TEST_PROJECT_ID: '$projectId'" }
+$dbContainer = if (Test-Path Env:GETSTUDY_TEST_DB_CONTAINER) { $env:GETSTUDY_TEST_DB_CONTAINER.Trim() } else { "supabase_db_$projectId" }
+if ($dbContainer -ne "supabase_db_$projectId") { throw "Container $dbContainer does not match project $projectId" }
+$configTomlPath = Join-Path (Join-Path $root 'supabase') 'config.toml'
+if (!(Test-Path -LiteralPath $configTomlPath)) { throw "Missing Supabase config.toml at $configTomlPath" }
+$configMatch = [regex]::Match((Get-Content -Raw -LiteralPath $configTomlPath), '(?m)^\s*project_id\s*=\s*"([^"]+)"')
+if (!$configMatch.Success -or $configMatch.Groups[1].Value.Trim() -ne $projectId) {
+    throw "Refusing to run against Supabase workdir project '$($configMatch.Groups[1].Value)' (expected '$projectId')"
+}
+$api = if (Test-Path Env:GETSTUDY_TEST_API_URL) { $env:GETSTUDY_TEST_API_URL.Trim().TrimEnd('/') } else { 'http://127.0.0.1:55421' }
+$mail = if (Test-Path Env:GETSTUDY_TEST_MAILPIT_URL) { $env:GETSTUDY_TEST_MAILPIT_URL.Trim().TrimEnd('/') } else { 'http://127.0.0.1:55424' }
+$appBase = if (Test-Path Env:GETSTUDY_TEST_APP_URL) { $env:GETSTUDY_TEST_APP_URL.Trim().TrimEnd('/') } else { 'http://127.0.0.1:3000' }
+foreach ($u in @($api, $mail, $appBase)) {
+    if ($u -notmatch '^http://(127\.0\.0\.1|localhost):\d{4,5}$') { throw "Refusing non-loopback target URL: $u" }
+}
+$localEngine = if ($IsWindows) { 'npipe:////./pipe/dockerDesktopLinuxEngine' } else { 'unix:///var/run/docker.sock' }
+$prevDockerHost = $env:DOCKER_HOST
+$prevDockerContext = $env:DOCKER_CONTEXT
+$env:DOCKER_HOST = $localEngine
+$env:DOCKER_CONTEXT = ''
 Push-Location -LiteralPath $root
 try {
     if ($env:SUPABASE_CLI) {
@@ -13,12 +34,21 @@ try {
     $status = ($statusJson -join "`n") | ConvertFrom-Json
 } finally {
     Pop-Location
+    $env:DOCKER_HOST = $prevDockerHost
+    $env:DOCKER_CONTEXT = $prevDockerContext
 }
 
-$api = 'http://127.0.0.1:55421'
-$mail = 'http://127.0.0.1:55424'
 if ($status.API_URL -ne $api -or $status.MAILPIT_URL -ne $mail -or !$status.PUBLISHABLE_KEY) {
-    throw 'Expected the local GetStudy API and Mailpit'
+    throw "Expected local Supabase stack $api and Mailpit $mail (got $($status.API_URL) / $($status.MAILPIT_URL))"
+}
+if ($status.PROJECT_ID -and $status.PROJECT_ID -ne $projectId) {
+    throw "Refusing to run against Supabase project '$($status.PROJECT_ID)' (expected '$projectId')"
+}
+if ($status.DB_URL) {
+    $dbUri = [System.Uri]$status.DB_URL
+    if ($dbUri.Host -notin @('127.0.0.1', 'localhost')) {
+        throw "Refusing non-loopback DB_URL host '$($dbUri.Host)'"
+    }
 }
 $publicHeaders = @{ apikey = $status.PUBLISHABLE_KEY }
 $email = "auth-$([guid]::NewGuid().ToString('N'))@example.com"
@@ -93,8 +123,8 @@ function Read-EmailCode($type, $callback, $recipient = $email) {
 }
 
 try {
-    $confirmCallback = 'http://127.0.0.1:3000/auth/callback'
-    $recoverCallback = 'http://127.0.0.1:3000/auth/recovery'
+    $confirmCallback = "$appBase/auth/callback"
+    $recoverCallback = "$appBase/auth/recovery"
     $confirmPath = '/auth/v1/signup?redirect_to=' + [uri]::EscapeDataString($confirmCallback)
     $recoverPath = '/auth/v1/recover?redirect_to=' + [uri]::EscapeDataString($recoverCallback)
 
@@ -180,6 +210,15 @@ try {
     'Passed local Auth and API smoke checks for verified sign-up, recovery, sign-out and student isolation.'
 } finally {
     $cleanup = "delete from auth.users where email in ('$email','$otherEmail','weak-$email');"
-    docker exec supabase_db_GetStudy psql -X -U postgres -d postgres -q -v ON_ERROR_STOP=1 -c $cleanup
-    if ($LASTEXITCODE -ne 0) { throw 'Could not remove local smoke test accounts' }
+    $savedDockerHost = $env:DOCKER_HOST
+    $savedDockerContext = $env:DOCKER_CONTEXT
+    $env:DOCKER_HOST = $localEngine
+    $env:DOCKER_CONTEXT = ''
+    try {
+        docker --host $localEngine exec $dbContainer psql -X -U postgres -d postgres -q -v ON_ERROR_STOP=1 -c $cleanup
+        if ($LASTEXITCODE -ne 0) { throw 'Could not remove local smoke test accounts' }
+    } finally {
+        $env:DOCKER_HOST = $savedDockerHost
+        $env:DOCKER_CONTEXT = $savedDockerContext
+    }
 }

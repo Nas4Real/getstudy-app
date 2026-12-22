@@ -79,11 +79,17 @@ test('browser components cannot import server-only AI runtime modules and live-t
 });
 
 test('disposable test SQL is pinned to the local Docker daemon', () => {
-  for (const file of ['scripts/test-course-ai.mjs','scripts/test-assistant-ask.mjs']) {
-    const source = readFileSync(file,'utf8');
-    assert.match(source, /execFileSync\('docker',\s*\['--host',\s*localEngine,\s*'exec',\s*'supabase_db_GetStudy'/);
-    assert.doesNotMatch(source, /execFileSync\('docker',\s*\['exec'/);
-  }
-  const evaluation = readFileSync('scripts/test-course-ai.mjs','utf8');
-  assert.match(evaluation, /DOCKER_CONTEXT:'', DOCKER_HOST:localEngine/);
+  const courseAi = readFileSync('scripts/test-course-ai.mjs', 'utf8');
+  assert.match(courseAi, /execFileSync\('docker',\s*\['--host',\s*localEngine,\s*'exec',\s*'supabase_db_GetStudy'/);
+  assert.doesNotMatch(courseAi, /execFileSync\('docker',\s*\['exec'/);
+  assert.match(courseAi, /DOCKER_CONTEXT:'', DOCKER_HOST:localEngine/);
+
+  const assistantAsk = readFileSync('scripts/test-assistant-ask.mjs', 'utf8');
+  assert.match(assistantAsk, /execTargetPsqlSync/);
+  assert.doesNotMatch(assistantAsk, /execFileSync\('docker',\s*\['exec'/);
+
+  const helper = readFileSync('scripts/local-test-target.mjs', 'utf8');
+  assert.match(helper, /'--host',\s*\r?\n\s*localEngine,\s*\r?\n\s*'exec'/);
+  assert.match(helper, /DOCKER_CONTEXT:\s*''/);
+  assert.match(helper, /DOCKER_HOST:\s*localEngine/);
 });

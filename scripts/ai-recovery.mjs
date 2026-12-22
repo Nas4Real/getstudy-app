@@ -1,22 +1,16 @@
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { localEngine } from './ai-fixture-parser.mjs';
+import { execTargetPsqlSync, resolveLocalTestTarget } from './local-test-target.mjs';
 import { checkpoint, compareJournal, readCheckpoint } from './ai-journal.mjs';
 
 // No credentials, caller-selected connections, paths or interactive SQL.
-// Only the fixed local container can receive these operator commands.
+// Only the verified local Docker container can receive these operator commands.
 function query(sql,drill=false) {
-  const output = execFileSync('docker',[
-    '--host',localEngine,'exec','-i','supabase_db_GetStudy',
-    'psql','-XAtq','-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1',
-  ],{
-    encoding:'utf8',windowsHide:true,timeout:15000,maxBuffer:1024*1024,
-    stdio:['pipe','pipe','pipe'],
-    env:Object.fromEntries(['PATH','SystemRoot','USERPROFILE','HOME','TEMP','TMP']
-      .filter(k=>process.env[k]).map(k=>[k,process.env[k]])),
+  const target = resolveLocalTestTarget();
+  const output = execTargetPsqlSync(target,{
+    flags:['-XAtq'],timeout:15000,maxBuffer:1024*1024,minimalEnv:true,
     input:`begin isolation level repeatable read ${drill?'':'read only'};
       set local lock_timeout='1s';
       set local statement_timeout='5s';
@@ -67,6 +61,7 @@ export function journalCommand(command,pin) {
 }
 
 export function recoveryDrill() {
+  const startedAt = performance.now();
   const scenario = readFileSync(new URL('./ai-recovery-drill.sql',import.meta.url),'utf8');
   const ids = ['owner','session','doc','source'].map(name=>'\\set '+name+' '+randomUUID()).join('\n');
   const capture = query(ids+'\n\\set capture true\n'+scenario,true);
@@ -78,8 +73,20 @@ export function recoveryDrill() {
     const journal = readCheckpoint(dir,sha256);
     const result = query([ids,'\\set capture false','\\set pin '+sha256,'\\set journal '+journal,scenario].join('\n'),true);
     if (result.length!==1 || result[0]!=='t') throw new Error('drill_failed');
-    return {state:'rehearsed',staleCheckpointRejected:true,oldFileBlocked:true,
-      replayDenied:true,repeatReconciliation:true,rolledBack:true,reopen:false};
+    return {
+      state:'rehearsed',
+      staleCheckpointRejected:true,
+      oldFileBlocked:true,
+      replayDenied:true,
+      repeatReconciliation:true,
+      eligiblePreferencesPreserved:true,
+      accountDeletionComplete:true,
+      staleLeaseBlocked:true,
+      duplicateSettlementBlocked:true,
+      rolledBack:true,
+      reopen:false,
+      durationMs:Math.max(1, Math.round(performance.now() - startedAt)),
+    };
   } finally {
     try {
       unlinkSync(join(dir,'000001.keys'));

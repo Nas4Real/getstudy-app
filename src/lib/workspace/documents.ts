@@ -1,5 +1,8 @@
 import type { Tables } from '@backend/database.types';
+import type { SessionAttachedFile } from '@/types';
 import { check, type Client } from './data';
+import { fileKindFromMeta, fileSizeLabel, mapAttachedFileRow } from './attachedFiles';
+import { buildCompleteFolderPathOptions, type DocumentFolderPathOption } from './folderPaths';
 import { buildSafeSignedDownloadUrl } from './downloadUrl';
 import {
   mapDocumentIndexStatusRows,
@@ -17,48 +20,64 @@ export const documentCategories = {
 } as const;
 export type DocumentCategory = keyof typeof documentCategories;
 export type DocumentFolder = Pick<Tables<'document_folders'>, 'id' | 'name'>;
-export interface DocumentFolderPathOption {
-  id: string | null;
-  name: string;
-  parentId: string | null;
+export type { DocumentFolderPathOption };
+export { buildCompleteFolderPathOptions };
+
+export interface FolderPathCursor {
   path: string;
+  id: string;
 }
 
-export async function readAllDocumentFolders(client: Client): Promise<DocumentFolderPathOption[]> {
-  const rows = check(
-    await client
-      .from('document_folders')
-      .select('id,name,parent_id')
-      .order('name')
-      .order('id')
-  ) ?? [];
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  const resolvePath = (id: string): string => {
-    const parts: string[] = [];
-    const seen = new Set<string>();
-    let currentId: string | null = id;
-    while (currentId && !seen.has(currentId)) {
-      seen.add(currentId);
-      const node = byId.get(currentId);
-      if (!node) break;
-      parts.unshift(node.name);
-      currentId = node.parent_id;
-    }
-    return ['Documents', ...parts].join(' / ');
-  };
-  const options: DocumentFolderPathOption[] = [
-    { id: null, name: 'Documents', parentId: null, path: 'Documents' },
-    ...rows.map((row) => ({
+export interface FolderPathPage {
+  items: DocumentFolderPathOption[];
+  nextCursor: FolderPathCursor | null;
+}
+
+export async function readDocumentFolderPaths(
+  client: Client,
+  options: { search?: string; pageSize?: number; cursor?: FolderPathCursor | null } = {},
+): Promise<FolderPathPage> {
+  const limit = Math.min(Math.max(options.pageSize ?? 50, 1), 100);
+  const searchTerm = (options.search ?? '').trim();
+  const res = await client.rpc('list_document_folder_paths', {
+    p_search: searchTerm || undefined,
+    p_limit: limit + 1,
+    p_cursor_path: options.cursor?.path,
+    p_cursor_id: options.cursor?.id,
+  });
+  if (isMissingSchemaObjectError(res.error)) {
+    throw new Error('Paged folder path resolution requires applying the latest Supabase migration.');
+  }
+  const rows = check(res) ?? [];
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const lastRow = pageRows.at(-1);
+  const nextCursor: FolderPathCursor | null =
+    hasMore && lastRow ? { path: lastRow.full_path, id: lastRow.id } : null;
+
+  return {
+    items: pageRows.map((row) => ({
       id: row.id,
       name: row.name,
       parentId: row.parent_id,
-      path: resolvePath(row.id),
+      path: row.full_path,
     })),
-  ];
-  return [
-    options[0],
-    ...options.slice(1).sort((a, b) => a.path.localeCompare(b.path)),
-  ];
+    nextCursor,
+  };
+}
+
+export async function readAllDocumentFolders(client: Client): Promise<DocumentFolderPathOption[]> {
+  const all: DocumentFolderPathOption[] = [];
+  let cursor: FolderPathCursor | null = null;
+  for (let page = 0; page < 50; page += 1) {
+    const result = await readDocumentFolderPaths(client, { pageSize: 100, cursor });
+    all.push(...result.items);
+    cursor = result.nextCursor;
+    if (!cursor) {
+      return [{ id: null, name: 'Documents', parentId: null, path: 'Documents' }, ...all];
+    }
+  }
+  throw new Error('Folder list exceeded the 5,000-folder full-load limit; use paged folder search.');
 }
 export interface DocumentUploadData {
   title: string;
@@ -94,9 +113,112 @@ const uploadTypes: Record<string, readonly string[]> = {
   png: ['image/png'], jpg: ['image/jpeg'], jpeg: ['image/jpeg'],
 };
 
-export function fileSizeLabel(bytes: number) {
-  return bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-    : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+export { fileKindFromMeta, fileSizeLabel, mapAttachedFileRow };
+
+function isMissingSchemaObjectError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === 'PGRST205' || error.code === 'PGRST204' || error.code === '42P01' || error.code === '42703' || error.code === 'PGRST202') {
+    return true;
+  }
+  const msg = (error.message ?? '').toLowerCase();
+  return msg.includes('schema cache') || msg.includes('does not exist');
+}
+
+export async function readEventDocuments(client: Client, eventId: string): Promise<SessionAttachedFile[]> {
+  const res = await client
+    .from('event_library_documents')
+    .select('document_id,title,file_name,storage_path,mime_type,size_bytes')
+    .eq('event_id', eventId)
+    .order('title')
+    .order('document_id');
+  if (isMissingSchemaObjectError(res.error)) {
+    throw new Error('Direct event attachments require applying the latest Supabase migration.');
+  }
+  const rows = check(res) ?? [];
+  return rows
+    .map((row) => mapAttachedFileRow(row, 'session'))
+    .filter((item): item is SessionAttachedFile => item !== null);
+}
+
+export interface AttachableLibraryCursor {
+  preferredMatch: boolean;
+  createdAt: string;
+  id: string;
+}
+
+export interface AttachableLibraryPage {
+  items: SessionAttachedFile[];
+  nextCursor: AttachableLibraryCursor | null;
+}
+
+export interface AttachableLibraryQuery {
+  eventId?: string;
+  preferredSubjectId?: string;
+  search?: string;
+  pageSize?: number;
+  cursor?: AttachableLibraryCursor | null;
+}
+
+export async function readAttachableLibraryDocuments(
+  client: Client,
+  options: AttachableLibraryQuery = {},
+): Promise<AttachableLibraryPage> {
+  const limit = Math.min(Math.max(options.pageSize ?? 25, 1), 50);
+  const searchTerm = (options.search ?? '').trim();
+  const res = await client.rpc('search_attachable_library_documents', {
+    p_event_id: options.eventId ?? undefined,
+    p_preferred_subject_id: options.preferredSubjectId ?? undefined,
+    p_search: searchTerm || undefined,
+    p_limit: limit + 1,
+    p_cursor_preferred: options.cursor?.preferredMatch,
+    p_cursor_created_at: options.cursor?.createdAt,
+    p_cursor_id: options.cursor?.id,
+  });
+
+  if (isMissingSchemaObjectError(res.error)) {
+    throw new Error('Library document search requires applying the latest Supabase migration.');
+  }
+
+  const rows = check(res) ?? [];
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const lastRow = pageRows.at(-1);
+  const nextCursor: AttachableLibraryCursor | null =
+    hasMore && lastRow
+      ? {
+          preferredMatch: Boolean(lastRow.preferred_match),
+          createdAt: lastRow.created_at,
+          id: lastRow.id,
+        }
+      : null;
+
+  return {
+    items: pageRows
+      .map((row) => mapAttachedFileRow(row, 'session'))
+      .filter((item): item is SessionAttachedFile => item !== null),
+    nextCursor,
+  };
+}
+
+export async function attachEventDocument(client: Client, eventId: string, documentId: string): Promise<void> {
+  const result = await client.from('event_documents').insert({ event_id: eventId, document_id: documentId });
+  if (result.error?.code === '23505') return;
+  if (isMissingSchemaObjectError(result.error)) {
+    throw new Error('Direct event attachments require applying the latest Supabase migration.');
+  }
+  check(result);
+}
+
+export async function detachEventDocument(client: Client, eventId: string, documentId: string): Promise<void> {
+  const result = await client.from('event_documents').delete().eq('event_id', eventId).eq('document_id', documentId);
+  if (isMissingSchemaObjectError(result.error)) {
+    throw new Error('Direct event attachments require applying the latest Supabase migration.');
+  }
+  check(result);
+}
+
+export async function detachChapterDocument(client: Client, chapterId: string, documentId: string): Promise<void> {
+  check(await client.from('chapter_documents').delete().eq('chapter_id', chapterId).eq('document_id', documentId));
 }
 
 function uploadContentType(file: File) {

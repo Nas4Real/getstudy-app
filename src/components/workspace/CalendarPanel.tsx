@@ -1,37 +1,49 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Temporal } from '@js-temporal/polyfill';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CalendarView } from '@/components/calendar/CalendarView';
 import type { CalendarSession } from '@/components/calendar/calendarEvents';
-import { ExamDetailsModal } from '@/components/modals/ExamDetailsModal';
-import { NewSessionModal, type SessionFormValues } from '@/components/modals/NewSessionModal';
-import { SessionDetailsModal } from '@/components/modals/SessionDetailsModal';
+import type { SessionFormValues } from '@/components/modals/NewSessionModal';
 import { browserSupabase } from '@/lib/supabase/client';
-import { calendarRange, eventInstants, instantDate, printTime, workspaceToday } from '@/lib/workspace/dates';
+import { calendarRange, eventInstants, instantDate, isValidIsoDate, printTime, workspaceToday } from '@/lib/workspace/dates';
 import { check, getCalendarEvents, getExam, toSession, type EventRow, type SubjectRow } from '@/lib/workspace/data';
 import type { CalendarViewType, ExamData } from '@/types';
 import { useResource } from './useResource';
 import { useWorkspace } from './WorkspaceContext';
+
+const NewSessionModal = lazy(() =>
+  import('@/components/modals/NewSessionModal').then((m) => ({ default: m.NewSessionModal })),
+);
+const SessionDetailsModal = lazy(() =>
+  import('@/components/modals/SessionDetailsModal').then((m) => ({ default: m.SessionDetailsModal })),
+);
+const ExamDetailsModal = lazy(() =>
+  import('@/components/modals/ExamDetailsModal').then((m) => ({ default: m.ExamDetailsModal })),
+);
 
 interface CalendarPanelProps {
   initialDate?: string;
   initialEvent?: string;
   initialAction?: 'edit' | 'delete';
   draft?: { title: string; subjectId: string };
+  initialEvents?: EventRow[];
+  initialRangeKey?: string;
 }
 
-export function CalendarPanel({ initialDate, initialEvent, initialAction, draft }: CalendarPanelProps) {
+export function CalendarPanel({
+  initialDate,
+  initialEvent,
+  initialAction,
+  draft,
+  initialEvents,
+  initialRangeKey,
+}: CalendarPanelProps) {
   const { user, subjects, zone, notify, refreshReminders, invalidateCache } = useWorkspace();
   const router = useRouter();
   const today = workspaceToday(zone);
   const [view, setView] = useState<CalendarViewType>(initialDate ? 'day' : 'week');
-  const [date, setDate] = useState(() => {
-    try {
-      return initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? Temporal.PlainDate.from(initialDate).toString() : today;
-    } catch { return today; }
-  });
+  const [date, setDate] = useState(() => (initialDate && isValidIsoDate(initialDate) ? initialDate : today));
   const [editor, setEditor] = useState<{ date: string; row?: EventRow; draft?: CalendarPanelProps['draft'] } | undefined>(
     () => draft && subjects.some((item) => item.id === draft.subjectId) ? { date, draft } : undefined,
   );
@@ -42,11 +54,13 @@ export function CalendarPanel({ initialDate, initialEvent, initialAction, draft 
   const openedInitialEvent = useRef(false);
   // Day and week share the same seven-day header and exam indicators.
   const range = calendarRange(date, view === 'day' ? 'week' : view);
+  const rangeKey = `calendar:range:${range.from}:${range.through}`;
   const load = useCallback(() => getCalendarEvents(browserSupabase(), range.from, range.through), [range.from, range.through]);
   const result = useResource(load, 0, {
     ownerId: user.id,
-    key: `calendar:range:${range.from}:${range.through}`,
+    key: rangeKey,
     staleTimeMs: 30_000,
+    initialData: initialRangeKey === rangeKey ? initialEvents : undefined,
   });
   const sessions = useMemo(() => (result.value ?? []).map((row) => toCalendarSession(row, subjects, zone)), [result.value, subjects, zone]);
   const loadNextExam = useCallback(async () => {
@@ -74,12 +88,14 @@ export function CalendarPanel({ initialDate, initialEvent, initialAction, draft 
     if (!initialEvent || openedInitialEvent.current || !result.value) return;
     const row = result.value.find((event) => event.id === initialEvent);
     if (!row) return;
+    let active = true;
     if (initialAction === 'edit') {
       openedInitialEvent.current = true;
-      setEditor({ date: instantDate(row.starts_at, zone), row });
-      return;
+      queueMicrotask(() => {
+        if (active) setEditor({ date: instantDate(row.starts_at, zone), row });
+      });
+      return () => { active = false; };
     }
-    let active = true;
     const details = row.kind === 'exam' ? getExam(browserSupabase(), row, subjects, zone) : Promise.resolve(undefined);
     void details.then(
       (exam) => {
@@ -150,6 +166,11 @@ export function CalendarPanel({ initialDate, initialEvent, initialAction, draft 
     else setConfirmDelete(true);
   }
 
+  const selectedSession = useMemo(
+    () => (selected && !selected.exam ? toSession(selected.row, subjects, zone) : null),
+    [selected, subjects, zone],
+  );
+
   const bannerError = (!selected && error) || result.error || upcoming.error;
   const detailsActions = selected && <>
     {error && <span role="alert" className="text-sm text-rose-300">{error}</span>}
@@ -165,15 +186,34 @@ export function CalendarPanel({ initialDate, initialEvent, initialAction, draft 
       {result.pending && <span role="status" className="sr-only">Loading calendar events</span>}
       <CalendarView currentView={view} date={date} today={today} sessions={sessions} nextExam={nextExam}
         onViewChange={setView} onDateChange={setDate} onOpenNewSession={add} onSelectSession={(item) => void select(item.id)} />
-      {editor && <EventEditor subjects={subjects} zone={zone} date={editor.date} row={editor.row} draft={editor.draft}
-        onClose={() => setEditor(undefined)} onSaved={(newDate) => {
-          setEditor(undefined); setSelected(undefined); setDate(newDate); refresh(); notify('Session saved.');
-        }} />}
-      {selected && (selected.exam
-        ? <ExamDetailsModal isOpen exam={selected.exam} onClose={closeDetails} onEdit={editDetails}
-            onDelete={deleteDetails} deleteLabel={confirmDelete ? 'Confirm delete' : undefined} extraActions={detailsActions} />
-        : <SessionDetailsModal isOpen session={toSession(selected.row, subjects, zone)} onClose={closeDetails} onEdit={editDetails}
-            onDelete={deleteDetails} deleteLabel={confirmDelete ? 'Confirm delete' : undefined} extraActions={detailsActions} />)}
+      <Suspense fallback={null}>
+        {editor && <EventEditor subjects={subjects} zone={zone} date={editor.date} row={editor.row} draft={editor.draft}
+          onClose={() => setEditor(undefined)} onSaved={(newDate) => {
+            setEditor(undefined); setSelected(undefined); setDate(newDate); refresh(); notify('Session saved.');
+          }} />}
+        {selected && (selected.exam
+          ? <ExamDetailsModal isOpen exam={selected.exam} onClose={closeDetails} onEdit={editDetails}
+              onFilesChange={(attachedFiles) => {
+                const targetExamId = selected.row.id;
+                setSelected((current) => current && current.exam && current.row.id === targetExamId
+                  ? { ...current, exam: { ...current.exam, attachedFiles, filesCount: attachedFiles.length } }
+                  : current);
+                refresh();
+              }}
+              onDelete={deleteDetails} deleteLabel={confirmDelete ? 'Confirm delete' : undefined} extraActions={detailsActions} />
+          : selectedSession && <SessionDetailsModal isOpen session={selectedSession} onClose={closeDetails} onEdit={editDetails}
+              onNotesChange={(eventId, notes, notesVersion) => {
+                setSelected((current) => current && current.row.id === eventId
+                  ? { ...current, row: { ...current.row, notes, notes_version: notesVersion } }
+                  : current);
+                refresh();
+              }}
+              onFilesCountChange={(eventId) => {
+                if (selected.row.id === eventId) refresh();
+                else invalidateCache(['dashboard:', 'calendar:']);
+              }}
+              onDelete={deleteDetails} deleteLabel={confirmDelete ? 'Confirm delete' : undefined} extraActions={detailsActions} />)}
+      </Suspense>
     </div>
   );
 }

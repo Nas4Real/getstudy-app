@@ -31,17 +31,7 @@ const FlashcardStudySession = lazy(() =>
 const NewFlashcardModal = lazy(() =>
   import('../modals/NewFlashcardModal').then((m) => ({ default: m.NewFlashcardModal }))
 );
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 
 const EMPTY_SUMMARY: FlashcardDeckSummaryResult = {
   totalCards: 0,
@@ -49,10 +39,25 @@ const EMPTY_SUMMARY: FlashcardDeckSummaryResult = {
   decks: [],
 };
 
-export function FlashcardsView() {
+export interface InitialFlashcardsData {
+  readonly today: string;
+  readonly summary: FlashcardDeckSummaryResult;
+  readonly firstPage: Awaited<ReturnType<typeof readFlashcardsPage>>;
+}
+
+const DEFAULT_FLASHCARD_FILTERS_KEY = JSON.stringify({
+  deckId: null,
+  reviewFilter: 'all',
+  masteryFilter: 'all',
+  hideMastered: false,
+  search: '',
+});
+
+export function FlashcardsView({ initialData }: { readonly initialData?: InitialFlashcardsData } = {}) {
   const { user, subjects, notify: onShowToast, zone, setDueCards, invalidateCache } = useWorkspace();
   const today = workspaceToday(zone);
   const subjectsById = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+  const hasMatchingInitial = Boolean(initialData && initialData.today === today);
 
   // Controlled server-backed filters
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
@@ -63,12 +68,20 @@ export function FlashcardsView() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
 
   // Server-backed summary + paginated rows
-  const [summary, setSummary] = useState<FlashcardDeckSummaryResult>(EMPTY_SUMMARY);
-  const [rows, setRows] = useState<FlashcardRow[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [nextCursor, setNextCursor] = useState<FlashcardCursor | null>(null);
-  const [initialLoaded, setInitialLoaded] = useState(false);
-  const [loadingPage, setLoadingPage] = useState(true);
+  const [summary, setSummary] = useState<FlashcardDeckSummaryResult>(() =>
+    hasMatchingInitial ? initialData!.summary : EMPTY_SUMMARY,
+  );
+  const [rows, setRows] = useState<FlashcardRow[]>(() =>
+    hasMatchingInitial ? initialData!.firstPage.rows : [],
+  );
+  const [hasMore, setHasMore] = useState(() =>
+    hasMatchingInitial ? initialData!.firstPage.hasMore : false,
+  );
+  const [nextCursor, setNextCursor] = useState<FlashcardCursor | null>(() =>
+    hasMatchingInitial ? initialData!.firstPage.nextCursor : null,
+  );
+  const [initialLoaded, setInitialLoaded] = useState(() => hasMatchingInitial);
+  const [loadingPage, setLoadingPage] = useState(() => !hasMatchingInitial);
   const [loadingMore, setLoadingMore] = useState(false);
   const [startingStudy, setStartingStudy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -80,9 +93,23 @@ export function FlashcardsView() {
   const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
   const deletingIdsRef = useRef<Set<string>>(new Set());
   const requestSeqRef = useRef(0);
-  const initialLoadedRef = useRef(false);
+  const initialLoadedRef = useRef(hasMatchingInitial);
   const startingStudyRef = useRef(false);
   const mountedRef = useRef(true);
+  const seededInitialRef = useRef<InitialFlashcardsData | undefined>(undefined);
+
+  useEffect(() => {
+    if (hasMatchingInitial && initialData && seededInitialRef.current !== initialData) {
+      seededInitialRef.current = initialData;
+      workspaceCache.seed(user.id, `flashcards:summary:${today}`, initialData.summary, { staleTimeMs: 30_000 });
+      workspaceCache.seed(
+        user.id,
+        `flashcards:page1:${today}:${DEFAULT_FLASHCARD_FILTERS_KEY}`,
+        initialData.firstPage,
+        { staleTimeMs: 30_000 },
+      );
+    }
+  }, [hasMatchingInitial, initialData, user.id, today]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -181,13 +208,26 @@ export function FlashcardsView() {
   }, [user.id, today, subjectsById, currentFilters, setDueCards, onShowToast]);
 
   useEffect(() => {
-    void fetchSummaryAndFirstPage();
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void fetchSummaryAndFirstPage();
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchSummaryAndFirstPage]);
 
   useEffect(() => {
-    if (initialLoaded && selectedDeckId && !summary.decks.some((d) => d.id === selectedDeckId)) {
-      setSelectedDeckId(null);
+    if (!initialLoaded || !selectedDeckId || summary.decks.some((d) => d.id === selectedDeckId)) {
+      return;
     }
+    let active = true;
+    queueMicrotask(() => {
+      if (active) setSelectedDeckId(null);
+    });
+    return () => {
+      active = false;
+    };
   }, [initialLoaded, selectedDeckId, summary.decks]);
 
   const handleLoadMore = useCallback(async () => {
@@ -391,10 +431,10 @@ export function FlashcardsView() {
       {/* 1. Master Header */}
       <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20">
         <div className="min-w-0">
-          <h1 className="text-[28px] sm:text-[34px] font-bold text-white tracking-tight leading-none mb-2">
+          <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
             Flashcards
           </h1>
-          <p className="text-[15px] font-medium text-white/55">
+          <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">
             Spaced-repetition decks synced to your account.
           </p>
         </div>

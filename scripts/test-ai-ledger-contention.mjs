@@ -1,34 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
-import { promisify } from 'node:util';
-import { localEngine } from './ai-fixture-parser.mjs';
+import {
+  execTargetPsqlAsync,
+  execTargetPsqlSync,
+  resolveLocalTestTarget,
+} from './local-test-target.mjs';
 
-const execFileAsync = promisify(execFile);
+const target = resolveLocalTestTarget();
 
 function psqlSync(sql) {
-  return execFileSync(
-    'docker',
-    ['--host', localEngine, 'exec', '-i', 'supabase_db_GetStudy', 'psql', '-U', 'postgres', '-d', 'postgres', '-qAt', '-v', 'ON_ERROR_STOP=1'],
-    {
-      input: sql,
-      encoding: 'utf8',
-      env: { ...process.env, DOCKER_CONTEXT: '', DOCKER_HOST: localEngine },
-    },
-  ).trim();
+  return execTargetPsqlSync(target, { input: sql, flags: ['-qAt'] }).trim();
 }
 
 async function psqlAsync(sql) {
-  const { stdout } = await execFileAsync(
-    'docker',
-    ['--host', localEngine, 'exec', 'supabase_db_GetStudy', 'psql', '-U', 'postgres', '-d', 'postgres', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', sql],
-    {
-      encoding: 'utf8',
-      env: { ...process.env, DOCKER_CONTEXT: '', DOCKER_HOST: localEngine },
-    },
-  );
-  return stdout.trim();
+  return execTargetPsqlAsync(target, sql, { flags: ['-qAt'] });
 }
 
 test('parallel Postgres ledger contention prevents double-spend, double-claim, and receipt races with zero deadlocks', async (t) => {

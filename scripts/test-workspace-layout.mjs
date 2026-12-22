@@ -1,10 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { daySegments, positionSessions } from '../src/components/calendar/calendarEvents.ts';
-import { mapDeckSummary, summarizeDecks } from '../src/components/flashcards/summarizeDecks.ts';
+import { mapDeckSummary, summarizeDecks } from '../src/lib/workspace/summarizeDecks.ts';
 import { reviewInterval } from '../src/components/flashcards/review.ts';
 import { AccountScopedCache } from '../src/lib/workspace/cache.ts';
 import { buildSafeSignedDownloadUrl } from '../src/lib/workspace/downloadUrl.ts';
+import { normalizeSessionNotes } from '../src/lib/workspace/sessionNotes.ts';
+import {
+  applyAttachmentDetach,
+  applyAttachmentDirectAttach,
+  mergeExamAttachedFiles,
+} from '../src/lib/workspace/attachedFiles.ts';
+import { buildCompleteFolderPathOptions } from '../src/lib/workspace/folderPaths.ts';
+import {
+  formatClockHHMM,
+  formatRelativeDueDate,
+  formatSessionDuration,
+  formatSessionKindLabel,
+  formatStartsIn,
+  printClockTime,
+  printTime,
+} from '../src/lib/workspace/dates.ts';
 import {
   mapDocumentIndexStatusRows,
   normalizeDocumentIdBatch,
@@ -265,4 +281,271 @@ test('document index status helpers normalize batches, parse states, and map ret
     error: 'retry_limit_reached',
   });
   assert.deepEqual(parseRetryDocumentIndexResult(null), { ok: false, error: 'unknown_error' });
+});
+
+test('clock formatting preserves 24h printTime while formatting 12h AM/PM, duration, countdowns, and kind labels', () => {
+  // 24h form/math helper remains strictly h23
+  assert.equal(printTime('2026-12-17T07:30:00Z', 'Africa/Tunis'), '08:30');
+  assert.equal(printTime('2026-12-17T13:15:00Z', 'Africa/Tunis'), '14:15');
+  assert.equal(printTime('2026-12-17T23:00:00Z', 'Africa/Tunis'), '00:00');
+
+  // 12h AM/PM display helper across midnight, noon, morning, afternoon, and zones
+  assert.equal(printClockTime('2026-12-17T23:00:00Z', 'Africa/Tunis'), '12:00 AM');
+  assert.equal(printClockTime('2026-12-17T07:30:00Z', 'Africa/Tunis'), '08:30 AM');
+  assert.equal(printClockTime('2026-12-17T11:00:00Z', 'Africa/Tunis'), '12:00 PM');
+  assert.equal(printClockTime('2026-12-17T13:15:00Z', 'Africa/Tunis'), '02:15 PM');
+  assert.equal(printClockTime('2026-12-17T13:15:00Z', 'Europe/Paris'), '02:15 PM');
+
+  // HH:MM conversion including clipped 24:00 midnight
+  assert.equal(formatClockHHMM('00:00'), '12:00 AM');
+  assert.equal(formatClockHHMM('08:30'), '08:30 AM');
+  assert.equal(formatClockHHMM('12:00'), '12:00 PM');
+  assert.equal(formatClockHHMM('14:45'), '02:45 PM');
+  assert.equal(formatClockHHMM('24:00'), '12:00 AM');
+
+  // Session duration formatting
+  assert.equal(formatSessionDuration('2026-12-17T08:00:00Z', '2026-12-17T08:45:00Z'), '45m');
+  assert.equal(formatSessionDuration('2026-12-17T08:00:00Z', '2026-12-17T09:00:00Z'), '1h');
+  assert.equal(formatSessionDuration('2026-12-17T08:00:00Z', '2026-12-17T09:30:00Z'), '1h 30m');
+  assert.equal(formatSessionDuration('2026-12-17T08:00:00Z', '2026-12-17T10:00:00Z'), '2h');
+  assert.equal(formatSessionDuration('2026-12-17T10:00:00Z', '2026-12-17T08:00:00Z'), undefined);
+
+  // Live countdown formatting
+  const base = Date.parse('2026-12-17T10:00:00Z');
+  assert.equal(formatStartsIn('2026-12-17T09:55:00Z', base), undefined);
+  assert.equal(formatStartsIn('2026-12-17T10:00:30Z', base), 'STARTING NOW');
+  assert.equal(formatStartsIn('2026-12-17T10:25:00Z', base), 'STARTS IN 25M');
+  assert.equal(formatStartsIn('2026-12-17T11:00:00Z', base), 'STARTS IN 1H');
+  assert.equal(formatStartsIn('2026-12-17T11:30:00Z', base), 'STARTS IN 1H 30M');
+
+  // Human session kind labels
+  assert.equal(formatSessionKindLabel('university'), 'Class');
+  assert.equal(formatSessionKindLabel('revision'), 'Revision');
+  assert.equal(formatSessionKindLabel('exam'), 'Exam');
+
+  // Relative due date labels (Overdue / Due today / Tomorrow / weekday / short date)
+  assert.equal(formatRelativeDueDate('2026-12-16', '2026-12-17'), 'Overdue');
+  assert.equal(formatRelativeDueDate('2026-12-17', '2026-12-17'), 'Due today');
+  assert.equal(formatRelativeDueDate('2026-12-18', '2026-12-17'), 'Tomorrow');
+  assert.equal(formatRelativeDueDate('2026-12-19', '2026-12-17'), 'Saturday');
+  assert.equal(formatRelativeDueDate('2026-12-28', '2026-12-17'), 'Dec 28');
+});
+
+test('normalizeSessionNotes trims, strips control chars, drops blanks, and enforces max count and length', () => {
+  assert.deepEqual(
+    normalizeSessionNotes(['  Exercice 7  ', '   ', 'Review\u0000 Theorem\u0007 3']),
+    ['Exercice 7', 'Review Theorem 3'],
+  );
+  assert.throws(
+    () => normalizeSessionNotes(['a'.repeat(1001)]),
+    /1,000 characters or fewer/,
+  );
+  assert.throws(
+    () => normalizeSessionNotes(Array.from({ length: 51 }, (_, i) => `Note ${i + 1}`)),
+    /at most 50 notes/,
+  );
+  assert.throws(
+    () => normalizeSessionNotes(Array.from({ length: 20 }, () => 'x'.repeat(900))),
+    /16 KB limit/,
+  );
+});
+
+test('mergeExamAttachedFiles and applyAttachmentDetach preserve all direct and chapter sources', () => {
+  const baseRow = {
+    document_id: 'doc-1',
+    title: 'Series Summary',
+    file_name: 'series.pdf',
+    storage_path: 'u/doc-1',
+    mime_type: 'application/pdf',
+    size_bytes: 2048,
+  };
+  const merged = mergeExamAttachedFiles(
+    [baseRow],
+    [
+      { ...baseRow, chapter_id: 'ch-1' },
+      { ...baseRow, chapter_id: 'ch-2' },
+    ],
+    new Map([
+      ['ch-1', 'Chapter 1'],
+      ['ch-2', 'Chapter 2'],
+    ]),
+  );
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].directAttached, true);
+  assert.deepEqual(merged[0].chapterLinks, [
+    { chapterId: 'ch-1', chapterTitle: 'Chapter 1' },
+    { chapterId: 'ch-2', chapterTitle: 'Chapter 2' },
+  ]);
+
+  // Removing direct link keeps both chapter links visible
+  const afterDirect = applyAttachmentDetach(merged, 'doc-1', { kind: 'direct' });
+  assert.equal(afterDirect.length, 1);
+  assert.equal(afterDirect[0].directAttached, false);
+  assert.equal(afterDirect[0].source, 'chapter');
+  assert.equal(afterDirect[0].chapterLinks?.length, 2);
+
+  // Removing first chapter link keeps second chapter link visible
+  const afterCh1 = applyAttachmentDetach(afterDirect, 'doc-1', { kind: 'chapter', chapterId: 'ch-1' });
+  assert.equal(afterCh1.length, 1);
+  assert.deepEqual(afterCh1[0].chapterLinks, [{ chapterId: 'ch-2', chapterTitle: 'Chapter 2' }]);
+
+  // Re-attaching directly restores directAttached without duplicating row
+  const reattached = applyAttachmentDirectAttach(afterCh1, afterCh1[0]);
+  assert.equal(reattached.length, 1);
+  assert.equal(reattached[0].directAttached, true);
+  assert.equal(reattached[0].chapterLinks?.length, 1);
+
+  // Removing remaining links removes file completely
+  const afterDirect2 = applyAttachmentDetach(reattached, 'doc-1', { kind: 'direct' });
+  const afterFinal = applyAttachmentDetach(afterDirect2, 'doc-1', { kind: 'chapter', chapterId: 'ch-2' });
+  assert.equal(afterFinal.length, 0);
+});
+
+test('buildCompleteFolderPathOptions resolves nested paths and fails closed on incomplete or cyclic ancestry', () => {
+  const options = buildCompleteFolderPathOptions([
+    { id: 'c', name: 'TD 1', parent_id: 'b' },
+    { id: 'a', name: 'Math', parent_id: null },
+    { id: 'b', name: 'Analyse', parent_id: 'a' },
+  ]);
+  assert.deepEqual(
+    options.map((o) => o.path),
+    ['Documents', 'Documents / Math', 'Documents / Math / Analyse', 'Documents / Math / Analyse / TD 1'],
+  );
+
+  // Incomplete ancestry (parent missing from fetched rows) must throw rather than silently truncate
+  assert.throws(
+    () => buildCompleteFolderPathOptions([{ id: 'orphan', name: 'Orphan', parent_id: 'missing-parent' }]),
+    /Incomplete folder ancestry/,
+  );
+
+  // Cyclic ancestry must throw cleanly without infinite loop
+  assert.throws(
+    () =>
+      buildCompleteFolderPathOptions([
+        { id: 'x', name: 'X', parent_id: 'y' },
+        { id: 'y', name: 'Y', parent_id: 'x' },
+      ]),
+    /Cyclic folder ancestry/,
+  );
+
+  // Depth overflow beyond maxDepth must fail closed
+  const deepRows = Array.from({ length: 66 }, (_, index) => ({
+    id: `d-${index}`,
+    name: `Level ${index}`,
+    parent_id: index === 0 ? null : `d-${index - 1}`,
+  }));
+  assert.throws(
+    () => buildCompleteFolderPathOptions(deepRows),
+    /Folder nesting depth exceeded maximum supported limit/,
+  );
+});
+
+test('src/ uses lucide-react exclusively with zero legacy <iconify-icon> usages', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const leftovers = [];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(fullPath);
+      else if (/\.(tsx?|jsx?)$/.test(entry.name)) {
+        const text = fs.readFileSync(fullPath, 'utf8');
+        if (/<iconify-icon\b|from\s+['"]iconify-icon['"]|lucideIconSubset/.test(text)) {
+          leftovers.push(fullPath);
+        }
+      }
+    }
+  }
+  walk('src');
+  assert.deepEqual(leftovers, [], `Legacy Iconify references remain in src/: ${leftovers.join(', ')}`);
+});
+
+test('dates.ts native Intl helpers match calendar, leap-year, and strict DST reject semantics without client Temporal', async () => {
+  const fs = await import('node:fs');
+  const {
+    calendarRange,
+    eventInstants,
+    formatRelativeDueDate,
+    instantDate,
+    isValidIsoDate,
+    shiftDate,
+    zonedDateTimeToIso,
+  } = await import('../src/lib/workspace/dates.ts');
+
+  // Verify client workspace modules no longer import @js-temporal/polyfill
+  for (const file of [
+    'src/lib/workspace/dates.ts',
+    'src/components/workspace/CalendarPanel.tsx',
+    'src/components/ai/ActionProposalDrawer.tsx',
+  ]) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.equal(content.includes('@js-temporal/polyfill'), false, `${file} must not import @js-temporal/polyfill`);
+  }
+
+  assert.equal(isValidIsoDate('2026-12-22'), true);
+  assert.equal(isValidIsoDate('2028-02-29'), true);
+  assert.equal(isValidIsoDate('2026-02-29'), false);
+  assert.equal(isValidIsoDate('2026-13-01'), false);
+
+  assert.deepEqual(calendarRange('2026-12-22', 'day'), { from: '2026-12-22', through: '2026-12-22' });
+  assert.deepEqual(calendarRange('2026-12-22', 'week'), { from: '2026-12-21', through: '2026-12-27' });
+  assert.deepEqual(calendarRange('2026-12-27', 'week'), { from: '2026-12-21', through: '2026-12-27' });
+  assert.deepEqual(calendarRange('2026-12-22', 'month'), { from: '2026-11-30', through: '2027-01-10' });
+
+  assert.equal(shiftDate('2026-01-31', 'month', 1), '2026-02-28');
+  assert.equal(shiftDate('2028-01-31', 'month', 1), '2028-02-29');
+  assert.equal(shiftDate('2026-12-22', 'week', 1), '2026-12-29');
+  assert.equal(shiftDate('2026-01-01', 'day', -1), '2025-12-31');
+
+  assert.equal(instantDate('2026-12-21T23:30:00Z', 'Africa/Tunis'), '2026-12-22');
+  assert.deepEqual(eventInstants('2026-12-22', '09:00', '90', 'Africa/Tunis'), {
+    starts_at: '2026-12-22T08:00:00Z',
+    ends_at: '2026-12-22T09:30:00Z',
+  });
+
+  // Europe/Paris spring-forward gap (2026-03-29 02:30 does not exist) must reject
+  assert.throws(() => zonedDateTimeToIso('2026-03-29', '02:30', 'Europe/Paris'), RangeError);
+  // Europe/Paris fall-back overlap (2026-10-25 02:30 occurs twice) must reject
+  assert.throws(() => zonedDateTimeToIso('2026-10-25', '02:30', 'Europe/Paris'), RangeError);
+  // Multi-timezone DST fall-back overlaps (|UTC offset| >= 3h) must also reject
+  assert.throws(() => zonedDateTimeToIso('2026-11-01', '01:30', 'America/New_York'), RangeError);
+  assert.throws(() => zonedDateTimeToIso('2026-11-01', '01:30', 'America/Los_Angeles'), RangeError);
+  assert.throws(() => zonedDateTimeToIso('2026-04-05', '02:30', 'Australia/Sydney'), RangeError);
+  assert.throws(() => zonedDateTimeToIso('2026-04-05', '02:30', 'Pacific/Auckland'), RangeError);
+  assert.throws(() => zonedDateTimeToIso('2026-04-05', '03:15', 'Pacific/Chatham'), RangeError);
+  // Standard unambiguous Europe/Paris summer time (UTC+2) and America/New_York EDT (UTC-4)
+  assert.equal(zonedDateTimeToIso('2026-07-15', '14:30:00', 'Europe/Paris'), '2026-07-15T12:30:00Z');
+  assert.equal(zonedDateTimeToIso('2026-07-15', '14:30:00', 'America/New_York'), '2026-07-15T18:30:00Z');
+
+  assert.equal(formatRelativeDueDate('2026-12-21', '2026-12-22'), 'Overdue');
+  assert.equal(formatRelativeDueDate('2026-12-22', '2026-12-22'), 'Due today');
+  assert.equal(formatRelativeDueDate('2026-12-23', '2026-12-22'), 'Tomorrow');
+});
+
+test('getQuizForCard wraps bare LaTeX formulas for RichMathText without double-wrapping', async () => {
+  const { getQuizForCard } = await import('../src/components/flashcards/quizBank.ts');
+  const bareFormula = '\\nabla \\times \\mathbf{E} = -\\frac{\\partial \\mathbf{B}}{\\partial t}, \\; \\mathcal{E} = -\\frac{d\\Phi_B}{dt}';
+  const card = {
+    id: 'c1',
+    subject: 'Electromagnetism',
+    subjectColor: '#38bdf8',
+    front: "State Faraday's law",
+    back: "A time-varying magnetic field induces a circulating electric field (Lenz's law).",
+    formula: bareFormula,
+    tags: ['maxwell', 'induction'],
+    mastery: 'learning',
+    streak: 0,
+    reviewCount: 0,
+    correctCount: 0,
+    nextReviewDate: '2026-12-22',
+  };
+  const selfQuiz = getQuizForCard(card, [card]);
+  assert.equal(selfQuiz.hints[2], `$${bareFormula}$`);
+  assert.equal(selfQuiz.options[0].explanation, `${card.back}\n$$${bareFormula}$$`);
+
+  const alreadyDelimited = getQuizForCard({ ...card, formula: `$${bareFormula}$` }, [card]);
+  assert.equal(alreadyDelimited.hints[2], `$${bareFormula}$`);
+  assert.equal(alreadyDelimited.options[0].explanation, `${card.back}\n$${bareFormula}$`);
 });

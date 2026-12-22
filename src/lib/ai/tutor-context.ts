@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { validateSpan, type CanonicalEvidenceSpan } from './packing.ts';
 
-export type TutorLanguage = 'fr' | 'en' | 'ar';
-export type TutorDepth = 'concise' | 'standard' | 'detailed';
+export type TutorLanguage = 'auto' | 'fr' | 'en' | 'ar';
+export type TutorDepth = 'auto' | 'concise' | 'standard' | 'detailed';
 export type TutorIntent =
   | 'course_tutor'
   | 'clarify_scope'
@@ -75,8 +75,8 @@ export class TutorContextError extends Error {
   }
 }
 
-const ALLOWED_LANGUAGES = new Set<string>(['fr', 'en', 'ar']);
-const ALLOWED_DEPTHS = new Set<string>(['concise', 'standard', 'detailed']);
+const ALLOWED_LANGUAGES = new Set<string>(['auto', 'fr', 'en', 'ar']);
+const ALLOWED_DEPTHS = new Set<string>(['auto', 'concise', 'standard', 'detailed']);
 const MAX_QUESTION_CODEPOINTS = 4000;
 
 function sha256Hex(text: string): string {

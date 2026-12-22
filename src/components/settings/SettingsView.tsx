@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Bell, HardDrive, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { NotificationPreferencesModal, type NotificationSettings } from '../modals/NotificationPreferencesModal';
 import { useResource } from '../workspace/useResource';
@@ -25,6 +26,98 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [zoneError, setZoneError] = useState('');
+  const [totpFactorId, setTotpFactorId] = useState<string | null>(null);
+  const [totpLoading, setTotpLoading] = useState(true);
+  const [totpEnroll, setTotpEnroll] = useState<{ factorId: string; qrCode: string; secret: string } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpNotice, setTotpNotice] = useState<string | null>(null);
+
+  const loadMfaFactors = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setTotpLoading(true);
+    try {
+      const { data, error: mfaErr } = await browserSupabase().auth.mfa.listFactors();
+      if (!mfaErr && data) {
+        const verified = data.totp.find((f) => f.status === 'verified') ?? null;
+        setTotpFactorId(verified ? verified.id : null);
+      }
+    } catch {
+      // MFA may not be enabled on this Auth instance
+    } finally {
+      setTotpLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadMfaFactors(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [loadMfaFactors]);
+
+  function startTotpEnroll() {
+    setTotpNotice(null);
+    void perform('mfa-enroll', async () => {
+      const { data, error: enrollErr } = await browserSupabase().auth.mfa.enroll({
+        factorType: 'totp',
+        friendlyName: 'GetStudy Authenticator',
+      });
+      if (enrollErr || !data) {
+        const msg = enrollErr?.message ?? 'Authenticator 2FA is not enabled on this project yet.';
+        setTotpNotice(msg);
+        return;
+      }
+      setTotpEnroll({
+        factorId: data.id,
+        qrCode: data.totp.qr_code,
+        secret: data.totp.secret,
+      });
+      setTotpCode('');
+    });
+  }
+
+  function verifyTotpEnroll(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!totpEnroll) return;
+    const code = totpCode.trim().replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(code)) {
+      setTotpNotice('Enter the 6-digit code from your authenticator app.');
+      return;
+    }
+    setTotpNotice(null);
+    void perform('mfa-verify', async () => {
+      const { error: verifyErr } = await browserSupabase().auth.mfa.challengeAndVerify({
+        factorId: totpEnroll.factorId,
+        code,
+      });
+      if (verifyErr) {
+        setTotpNotice(verifyErr.message);
+        return;
+      }
+      setTotpEnroll(null);
+      setTotpCode('');
+      await loadMfaFactors();
+      notify('Two-factor authentication enabled.');
+    });
+  }
+
+  function disableTotp() {
+    if (!totpFactorId) return;
+    setTotpNotice(null);
+    void perform('mfa-unenroll', async () => {
+      const { error: unenrollErr } = await browserSupabase().auth.mfa.unenroll({
+        factorId: totpFactorId,
+      });
+      if (unenrollErr) {
+        setTotpNotice(unenrollErr.message);
+        return;
+      }
+      setTotpFactorId(null);
+      notify('Two-factor authentication disabled.');
+    });
+  }
   const load = useCallback(async () => check(await browserSupabase().from('notification_preferences')
     .select('*').eq('owner_id', user.id).maybeSingle()), [user.id]);
   const savedPrefs = useResource(load, version, {
@@ -107,8 +200,8 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
     <div id="page-settings" className="flex flex-col h-full w-full overflow-hidden relative">
       <header className="flex items-center justify-between border-b border-borderPanel px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 bg-panel/80 backdrop-blur-md">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-none mb-1.5 sm:mb-2">Settings</h1>
-          <p className="text-sm font-medium text-textMuted">Manage your account preferences, storage, and cloud integrations.</p>
+          <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">Settings</h1>
+          <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">Manage your account preferences, storage, and cloud integrations.</p>
         </div>
       </header>
 
@@ -178,7 +271,7 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
               <div className="p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-borderPanel">
                 <div className="flex items-start gap-4">
                   <div className="mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-borderPanel bg-cardBg text-zinc-300">
-                    <iconify-icon icon="lucide:bell" width="18" />
+                    <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
                   </div>
                   <div>
                     <h3 className="text-[15px] font-bold text-white">Notification Preferences</h3>
@@ -204,7 +297,7 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-4">
                     <div className="mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-borderPanel bg-cardBg text-zinc-300">
-                      <iconify-icon icon="lucide:hard-drive" width="18" />
+                      <HardDrive className="w-[18px] h-[18px]" aria-hidden="true" />
                     </div>
                     <div>
                       <h3 className="text-[15px] font-bold text-white">Browser storage</h3>
@@ -224,7 +317,7 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
               <div className="p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start gap-4">
                   <div className="mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-borderPanel bg-cardBg text-zinc-300">
-                    <iconify-icon icon="lucide:shield-check" width="18" />
+                    <ShieldCheck className="w-[18px] h-[18px]" aria-hidden="true" />
                   </div>
                   <div>
                     <h3 className="text-[15px] font-bold text-white">Change Password</h3>
@@ -240,6 +333,106 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
                   Update Password
                 </button>
               </div>
+
+              <div className="p-4 sm:p-6 border-t border-borderPanel flex flex-col gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-4">
+                    <div className="mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-borderPanel bg-cardBg text-zinc-300">
+                      <KeyRound className="w-[18px] h-[18px]" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2.5">
+                        <h3 className="text-[15px] font-bold text-white">Two-Factor Authentication (TOTP)</h3>
+                        {!totpLoading && (
+                          <span
+                            className={`text-xs font-bold ${
+                              totpFactorId ? 'text-emerald-400' : 'text-zinc-400'
+                            }`}
+                          >
+                            {totpFactorId ? 'Enabled' : 'Off'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[13px] text-zinc-400 mt-1 max-w-sm">
+                        Protect your account with a 6-digit authenticator app code on sign-in.
+                      </p>
+                      {totpNotice && (
+                        <p role="status" className="text-xs font-medium text-amber-300 mt-1.5">
+                          {totpNotice}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {totpFactorId ? (
+                    <button
+                      type="button"
+                      onClick={disableTotp}
+                      disabled={Boolean(busy) || totpLoading}
+                      className="self-start sm:self-center shrink-0 px-5 py-2.5 border border-red-500/35 bg-red-500/10 text-red-300 rounded-full text-[13px] font-bold hover:bg-red-500/20 transition-colors active:scale-95 disabled:opacity-50"
+                    >
+                      Disable 2FA
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={startTotpEnroll}
+                      disabled={Boolean(busy) || totpLoading || Boolean(totpEnroll)}
+                      className="self-start sm:self-center shrink-0 px-5 py-2.5 border border-borderPanel bg-cardBg text-white rounded-full text-[13px] font-bold hover:bg-cardHover transition-colors shadow-sm active:scale-95 disabled:opacity-50"
+                    >
+                      Enable 2FA
+                    </button>
+                  )}
+                </div>
+
+                {totpEnroll && (
+                  <form
+                    onSubmit={verifyTotpEnroll}
+                    className="rounded-xl border border-white/[0.12] bg-black p-4 flex flex-col sm:flex-row items-start sm:items-center gap-4"
+                  >
+                    <img
+                      src={totpEnroll.qrCode}
+                      alt="Scan QR code with your authenticator app"
+                      className="w-28 h-28 rounded-lg bg-white p-1.5 shrink-0"
+                    />
+                    <div className="flex-1 space-y-2.5 w-full">
+                      <p className="text-xs text-zinc-300">
+                        Scan this QR code in your authenticator app or enter secret:{' '}
+                        <code className="font-mono text-white select-all">{totpEnroll.secret}</code>
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]{6}"
+                          maxLength={6}
+                          value={totpCode}
+                          onChange={(e) => setTotpCode(e.target.value)}
+                          placeholder="6-digit code"
+                          aria-label="6-digit verification code"
+                          className="h-10 w-36 rounded-xl border border-white/[0.14] bg-[#0c0c0e] px-3 text-sm font-mono text-white focus:border-white focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={Boolean(busy)}
+                          className="h-10 px-4 rounded-xl bg-white text-black text-xs font-bold hover:bg-zinc-200 transition-colors"
+                        >
+                          Verify &amp; Enable
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTotpEnroll(null);
+                            setTotpCode('');
+                          }}
+                          className="h-10 px-3 rounded-xl border border-white/[0.14] text-xs font-semibold text-zinc-300 hover:text-white"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                )}
+              </div>
             </div>
           </section>
 
@@ -250,7 +443,7 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
               <div className="p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start gap-4">
                   <div className="mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-500/20 bg-red-500/10 text-red-400">
-                    <iconify-icon icon="lucide:log-out" width="18" />
+                    <LogOut className="w-[18px] h-[18px]" aria-hidden="true" />
                   </div>
                   <div>
                     <h3 className="text-[15px] font-bold text-white">Sign Out</h3>

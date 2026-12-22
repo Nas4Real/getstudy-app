@@ -1,19 +1,6 @@
-export const PRIVATE_AUTH_PREFIXES = [
-  '/login',
-  '/reset-password',
-  '/onboarding',
-  '/splash',
-  '/admin',
-  '/dashboard',
-  '/calendar',
-  '/tasks',
-  '/subjects',
-  '/documents',
-  '/flashcards',
-  '/ai-assistant',
-  '/notifications',
-  '/settings',
-] as const;
+import { PRIVATE_AUTH_PREFIXES } from '../workspace/navigation.ts';
+
+export { PRIVATE_AUTH_PREFIXES };
 
 export const API_CONTENT_SECURITY_POLICY =
   "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -79,9 +66,9 @@ export function buildContentSecurityPolicy(options: {
     "frame-ancestors 'none'",
     "form-action 'self'",
     `script-src ${scriptSrc}`,
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' data: https://fonts.gstatic.com",
-    "img-src 'self' data: blob: https://i.pravatar.cc https://api.dicebear.com",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob:",
     `connect-src ${connectSources.join(' ')}`,
   ];
 

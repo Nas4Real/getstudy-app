@@ -45,8 +45,8 @@ export const DEFAULT_STUDENT_TUTOR_MEMORY: StudentTutorMemory = Object.freeze({
   updatedAt: null,
 });
 
-const ALLOWED_LANGUAGES = new Set<string>(['fr', 'en', 'ar']);
-const ALLOWED_DEPTHS = new Set<string>(['concise', 'standard', 'detailed']);
+const ALLOWED_LANGUAGES = new Set<string>(['auto', 'fr', 'en', 'ar']);
+const ALLOWED_DEPTHS = new Set<string>(['auto', 'concise', 'standard', 'detailed']);
 
 function rejectControlChars(value: string, allowNewlines: boolean): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -69,10 +69,10 @@ export function validateTutorMemoryInput(raw: unknown): StudentTutorMemoryInput 
   const obj = raw as Record<string, unknown>;
 
   if (typeof obj.language !== 'string' || !ALLOWED_LANGUAGES.has(obj.language)) {
-    throw new PersonalizationError('invalid_language', 'Language must be fr, en, or ar');
+    throw new PersonalizationError('invalid_language', 'Language must be auto, fr, en, or ar');
   }
   if (typeof obj.depth !== 'string' || !ALLOWED_DEPTHS.has(obj.depth)) {
-    throw new PersonalizationError('invalid_depth', 'Depth must be concise, standard, or detailed');
+    throw new PersonalizationError('invalid_depth', 'Depth must be auto, concise, standard, or detailed');
   }
   if (typeof obj.courseFirst !== 'boolean') {
     throw new PersonalizationError('invalid_course_first', 'courseFirst must be a boolean');

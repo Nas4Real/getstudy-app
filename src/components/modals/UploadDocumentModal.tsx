@@ -10,6 +10,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import { documentCategories, fileSizeLabel, type DocumentCategory, type DocumentReservation,
   type DocumentUploadData } from '@/lib/workspace/documents';
 import type { SubjectRow } from '@/lib/workspace/data';
@@ -31,17 +32,6 @@ interface QueuedFileItem {
   file: File;
   reservation?: DocumentReservation;
 }
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
 
 const CATEGORIES = Object.keys(documentCategories) as DocumentCategory[];
 

@@ -117,7 +117,7 @@ Add `--once` to process at most one queued upload, or pass an uploaded document 
 
 OCR has a 20-second limit per page and a 120-second limit for the full extraction. Long scans may exceed these limits and use the queue's retry budget.
 
-Build the parser with `docker build -f scripts/pdf-indexer.Dockerfile -t getstudy-pdf-indexer scripts`. It includes Tesseract with French, English, and Arabic language data. On the trusted worker host, set `SUPABASE_URL`, `SUPABASE_INDEXER_KEY`, and `GETSTUDY_PARSER_IMAGE` to the parser's locally built image ID. Start the supervisor with `python -B scripts/index_pdf.py --worker`. The supervisor downloads the authorized source and gives the parser only its bytes and MIME type. It starts the parser without network access, as a non-root user with a read-only filesystem and bounded memory, CPU, scratch space, process count, duration, and output. Only the trusted supervisor needs Docker engine access and Supabase credentials.
+Build the parser with `docker build --platform=linux/amd64 -f scripts/pdf-indexer.Dockerfile -t getstudy-pdf-indexer scripts`. It includes Tesseract with French, English, and Arabic language data. On the trusted worker host, set `SUPABASE_URL`, `SUPABASE_INDEXER_KEY`, and `GETSTUDY_PARSER_IMAGE` to the parser's locally built image ID. Start the supervisor with `python -B scripts/index_pdf.py --worker`. The supervisor downloads the authorized source and gives the parser only its bytes and MIME type. It starts the parser without network access, as a non-root user with a read-only filesystem and bounded memory, CPU, scratch space, process count, duration, and output. Only the trusted supervisor needs Docker engine access and Supabase credentials.
 
 For a disposable local Supabase stack, use `http://127.0.0.1:55421` on the host. The local configuration also supports subprocess extraction for diagnostics when `GETSTUDY_PARSER_IMAGE` is unset. A remote Supabase origin requires the isolated parser. Run `python -B -m unittest discover -s scripts -p test_index_pdf.py -k PdfIndexerTests` for the native-PDF, parser response, and lease regressions without OCR.
 
@@ -143,7 +143,7 @@ For the local visual pilot, run `python -B scripts/serve_document_crops.py` with
 
 ### Semantic passage search
 
-Install `scripts/pdf-semantic-requirements.txt` in a CPU Python environment and cache `intfloat/multilingual-e5-small` at the revision recorded in `scripts/index_pdf.py`. Set `GETSTUDY_PDF_SEMANTIC=1` for the indexing worker to publish text and 384-dimensional embeddings together. Use the same mode for all workers consuming this queue if semantic search is enabled. Reindex PDFs indexed before enabling this mode to add their embeddings. The worker loads the cached model offline.
+Install `scripts/pdf-indexer-requirements.txt` (`--only-binary=:all: --no-deps --require-hashes`) and then `scripts/pdf-semantic-requirements.txt` in a CPU Python environment, and cache `intfloat/multilingual-e5-small` at the revision recorded in `scripts/index_pdf.py`. Set `GETSTUDY_PDF_SEMANTIC=1` for the indexing worker to publish text and 384-dimensional embeddings together. Use the same mode for all workers consuming this queue if semantic search is enabled. Reindex PDFs indexed before enabling this mode to add their embeddings. The worker loads the cached model offline.
 
 Run `python -B scripts/serve_embeddings.py` in that environment to keep the query model warm on loopback port 8090. Set the same random `GETSTUDY_EMBEDDINGS_TOKEN` of at least 24 ASCII characters in this process and the Next.js server. Set the server-only `GETSTUDY_EMBEDDINGS_URL` to the service origin, such as `http://127.0.0.1:8090` locally. Use a private TLS endpoint for a remote service. The encoder process needs only the model cache and its service token.
 
@@ -196,21 +196,26 @@ With the local stack running, use PowerShell 7 to run `./scripts/test-auth.ps1`.
 
 ## CI and releases
 
-GitHub Actions runs **Verify app and database** for pull requests into `main` and pushes to `main`. It installs the lockfile, checks TypeScript, audits dependencies, applies migrations to a disposable local Supabase stack, runs database and Auth tests, and smoke-tests the Next.js production build. The runner uses Node.js 26 to match Vercel and uses its own local Supabase configuration.
+GitHub Actions runs five independent jobs in `.github/workflows/ci.yml` for pull requests into `main` and pushes to `main`: **Offline checks & typecheck**, **Database, pgTAP, types & SQL recovery**, **Isolated PDF & scientific workers**, **Student build, security & Chrome E2E**, and the separate **Admin Chrome E2E** job (paused while Admin UI work continues). Each job installs the lockfile and runs on Node.js 26 / Ubuntu 24.04 with its own isolated local Supabase or Docker environment.
 
-Vercel builds branch previews and deploys `main` to Production. Review both the GitHub CI result and the Vercel Preview before merging. Require **Verify app and database** on `main` when the repository plan supports required checks.
+Vercel builds branch previews and deploys `main` to Production. Review both the four core GitHub CI jobs and the Vercel Preview before merging. Require the four core CI jobs on `main` when the repository plan supports required checks.
 
 For a production release, verify the target Supabase project, review pending migrations and apply approved schema changes before any app build that needs them. Configure `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in Vercel's Production environment. Verify the production domain, Supabase Auth redirect URLs and SMTP, and any production Sentry or PostHog settings.
 
 After deployment, check the sign-in page, the signed-out workspace redirect, and a sign-in with a designated test account. Check Sentry for new errors. If the release needs rollback, use the previous Ready production deployment in Vercel and check that its app version works with the current Supabase schema. Treat database recovery as a separate operation.
 
-## AI Control Plane, Local Pilot & Documentation Status (14 December 2026)
+## AI Control Plane, Engineering Verification & Status (21 December 2026)
 
-- **Student isolation & zero-spend posture:** External inference stays disabled by default (`external_inference_disabled = true`, `0` approved endpoints, `$0` active budget cap). No student route renders or calls external AI generation.
-- **Internal `/admin/ai` control plane & Section 9 Analytics:** Server-gated (`404` fail-closed for non-admins per ADM-01) control plane with immutable audit log export, draft config validation, MFA-gated publish/rollback, kill-switches, endpoint approvals, UTC budget policies, uncertain attempt reconciliation, four-eyes release governance, and Section 9 operations analytics + per-account quota/pause controls + formula-safe CSV export (`/api/admin/ai/analytics/*`).
-- **Operator CLI & verification (`$0` spend):**
-  - `node scripts/getstudy-ai.mjs doctor` — local stack & containment diagnostics
-  - `node scripts/getstudy-ai.mjs rag-eval` — rolled-back Postgres L2 retrieval benchmark (including E5 multi-label passages & E8 compound `TD`/`TP` sheet+item resolution)
-  - `node scripts/getstudy-ai.mjs eval-digest` — deterministic Studio governance evaluation digest
-  - `node scripts/getstudy-ai.mjs l4-readiness` — read-only local L4 launch preflight audit (`goNoGo: NO_GO` until manual cloud/legal/budget gates are cleared)
-- See [AI Progress Summary](docs/AI-PROGRESS.md) and [AI Implementation Journal](docs/AI-IMPLEMENTATION.md) for verified test counts (`754/754` pgTAP across `29` suites, `24` CI Node suites, `11` Python worker tests, `10` Chrome Playwright E2E tests, Hosted CI run `49177730342`), experiment results (`L2 E5–E8`), and remaining L4 rollout prerequisites.
+- **Search vs. optional generation:** By default, the signed-in AI Assistant runs **retrieval-only scoped search** returning verified citations from the student's own uploaded documents and chapters. External answer generation remains **disabled by default** (`external_inference_disabled = true`, `0` approved endpoints, `$0` active budget cap, production status **`NO_GO`**) until manual PBQ holdout, ZDR legal sign-off, and owner MFA/four-eyes release gates are cleared.
+- **Reproducible local verification commands (`$0` spend):**
+  - `npm.cmd run typecheck` — strict TypeScript check
+  - `npm.cmd run test:offline` — single entry point running all **50** offline Node suites (`283` tests; synchronized with `.github/workflows/ci.yml` and enforced by `checkCiTestRegistry`)
+  - `node scripts/check-database-types.mjs` — read-only AST vs. PostgreSQL catalog check for `supabase/database.types.ts`
+  - `node scripts/check-schema-drift.mjs` — read-only disk migration SHA-256 vs. `supabase_migrations.schema_migrations` drift check
+  - `node scripts/rehearse-migration-upgrade.mjs` — isolated disposable clean-install vs. legacy upgrade + `pg_dump`/`pg_restore --exit-on-error` + full pgTAP rehearsal (never modifies persistent dev DB)
+  - `node --test scripts/test-workspace-benchmark.mjs` (or `GETSTUDY_BENCH_TIERS=2,10,25`) — concurrent multi-account SQL benchmark & queue-age probe
+  - `node scripts/measure-route-loading.mjs` — 3-repeat cold/warm route JS bytes, request counts, render timing, CLS, and sign-out isolation trace
+  - `docker build --platform=linux/amd64 -f scripts/pdf-indexer.Dockerfile -t getstudy-pdf-indexer scripts` and `docker build --platform=linux/amd64 -f scripts/scientific-sandbox.Dockerfile -t getstudy-sci-sandbox scripts` — hashed (`--require-hashes --no-deps --only-binary=:all:`) non-root worker images
+  - `node scripts/getstudy-ai.mjs doctor | rag-eval | eval-digest | l4-readiness | recovery-drill` — local containment, retrieval, governance, and two-connection recovery drills
+- **Admin dashboard status (separate workstream):** The internal `/admin` dashboard remains **paused / work-in-progress** (`H1–H3`, `I1–I3` deferred while UI work continues; separate from Core Student App & Shared Backend readiness).
+- See [ARCHITECTURE.md](docs/ARCHITECTURE.md), [AI-PROGRESS.md](docs/AI-PROGRESS.md), and [AI-V83-DEPLOYMENT-TOPOLOGY.md](docs/AI-V83-DEPLOYMENT-TOPOLOGY.md) for the tested local capacity envelope (`2 / 10 / 25` accounts), client route budgets, recalculated 20-criterion core scorecard, rollback rules, and remaining hosted release gates.

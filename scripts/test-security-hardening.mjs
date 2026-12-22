@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
+import { assertLoopbackHttpUrl, execTargetPsqlSync, readVerifiedSupabaseStatus } from './local-test-target.mjs';
 import {
   API_CONTENT_SECURITY_POLICY,
   buildConnectSources,
@@ -12,7 +12,122 @@ import {
 } from '../src/lib/security/csp.ts';
 import { compileTutorPrompt } from '../src/lib/ai/tutor-context.ts';
 import { parseWorkspaceQuickDraftV83 } from '../src/lib/ai/account-proposals.ts';
+import { buildStructuredLogEvent, classifyErrorOutcome } from '../src/lib/observability.ts';
+import { sanitizeSentryError } from '../src/lib/sentry.ts';
 import { validateSafeLatexInput } from '../src/lib/security/math-render-safety.ts';
+import { verifySameOriginIfPresent } from '../src/lib/ai/assistant-tools-http.ts';
+
+test('verifySameOriginIfPresent rejects cross-site Sec-Fetch-Site and mismatched Origin while allowing same-origin and headerless JSON calls', () => {
+  assert.equal(
+    verifySameOriginIfPresent(
+      new Request('https://getstudy.app/api/assistant/ask', {
+        method: 'POST',
+        headers: {
+          host: 'getstudy.app',
+          origin: 'https://evil.example',
+          'sec-fetch-site': 'cross-site',
+        },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    verifySameOriginIfPresent(
+      new Request('https://getstudy.app/api/assistant/ask', {
+        method: 'POST',
+        headers: {
+          host: 'getstudy.app',
+          origin: 'https://evil.example',
+        },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    verifySameOriginIfPresent(
+      new Request('https://getstudy.app/api/assistant/ask', {
+        method: 'POST',
+        headers: {
+          host: 'getstudy.app',
+          'sec-fetch-site': 'same-site',
+        },
+      }),
+    ),
+    false,
+  );
+  assert.equal(
+    verifySameOriginIfPresent(
+      new Request('https://getstudy.app/api/assistant/ask', {
+        method: 'POST',
+        headers: {
+          host: 'getstudy.app',
+          origin: 'https://getstudy.app',
+          'sec-fetch-site': 'same-origin',
+        },
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    verifySameOriginIfPresent(
+      new Request('http://127.0.0.1:3000/api/assistant/ask', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+      }),
+    ),
+    true,
+  );
+});
+
+test('sanitizeSentryError strips PII and raw messages while preserving allowlisted triage tags', () => {
+  const dirtyEvent = {
+    request: { url: 'https://getstudy.app/api/feedback?token=secret', cookies: { a: 'b' } },
+    user: { id: 'u-1', email: 'student@getstudy.app' },
+    extra: { prompt: 'my private homework question' },
+    breadcrumbs: [{ message: 'clicked secret' }],
+    transaction: '/api/users/11111111-2222-4333-8444-555555555555',
+    message: 'raw leak',
+    tags: {
+      correlationId: '11111111-2222-4333-8444-555555555555',
+      errorCode: 'db_ping_failed',
+      scope: 'ops.healthz',
+      routeTemplate: '/api/assistant/proposals/11111111-2222-4333-8444-555555555555/confirm',
+      secretTag: 'should-be-dropped',
+    },
+    contexts: {
+      nextjs: { request_path: '/api/users/11111111-2222-4333-8444-555555555555/42' },
+    },
+    exception: {
+      values: [
+        {
+          type: 'TypeError',
+          value: 'Cannot read property of student@getstudy.app secret row',
+          stacktrace: {
+            frames: [{ filename: '/app/route.ts?token=abc', vars: { secret: '123' } }],
+          },
+        },
+      ],
+    },
+  };
+
+  const clean = sanitizeSentryError(dirtyEvent);
+  assert.equal(clean.request, undefined);
+  assert.equal(clean.user, undefined);
+  assert.equal(clean.extra, undefined);
+  assert.equal(clean.breadcrumbs, undefined);
+  assert.equal(clean.transaction, undefined);
+  assert.equal(clean.contexts?.nextjs?.request_path, undefined);
+  assert.deepEqual(clean.tags, {
+    correlationId: '11111111-2222-4333-8444-555555555555',
+    errorCode: 'db_ping_failed',
+    scope: 'ops.healthz',
+    routeTemplate: '/api/assistant/proposals/[id]/confirm',
+  });
+  assert.equal(clean.exception?.values?.[0]?.type, 'TypeError');
+  assert.equal(clean.exception?.values?.[0]?.value, 'TypeError: db_ping_failed');
+  assert.equal(clean.exception?.values?.[0]?.stacktrace?.frames?.[0]?.filename, '/app/route.ts');
+  assert.equal(clean.exception?.values?.[0]?.stacktrace?.frames?.[0]?.vars, undefined);
+});
 
 test('generateCspNonce produces distinct 128-bit base64 nonces without whitespace or quotes', () => {
   const seen = new Set();
@@ -63,6 +178,9 @@ test('buildContentSecurityPolicy enforces strict nonce script-src, omits unsafe-
   assert.equal(localProdCsp.includes("object-src 'none'"), true);
   assert.equal(localProdCsp.includes("frame-ancestors 'none'"), true);
   assert.equal(localProdCsp.includes("form-action 'self'"), true);
+  assert.equal(localProdCsp.includes('fonts.googleapis.com'), false);
+  assert.equal(localProdCsp.includes('pravatar.cc'), false);
+  assert.equal(localProdCsp.includes('dicebear.com'), false);
   assert.equal(localProdCsp.includes('upgrade-insecure-requests'), false);
 
   const hostedProdCsp = buildContentSecurityPolicy({
@@ -142,7 +260,93 @@ test('T5.6 (F60-F62): prompt, student-note, PDF-quote, LaTeX & workspace-draft i
   assert.equal(validateSafeLatexInput('<svg onload=alert(1)>').safe, false);
 });
 
-const liveAppUrl = process.env.GETSTUDY_TEST_APP_URL;
+test('J3 observability distinguishes timeout, outage, denial, and recovery while stripping PII and secrets', () => {
+  const timeoutAbort = new AbortController();
+  timeoutAbort.abort(new DOMException('timeout', 'TimeoutError'));
+  const timeoutClass = classifyErrorOutcome(new Error('https://secret.example?token=abc'), timeoutAbort.signal);
+  assert.deepEqual(timeoutClass, { outcome: 'timeout', errorCode: 'request_timeout' });
+
+  const outageClass = classifyErrorOutcome(new Error('password=secret email=alice@example.com'));
+  assert.deepEqual(outageClass, { outcome: 'unavailable', errorCode: 'dependency_unavailable' });
+
+  const clientAbort = new AbortController();
+  clientAbort.abort();
+  assert.deepEqual(classifyErrorOutcome(undefined, clientAbort.signal), {
+    outcome: 'aborted',
+    errorCode: 'request_aborted',
+  });
+
+  const outOfBoundsRecord = buildStructuredLogEvent(
+    {
+      level: 'warn',
+      scope: 'assistant.ask',
+      event: 'ask_request',
+      queueWaitMs: 999_999_999,
+      retryCount: -1,
+    },
+    '2026-12-20T12:00:03.000Z',
+  );
+  assert.equal(outOfBoundsRecord.queueWaitMs, undefined);
+  assert.equal(outOfBoundsRecord.retryCount, undefined);
+
+  const timeoutRecord = buildStructuredLogEvent(
+    {
+      level: 'error',
+      scope: 'assistant.ask',
+      event: 'ask_request',
+      status: 504,
+      durationMs: 8001.4,
+      outcome: 'timeout',
+      errorCode: 'request_timeout',
+      correlationId: '11111111-2222-4333-8444-555555555555',
+      queueWaitMs: 120.5,
+      retryCount: 2,
+    },
+    '2026-12-20T12:00:00.000Z',
+  );
+  const denialRecord = buildStructuredLogEvent(
+    {
+      level: 'warn',
+      scope: 'assistant.ask',
+      event: 'ask_request',
+      status: 401,
+      durationMs: 12.1,
+      outcome: 'denied',
+      errorCode: 'sign_in_required',
+      correlationId: 'alice@example.com Bearer sk-secret Cookie=abc https://evil.test/x',
+    },
+    '2026-12-20T12:00:01.000Z',
+  );
+  const recoveryRecord = buildStructuredLogEvent(
+    {
+      level: 'info',
+      scope: 'pdf.worker',
+      event: 'poll_recovered',
+      outcome: 'recovered',
+      retryCount: 3,
+    },
+    '2026-12-20T12:00:02.000Z',
+  );
+
+  assert.equal(timeoutRecord.outcome, 'timeout');
+  assert.equal(timeoutRecord.correlationId, '11111111-2222-4333-8444-555555555555');
+  assert.equal(timeoutRecord.queueWaitMs, 120.5);
+  assert.equal(timeoutRecord.retryCount, 2);
+
+  assert.equal(denialRecord.outcome, 'denied');
+  assert.equal(denialRecord.correlationId, undefined);
+  assert.notEqual(timeoutRecord.outcome, denialRecord.outcome);
+
+  const serialized = JSON.stringify([timeoutRecord, denialRecord, recoveryRecord]);
+  assert.equal(serialized.includes('alice@example.com'), false);
+  assert.equal(serialized.includes('sk-secret'), false);
+  assert.equal(serialized.includes('Cookie='), false);
+  assert.equal(serialized.includes('https://'), false);
+  assert.equal(recoveryRecord.outcome, 'recovered');
+});
+
+const rawLiveAppUrl = process.env.GETSTUDY_TEST_APP_URL;
+const liveAppUrl = rawLiveAppUrl ? assertLoopbackHttpUrl(rawLiveAppUrl, 'GETSTUDY_TEST_APP_URL') : '';
 
 if (liveAppUrl) {
   function extractNonce(cspHeader) {
@@ -188,18 +392,7 @@ if (liveAppUrl) {
   });
 
   test('live local Supabase rejects high-risk admin mutations for aal1 owner even when stepUpConfirmed=true', async (t) => {
-    const localEngine = process.platform === 'win32'
-      ? 'npipe:////./pipe/dockerDesktopLinuxEngine'
-      : 'unix:///var/run/docker.sock';
-    const env = { ...process.env, DOCKER_CONTEXT: '', DOCKER_HOST: localEngine };
-    const status = JSON.parse(
-      execFileSync(process.env.SUPABASE_CLI || 'supabase', ['status', '-o', 'json'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        env,
-      }),
-    );
-    assert.equal(status.API_URL, 'http://127.0.0.1:55421');
+    const { target, status } = readVerifiedSupabaseStatus();
 
     const admin = createClient(status.API_URL, status.SERVICE_ROLE_KEY, {
       auth: { persistSession: false, autoRefreshToken: false },
@@ -215,11 +408,7 @@ if (liveAppUrl) {
     const userId = created.user.id;
 
     const psql = (sql) =>
-      execFileSync(
-        'docker',
-        ['--host', localEngine, 'exec', '-i', 'supabase_db_GetStudy', 'psql', '-U', 'postgres', '-d', 'postgres', '-qAt', '-v', 'ON_ERROR_STOP=1'],
-        { input: sql, encoding: 'utf8', env },
-      ).trim();
+      execTargetPsqlSync(target, { input: sql, flags: ['-qAt'] }).trim();
 
     psql(`insert into course_ai.admin_roles (user_id, role, granted_by) values ('${userId}', 'owner', 'mfa-hardening-test');`);
     t.after(async () => {

@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(43);
+select plan(48);
 
 -- All Storage rows are synthetic, scoped and rolled back. The HTTP test
 -- separately exercises actual file deletion through the Storage API.
@@ -271,6 +271,111 @@ select is(
   ),
   true,
   'T5.5: restore tombstone replay purges resurrected deleted preferences to 0 rows before serving'
+);
+
+-- J2: Verify restored notes, attachments, and eligible active preferences survive tombstone replay,
+-- while full account deletion leaves zero readable records and stale PDF leases cannot publish.
+insert into auth.users(id, created_at, raw_app_meta_data)
+values ('23000000-0000-4000-8000-000000000009', now(), '{"getstudy_ai_fixture":true}');
+insert into auth.sessions(id, user_id)
+values ('23000000-0000-4000-8000-00000000000a', '23000000-0000-4000-8000-000000000009');
+insert into public.subjects(id, owner_id, name, color)
+values ('23000000-0000-4000-8000-00000000000b', '23000000-0000-4000-8000-000000000009', 'Mechanics', '#335577');
+insert into public.calendar_events(id, owner_id, subject_id, title, kind, time_zone, starts_at, ends_at, notes)
+values ('23000000-0000-4000-8000-00000000000c', '23000000-0000-4000-8000-000000000009',
+  '23000000-0000-4000-8000-00000000000b', 'TD Mechanics', 'university', 'UTC', now(), now() + interval '1 hour',
+  array['Restored note A']);
+insert into public.documents(id, owner_id, title, file_name, category)
+values ('23000000-0000-4000-8000-00000000000d', '23000000-0000-4000-8000-000000000009',
+  'Mechanics PDF', 'mech.pdf', 'course_notes');
+delete from pgmq.q_getstudy_pdf_index;
+select set_config('request.jwt.claims', '', true) as j2_cleared \gset
+set local role service_role;
+insert into storage.objects(id, bucket_id, name, version, metadata)
+select id, 'study-documents', storage_path, 'v1', '{"size":512,"mimetype":"application/pdf"}'
+from public.documents where id = '23000000-0000-4000-8000-00000000000d';
+select job_id as j2_job_id, attempt as j2_attempt_1 from public.claim_pdf_index_job() limit 1 \gset
+reset role;
+insert into public.event_documents(owner_id, event_id, document_id)
+values ('23000000-0000-4000-8000-000000000009', '23000000-0000-4000-8000-00000000000c', '23000000-0000-4000-8000-00000000000d');
+insert into course_ai.owner_privacy_state(owner_id, privacy_epoch, memory_enabled)
+values ('23000000-0000-4000-8000-000000000009', 1, true);
+insert into course_ai.revoked_preference_keys(owner_id, pref_key, revoked_at_epoch)
+values ('23000000-0000-4000-8000-000000000009', 'revoked_pref', 1);
+insert into course_ai.scoped_preferences(
+  owner_id, event_key_hash, payload_digest, pref_key, pref_value,
+  source_key_hash, seq, privacy_epoch, explicit_consent
+) values
+  ('23000000-0000-4000-8000-000000000009', course_ai.privacy_key_hash('j2-keep'), course_ai.privacy_key_hash('j2-p1'),
+    'depth_style', 'worked_steps', course_ai.privacy_key_hash('j2-s1'), 1, 1, true),
+  ('23000000-0000-4000-8000-000000000009', course_ai.privacy_key_hash('j2-drop'), course_ai.privacy_key_hash('j2-p2'),
+    'revoked_pref', 'dropped_value', course_ai.privacy_key_hash('j2-s2'), 1, 0, true);
+select course_ai.reconcile_privacy_tombstones() as j2_reconciled \gset
+select is(
+  :'j2_reconciled'::boolean
+  and exists (
+    select 1 from course_ai.scoped_preferences
+    where owner_id = '23000000-0000-4000-8000-000000000009' and pref_key = 'depth_style'
+  )
+  and not exists (
+    select 1 from course_ai.scoped_preferences
+    where owner_id = '23000000-0000-4000-8000-000000000009' and pref_key = 'revoked_pref'
+  ),
+  true,
+  'J2: tombstone reconciliation preserves eligible active preferences while purging revoked ones'
+);
+select is(
+  exists (
+    select 1 from public.calendar_events
+    where id = '23000000-0000-4000-8000-00000000000c' and notes = array['Restored note A']
+  )
+  and exists (
+    select 1 from public.event_documents
+    where event_id = '23000000-0000-4000-8000-00000000000c'
+      and document_id = '23000000-0000-4000-8000-00000000000d'
+  ),
+  true,
+  'J2: restored session notes and direct event attachments remain intact after tombstone reconciliation'
+);
+
+-- Simulate worker lease expiry and duplicate reclaim
+update pgmq.q_getstudy_pdf_index set vt = now() - interval '10 seconds' where msg_id = :'j2_job_id'::bigint;
+set local role service_role;
+select job_id as j2_reclaimed_id, attempt as j2_attempt_2 from public.claim_pdf_index_job() limit 1 \gset
+select is(
+  (:'j2_job_id'::bigint = :'j2_reclaimed_id'::bigint)
+  and (:'j2_attempt_1'::int = 1)
+  and (:'j2_attempt_2'::int = 2)
+  and not public.renew_pdf_index_job(:'j2_job_id'::bigint, 1)
+  and not public.finish_pdf_index_job(:'j2_job_id'::bigint, 1, 'done'),
+  true,
+  'J2: expired worker attempt 1 cannot renew or finish after attempt 2 reclaims lease'
+);
+select is(
+  public.finish_pdf_index_job(:'j2_job_id'::bigint, 2, 'done'),
+  true,
+  'J2: active worker attempt 2 finishes reclaimed PDF index lease cleanly'
+);
+reset role;
+
+-- Account deletion removes Storage object first (via Storage API in production), then documents (ON DELETE RESTRICT), then auth.users cascades notes, attachments, preferences, and denies export
+set local storage.allow_delete_query = 'true';
+delete from storage.objects where id = '23000000-0000-4000-8000-00000000000d';
+set local storage.allow_delete_query = 'false';
+delete from public.documents where owner_id = '23000000-0000-4000-8000-000000000009';
+delete from auth.users where id = '23000000-0000-4000-8000-000000000009';
+set local role authenticated;
+set local request.jwt.claims = '{"session_id":"23000000-0000-4000-8000-00000000000a","sub":"23000000-0000-4000-8000-000000000009"}';
+select public.course_ai_account_export(null) is null as j2_export_denied \gset
+reset role;
+select is(
+  :'j2_export_denied'::boolean
+  and not exists (select 1 from public.calendar_events where owner_id = '23000000-0000-4000-8000-000000000009')
+  and not exists (select 1 from public.event_documents where owner_id = '23000000-0000-4000-8000-000000000009')
+  and not exists (select 1 from public.documents where owner_id = '23000000-0000-4000-8000-000000000009')
+  and not exists (select 1 from course_ai.scoped_preferences where owner_id = '23000000-0000-4000-8000-000000000009'),
+  true,
+  'J2: account deletion cascades notes, attachments, documents, and scoped preferences and blocks further export'
 );
 
 select * from finish();

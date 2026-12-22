@@ -137,6 +137,7 @@ export function resolveRetrievedEvidenceTargets(
 export interface LiveHybridPolicy {
   readonly minDenseScore?: number;
   readonly highConfidenceDenseScore?: number;
+  readonly maxDenseDropFromTop?: number;
   readonly minSoftStems?: number;
   readonly minSoftIdfCoverage?: number;
   readonly rrfK?: number;
@@ -160,10 +161,13 @@ export interface HybridRankResult<T extends ScoredPassageRow> {
 // Empirically calibrated against intfloat/multilingual-e5-small on French academic questions:
 // - True synonym paraphrases with zero stem overlap score >= 0.838 (highConfidenceDenseScore: 0.835).
 // - True morphological paraphrases with soft French stem support score >= 0.82.
+// - Dense-only runner-ups trailing the top dense match by > 0.025 cosine are sibling-topic noise
+//   in E5-small's compressed similarity band and are pruned to prevent extra wrong-page citations.
 // - Near-miss negatives (~0.801) and out-of-domain negatives (~0.76-0.78) are cleanly rejected.
 export const DEFAULT_LIVE_HYBRID_POLICY = Object.freeze({
   minDenseScore: 0.82,
   highConfidenceDenseScore: 0.835,
+  maxDenseDropFromTop: 0.025,
   minSoftStems: 1,
   minSoftIdfCoverage: 0.25,
   rrfK: 60,
@@ -299,10 +303,35 @@ export function rankAndFilterHybridPassages<T extends ScoredPassageRow>(
   const minDenseScore = options.policy?.minDenseScore ?? DEFAULT_LIVE_HYBRID_POLICY.minDenseScore;
   const highConfidenceDenseScore =
     options.policy?.highConfidenceDenseScore ?? DEFAULT_LIVE_HYBRID_POLICY.highConfidenceDenseScore;
+  const maxDenseDropFromTop =
+    typeof options.policy?.maxDenseDropFromTop === 'number' &&
+    Number.isFinite(options.policy.maxDenseDropFromTop) &&
+    options.policy.maxDenseDropFromTop >= 0
+      ? options.policy.maxDenseDropFromTop
+      : DEFAULT_LIVE_HYBRID_POLICY.maxDenseDropFromTop;
   const minSoftStems = options.policy?.minSoftStems ?? DEFAULT_LIVE_HYBRID_POLICY.minSoftStems;
   const minSoftIdfCoverage =
     options.policy?.minSoftIdfCoverage ?? DEFAULT_LIVE_HYBRID_POLICY.minSoftIdfCoverage;
   const rrfK = options.policy?.rrfK ?? DEFAULT_LIVE_HYBRID_POLICY.rrfK;
+
+  let maxDenseScore = -Infinity;
+  let maxLexicalDenseScore = -Infinity;
+  for (const row of uniqueRows) {
+    if (isFiniteDense(row.dense_score)) {
+      if (row.dense_score > maxDenseScore) {
+        maxDenseScore = row.dense_score;
+      }
+      const hasLex =
+        typeof row.lexical_score === 'number' && Number.isFinite(row.lexical_score) && row.lexical_score > 0;
+      if (hasLex && row.dense_score > maxLexicalDenseScore) {
+        maxLexicalDenseScore = row.dense_score;
+      }
+    }
+  }
+  const hasDenseConfirmedLexical = maxLexicalDenseScore >= highConfidenceDenseScore;
+  const relativeDenseFloor = Number.isFinite(maxDenseScore)
+    ? maxDenseScore - maxDenseDropFromTop
+    : -Infinity;
 
   const admittedRows: T[] = [];
   let abstainedDenseCount = 0;
@@ -316,9 +345,18 @@ export function rankAndFilterHybridPassages<T extends ScoredPassageRow>(
     if (!isFiniteDense(row.dense_score)) {
       continue;
     }
+    // When a lexical-matched passage already has high-confidence dense agreement, do not
+    // append weaker dense-only sibling pages as noise. Weak disjunctive OR lexical hits
+    // without dense confirmation still allow high-confidence semantic paraphrases through.
+    if (hasDenseConfirmedLexical && row.dense_score <= maxLexicalDenseScore) {
+      abstainedDenseCount += 1;
+      continue;
+    }
+    const withinTopMargin = row.dense_score >= relativeDenseFloor - 1e-12;
     const soft = softById.get(rowKey(row));
-    const passesHighConfidence = row.dense_score >= highConfidenceDenseScore;
+    const passesHighConfidence = withinTopMargin && row.dense_score >= highConfidenceDenseScore;
     const passesSoftSupported =
+      withinTopMargin &&
       row.dense_score >= minDenseScore &&
       (soft?.matchedStems ?? 0) >= minSoftStems &&
       (soft?.idfCoverage ?? 0) >= minSoftIdfCoverage;

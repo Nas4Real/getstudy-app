@@ -1,4 +1,4 @@
-import { workspaceToday } from '@/lib/workspace/dates';
+import { formatRelativeDueDate, workspaceToday } from '@/lib/workspace/dates';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import React, { memo } from 'react';
 import {
@@ -14,6 +14,7 @@ import {
   FlaskConical,
 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import type { TaskData } from '../../types';
 
 interface TaskDetailsModalProps {
@@ -24,17 +25,6 @@ interface TaskDetailsModalProps {
   onDelete: () => void;
   onSubtaskChange?: (id: string, completed: boolean) => void;
 }
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
 
 const renderTypeIcon = (type?: string) => {
   const t = (type || '').toLowerCase();
@@ -58,8 +48,9 @@ const TaskDetailsModalComponent: React.FC<TaskDetailsModalProps> = ({
   const subtasks = task.subtasks ?? [];
   const isCompleted = task.completed;
   const taskType = data.type ?? 'Task';
-  const dueDisplay = data.dueDate;
-  const isOverdue = !isCompleted && data.dueDate < workspaceToday(zone);
+  const today = workspaceToday(zone);
+  const dueDisplay = formatRelativeDueDate(data.dueDate, today);
+  const isOverdue = !isCompleted && data.dueDate < today;
   const completedCount = subtasks.filter((st) => st.completed).length;
 
   const isHigh = data.priority === 'High' && !isCompleted;

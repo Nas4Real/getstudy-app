@@ -42,8 +42,15 @@ test('a detached journal fences an older synthetic generation across two databas
   });
   assert.equal(result.status,0,result.stderr);
   assert.equal(result.stderr,'');
-  assert.deepEqual(JSON.parse(result.stdout),{
+  const report = JSON.parse(result.stdout);
+  assert.equal(typeof report.durationMs, 'number');
+  assert.ok(report.durationMs >= 1 && report.durationMs < 30000, `Unexpected drill duration: ${report.durationMs}`);
+  const { durationMs: _durationMs, ...flags } = report;
+  assert.deepEqual(flags,{
     state:'rehearsed',staleCheckpointRejected:true,oldFileBlocked:true,
-    replayDenied:true,repeatReconciliation:true,rolledBack:true,reopen:false,
+    replayDenied:true,repeatReconciliation:true,
+    eligiblePreferencesPreserved:true,accountDeletionComplete:true,
+    staleLeaseBlocked:true,duplicateSettlementBlocked:true,
+    rolledBack:true,reopen:false,
   });
 });

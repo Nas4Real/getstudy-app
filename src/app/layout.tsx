@@ -1,7 +1,30 @@
 import type { Metadata } from 'next';
+import { Instrument_Serif, Plus_Jakarta_Sans, Space_Grotesk } from 'next/font/google';
 import type { ReactNode } from 'react';
 import { connection } from 'next/server';
 import './globals.css';
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700', '800'],
+  variable: '--font-jakarta',
+  display: 'swap',
+});
+
+const spaceGrotesk = Space_Grotesk({
+  subsets: ['latin'],
+  weight: ['500', '600', '700'],
+  variable: '--font-space',
+  display: 'swap',
+});
+
+const instrumentSerif = Instrument_Serif({
+  subsets: ['latin'],
+  weight: ['400'],
+  style: ['italic'],
+  variable: '--font-instrument',
+  display: 'swap',
+});
 
 export const metadata: Metadata = {
   title: 'GetStudy',
@@ -13,11 +36,11 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   // from src/proxy.ts onto all framework and RSC hydration scripts.
   await connection();
   return (
-    <html lang="en" data-scroll-behavior="smooth" className="dark">
-      <head>
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Syne:wght@700&display=swap" />
-      </head>
+    <html
+      lang="en"
+      data-scroll-behavior="smooth"
+      className={`dark ${plusJakartaSans.variable} ${spaceGrotesk.variable} ${instrumentSerif.variable}`}
+    >
       <body className="bg-black text-zinc-200 antialiased m-0 p-0 selection:bg-white selection:text-black">{children}</body>
     </html>
   );

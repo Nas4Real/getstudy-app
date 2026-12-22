@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Temporal } from '@js-temporal/polyfill';
+import { X } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
 import { useWorkspace } from '../workspace/WorkspaceContext';
-import { instantDate, printTime } from '@/lib/workspace/dates';
+import { instantDate, printTime, zonedDateTimeToIso } from '@/lib/workspace/dates';
 
 type StructuredActionKind = 'create_task' | 'create_session' | 'create_flashcard';
 type ActionKind =
@@ -80,11 +80,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (!sessionSubjectId && subjects[0]?.id) {
-      setSessionSubjectId(subjects[0].id);
-    }
-  }, [subjects, sessionSubjectId]);
+  const effectiveSessionSubjectId = sessionSubjectId || subjects[0]?.id || '';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -164,16 +160,8 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
       let startsAt: string;
       let endsAt: string;
       try {
-        startsAt = Temporal.PlainDateTime.from(`${sessionDate}T${sessionStart}:00`)
-          .toZonedDateTime(tz, { disambiguation: 'reject' })
-          .toInstant()
-          .toString()
-          .replace(/\.\d+Z$/, 'Z');
-        endsAt = Temporal.PlainDateTime.from(`${sessionDate}T${sessionEnd}:00`)
-          .toZonedDateTime(tz, { disambiguation: 'reject' })
-          .toInstant()
-          .toString()
-          .replace(/\.\d+Z$/, 'Z');
+        startsAt = zonedDateTimeToIso(sessionDate, `${sessionStart}:00`, tz);
+        endsAt = zonedDateTimeToIso(sessionDate, `${sessionEnd}:00`, tz);
       } catch {
         setError('Invalid session time for your workspace time zone (check daylight saving transition).');
         return;
@@ -184,7 +172,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
         payload: {
           title: sessionTitle.trim(),
           kind: sessionKind,
-          subjectId: sessionSubjectId,
+          subjectId: effectiveSessionSubjectId,
           startsAt,
           endsAt,
           timeZone: tz,
@@ -357,7 +345,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
               aria-label="Close action drafts"
               className="w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
-              <iconify-icon icon="lucide:x" width="16" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 
@@ -583,7 +571,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
                     <div className="grid grid-cols-2 gap-2.5">
                       <select
                         required
-                        value={sessionSubjectId}
+                        value={effectiveSessionSubjectId}
                         onChange={(e) => setSessionSubjectId(e.target.value)}
                         aria-label="Session subject"
                         className={inputClass}
@@ -692,7 +680,7 @@ export function ActionProposalDrawer({ onClose }: { onClose: () => void }) {
 
                 <button
                   type="submit"
-                  disabled={busy || (tab === 'create_session' && !sessionSubjectId)}
+                  disabled={busy || (tab === 'create_session' && !effectiveSessionSubjectId)}
                   className="w-full py-2.5 rounded-full bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors cursor-pointer disabled:opacity-40"
                 >
                   {busy ? 'Preparing…' : 'Create Preview'}

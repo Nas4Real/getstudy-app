@@ -33,7 +33,10 @@ const DeferredSection: React.FC<DeferredSectionProps> = ({
 
   useEffect(() => {
     if (shouldMount) return;
-    if (typeof IntersectionObserver === 'undefined') { setObservedMount(true); return; }
+    if (typeof IntersectionObserver === 'undefined') {
+      const timer = window.setTimeout(() => setObservedMount(true), 0);
+      return () => window.clearTimeout(timer);
+    }
     const el = slotRef.current;
     if (!el) return;
     const observer = new IntersectionObserver(
@@ -81,6 +84,7 @@ export const AlulaLanding: React.FC<AlulaLandingProps> = ({ onNavigateApp, onSta
     if (prefersReducedMotion) return;
 
     const lenis = new Lenis({
+      autoRaf: true,
       lerp: 0.12,
       wheelMultiplier: 1.15,
       touchMultiplier: 1,
@@ -91,44 +95,23 @@ export const AlulaLanding: React.FC<AlulaLandingProps> = ({ onNavigateApp, onSta
     });
 
     lenisRef.current = lenis;
-    (window as any).__lenis = lenis;
-
-    let rafId = 0;
-    function raf(time: number) {
-      lenis.raf(time);
-      rafId = requestAnimationFrame(raf);
-    }
-
-    const startLoop = () => {
-      if (!rafId) {
-        rafId = requestAnimationFrame(raf);
-      }
-    };
-
-    const stopLoop = () => {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-    };
+    (window as Window & { __lenis?: Lenis }).__lenis = lenis;
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        stopLoop();
+        lenis.stop();
       } else {
-        startLoop();
+        lenis.start();
       }
     };
 
-    startLoop();
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      stopLoop();
       lenis.destroy();
       lenisRef.current = null;
-      delete (window as any).__lenis;
+      delete (window as Window & { __lenis?: Lenis }).__lenis;
     };
   }, []);
 
@@ -146,11 +129,18 @@ export const AlulaLanding: React.FC<AlulaLandingProps> = ({ onNavigateApp, onSta
   }, []);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const mode = params.get('auth');
-    if (mode === 'login' || mode === 'signin') setAuthModal({isOpen:true,mode:'signin'});
-    if (mode === 'register' || mode === 'signup') setAuthModal({isOpen:true,mode:'signup'});
-    handleNavigateSection(params.has('workflow') ? 'workflow' : window.location.hash.slice(1));
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const params = new URLSearchParams(window.location.search);
+      const mode = params.get('auth');
+      if (mode === 'login' || mode === 'signin') setAuthModal({ isOpen: true, mode: 'signin' });
+      if (mode === 'register' || mode === 'signup') setAuthModal({ isOpen: true, mode: 'signup' });
+      handleNavigateSection(params.has('workflow') ? 'workflow' : window.location.hash.slice(1));
+    });
+    return () => {
+      active = false;
+    };
   }, [handleNavigateSection]);
 
   const handlePreloadAuth = useCallback(() => {

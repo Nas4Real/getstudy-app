@@ -1,16 +1,19 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
   ChevronDown,
   Download,
-  Edit3,
   Lock,
   Plus,
+  Power,
   RotateCcw,
+  Search,
   X,
 } from 'lucide-react';
 import { canRolePerform, validateStudioConfig, type StudioConfigPayload } from '@/lib/ai/studio';
@@ -21,6 +24,13 @@ import {
   partitionRoutingEndpoints,
 } from '@/lib/ai/studio-models';
 import { ModelProviderBadge } from './ModelProviderIcon';
+import { AiStudioConfirmModal } from './AiStudioConfirmModal';
+import type { AdminLayoutVariant } from './AdminMetricStrip';
+import {
+  AI_PROFILE_IDS,
+  buildStudioV83ProfileView,
+  type AiProfileId,
+} from './aiStudioV83Helpers';
 import {
   DEFAULT_LOCAL_DRAFT_CONFIG,
   formatNanoUsdPerMillion,
@@ -36,6 +46,8 @@ export type { StudioEmergencyControlItem, StudioRevisionItem };
 
 interface AiStudioControlsClientProps {
   readonly view: 'routing' | 'safety';
+  readonly safetySection?: 'switches' | 'logs';
+  readonly variant?: AdminLayoutVariant;
   readonly actorRole: string;
   readonly environment: string;
   readonly fetchedAtUtc: string;
@@ -44,27 +56,43 @@ interface AiStudioControlsClientProps {
   readonly revisions: readonly StudioRevisionItem[];
   readonly endpoints: readonly StudioEndpointItem[];
   readonly recentAudit: readonly AuditSummary[];
+  readonly initialEditRevisionId?: string;
+  readonly onClearEditTarget?: () => void;
   readonly onInspectRevision?: (revisionId: string) => void;
 }
 
-function getRevisionStatusBadge(status: string): string {
-  switch (status) {
-    case 'published':
-    case 'active':
-      return 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300';
-    case 'validated':
-      return 'bg-sky-500/10 border-sky-500/30 text-sky-300';
-    case 'superseded':
-      return 'bg-amber-500/10 border-amber-500/30 text-amber-200';
-    default:
-      return 'bg-black border-white/[0.12] text-zinc-300';
-  }
-}
+const DECIDER_GROUPS: readonly {
+  readonly stepNumber: number;
+  readonly title: string;
+  readonly deciderIds: readonly string[];
+}[] = [
+  { stepNumber: 1, title: 'Understand Request', deciderIds: ['intent', 'scope', 'difficulty_risk', 'memory_extract_use'] },
+  { stepNumber: 2, title: 'Read & Search Courses', deciderIds: ['read_extract', 'retrieve', 'rerank_recover'] },
+  { stepNumber: 3, title: 'Explain, Quiz, or Solve', deciderIds: ['skill', 'model', 'long_job'] },
+  { stepNumber: 4, title: 'Independent Verification', deciderIds: ['verify', 'repair'] },
+  { stepNumber: 5, title: 'Workspace Actions', deciderIds: ['tools'] },
+];
+
+const DECIDER_META: Readonly<Record<string, { readonly title: string; readonly summary: string }>> = {
+  intent: { title: 'Intent Detection', summary: 'Routes between explanation, solving, or workspace actions.' },
+  scope: { title: 'Course Matching', summary: 'Pins search to the exact subject, chapter, and files.' },
+  difficulty_risk: { title: 'Difficulty Check', summary: 'Escalates hard STEM problems to stricter checks.' },
+  skill: { title: 'Study Mode Picker', summary: 'Selects the matching prompt and output format.' },
+  model: { title: 'Model Selector', summary: 'Picks the primary or backup model within budget.' },
+  read_extract: { title: 'PDF Reader Mode', summary: 'Chooses fast text parsing vs visual diagram extraction.' },
+  retrieve: { title: 'Passage Finder', summary: 'Pulls the highest-signal course passages and formulas.' },
+  rerank_recover: { title: 'Evidence Recovery', summary: 'Runs a second search if initial citations look weak.' },
+  verify: { title: 'Accuracy Verifier', summary: 'Checks calculations, units, and required proof obligations.' },
+  repair: { title: 'Auto-Repair', summary: 'Fixes flagged mistakes in a bounded retry before answering.' },
+  memory_extract_use: { title: 'Preference Filter', summary: 'Applies saved preferences while honoring privacy resets.' },
+  tools: { title: 'Action Drafter', summary: 'Converts requests into explicit one-click confirmation drafts.' },
+  long_job: { title: 'Background Runner', summary: 'Sends heavy multi-step problems to durable workers.' },
+};
 
 function humanControlTitle(controlKey: string): string {
   switch (controlKey) {
     case 'global_ai_disabled':
-      return 'Global AI';
+      return 'Global AI System';
     case 'external_inference_disabled':
       return 'External AI Models';
     case 'ingestion_disabled':
@@ -74,23 +102,98 @@ function humanControlTitle(controlKey: string): string {
   }
 }
 
+function humanControlSummary(controlKey: string): string {
+  switch (controlKey) {
+    case 'global_ai_disabled':
+      return 'Master power for all AI chat, solving, and smart features across GetStudy.';
+    case 'external_inference_disabled':
+      return 'Paid cloud model calls via OpenRouter (keeps local course search at $0 when Off).';
+    case 'ingestion_disabled':
+      return 'Automatic PDF reading, OCR extraction, and search indexing on uploaded files.';
+    default:
+      return 'System safety switch.';
+  }
+}
+
+function humanAuditAction(action: string): string {
+  switch (action) {
+    case 'emergency.disable':
+      return 'Paused AI Safety Switch';
+    case 'emergency.enable':
+      return 'Enabled AI Safety Switch';
+    case 'config.draft.create':
+      return 'Created Config Draft';
+    case 'config.draft.update':
+      return 'Updated Config Draft';
+    case 'config.draft.validate':
+      return 'Validated Config Draft';
+    case 'config.publish':
+      return 'Published Live Release';
+    case 'config.rollback':
+      return 'Rolled Back Release';
+    case 'endpoint.upsert':
+      return 'Registered or Updated Model';
+    case 'endpoint.status':
+      return 'Changed Model Status';
+    case 'budget.set':
+      return 'Updated Monthly Budget Caps';
+    case 'reconciliation.settle':
+      return 'Settled Timed-Out Call';
+    case 'audit.export':
+      return 'Exported Activity CSV';
+    case 'usage.accounts.read':
+      return 'Inspected Account Usage';
+    case 'usage.accounts.export':
+      return 'Exported Usage CSV';
+    case 'account.quota.set':
+      return 'Updated Account Quota';
+    default:
+      return action
+        .replace(/[._-]+/g, ' ')
+        .replace(/\b\w/g, ch => ch.toUpperCase());
+  }
+}
+
 export function AiStudioControlsClient({
   view,
+  safetySection,
+  variant = 'editorial',
   actorRole,
   environment,
   fetchedAtUtc,
-  activeGeneration,
   emergencyControls,
   revisions,
   endpoints,
   recentAudit,
+  initialEditRevisionId,
+  onClearEditTarget,
   onInspectRevision,
 }: AiStudioControlsClientProps) {
   const router = useRouter();
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [reason, setReason] = useState('');
-  const [stepUpConfirmed, setStepUpConfirmed] = useState(false);
+
+  // Safety switch confirmation modal state & audit event modal
+  const [pendingSwitch, setPendingSwitch] = useState<StudioEmergencyControlItem | null>(null);
+  const [switchModalError, setSwitchModalError] = useState<string | null>(null);
+  const [auditModalId, setAuditModalId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!auditModalId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setAuditModalId(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [auditModalId]);
+
+  // V8.3 Profile & Deciders state (moved cleanly from Overview)
+  const [selectedProfile, setSelectedProfile] = useState<AiProfileId>('affordable');
 
   // Draft Config Editor state
   const [editingRevisionId, setEditingRevisionId] = useState<string | null>(null);
@@ -110,6 +213,7 @@ export function AiStudioControlsClient({
   const [epochCacheEnabled, setEpochCacheEnabled] = useState<boolean>(
     DEFAULT_LOCAL_DRAFT_CONFIG.cachePolicy.retrievalEpochCacheEnabled,
   );
+  const [auditQuery, setAuditQuery] = useState('');
 
   const canEdit = canRolePerform(actorRole, 'ai.config.edit');
   const canPublish = canRolePerform(actorRole, 'ai.config.publish');
@@ -134,11 +238,45 @@ export function AiStudioControlsClient({
     [editingRevisionId, revisions],
   );
 
+  function loadRevisionIntoEditor(rev: StudioRevisionItem) {
+    const cfg = normalizeStudioConfig(rev.configJson);
+    setEditingRevisionId(rev.revisionId);
+    setPrimaryEndpointId(cfg.routing.routineTutorEndpointId ?? '');
+    setBackupEndpointId(cfg.routing.routineTutorBackupEndpointId ?? '');
+    setDenseFallbackEnabled(cfg.retrieval.denseFallbackEnabled);
+    setRrfKInput(String(cfg.retrieval.rrfK));
+    setMaxSpansInput(String(cfg.retrieval.maxEvidenceSpans));
+    setPromptVersion(cfg.prompts.courseExplainerVersion);
+    setEpochCacheEnabled(cfg.cachePolicy.retrievalEpochCacheEnabled);
+    setShowAdvancedRetrieval(true);
+    setStatusMessage({
+      kind: 'ok',
+      text: `Editing draft v${rev.versionNumber} (rev ${rev.draftRevision}). Adjust settings and save.`,
+    });
+  }
+
   useEffect(() => {
-    if (editingRevisionId && !editingRevision) {
-      setEditingRevisionId(null);
-    }
-  }, [editingRevisionId, editingRevision]);
+    if (!initialEditRevisionId) return;
+    const target = revisions.find(
+      rev =>
+        rev.revisionId === initialEditRevisionId &&
+        (rev.status === 'draft' || rev.status === 'validated'),
+    );
+    if (!target) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      loadRevisionIntoEditor(target);
+      onClearEditTarget?.();
+    });
+    return () => {
+      active = false;
+    };
+  }, [initialEditRevisionId, revisions, onClearEditTarget]);
+
+  if (editingRevisionId && !editingRevision) {
+    setEditingRevisionId(null);
+  }
 
   const draftCandidate = useMemo(() => {
     const parsedRrfK = parseStrictPosInt(rrfKInput, 200);
@@ -198,23 +336,6 @@ export function AiStudioControlsClient({
     epochCacheEnabled,
   ]);
 
-  function loadRevisionIntoEditor(rev: StudioRevisionItem) {
-    const cfg = normalizeStudioConfig(rev.configJson);
-    setEditingRevisionId(rev.revisionId);
-    setPrimaryEndpointId(cfg.routing.routineTutorEndpointId ?? '');
-    setBackupEndpointId(cfg.routing.routineTutorBackupEndpointId ?? '');
-    setDenseFallbackEnabled(cfg.retrieval.denseFallbackEnabled);
-    setRrfKInput(String(cfg.retrieval.rrfK));
-    setMaxSpansInput(String(cfg.retrieval.maxEvidenceSpans));
-    setPromptVersion(cfg.prompts.courseExplainerVersion);
-    setEpochCacheEnabled(cfg.cachePolicy.retrievalEpochCacheEnabled);
-    setShowAdvancedRetrieval(true);
-    setStatusMessage({
-      kind: 'ok',
-      text: `Editing v${rev.versionNumber} (rev ${rev.draftRevision}). Adjust settings and save.`,
-    });
-  }
-
   function resetDraftEditor() {
     setEditingRevisionId(null);
     setPrimaryEndpointId('');
@@ -233,9 +354,16 @@ export function AiStudioControlsClient({
     }
   }
 
-  async function callAdminJson(key: string, path: string, method: 'POST' | 'PATCH', body?: unknown) {
+  async function callAdminJson(
+    key: string,
+    path: string,
+    method: 'POST' | 'PATCH',
+    body?: unknown,
+    onModalError?: (msg: string) => void,
+  ) {
     setBusyKey(key);
     setStatusMessage(null);
+    setSwitchModalError(null);
     try {
       const res = await fetch(path, {
         method,
@@ -247,7 +375,9 @@ export function AiStudioControlsClient({
       if (!res.ok) {
         const err = typeof payload.error === 'string' ? payload.error : `http_${res.status}`;
         const detail = Array.isArray(payload.errors) ? `: ${payload.errors.join('; ')}` : '';
-        setStatusMessage({ kind: 'error', text: `Action rejected (${err}${detail})` });
+        const msg = `Action rejected (${err}${detail})`;
+        if (onModalError) onModalError(msg);
+        else setStatusMessage({ kind: 'error', text: msg });
         return false;
       }
       if (payload.valid === false) {
@@ -259,13 +389,14 @@ export function AiStudioControlsClient({
         router.refresh();
         return false;
       }
-      setStatusMessage({ kind: 'ok', text: `Saved (${key}). View refreshed.` });
+      setStatusMessage({ kind: 'ok', text: 'Saved. View refreshed.' });
       setReason('');
-      setStepUpConfirmed(false);
       router.refresh();
       return true;
     } catch {
-      setStatusMessage({ kind: 'error', text: 'Network error communicating with AI Studio API.' });
+      const msg = 'Network error communicating with AI Studio API.';
+      if (onModalError) onModalError(msg);
+      else setStatusMessage({ kind: 'error', text: msg });
       return false;
     } finally {
       setBusyKey(null);
@@ -339,7 +470,10 @@ export function AiStudioControlsClient({
           reason: trimmed,
         },
       );
-      if (ok) setEditingRevisionId(null);
+      if (ok) {
+        setEditingRevisionId(null);
+        onInspectRevision?.(editingRevision.revisionId);
+      }
     } else {
       await callAdminJson('draft:create', '/api/admin/ai/drafts', 'POST', {
         environment,
@@ -371,43 +505,60 @@ export function AiStudioControlsClient({
         : null,
     [primaryEndpointId, selectedPrimaryEndpoint, selectedBackupEndpoint, fetchedAtUtc],
   );
+
+  const profileViews = useMemo(() => {
+    const map = {} as Record<AiProfileId, ReturnType<typeof buildStudioV83ProfileView>>;
+    for (const id of AI_PROFILE_IDS) {
+      map[id] = buildStudioV83ProfileView({ profileId: id, nowIsoUtc: fetchedAtUtc });
+    }
+    return map;
+  }, [fetchedAtUtc]);
+  const activeProfileView = profileViews[selectedProfile];
+  const deciderById = useMemo(
+    () => new Map(activeProfileView.deciders.map(d => [d.deciderId, d] as const)),
+    [activeProfileView.deciders],
+  );
+
   const disabledSwitchesCount = emergencyControls.filter(c => c.disabled).length;
+  const fieldClass =
+    'mt-2 w-full h-12 rounded-xl border border-white/[0.14] bg-black px-4 text-base text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none transition-colors';
 
   return (
-    <div className="space-y-7">
+    <div className="font-jakarta space-y-8">
       {statusMessage && (
         <p
           role={statusMessage.kind === 'error' ? 'alert' : 'status'}
           aria-live="polite"
           className={
             statusMessage.kind === 'ok'
-              ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-200'
-              : 'rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-sm font-semibold text-red-200'
+              ? 'rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-5 py-4 text-base font-semibold text-emerald-200'
+              : 'rounded-xl border border-red-500/35 bg-red-500/10 px-5 py-4 text-base font-semibold text-red-200'
           }
         >
           {statusMessage.text}
         </p>
       )}
 
+      {/* ==================== PROFILES & ROUTING TAB ==================== */}
       {view === 'routing' && (
         <>
           {canEdit && (
             <section
               aria-labelledby="draft-editor-heading"
-              className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
+              className="rounded-2xl bg-[#050507] border border-white/[0.13] overflow-hidden"
             >
-              <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+              <div className="px-6 py-5 bg-white/[0.015] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <h2
                     id="draft-editor-heading"
-                    className="text-xl sm:text-2xl font-bold tracking-tight text-white"
+                    className="text-xl sm:text-[22px] font-bold tracking-[-0.02em] text-white"
                   >
                     {editingRevision
                       ? `Editing Draft v${editingRevision.versionNumber}`
-                      : 'Model Selection & Draft Configuration'}
+                      : 'Live Tutor Routing & Drafts'}
                   </h2>
                   {editingRevision && (
-                    <span className="rounded-full border border-white/[0.14] bg-[#050507] px-2.5 py-0.5 text-xs font-semibold text-zinc-200">
+                    <span className="rounded-full border border-white/[0.14] bg-black px-3 py-1 text-sm font-bold text-zinc-200">
                       Rev {editingRevision.draftRevision}
                     </span>
                   )}
@@ -418,9 +569,9 @@ export function AiStudioControlsClient({
                     <button
                       type="button"
                       onClick={resetDraftEditor}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-2 rounded-full border border-white/[0.16] bg-black hover:bg-white/[0.08] px-4 py-2 text-[15px] font-bold text-white transition-colors cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-4 h-4" />
                       <span>Cancel Edit</span>
                     </button>
                   )}
@@ -436,22 +587,22 @@ export function AiStudioControlsClient({
                         reason: trimmed,
                       });
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] px-4 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-2 rounded-full border border-white/[0.16] bg-black hover:bg-white/[0.08] px-5 py-2 text-[15px] font-bold text-white transition-colors disabled:opacity-50 cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-4 h-4" />
                     <span>{busyKey === 'draft:create' ? 'Creating...' : 'Create Local-Only Draft'}</span>
                   </button>
                 </div>
               </div>
 
               <form onSubmit={handleSubmitDraftEditor} className="p-6 space-y-6">
-                <div className="grid gap-5 md:grid-cols-2">
-                  <div className="space-y-2">
+                <div className="grid gap-6 md:grid-cols-2">
+                  <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="draft-primary-endpoint" className="block text-[15px] font-semibold text-zinc-200">
-                        Primary Tutor Model (OpenRouter)
+                      <label htmlFor="draft-primary-endpoint" className="block text-base font-semibold text-zinc-200">
+                        Primary Tutor Model
                       </label>
-                      <span className="text-xs font-space font-semibold text-zinc-500 tabular-nums">
+                      <span className="text-sm font-jakarta font-semibold text-zinc-400 tabular-nums">
                         {partitionedRouting.eligiblePrimary.length} routing-ready
                       </span>
                     </div>
@@ -464,7 +615,7 @@ export function AiStudioControlsClient({
                         id="draft-primary-endpoint"
                         value={primaryEndpointId}
                         onChange={e => handlePrimaryChange(e.target.value)}
-                        className="flex-1 min-w-0 h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm font-medium text-white focus:border-white/35 focus:outline-none transition-colors"
+                        className="flex-1 min-w-0 h-12 rounded-xl border border-white/[0.14] bg-black px-4 text-base font-medium text-white focus:border-white/40 focus:outline-none transition-colors"
                       >
                         <option value="">None — Local Retrieval Only ($0)</option>
                         {primaryEndpointId && !endpointMap.has(primaryEndpointId) && (
@@ -491,33 +642,21 @@ export function AiStudioControlsClient({
                       </select>
                     </div>
 
-                    {primaryEndpointId && !selectedPrimaryEndpoint && (
-                      <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-red-200">
-                        Endpoint &ldquo;{primaryEndpointId}&rdquo; is not registered in AI Studio — server validation will reject this draft.
-                      </div>
-                    )}
-
                     {selectedPrimaryEndpoint && primaryEligibility && (
                       <div
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 bg-[#000000] ${
+                        className={`rounded-xl border px-4 py-3 text-sm space-y-1 bg-black ${
                           primaryEligibility.eligible
                             ? 'border-emerald-500/30 text-emerald-200'
-                            : 'border-amber-500/35 text-amber-200'
+                            : 'border-rose-500/35 text-rose-200'
                         }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
                           <span>
-                            {selectedPrimaryEndpoint.provider} · {selectedPrimaryEndpoint.region} ·{' '}
-                            {selectedPrimaryEndpoint.retentionPolicy}
+                            {selectedPrimaryEndpoint.provider} · {selectedPrimaryEndpoint.region}
                           </span>
-                          <span className="tabular-nums font-mono">
+                          <span className="tabular-nums font-bold">
                             {formatNanoUsdPerMillion(selectedPrimaryEndpoint.inputNanoUsdPerToken)} /{' '}
-                            {formatNanoUsdPerMillion(selectedPrimaryEndpoint.outputNanoUsdPerToken)} (
-                            {formatCostPerThousandTurns(
-                              selectedPrimaryEndpoint.inputNanoUsdPerToken,
-                              selectedPrimaryEndpoint.outputNanoUsdPerToken,
-                            )}
-                            )
+                            {formatNanoUsdPerMillion(selectedPrimaryEndpoint.outputNanoUsdPerToken)}
                           </span>
                         </div>
                         <p className="font-medium">
@@ -525,20 +664,17 @@ export function AiStudioControlsClient({
                             ? 'Eligible for server validation.'
                             : `Will fail validation: ${primaryEligibility.reasons.join('; ')}`}
                         </p>
-                        {primaryEligibility.warnings.length > 0 && (
-                          <p className="text-amber-300/90">{primaryEligibility.warnings[0]}</p>
-                        )}
                       </div>
                     )}
                   </div>
 
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="draft-backup-endpoint" className="block text-[15px] font-semibold text-zinc-200">
-                        Backup Fallback Model (OpenRouter)
+                      <label htmlFor="draft-backup-endpoint" className="block text-base font-semibold text-zinc-200">
+                        Backup Fallback Model
                       </label>
                       {primaryEndpointId && (
-                        <span className="text-xs font-space font-semibold text-zinc-500 tabular-nums">
+                        <span className="text-sm font-jakarta font-semibold text-zinc-400 tabular-nums">
                           {partitionedRouting.eligibleBackup.length} compatible
                         </span>
                       )}
@@ -553,14 +689,9 @@ export function AiStudioControlsClient({
                         value={backupEndpointId}
                         disabled={!primaryEndpointId}
                         onChange={e => setBackupEndpointId(e.target.value)}
-                        className="flex-1 min-w-0 h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm font-medium text-white focus:border-white/35 focus:outline-none disabled:opacity-45 transition-colors"
+                        className="flex-1 min-w-0 h-12 rounded-xl border border-white/[0.14] bg-black px-4 text-base font-medium text-white focus:border-white/40 focus:outline-none disabled:opacity-45 transition-colors"
                       >
                         <option value="">None (No Fallback)</option>
-                        {backupEndpointId &&
-                          backupEndpointId !== primaryEndpointId &&
-                          !endpointMap.has(backupEndpointId) && (
-                            <option value={backupEndpointId}>{backupEndpointId} (not registered)</option>
-                          )}
                         {partitionedRouting.eligibleBackup.length > 0 && (
                           <optgroup label="Compatible Approved Fallbacks">
                             {partitionedRouting.eligibleBackup.map(({ endpoint: ep }) => (
@@ -582,158 +713,125 @@ export function AiStudioControlsClient({
                       </select>
                     </div>
 
-                    {backupEndpointId && !selectedBackupEndpoint && (
-                      <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-red-200">
-                        Endpoint &ldquo;{backupEndpointId}&rdquo; is not registered in AI Studio — server validation will reject this draft.
-                      </div>
-                    )}
-
                     {selectedBackupEndpoint && backupEligibility && (
                       <div
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 bg-[#000000] ${
+                        className={`rounded-xl border px-4 py-3 text-sm space-y-1 bg-black ${
                           backupEligibility.eligible
                             ? 'border-emerald-500/30 text-emerald-200'
                             : 'border-red-500/35 text-red-200'
                         }`}
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
-                          <span>
-                            {selectedBackupEndpoint.provider} · {selectedBackupEndpoint.region} ·{' '}
-                            {selectedBackupEndpoint.retentionPolicy}
-                          </span>
-                          <span className="tabular-nums font-mono">
-                            {formatNanoUsdPerMillion(selectedBackupEndpoint.inputNanoUsdPerToken)} /{' '}
-                            {formatNanoUsdPerMillion(selectedBackupEndpoint.outputNanoUsdPerToken)} (
-                            {formatCostPerThousandTurns(
-                              selectedBackupEndpoint.inputNanoUsdPerToken,
-                              selectedBackupEndpoint.outputNanoUsdPerToken,
-                            )}
-                            )
-                          </span>
-                        </div>
                         <p className="font-medium">
                           {backupEligibility.eligible
                             ? 'Parity verified (region, retention & capability match primary).'
                             : `Will fail validation: ${backupEligibility.reasons.join('; ')}`}
                         </p>
-                        {backupEligibility.warnings.length > 0 && (
-                          <p className="text-amber-300/90">{backupEligibility.warnings[0]}</p>
-                        )}
                       </div>
                     )}
                   </div>
                 </div>
 
-                <div className="grid gap-5 md:grid-cols-2 items-end">
-                  <label className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.12] bg-[#000000] px-4 py-3 cursor-pointer">
-                    <div>
-                      <span className="block text-sm font-semibold text-white">Dense Semantic Fallback</span>
-                      <span className="block text-xs text-zinc-400">
-                        Use local embeddings when keyword search is sparse
-                      </span>
-                    </div>
-                    <input
-                      id="draft-dense-fallback"
-                      type="checkbox"
-                      checked={denseFallbackEnabled}
-                      onChange={e => setDenseFallbackEnabled(e.target.checked)}
-                      className="h-4 w-4 accent-white shrink-0"
-                    />
+                <div>
+                  <label htmlFor="studio-audit-reason" className="block text-base font-semibold text-zinc-200">
+                    Change Reason (required)
                   </label>
-
-                  <div>
-                    <label htmlFor="studio-audit-reason" className="block text-[15px] font-semibold text-zinc-200">
-                      Change Reason (required)
-                    </label>
-                    <input
-                      id="studio-audit-reason"
-                      type="text"
-                      maxLength={500}
-                      value={reason}
-                      onChange={e => setReason(e.target.value)}
-                      placeholder="e.g. Assign primary model or tune RRF ranking"
-                      className="mt-1.5 w-full h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors"
-                    />
-                  </div>
+                  <input
+                    id="studio-audit-reason"
+                    type="text"
+                    maxLength={500}
+                    value={reason}
+                    onChange={e => setReason(e.target.value)}
+                    placeholder="e.g. Assign primary model or create baseline local draft"
+                    className={fieldClass}
+                  />
                 </div>
 
-                <div className="border-t border-white/[0.08] pt-4">
+                <div className="border-t border-white/[0.08] pt-5">
                   <button
                     type="button"
                     onClick={() => setShowAdvancedRetrieval(prev => !prev)}
                     aria-expanded={showAdvancedRetrieval}
-                    className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-2 text-[15px] font-bold text-zinc-300 hover:text-white transition-colors cursor-pointer"
                   >
                     <ChevronDown
-                      className={`w-4 h-4 transition-transform ${showAdvancedRetrieval ? 'rotate-180' : ''}`}
+                      className={`w-[18px] h-[18px] transition-transform ${showAdvancedRetrieval ? 'rotate-180' : ''}`}
                     />
                     <span>Advanced retrieval, prompt &amp; cache settings</span>
                   </button>
 
                   {showAdvancedRetrieval && (
-                    <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                      <div>
-                        <label htmlFor="draft-rrf-k" className="block text-[15px] font-semibold text-zinc-200">
-                          RRF K (1–200)
+                    <div className="mt-5 space-y-4">
+                      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                          <label htmlFor="draft-rrf-k" className="block text-base font-semibold text-zinc-200">
+                            RRF K (1–200)
+                          </label>
+                          <input
+                            id="draft-rrf-k"
+                            type="text"
+                            inputMode="numeric"
+                            value={rrfKInput}
+                            onChange={e => setRrfKInput(e.target.value)}
+                            className={`${fieldClass} font-mono`}
+                          />
+                        </div>
+
+                        <div>
+                          <label htmlFor="draft-max-spans" className="block text-base font-semibold text-zinc-200">
+                            Max Evidence Spans (1–12)
+                          </label>
+                          <input
+                            id="draft-max-spans"
+                            type="text"
+                            inputMode="numeric"
+                            value={maxSpansInput}
+                            onChange={e => setMaxSpansInput(e.target.value)}
+                            className={`${fieldClass} font-mono`}
+                          />
+                        </div>
+
+                        <div>
+                          <label htmlFor="draft-prompt-version" className="block text-base font-semibold text-zinc-200">
+                            Prompt Version
+                          </label>
+                          <input
+                            id="draft-prompt-version"
+                            type="text"
+                            maxLength={32}
+                            value={promptVersion}
+                            onChange={e => setPromptVersion(e.target.value)}
+                            className={`${fieldClass} font-mono`}
+                          />
+                        </div>
+
+                        <label className="flex items-center justify-between gap-3 h-12 rounded-xl border border-white/[0.14] bg-black px-4 self-end cursor-pointer">
+                          <span className="text-base font-semibold text-zinc-200">Dense Fallback</span>
+                          <input
+                            id="draft-dense-fallback"
+                            type="checkbox"
+                            checked={denseFallbackEnabled}
+                            onChange={e => setDenseFallbackEnabled(e.target.checked)}
+                            className="h-4 w-4 accent-white"
+                          />
                         </label>
-                        <input
-                          id="draft-rrf-k"
-                          type="text"
-                          inputMode="numeric"
-                          value={rrfKInput}
-                          onChange={e => setRrfKInput(e.target.value)}
-                          className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
-                        />
                       </div>
 
-                      <div>
-                        <label htmlFor="draft-max-spans" className="block text-[15px] font-semibold text-zinc-200">
-                          Max Evidence Spans (1–12)
+                      <div className="flex flex-wrap items-center gap-3 text-sm text-zinc-400">
+                        <label className="inline-flex items-center gap-2.5 rounded-lg border border-white/[0.10] bg-black px-3.5 py-2 text-zinc-200 cursor-pointer">
+                          <input
+                            id="draft-epoch-cache"
+                            type="checkbox"
+                            checked={epochCacheEnabled}
+                            onChange={e => setEpochCacheEnabled(e.target.checked)}
+                            className="h-4 w-4 accent-white"
+                          />
+                          <span>Epoch Cache</span>
                         </label>
-                        <input
-                          id="draft-max-spans"
-                          type="text"
-                          inputMode="numeric"
-                          value={maxSpansInput}
-                          onChange={e => setMaxSpansInput(e.target.value)}
-                          className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
-                        />
-                      </div>
-
-                      <div>
-                        <label htmlFor="draft-prompt-version" className="block text-[15px] font-semibold text-zinc-200">
-                          Prompt Version
-                        </label>
-                        <input
-                          id="draft-prompt-version"
-                          type="text"
-                          maxLength={32}
-                          value={promptVersion}
-                          onChange={e => setPromptVersion(e.target.value)}
-                          className="mt-1.5 w-full h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 font-mono text-sm text-white focus:border-white/35 focus:outline-none"
-                        />
-                      </div>
-
-                      <label className="flex items-center justify-between gap-3 h-10 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 self-end cursor-pointer">
-                        <span className="text-sm font-medium text-zinc-200">Epoch Cache</span>
-                        <input
-                          id="draft-epoch-cache"
-                          type="checkbox"
-                          checked={epochCacheEnabled}
-                          onChange={e => setEpochCacheEnabled(e.target.checked)}
-                          className="h-4 w-4 accent-white"
-                        />
-                      </label>
-
-                      <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-2 pt-1 text-xs text-zinc-400">
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.10] bg-[#000000] px-3 py-1.5">
-                          <Lock className="w-3.5 h-3.5" /> Embedding: e5-small-v1
+                        <span className="inline-flex items-center gap-2 rounded-lg border border-white/[0.10] bg-black px-3.5 py-2">
+                          <Lock className="w-4 h-4" /> Embedding: e5-small-v1
                         </span>
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.10] bg-[#000000] px-3 py-1.5">
-                          <Lock className="w-3.5 h-3.5" /> Skill: course_explainer_v1
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-red-300 font-semibold">
-                          <Lock className="w-3.5 h-3.5" /> Private Response Cache: Locked OFF
+                        <span className="inline-flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-red-300 font-bold">
+                          <Lock className="w-4 h-4" /> Private Response Cache: Locked OFF
                         </span>
                       </div>
                     </div>
@@ -741,44 +839,33 @@ export function AiStudioControlsClient({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.08] pt-5">
-                  <div className="flex items-center gap-2 text-sm">
+                  <div className="flex items-center gap-2.5 text-base">
                     {draftCandidate.valid ? (
                       <>
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <span className="font-medium text-emerald-300">Ready to save</span>
+                        <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                        <span className="font-semibold text-emerald-300">Ready to save</span>
                       </>
                     ) : (
                       <>
-                        <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                        <span className="font-medium text-red-300">{draftCandidate.errors[0]}</span>
+                        <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
+                        <span className="font-semibold text-red-300">{draftCandidate.errors[0]}</span>
                       </>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {canPublish && (
-                      <label className="flex items-center gap-2 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 py-2 text-xs font-semibold text-zinc-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={stepUpConfirmed}
-                          onChange={e => setStepUpConfirmed(e.target.checked)}
-                          className="h-4 w-4 accent-white"
-                        />
-                        <span>MFA (aal2)</span>
-                      </label>
-                    )}
+                  <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
                       onClick={resetDraftEditor}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] px-4 py-2 text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-2 rounded-full border border-white/[0.16] px-5 py-2.5 text-[15px] font-bold text-zinc-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
+                      <RotateCcw className="w-4 h-4" />
                       <span>Reset</span>
                     </button>
                     <button
                       type="submit"
                       disabled={busyKey !== null || !draftCandidate.valid}
-                      className="rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-xs font-bold text-black transition-colors disabled:opacity-45 cursor-pointer"
+                      className="rounded-lg bg-white hover:bg-zinc-200 px-5 py-2.5 text-[14px] font-semibold text-black transition-colors duration-150 active:scale-[0.98] disabled:opacity-45 cursor-pointer"
                     >
                       {busyKey?.startsWith('draft:')
                         ? 'Saving...'
@@ -792,354 +879,411 @@ export function AiStudioControlsClient({
             </section>
           )}
 
+          {/* V8.3 PROFILES & 13 INTELLIGENT DECIDERS (Moved cleanly from Overview!) */}
           <section
-            aria-labelledby="revisions-heading"
-            className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
+            aria-labelledby="deciders-heading"
+            className="rounded-2xl bg-[#050507] border border-white/[0.13] overflow-hidden"
           >
-            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="revisions-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-                Config Revisions ({revisions.length})
-              </h2>
-              <span className="text-xs font-space font-semibold text-zinc-400 tabular-nums">
-                Generation {activeGeneration}
-              </span>
+            <div className="px-6 py-5 bg-white/[0.015] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 id="deciders-heading" className="text-xl sm:text-[22px] font-bold tracking-[-0.02em] text-white">
+                    V8.3 Profiles &amp; Deciders (13)
+                  </h2>
+                  <span className="rounded-full border border-white/[0.12] bg-black px-3 py-0.5 text-sm font-semibold text-zinc-400">
+                    Read-only policy blueprint
+                  </span>
+                </div>
+                <p className="text-[15px] text-zinc-400">{activeProfileView.description}</p>
+              </div>
+
+              <select
+                aria-label="Inspect V8.3 profile rules"
+                value={selectedProfile}
+                onChange={e => setSelectedProfile(e.target.value as AiProfileId)}
+                className="h-11 rounded-xl border border-white/[0.16] bg-black px-4 text-base font-bold text-white focus:border-white/40 cursor-pointer"
+              >
+                {AI_PROFILE_IDS.map(id => (
+                  <option key={id} value={id}>
+                    {profileViews[id].label}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            {revisions.length === 0 ? (
-              <p className="px-6 py-8 text-sm text-zinc-400">
-                No configuration revisions yet. Create a draft above to get started.
-              </p>
-            ) : (
-              <div className="divide-y divide-white/[0.06]">
-                {revisions.map(rev => {
-                  const reviewReady =
-                    rev.reviewCurrent &&
-                    rev.evaluatedGeneration === activeGeneration &&
-                    rev.evaluatedBinding !== null;
-                  const cfg = normalizeStudioConfig(rev.configJson);
-                  const primaryEp = cfg.routing.routineTutorEndpointId
-                    ? endpointMap.get(cfg.routing.routineTutorEndpointId)
-                    : undefined;
-                  const isEditingThis = editingRevision?.revisionId === rev.revisionId;
-
-                  return (
-                    <div
-                      key={rev.revisionId}
-                      className={`px-6 py-4 flex flex-wrap items-center justify-between gap-4 transition-colors ${
-                        isEditingThis ? 'bg-white/[0.04]' : 'hover:bg-white/[0.02]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        <ModelProviderBadge
-                          provider={primaryEp?.provider}
-                          modelRevision={primaryEp?.modelRevision ?? (cfg.routing.routineTutorEndpointId ?? 'local')}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm sm:text-base font-bold font-space text-white">
-                              v{rev.versionNumber}
-                            </span>
-                            <span
-                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${getRevisionStatusBadge(rev.status)}`}
-                            >
-                              {rev.status}
-                            </span>
-                            {reviewReady ? (
-                              <span className="rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-0.5 text-xs font-semibold text-emerald-300">
-                                Approved
-                              </span>
-                            ) : (
-                              <span className="text-xs font-medium text-zinc-500">
-                                {rev.validationPassed ? 'Needs review' : 'Not validated'}
-                              </span>
-                            )}
+            <div className="divide-y divide-white/[0.09]" data-testid="v83-deciders-grid">
+              {DECIDER_GROUPS.map(group => (
+                <div key={group.stepNumber} className="px-6 py-5 space-y-3">
+                  <div className="flex items-center gap-3">
+                    <span className="text-sm font-bold text-zinc-500 tabular-nums">0{group.stepNumber}</span>
+                    <span className="text-base font-bold text-zinc-300">{group.title}</span>
+                  </div>
+                  <div className="divide-y divide-white/[0.07]">
+                    {group.deciderIds.map(id => {
+                      const d = deciderById.get(id as typeof activeProfileView.deciders[number]['deciderId']);
+                      if (!d) return null;
+                      const meta = DECIDER_META[d.deciderId] ?? { title: d.deciderId, summary: '' };
+                      return (
+                        <div
+                          key={d.deciderId}
+                          data-testid="v83-decider-row"
+                          className="py-3.5 flex flex-wrap items-center justify-between gap-4"
+                        >
+                          <div className="space-y-0.5 max-w-2xl">
+                            <div className="text-lg font-bold text-white tracking-[-0.015em]">{meta.title}</div>
+                            <p className="text-[15px] text-zinc-400">{meta.summary}</p>
                           </div>
-                          <p className="mt-1 text-sm text-zinc-300 truncate">
-                            {cfg.routing.routineTutorEndpointId ?? 'Local retrieval only'}
-                            {cfg.routing.routineTutorBackupEndpointId
-                              ? ` → ${cfg.routing.routineTutorBackupEndpointId}`
-                              : ''}{' '}
-                            <span className="text-zinc-500 font-mono text-xs">
-                              · k={cfg.retrieval.rrfK} · {cfg.retrieval.maxEvidenceSpans} spans
+                          <div className="flex items-center gap-5 shrink-0 tabular-nums text-[15px]">
+                            <span className="text-zinc-400">
+                              Confidence <strong className="text-white">{Math.round(d.threshold * 100)}%</strong>
                             </span>
-                          </p>
-                          {rev.validationErrors.length > 0 && (
-                            <p className="mt-1 text-xs font-semibold text-red-300">
-                              {rev.validationErrors.join('; ')}
-                            </p>
-                          )}
+                            <span className="text-zinc-400">
+                              Retries <strong className="text-white">{d.maxEscalations}</strong>
+                            </span>
+                            <span className={`font-bold ${d.enabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                              {d.enabled ? 'Active' : 'Off'}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-
-                      {(canEdit || canPublish || onInspectRevision) && (
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          {onInspectRevision && (
-                            <button
-                              type="button"
-                              disabled={busyKey !== null}
-                              onClick={() => onInspectRevision(rev.revisionId)}
-                              className="rounded-full border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-zinc-200 transition-colors disabled:opacity-50 cursor-pointer"
-                            >
-                              Review
-                            </button>
-                          )}
-                          {canEdit && (rev.status === 'draft' || rev.status === 'validated') && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={busyKey !== null}
-                                onClick={() => loadRevisionIntoEditor(rev)}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Edit Config</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyKey !== null}
-                                onClick={() =>
-                                  void callAdminJson(
-                                    `validate:${rev.revisionId}`,
-                                    `/api/admin/ai/drafts/${rev.revisionId}/validate`,
-                                    'POST',
-                                  )
-                                }
-                                className="rounded-full border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-1.5 text-xs font-semibold text-emerald-200 transition-colors disabled:opacity-50 cursor-pointer"
-                              >
-                                Validate
-                              </button>
-                            </>
-                          )}
-                          {canPublish && rev.status === 'validated' && reviewReady && (
-                            <button
-                              type="button"
-                              disabled={busyKey !== null}
-                              onClick={() => {
-                                const trimmed = requireReason();
-                                if (!trimmed) return;
-                                void callAdminJson(
-                                  `publish:${rev.revisionId}`,
-                                  `/api/admin/ai/revisions/${rev.revisionId}/publish`,
-                                  'POST',
-                                  {
-                                    expectedGeneration: activeGeneration,
-                                    stepUpConfirmed,
-                                    reason: trimmed,
-                                    reviewBinding: rev.evaluatedBinding,
-                                  },
-                                );
-                              }}
-                              className="rounded-full bg-white hover:bg-zinc-200 px-4 py-1.5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
-                            >
-                              Publish (aal2)
-                            </button>
-                          )}
-                          {canPublish && rev.status === 'superseded' && (
-                            <button
-                              type="button"
-                              disabled={busyKey !== null}
-                              onClick={() => {
-                                const trimmed = requireReason();
-                                if (!trimmed) return;
-                                void callAdminJson(`rollback:${rev.revisionId}`, '/api/admin/ai/rollback', 'POST', {
-                                  environment,
-                                  targetRevisionId: rev.revisionId,
-                                  expectedGeneration: activeGeneration,
-                                  stepUpConfirmed,
-                                  reason: trimmed,
-                                });
-                              }}
-                              className="rounded-full border border-red-500/35 bg-red-500/10 hover:bg-red-500/20 px-3.5 py-1.5 text-xs font-semibold text-red-200 transition-colors disabled:opacity-50 cursor-pointer"
-                            >
-                              Rollback (aal2)
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
           </section>
         </>
       )}
 
-      {view === 'safety' && (
-        <>
-          <section
-            aria-labelledby="controls-heading"
-            className={`rounded-2xl bg-[#060609] border shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden ${
-              disabledSwitchesCount > 0 ? 'border-red-500/35' : 'border-white/[0.09]'
-            }`}
-          >
-            <div className="px-7 py-5 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2
-                id="controls-heading"
-                className={`text-xl sm:text-2xl font-bold tracking-tight ${
-                  disabledSwitchesCount > 0 ? 'text-red-400' : 'text-white'
-                }`}
-              >
-                AI Power &amp; Safety Switches
-              </h2>
-              <span className="text-sm font-medium text-zinc-400">
-                Pausing takes effect immediately
-              </span>
-            </div>
+      {/* ==================== SAFETY SWITCHES & ACTIVITY LOG ==================== */}
+      {view === 'safety' && (() => {
+        const showSwitches = !safetySection || safetySection === 'switches';
+        const showLogs = !safetySection || safetySection === 'logs';
 
-            {(canDisable || canPublish) && (
-              <div className="px-6 py-4 bg-[#000000]/40 border-b border-white/[0.08] grid gap-3 md:grid-cols-[1fr_auto] items-end">
-                <div>
-                  <label htmlFor="safety-audit-reason" className="block text-[15px] font-semibold text-zinc-200">
-                    Reason for switch change
-                  </label>
-                  <input
-                    id="safety-audit-reason"
-                    type="text"
-                    maxLength={500}
-                    value={reason}
-                    onChange={e => setReason(e.target.value)}
-                    placeholder="e.g. Incident pause or authorized re-enable"
-                    className="mt-1.5 w-full h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-3.5 text-sm text-white placeholder:text-zinc-500 focus:border-white/35 focus:outline-none transition-colors"
-                  />
+        const filteredAudit = recentAudit.filter(ev => {
+          const q = auditQuery.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            humanAuditAction(ev.action).toLowerCase().includes(q) ||
+            ev.action.toLowerCase().includes(q) ||
+            ev.reason.toLowerCase().includes(q) ||
+            ev.actorRole.toLowerCase().includes(q) ||
+            ev.targetId.toLowerCase().includes(q)
+          );
+        });
+
+        const modalAudit = auditModalId
+          ? (recentAudit.find(ev => ev.eventId === auditModalId) ?? null)
+          : null;
+
+        return (
+          <div className="space-y-9">
+            {/* MASTER SAFETY SWITCHES */}
+            {showSwitches && (
+              <section aria-labelledby="controls-heading" className="space-y-4">
+                <div className="flex flex-wrap items-baseline justify-between gap-4">
+                  <h2
+                    id="controls-heading"
+                    className="text-[26px] font-extrabold tracking-[-0.025em] text-white leading-tight"
+                  >
+                    Master Kill Switches
+                  </h2>
+                  <span
+                    className={`text-[16.5px] font-extrabold ${
+                      disabledSwitchesCount > 0 ? 'text-red-400' : 'text-emerald-400'
+                    }`}
+                  >
+                    {disabledSwitchesCount > 0 ? `${disabledSwitchesCount} Paused` : 'All Systems On'}
+                  </span>
                 </div>
-                {canPublish && (
-                  <label className="flex items-center gap-2.5 h-11 rounded-xl border border-white/[0.12] bg-[#000000] px-4 text-xs font-semibold text-zinc-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={stepUpConfirmed}
-                      onChange={e => setStepUpConfirmed(e.target.checked)}
-                      className="h-4 w-4 accent-white"
-                    />
-                    <span>MFA (aal2) for re-enable</span>
-                  </label>
-                )}
-              </div>
-            )}
 
-            <div className="divide-y divide-white/[0.06]">
-              {emergencyControls.map(ctrl => {
-                const nextDisabled = !ctrl.disabled;
-                const allowed = nextDisabled ? canDisable : canPublish;
-                const actionKey = `control:${ctrl.controlKey}`;
-                return (
+                <div className="rounded-2xl border border-white/[0.11] bg-[#07070A] shadow-[0_18px_36px_-15px_rgba(0,0,0,0.9),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden divide-y divide-white/[0.08]">
+                  {emergencyControls.map(ctrl => {
+                    const nextDisabled = !ctrl.disabled;
+                    const allowed = nextDisabled ? canDisable : canPublish;
+                    return (
                       <div
                         key={ctrl.controlKey}
-                        className="px-7 py-5 flex flex-wrap items-center justify-between gap-4"
+                        className={`px-7 py-6 flex flex-wrap items-center justify-between gap-5 transition-colors ${
+                          ctrl.disabled ? 'bg-[#0C0607]' : 'hover:bg-white/[0.02]'
+                        }`}
                       >
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <span className="text-base sm:text-[17px] font-bold text-white">
+                        <div className="space-y-1 min-w-0 max-w-2xl">
+                          <div className="flex flex-wrap items-baseline gap-3">
+                            <span className="text-[20px] font-extrabold text-white">
                               {humanControlTitle(ctrl.controlKey)}
                             </span>
-                            <span className="font-mono text-xs text-zinc-500">{ctrl.controlKey}</span>
-                          </div>
-                          <p className="mt-1 text-[15px] text-zinc-400">{ctrl.reason}</p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3 shrink-0">
-                          <span
-                            className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-sm font-bold ${
-                              ctrl.disabled
-                                ? 'border-red-500/35 bg-red-500/10 text-red-300'
-                                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                            }`}
-                          >
                             <span
-                              className={`w-2 h-2 rounded-full ${ctrl.disabled ? 'bg-red-400' : 'bg-emerald-400'}`}
-                              aria-hidden="true"
-                            />
-                            {ctrl.disabled ? 'DISABLED (BLOCKED)' : 'ENABLED'}
-                          </span>
-
-                          {(canDisable || canPublish) &&
-                            (allowed ? (
-                              <button
-                                type="button"
-                                disabled={busyKey !== null}
-                                onClick={() => {
-                                  const trimmed = requireReason();
-                                  if (!trimmed) return;
-                                  void callAdminJson(actionKey, '/api/admin/ai/controls', 'POST', {
-                                    controlKey: ctrl.controlKey,
-                                    disabled: nextDisabled,
-                                    stepUpConfirmed: nextDisabled ? false : stepUpConfirmed,
-                                    reason: trimmed,
-                                  });
-                                }}
-                                className={
-                                  nextDisabled
-                                    ? 'rounded-full border border-red-500/35 bg-red-500/15 hover:bg-red-500/25 px-5 py-2 text-sm font-bold text-red-200 transition-colors disabled:opacity-50 cursor-pointer'
-                                    : 'rounded-full bg-white hover:bg-zinc-200 px-5 py-2 text-sm font-bold text-black transition-colors disabled:opacity-50 cursor-pointer'
-                                }
-                              >
-                                {busyKey === actionKey
-                                  ? 'Applying...'
-                                  : nextDisabled
-                                    ? 'Turn Off'
-                                    : 'Turn On'}
-                              </button>
-                            ) : (
-                              <span className="text-sm text-zinc-500">Read-only</span>
-                            ))}
+                              className={`text-[16px] font-extrabold ${
+                                ctrl.disabled ? 'text-red-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {ctrl.disabled ? 'Off' : 'On'}
+                            </span>
+                          </div>
+                          <div className="text-[15.5px] font-medium text-zinc-200">
+                            {humanControlSummary(ctrl.controlKey)}
+                          </div>
+                          {ctrl.reason && (
+                            <div className="text-[14.5px] font-semibold text-zinc-400">
+                              Last reason: {ctrl.reason}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                );
-              })}
-            </div>
-          </section>
 
-          <section
-            aria-labelledby="audit-heading"
-            className="rounded-2xl bg-[#060609] border border-white/[0.09] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
-          >
-            <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              <h2 id="audit-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-                Immutable Audit Log
-              </h2>
-              {canExport && (
-                <button
-                  type="button"
-                  disabled={busyKey !== null}
-                  onClick={() => void handleExportAuditCsv()}
-                  className="inline-flex items-center gap-2 rounded-full bg-white hover:bg-zinc-200 px-4 py-1.5 text-xs font-bold text-black transition-colors disabled:opacity-50 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{busyKey === 'audit:export' ? 'Exporting...' : 'Export Audit CSV'}</span>
-                </button>
-              )}
-            </div>
-
-            {recentAudit.length === 0 ? (
-              <p className="px-6 py-8 text-sm text-zinc-400">No administrative actions recorded yet.</p>
-            ) : (
-              <div className="divide-y divide-white/[0.06]">
-                {recentAudit.map(ev => (
-                  <div
-                    key={ev.eventId}
-                    className="px-6 py-4 flex flex-wrap items-start justify-between gap-3 hover:bg-white/[0.02]"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-semibold text-white">{ev.action}</span>
-                        <span className="rounded-full border border-white/[0.10] bg-black px-2.5 py-0.5 text-xs font-medium text-zinc-300">
-                          {ev.actorRole}
-                        </span>
+                        {(canDisable || canPublish) &&
+                          (allowed ? (
+                            <button
+                              type="button"
+                              disabled={busyKey !== null}
+                              onClick={() => {
+                                setSwitchModalError(null);
+                                setPendingSwitch(ctrl);
+                              }}
+                              className={
+                                nextDisabled
+                                  ? 'h-11 rounded-xl border border-red-400/45 bg-red-500/15 hover:bg-red-500/25 px-5 text-[15.5px] font-extrabold text-red-200 transition-colors disabled:opacity-50 cursor-pointer shrink-0'
+                                  : 'h-11 rounded-xl border border-emerald-400/45 bg-emerald-500/15 hover:bg-emerald-500/25 px-5 text-[15.5px] font-extrabold text-emerald-200 transition-colors disabled:opacity-50 cursor-pointer shrink-0'
+                              }
+                            >
+                              {nextDisabled ? 'Turn Off' : 'Turn On'}
+                            </button>
+                          ) : (
+                            <span className="text-[15px] font-bold text-zinc-400">Read-only</span>
+                          ))}
                       </div>
-                      <p className="mt-1 text-sm text-zinc-300">{ev.reason}</p>
-                      <p className="mt-0.5 font-mono text-xs text-zinc-500">
-                        {ev.targetType}:{ev.targetId}
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-zinc-500 shrink-0 tabular-nums">
-                      {ev.createdAt.replace('T', ' ').slice(0, 19)} UTC
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* ACTIVITY LOG TABLE */}
+            {showLogs && (
+              <section aria-labelledby="audit-heading" className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-baseline gap-3">
+                    <h2
+                      id="audit-heading"
+                      className="text-[26px] font-extrabold tracking-[-0.025em] text-white leading-tight"
+                    >
+                      Activity Log
+                    </h2>
+                    <span className="text-[18px] font-bold font-num text-zinc-300">
+                      {filteredAudit.length}
                     </span>
                   </div>
-                ))}
-              </div>
+
+                  {canExport && (
+                    <button
+                      type="button"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleExportAuditCsv()}
+                      className="inline-flex items-center gap-2 h-11 rounded-xl bg-white hover:bg-zinc-200 px-5 text-[15px] font-extrabold text-black transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>{busyKey === 'audit:export' ? 'Exporting...' : 'Export CSV'}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-2xl border border-white/[0.11] bg-[#07070A] shadow-[0_18px_36px_-15px_rgba(0,0,0,0.9),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden">
+                  <div className="border-b border-white/[0.08] bg-[#040406] flex items-center px-6 py-4 gap-3.5">
+                    <Search className="w-5 h-5 text-white shrink-0 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={auditQuery}
+                      onChange={e => setAuditQuery(e.target.value)}
+                      placeholder="Search events, reasons, or roles..."
+                      aria-label="Filter activity log"
+                      className="flex-1 bg-transparent text-[17.5px] font-semibold text-white placeholder:text-zinc-400 focus:outline-none min-w-0"
+                    />
+                    {auditQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setAuditQuery('')}
+                        aria-label="Clear log search"
+                        className="p-1.5 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  {filteredAudit.length === 0 ? (
+                    <p className="px-6 py-12 text-center text-[16.5px] font-semibold text-zinc-300">
+                      {recentAudit.length === 0
+                        ? 'No administrative actions recorded yet.'
+                        : 'No events match your search.'}
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-white/[0.08] bg-[#040406] text-[15px] font-bold text-zinc-200">
+                            <th className="py-4 px-6">Event</th>
+                            <th className="py-4 px-4">Reason</th>
+                            <th className="py-4 px-4">Role</th>
+                            <th className="py-4 px-4 text-right whitespace-nowrap">Time (UTC)</th>
+                            <th className="py-4 px-6 text-right">Details</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/[0.08]">
+                          {filteredAudit.map(ev => (
+                            <tr
+                              key={ev.eventId}
+                              onClick={() => setAuditModalId(ev.eventId)}
+                              className="group hover:bg-white/[0.03] transition-colors cursor-pointer"
+                            >
+                              <td className="py-5 px-6 text-[17px] font-extrabold text-white whitespace-nowrap">
+                                {humanAuditAction(ev.action)}
+                              </td>
+                              <td className="py-5 px-4 text-[15.5px] font-medium text-zinc-200 max-w-md truncate">
+                                {ev.reason}
+                              </td>
+                              <td className="py-5 px-4 whitespace-nowrap text-[15px] font-bold text-zinc-200 capitalize">
+                                {ev.actorRole}
+                              </td>
+                              <td className="py-5 px-4 text-right font-num text-[15px] font-bold text-zinc-300 whitespace-nowrap">
+                                {ev.createdAt.replace('T', ' ').slice(0, 19)}
+                              </td>
+                              <td className="py-5 px-6 text-right whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1 text-[15px] font-bold text-zinc-200 group-hover:text-white">
+                                  <span>Inspect</span>
+                                  <ArrowUpRight className="w-4 h-4" />
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </section>
             )}
-          </section>
-        </>
+
+            {/* Portaled Audit Event Details Modal */}
+            {modalAudit &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`Audit event ${humanAuditAction(modalAudit.action)}`}
+                  onClick={() => setAuditModalId(null)}
+                  className="fixed inset-0 z-[180] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+                >
+                  <div
+                    onClick={e => e.stopPropagation()}
+                    className="w-full max-w-[580px] rounded-2xl border border-white/[0.15] bg-[#07070A] shadow-[0_32px_80px_rgba(0,0,0,0.96)] overflow-hidden"
+                  >
+                    <div className="px-7 py-5 bg-[#09090D] border-b border-white/[0.09] flex items-center justify-between gap-4">
+                      <div className="min-w-0 space-y-1">
+                        <h3 className="text-[22px] font-extrabold text-white leading-none">
+                          {humanAuditAction(modalAudit.action)}
+                        </h3>
+                        <div className="font-num text-[15px] font-bold text-zinc-300">
+                          {modalAudit.createdAt.replace('T', ' ').slice(0, 19)} UTC
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAuditModalId(null)}
+                        aria-label="Close event details"
+                        className="w-10 h-10 rounded-xl border border-white/[0.15] bg-[#000000] hover:bg-white/[0.08] flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="p-7 space-y-5">
+                      <div className="rounded-xl border border-white/[0.10] bg-[#040406] divide-y divide-white/[0.08]">
+                        <div className="px-5 py-4 space-y-1">
+                          <div className="text-[14px] font-bold text-zinc-300">Reason</div>
+                          <div className="text-[16.5px] font-semibold text-white leading-relaxed">
+                            {modalAudit.reason}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 divide-x divide-white/[0.08]">
+                          <div className="px-5 py-4 space-y-1">
+                            <div className="text-[14px] font-bold text-zinc-300">Actor Role</div>
+                            <div className="text-[17px] font-extrabold text-white capitalize">
+                              {modalAudit.actorRole}
+                            </div>
+                          </div>
+                          <div className="px-5 py-4 space-y-1">
+                            <div className="text-[14px] font-bold text-zinc-300">Event Key</div>
+                            <div className="text-[16px] font-bold font-num text-zinc-200">
+                              {modalAudit.action}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="px-5 py-4 space-y-1">
+                          <div className="text-[14px] font-bold text-zinc-300">Target</div>
+                          <div className="text-[16px] font-bold font-num text-zinc-200 break-all">
+                            {modalAudit.targetType}:{modalAudit.targetId}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-7 py-4 bg-[#09090D] border-t border-white/[0.09] flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setAuditModalId(null)}
+                        className="h-11 rounded-xl bg-white hover:bg-zinc-200 px-5 text-[15.5px] font-extrabold text-black cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                </div>,
+                document.body,
+              )}
+          </div>
+        );
+      })()}
+
+      {/* SAFETY SWITCH CONFIRMATION MODAL (Instant Turn Off without MFA; Owner MFA on Turn On) */}
+      {pendingSwitch && (
+        <AiStudioConfirmModal
+          open={true}
+          title={`${pendingSwitch.disabled ? 'Turn On' : 'Turn Off'} ${humanControlTitle(pendingSwitch.controlKey)}`}
+          description={
+            pendingSwitch.disabled
+              ? 'Re-enables this system immediately if approved models and budgets are configured.'
+              : 'Immediately pauses new requests for this system. Manual workspace features stay unaffected.'
+          }
+          confirmLabel={pendingSwitch.disabled ? 'Turn On' : 'Turn Off Now'}
+          tone={pendingSwitch.disabled ? 'emerald' : 'danger'}
+          requireStepUp={pendingSwitch.disabled}
+          reasonPlaceholder={
+            pendingSwitch.disabled ? 'e.g. Authorized pilot launch' : 'e.g. Incident pause or cost stop'
+          }
+          busy={busyKey !== null}
+          errorText={switchModalError}
+          onClose={() => {
+            setPendingSwitch(null);
+            setSwitchModalError(null);
+          }}
+          onConfirm={async ({ reason: r, stepUpConfirmed: mfa }) => {
+            const nextDisabled = !pendingSwitch.disabled;
+            const ok = await callAdminJson(
+              `control:${pendingSwitch.controlKey}`,
+              '/api/admin/ai/controls',
+              'POST',
+              {
+                controlKey: pendingSwitch.controlKey,
+                disabled: nextDisabled,
+                stepUpConfirmed: nextDisabled ? false : mfa,
+                reason: r,
+              },
+              setSwitchModalError,
+            );
+            if (ok) setPendingSwitch(null);
+          }}
+        />
       )}
     </div>
   );

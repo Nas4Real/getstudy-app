@@ -1,40 +1,40 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import type { Tables } from '@backend/database.types';
 import { TasksView, type TaskFilter } from '@/components/tasks/TasksView';
-import { NewTaskModal } from '@/components/modals/NewTaskModal';
-import { TaskDetailsModal } from '@/components/modals/TaskDetailsModal';
-import { DeleteTaskModal } from '@/components/modals/DeleteTaskModal';
 import { browserSupabase } from '@/lib/supabase/client';
-import { check, getTask, saveTask, setTaskCompleted, toTask } from '@/lib/workspace/data';
+import { check, getTask, loadTasksPage, saveTask, setTaskCompleted, toTask, type TaskPageData } from '@/lib/workspace/data';
 import type { TaskData } from '@/types';
 import { useResource } from './useResource';
 import { useWorkspace } from './WorkspaceContext';
 
-interface TaskPage {
-  items: Tables<'tasks'>[];
-  nextCursor: { dueDate: string; id: string } | null;
-  workspaceDate: string;
-  pendingCount: number;
-  completedCount: number;
+const NewTaskModal = lazy(() =>
+  import('@/components/modals/NewTaskModal').then((m) => ({ default: m.NewTaskModal })),
+);
+const TaskDetailsModal = lazy(() =>
+  import('@/components/modals/TaskDetailsModal').then((m) => ({ default: m.TaskDetailsModal })),
+);
+const DeleteTaskModal = lazy(() =>
+  import('@/components/modals/DeleteTaskModal').then((m) => ({ default: m.DeleteTaskModal })),
+);
+
+function readPage(filter: TaskFilter, cursor?: TaskPageData['nextCursor']) {
+  return loadTasksPage(browserSupabase(), filter, cursor);
 }
 
-async function readPage(filter: TaskFilter, cursor?: TaskPage['nextCursor']) {
-  const page = check(await browserSupabase().rpc('list_tasks', {
-    p_completed: filter === 'all' ? undefined : filter === 'completed',
-    p_after_due_date: cursor?.dueDate, p_after_id: cursor?.id,
-  })) as unknown as TaskPage;
-  return { ...page, filter };
-}
-
-export function TasksPanel({ initialTask }: { initialTask?: string }) {
+export function TasksPanel({
+  initialTask,
+  initialPage,
+}: {
+  initialTask?: string;
+  initialPage?: TaskPageData;
+}) {
   const { user, subjects, notify, refreshReminders, invalidateCache, setPendingTasks } = useWorkspace();
   const searchParams = useSearchParams();
   const requestedFilter = searchParams?.get('filter');
   const filter: TaskFilter = requestedFilter === 'completed' || requestedFilter === 'all' ? requestedFilter : 'pending';
-  const [extra, setExtra] = useState<Awaited<ReturnType<typeof readPage>>[]>([]);
+  const [extra, setExtra] = useState<TaskPageData[]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const [selected, setSelected] = useState<TaskData>();
   const [taskEditor, setTaskEditor] = useState<{ task?: TaskData }>();
@@ -47,6 +47,7 @@ export function TasksPanel({ initialTask }: { initialTask?: string }) {
     ownerId: user.id,
     key: `tasks:page:${filter}`,
     staleTimeMs: 30_000,
+    initialData: initialPage?.filter === filter ? initialPage : undefined,
   });
   useEffect(() => {
     if (initial.value) setPendingTasks(initial.value.pendingCount);
@@ -142,31 +143,33 @@ export function TasksPanel({ initialTask }: { initialTask?: string }) {
         }}
         onEditTask={(task) => open(task, true)} onDeleteTask={(task) => { setError(''); setDeleting(task); }}
         onLoadMore={lastPage?.nextCursor && lastPage.filter === filter && !loadingMore && !initial.pending ? loadMore : undefined} />}
-      {taskEditor && initial.value && <NewTaskModal isOpen task={taskEditor.task} subjects={subjects} initialDate={initial.value.workspaceDate}
-        onClose={() => setTaskEditor(undefined)} onSubmit={async (task) => {
-          await saveTask(browserSupabase(), task);
-          reload();
-          notify(taskEditor.task ? 'Task updated.' : 'Task created.');
-        }} />}
-      {selected && <TaskDetailsModal isOpen task={selected} onClose={() => setSelected(undefined)}
-        onComplete={() => void perform(() => toggle(selected))}
-        onSubtaskChange={(id, completed) => void perform(async () => {
-          const updated = check(await browserSupabase().from('subtasks').update({ completed }).eq('id', id).select('id').maybeSingle());
-          if (!updated) throw new Error('That subtask is no longer available.');
-          setSelected((current) => current && current.id === selected.id ? {
-            ...current,
-            subtasks: current.subtasks?.map((step) => step.id === id ? { ...step, completed } : step),
-          } : current);
-        })}
-        onDelete={() => { setDeleting(selected); setSelected(undefined); }} />}
-      {deleting && <DeleteTaskModal isOpen task={deleting} onClose={() => setDeleting(undefined)}
-        onConfirm={async (task) => {
-          if (!task.id) throw new Error('That task is no longer available.');
-          const changed = check(await browserSupabase().from('tasks').delete().eq('id', task.id).select('id').maybeSingle());
-          if (!changed) throw new Error('That task is no longer available.');
-          reload();
-          notify('Task deleted.');
-        }} />}
+      <Suspense fallback={null}>
+        {taskEditor && initial.value && <NewTaskModal isOpen task={taskEditor.task} subjects={subjects} initialDate={initial.value.workspaceDate}
+          onClose={() => setTaskEditor(undefined)} onSubmit={async (task) => {
+            await saveTask(browserSupabase(), task);
+            reload();
+            notify(taskEditor.task ? 'Task updated.' : 'Task created.');
+          }} />}
+        {selected && <TaskDetailsModal isOpen task={selected} onClose={() => setSelected(undefined)}
+          onComplete={() => void perform(() => toggle(selected))}
+          onSubtaskChange={(id, completed) => void perform(async () => {
+            const updated = check(await browserSupabase().from('subtasks').update({ completed }).eq('id', id).select('id').maybeSingle());
+            if (!updated) throw new Error('That subtask is no longer available.');
+            setSelected((current) => current && current.id === selected.id ? {
+              ...current,
+              subtasks: current.subtasks?.map((step) => step.id === id ? { ...step, completed } : step),
+            } : current);
+          })}
+          onDelete={() => { setDeleting(selected); setSelected(undefined); }} />}
+        {deleting && <DeleteTaskModal isOpen task={deleting} onClose={() => setDeleting(undefined)}
+          onConfirm={async (task) => {
+            if (!task.id) throw new Error('That task is no longer available.');
+            const changed = check(await browserSupabase().from('tasks').delete().eq('id', task.id).select('id').maybeSingle());
+            if (!changed) throw new Error('That task is no longer available.');
+            reload();
+            notify('Task deleted.');
+          }} />}
+      </Suspense>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type React from 'react';
+import { Plus } from 'lucide-react';
 import type { CalendarViewType } from '@/types';
 import { calendarRange } from '@/lib/workspace/dates';
 
@@ -38,11 +39,11 @@ export const CalendarHeader: React.FC<CalendarHeaderProps> = ({
         className="px-4 sm:px-8 pt-6 sm:pt-7 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 bg-black font-jakarta"
       >
         <div>
-          <h1 className="text-2xl sm:text-3xl font-bold font-space text-white tracking-[-0.025em] leading-none mb-1.5">
+          <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
             Calendar
           </h1>
-          <p className="text-sm font-geist font-medium text-zinc-400">
-            Here's what's happening with your studies today.
+          <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">
+            Here&apos;s what&apos;s happening with your studies today.
           </p>
         </div>
 
@@ -54,7 +55,7 @@ export const CalendarHeader: React.FC<CalendarHeaderProps> = ({
             id="cta-new-session"
             className="flex-1 sm:flex-initial justify-center bg-white hover:bg-zinc-200 text-black px-5 sm:px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 transition-all shadow-sm active:scale-95 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <iconify-icon icon="lucide:plus" width="16" />
+            <Plus className="w-4 h-4" aria-hidden="true" />
             <span>New Session</span>
           </button>
         </div>

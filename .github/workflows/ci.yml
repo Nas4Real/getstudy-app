@@ -14,10 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Verify app and database
+  offline:
+    name: Offline checks & typecheck
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -39,8 +39,12 @@ jobs:
 
       - name: Check TypeScript
         run: npm run typecheck
-      - name: Check operator CLI, offline recovery journal, L2 evaluator, Adaptive RAG core, L3 gateway/tutor/studio core, L4 preflight, security hardening, and workspace layout
-        run: node --test scripts/test-ai-cli.mjs scripts/test-ai-journal.mjs scripts/test-ai-l2-eval.mjs scripts/test-ai-retrieval.mjs scripts/test-ai-discovery.mjs scripts/test-ai-hybrid.mjs scripts/test-ai-corrective.mjs scripts/test-ai-packing.mjs scripts/test-ai-gateway-policy.mjs scripts/test-ai-tutor.mjs scripts/test-ai-academic-verifier.mjs scripts/test-ai-memory-proposals.mjs scripts/test-ai-live-tutor.mjs scripts/test-ai-studio.mjs scripts/test-ai-studio-api.mjs scripts/test-ai-studio-governance.mjs scripts/test-ai-l4-readiness.mjs scripts/test-ai-containment.mjs scripts/test-ai-request.mjs scripts/test-ai-pdf.mjs scripts/test-ai-hardening.mjs scripts/test-ai-openrouter.mjs scripts/test-ai-model-router.mjs scripts/test-ai-context-budget.mjs scripts/test-ai-publication-gate.mjs scripts/test-ai-science-pilot.mjs scripts/test-ai-critic-verifier.mjs scripts/test-ai-policy-compiler.mjs scripts/test-ai-prompt-registry.mjs scripts/test-ai-cost-engine.mjs scripts/test-ai-studio-runtime-binding.mjs scripts/test-ai-runs-lifecycle.mjs scripts/test-ai-sse-resume.mjs scripts/test-ai-session-state.mjs scripts/test-ai-preference-resolver.mjs scripts/test-ai-load-degradation.mjs scripts/test-ai-index-dedup-cache.mjs scripts/test-ai-memory-adaptive.mjs scripts/test-ai-study-workflows.mjs scripts/test-ai-beta-governance.mjs scripts/test-ai-retrieval-advanced.mjs scripts/test-ai-long-exercise-dag.mjs scripts/test-ai-learning-and-sandbox.mjs scripts/test-security-hardening.mjs scripts/test-workspace-layout.mjs
+
+      - name: Lint application code
+        run: npm run lint
+
+      - name: Check operator CLI, offline recovery journal, L2 evaluator, Adaptive RAG core, L3 gateway/tutor/studio core, L4 preflight, security hardening, workspace layout, local target, collector checks, and DB type guards
+        run: node --test scripts/test-ai-cli.mjs scripts/test-ai-journal.mjs scripts/test-ai-l2-eval.mjs scripts/test-ai-retrieval.mjs scripts/test-ai-discovery.mjs scripts/test-ai-hybrid.mjs scripts/test-ai-corrective.mjs scripts/test-ai-packing.mjs scripts/test-ai-gateway-policy.mjs scripts/test-ai-tutor.mjs scripts/test-ai-academic-verifier.mjs scripts/test-ai-memory-proposals.mjs scripts/test-ai-live-tutor.mjs scripts/test-ai-studio.mjs scripts/test-ai-studio-api.mjs scripts/test-ai-studio-governance.mjs scripts/test-ai-l4-readiness.mjs scripts/test-ai-containment.mjs scripts/test-ai-request.mjs scripts/test-ai-pdf.mjs scripts/test-ai-hardening.mjs scripts/test-ai-openrouter.mjs scripts/test-ai-model-router.mjs scripts/test-ai-context-budget.mjs scripts/test-ai-publication-gate.mjs scripts/test-ai-science-pilot.mjs scripts/test-ai-critic-verifier.mjs scripts/test-ai-policy-compiler.mjs scripts/test-ai-prompt-registry.mjs scripts/test-ai-cost-engine.mjs scripts/test-ai-studio-runtime-binding.mjs scripts/test-ai-runs-lifecycle.mjs scripts/test-ai-sse-resume.mjs scripts/test-ai-session-state.mjs scripts/test-ai-preference-resolver.mjs scripts/test-ai-load-degradation.mjs scripts/test-ai-index-dedup-cache.mjs scripts/test-ai-memory-adaptive.mjs scripts/test-ai-study-workflows.mjs scripts/test-ai-beta-governance.mjs scripts/test-ai-retrieval-advanced.mjs scripts/test-ai-long-exercise-dag.mjs scripts/test-ai-learning-and-sandbox.mjs scripts/test-security-hardening.mjs scripts/test-workspace-layout.mjs scripts/test-local-test-target.mjs scripts/test-database-types-check.mjs scripts/test-admin-collectors.mjs
 
       - name: Test assistant routing, model responses, and crop grants
         run: |
@@ -49,6 +53,29 @@ jobs:
 
       - name: Audit dependencies
         run: npm audit --audit-level=high
+
+  database:
+    name: Database, pgTAP, types & SQL recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit
 
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
@@ -59,16 +86,52 @@ jobs:
           supabase start -x realtime,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
           supabase migration up --local
 
+      - name: Verify checked-in database types match live public schema
+        run: node scripts/check-database-types.mjs
+
       - name: Run database tests
         run: supabase test db
+
       - name: Rehearse deletion recovery on disposable Supabase
         run: node --test scripts/test-ai-recovery-local.mjs
+
       - name: Verify rolled-back local L2 retrieval dev baseline
         run: node --test scripts/test-ai-l2-local.mjs
+
       - name: Verify parallel Postgres ledger contention and failure recovery
         run: node --test scripts/test-ai-ledger-contention.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
+
+      - name: Run Auth and account isolation tests
+        shell: pwsh
+        env:
+          SUPABASE_CLI: supabase
+        run: ./scripts/test-auth.ps1
+
+  workers:
+    name: Isolated PDF & scientific workers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit
 
       - name: Verify isolated French PDF fixture and pinned extraction
         run: |
@@ -80,21 +143,47 @@ jobs:
 
       - name: Test PDF extraction and isolated scientific sandbox in worker images
         run: |
-          docker build -f scripts/pdf-indexer.Dockerfile -t getstudy-pdf-indexer scripts
+          docker build --platform=linux/amd64 -f scripts/pdf-indexer.Dockerfile -t getstudy-pdf-indexer scripts
           docker run --rm --network none \
             --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/test_index_pdf.py,target=/app/test_index_pdf.py,readonly" \
             --entrypoint python getstudy-pdf-indexer -B -m unittest test_index_pdf
-          docker build -f scripts/scientific-sandbox.Dockerfile -t getstudy-sci-sandbox scripts
+          docker build --platform=linux/amd64 -f scripts/scientific-sandbox.Dockerfile -t getstudy-sci-sandbox scripts
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
             --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/test_scientific_sandbox.py,target=/app/test_scientific_sandbox.py,readonly" \
             --entrypoint python getstudy-sci-sandbox -E -s -B -m unittest test_scientific_sandbox
           GETSTUDY_SANDBOX_DOCKER=1 node --test scripts/test-ai-load-degradation.mjs
 
-      - name: Run Auth and account isolation tests
-        shell: pwsh
-        env:
-          SUPABASE_CLI: supabase
-        run: ./scripts/test-auth.ps1
+  student-e2e:
+    name: Student build, security & Chrome E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit
+
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: '2.119.0'
+
+      - name: Start disposable Supabase and apply migrations
+        run: |
+          supabase start -x realtime,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+          supabase migration up --local
 
       - name: Configure the app for local Supabase
         run: |
@@ -106,7 +195,7 @@ jobs:
       - name: Build with local Supabase
         run: npm run build
 
-      - name: Smoke test the production build, CSP/MFA hardening, and Chrome browser E2E suites
+      - name: Smoke test production build, CSP/MFA hardening, assistant API, and student Chrome journeys
         run: |
           log="$RUNNER_TEMP/getstudy-next.log"
           node_modules/.bin/next start --hostname 127.0.0.1 --port 3100 > "$log" 2>&1 &
@@ -124,8 +213,64 @@ jobs:
           SUPABASE_INDEXER_KEY="$worker_key" GETSTUDY_TEST_APP_URL=http://127.0.0.1:3100 node scripts/test-assistant-ask.mjs
           GETSTUDY_TEST_APP_URL=http://127.0.0.1:3100 node --test scripts/test-security-hardening.mjs
           python3 -m venv "$RUNNER_TEMP/worker-venv"
-          "$RUNNER_TEMP/worker-venv/bin/pip" install --only-binary=:all: -r scripts/pdf-indexer-requirements.txt
-          mkdir -p "$RUNNER_TEMP/pw"
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm --prefix "$RUNNER_TEMP/pw" install --ignore-scripts --no-save --no-audit playwright@1.59.1
-          NODE_PATH="$RUNNER_TEMP/pw/node_modules" GETSTUDY_TEST_PORT=3100 GETSTUDY_PYTHON="$RUNNER_TEMP/worker-venv/bin/python" \
-            node --test --test-concurrency=1 scripts/test-ui-entry.cjs scripts/test-curriculum.cjs scripts/test-admin-ai-e2e.cjs scripts/test-clean-workspace.cjs
+          "$RUNNER_TEMP/worker-venv/bin/pip" install --only-binary=:all: --no-deps --require-hashes -r scripts/pdf-indexer-requirements.txt
+          GETSTUDY_TEST_PORT=3100 npm run test:e2e:smoke
+          GETSTUDY_TEST_PORT=3100 GETSTUDY_PYTHON="$RUNNER_TEMP/worker-venv/bin/python" \
+            node --test --test-concurrency=1 scripts/test-ui-entry.cjs scripts/test-curriculum.cjs scripts/test-clean-workspace.cjs
+
+  admin-e2e:
+    name: Admin Chrome E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit
+
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: '2.119.0'
+
+      - name: Start disposable Supabase and apply migrations
+        run: |
+          supabase start -x realtime,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
+          supabase migration up --local
+
+      - name: Configure the app for local Supabase
+        run: |
+          status=$(supabase status -o json)
+          api_url=$(jq -er '.API_URL | select(. == "http://127.0.0.1:55421")' <<< "$status")
+          key=$(jq -er '.PUBLISHABLE_KEY | strings | select(test("^[A-Za-z0-9_.-]+$"))' <<< "$status")
+          printf 'NEXT_PUBLIC_SUPABASE_URL=%s\nNEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=%s\n' "$api_url" "$key" >> "$GITHUB_ENV"
+
+      - name: Build with local Supabase
+        run: npm run build
+
+      - name: Run Admin AI Chrome E2E suite independently
+        run: |
+          log="$RUNNER_TEMP/getstudy-next-admin.log"
+          node_modules/.bin/next start --hostname 127.0.0.1 --port 3100 > "$log" 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          login_code=$(curl --retry 15 --retry-connrefused --retry-delay 1 --max-time 5 -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/login)
+          if [[ "$login_code" != '200' ]]; then
+            echo "Unexpected response: /login $login_code"
+            cat "$log"
+            exit 1
+          fi
+          GETSTUDY_TEST_PORT=3100 \
+            node --test --test-concurrency=1 scripts/test-admin-ai-e2e.cjs

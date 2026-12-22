@@ -3,14 +3,10 @@ import {
   X,
   Plus,
   Check,
-  Calendar,
   Clock,
   Timer,
   MapPin,
-  Tag,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   BookOpen,
   GraduationCap,
   ClipboardCheck,
@@ -18,6 +14,9 @@ import {
   User,
 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { DatePickerPopover } from './DatePickerPopover';
+import { SubjectPickerPopover } from './SubjectPickerPopover';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import type { SessionType } from '../../types';
 import { shiftDate } from '@/lib/workspace/dates';
 
@@ -46,17 +45,6 @@ interface NewSessionModalProps {
   mode?: 'create' | 'edit';
 }
 
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
-
 const SESSION_TYPE_TABS: {
   value: SessionType;
   label: string;
@@ -76,35 +64,9 @@ const DURATION_OPTIONS = [
   { value: '240', label: '4 hours', badge: 'Concours' },
 ];
 
-const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
-
-const WEEKDAY_NAMES = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 const QUICK_TIMES = ['08:00', '09:00', '10:00', '11:00', '14:00', '15:30', '17:00', '18:30'];
 const HOURS_LIST = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
 const MINUTES_LIST = ['00', '15', '30', '45'];
-
-const formatShortCustomDate = (dateStr: string) => {
-  const parts = dateStr.split('-').map(Number);
-  if (parts.length !== 3) return dateStr;
-  const [y, m, d] = parts;
-  const dateObj = new Date(y, m - 1, d);
-  const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  return `${days[dateObj.getDay()]}, ${d} ${shortMonths[m - 1]}`;
-};
 
 const renderTypeIcon = (type: SessionType) => {
   if (type === 'exam') return <ClipboardCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
@@ -134,9 +96,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const close = () => { if (!saving) onClose(); };
   const todayIso = today;
   const tomorrowIso = shiftDate(today, 'day', 1);
-  const initialDateIso = initialData.date;
   const selectedSubject = subjects.find((s) => s.id === subjectId) ?? subjects[0];
-  const subject = selectedSubject?.name ?? '';
   const [showLocation, setShowLocation] = useState(() =>
     Boolean(initialData?.room && initialData.room.trim().length > 0)
   );
@@ -156,13 +116,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
   const timeRef = useRef<HTMLDivElement>(null);
   const durationRef = useRef<HTMLDivElement>(null);
   const subjectRef = useRef<HTMLDivElement>(null);
-
-  const [calendarViewDate, setCalendarViewDate] = useState(() => {
-    const [y, m] = initialDateIso.split('-').map(Number);
-    if (y && m) return new Date(y, m - 1, 1);
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), 1);
-  });
 
   useEffect(() => {
     if (!openMenu) return;
@@ -196,59 +149,6 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
       value: duration,
       label: `${duration} min`,
     };
-
-  const isTodaySelected = date === todayIso;
-  const isTomorrowSelected = date === tomorrowIso;
-  const isCustomDate = !isTodaySelected && !isTomorrowSelected;
-
-  // Calendar grid
-  const viewYear = calendarViewDate.getFullYear();
-  const viewMonth = calendarViewDate.getMonth();
-  const daysInCurrentMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-  const daysInPreviousMonth = new Date(viewYear, viewMonth, 0).getDate();
-  const firstDayWeekday = (new Date(viewYear, viewMonth, 1).getDay() + 6) % 7;
-
-  const [selectedY, selectedM, selectedD] = date ? date.split('-').map(Number) : [0, 0, 0];
-  const [todayY, todayM, todayD] = today.split('-').map(Number);
-
-  const calendarCells: {
-    day: number;
-    month: number;
-    year: number;
-    isCurrentMonth: boolean;
-  }[] = [];
-
-  for (let i = firstDayWeekday - 1; i >= 0; i--) {
-    const prevDate = new Date(viewYear, viewMonth, 0);
-    calendarCells.push({
-      day: daysInPreviousMonth - i,
-      month: prevDate.getMonth() + 1,
-      year: prevDate.getFullYear(),
-      isCurrentMonth: false,
-    });
-  }
-
-  for (let d = 1; d <= daysInCurrentMonth; d++) {
-    calendarCells.push({
-      day: d,
-      month: viewMonth + 1,
-      year: viewYear,
-      isCurrentMonth: true,
-    });
-  }
-
-  const remainingDays = 7 - (calendarCells.length % 7);
-  if (remainingDays < 7) {
-    const nextDate = new Date(viewYear, viewMonth + 1, 1);
-    for (let d = 1; d <= remainingDays; d++) {
-      calendarCells.push({
-        day: d,
-        month: nextDate.getMonth() + 1,
-        year: nextDate.getFullYear(),
-        isCurrentMonth: false,
-      });
-    }
-  }
 
   const [currentHour = '14', currentMinute = '00'] = start.split(':');
 
@@ -391,142 +291,18 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
 
             {/* 2. One-Row Core Controls: 1-Click Date | Start Time | Duration */}
             <div className="px-6 pb-4 flex items-center flex-wrap gap-2">
-              {/* 1-Click Date Segmented Pill: Today | Tomorrow | Calendar */}
-              <div
-                ref={dateRef}
-                className="relative inline-flex items-center rounded-xl bg-[#000000] border border-white/[0.14] p-0.5"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDate(todayIso);
-                    setOpenMenu(null);
-                  }}
-                  className={`h-8 px-3 rounded-[9px] text-[13px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
-                    isTodaySelected
-                      ? 'bg-white/[0.12] text-white'
-                      : 'text-white/60 hover:text-white'
-                  }`}
-                >
-                  Today
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDate(tomorrowIso);
-                    setOpenMenu(null);
-                  }}
-                  className={`h-8 px-3 rounded-[9px] text-[13px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
-                    isTomorrowSelected
-                      ? 'bg-white/[0.12] text-white'
-                      : 'text-white/60 hover:text-white'
-                  }`}
-                >
-                  Tomorrow
-                </button>
-                <button
-                  type="button"
-                  aria-label="Pick another date"
-                  aria-haspopup="dialog"
-                  aria-expanded={openMenu === 'date'}
-                  onClick={() => {
-                    const [y, m] = date.split('-').map(Number);
-                    if (y && m) setCalendarViewDate(new Date(y, m - 1, 1));
-                    setOpenMenu(openMenu === 'date' ? null : 'date');
-                  }}
-                  className={`h-8 px-2.5 rounded-[9px] inline-flex items-center gap-1.5 text-[13px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
-                    isCustomDate || openMenu === 'date'
-                      ? 'bg-white/[0.12] text-white'
-                      : 'text-white/60 hover:text-white'
-                  }`}
-                  title="Pick a date"
-                >
-                  <Calendar className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  {isCustomDate && (
-                    <span style={LANDING_NUMERAL_STYLE} className="tabular-nums whitespace-nowrap">
-                      {formatShortCustomDate(date)}
-                    </span>
-                  )}
-                </button>
-
-                {openMenu === 'date' && (
-                  <div className="absolute left-0 top-full mt-2 z-50 w-[268px] max-h-[min(20rem,36dvh)] overflow-y-auto overscroll-contain rounded-2xl border border-white/[0.16] bg-[#000000] p-3.5 select-none">
-                    <div className="flex items-center justify-between mb-2.5 px-1">
-                      <span className="text-[13.5px] font-bold text-white">
-                        {MONTH_NAMES[viewMonth]}{' '}
-                        <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">
-                          {viewYear}
-                        </span>
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setCalendarViewDate(new Date(viewYear, viewMonth - 1, 1))}
-                          aria-label="Previous month"
-                          className={`w-7 h-7 flex items-center justify-center rounded-lg hover:bg-white/[0.1] text-white/70 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
-                        >
-                          <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCalendarViewDate(new Date(viewYear, viewMonth + 1, 1))}
-                          aria-label="Next month"
-                          className={`w-7 h-7 flex items-center justify-center rounded-lg hover:bg-white/[0.1] text-white/70 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
-                        >
-                          <ChevronRight className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-7 gap-1 mb-1 text-center">
-                      {WEEKDAY_NAMES.map((d) => (
-                        <span key={d} className="text-[11px] font-bold text-white/50 py-0.5">
-                          {d}
-                        </span>
-                      ))}
-                    </div>
-
-                    <div className="grid grid-cols-7 gap-1 text-center">
-                      {calendarCells.map((cell, idx) => {
-                        const isSelected =
-                          cell.year === selectedY &&
-                          cell.month === selectedM &&
-                          cell.day === selectedD;
-                        const isRealToday =
-                          cell.year === todayY &&
-                          cell.month === todayM &&
-                          cell.day === todayD;
-
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => {
-                              setDate(
-                                `${cell.year}-${String(cell.month).padStart(2, '0')}-${String(cell.day).padStart(2, '0')}`
-                              );
-                              setOpenMenu(null);
-                            }}
-                            style={LANDING_NUMERAL_STYLE}
-                            className={`h-8 w-8 mx-auto rounded-lg text-[12.5px] font-semibold tabular-nums flex flex-col items-center justify-center relative transition-colors cursor-pointer ${FOCUS_RING} ${
-                              isSelected
-                                ? 'bg-white text-black font-bold'
-                                : cell.isCurrentMonth
-                                ? 'text-white/90 hover:bg-white/[0.1]'
-                                : 'text-white/35 hover:bg-white/[0.06] hover:text-white/75'
-                            }`}
-                          >
-                            <span>{cell.day}</span>
-                            {isRealToday && !isSelected && (
-                              <span className="absolute bottom-1 w-1 h-1 rounded-full bg-white" />
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
+              <DatePickerPopover
+                value={date}
+                todayIso={todayIso}
+                tomorrowIso={tomorrowIso}
+                isOpen={openMenu === 'date'}
+                containerRef={dateRef}
+                onToggleOpen={() => setOpenMenu(openMenu === 'date' ? null : 'date')}
+                onChange={(nextDate) => {
+                  setDate(nextDate);
+                  setOpenMenu(null);
+                }}
+              />
 
               {/* Start Time Chip */}
               <div ref={timeRef} className="relative">
@@ -860,66 +636,18 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
             {/* 4. Framed #000000 Footer (exact 1:1 match with NewTaskModal & NewSubjectModal) */}
             <div className="px-5 sm:px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] rounded-b-2xl flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
               <div className="flex items-center flex-wrap gap-0.5 sm:gap-1 -ml-2">
-                {/* Quiet Subject Picker */}
-                <div ref={subjectRef} className="relative">
-                  <button
-                    type="button"
-                    aria-label={`Subject: ${subject}`}
-                    aria-haspopup="listbox"
-                    aria-expanded={openMenu === 'subject'}
-                    onClick={() => setOpenMenu(openMenu === 'subject' ? null : 'subject')}
-                    className={`inline-flex items-center gap-1.5 h-8 px-2 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
-                      openMenu === 'subject' || selectedSubject
-                        ? 'bg-white/[0.08] text-white'
-                        : 'text-white/65 hover:text-white hover:bg-white/[0.08]'
-                    }`}
-                  >
-                    <Tag className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                    <span className="font-bold text-white truncate max-w-[130px]">{subject}</span>
-                    <ChevronDown
-                      className={`w-3 h-3 text-white/50 transition-transform ${
-                        openMenu === 'subject' ? 'rotate-180 text-white' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  {openMenu === 'subject' && (
-                    <div
-                      role="listbox"
-                      aria-label="Choose subject"
-                      className="absolute left-0 bottom-full mb-2 z-50 max-h-56 overflow-y-auto overscroll-contain w-[192px] rounded-xl border border-white/[0.16] bg-[#000000] p-1.5"
-                    >
-                      <div className="space-y-0.5">
-                        {subjects.map((s) => {
-                          const isSelected = s.id === subjectId;
-                          return (
-                            <button
-                              key={s.id}
-                              type="button"
-                              role="option"
-                              aria-selected={isSelected}
-                              onClick={() => {
-                                setSubjectId(s.id);
-                                setOpenMenu(null);
-                              }}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
-                                isSelected
-                                  ? 'bg-white/[0.08] text-white'
-                                  : 'text-white/85 hover:text-white hover:bg-white/[0.06]'
-                              }`}
-                            >
-                              <span>{s.name}</span>
-                              {isSelected && (
-                                <Check className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <SubjectPickerPopover
+                  subjects={subjects}
+                  selectedId={selectedSubject?.id ?? subjectId}
+                  isOpen={openMenu === 'subject'}
+                  containerRef={subjectRef}
+                  menuWidthClass="w-[192px]"
+                  onToggleOpen={() => setOpenMenu(openMenu === 'subject' ? null : 'subject')}
+                  onSelect={(nextId) => {
+                    setSubjectId(nextId);
+                    setOpenMenu(null);
+                  }}
+                />
 
                 {!showLocation && (
                   <button

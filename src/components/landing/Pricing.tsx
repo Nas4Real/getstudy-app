@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { LazyMotion, MotionConfig, domMax, m, AnimatePresence } from 'framer-motion';
 import {
   Check,
   ArrowRight,
   ChevronDown,
   Mail,
 } from 'lucide-react';
+import { PLAN_CATALOG } from '@/lib/plans/catalog';
 
 interface PricingProps {
   onNavigateApp?: () => void;
@@ -25,25 +26,26 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
   const faqRef = useRef<HTMLDivElement>(null);
 
   const [visibleHeader, setVisibleHeader] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    if (typeof window === 'undefined' || !window.matchMedia || typeof IntersectionObserver === 'undefined') return true;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   });
 
   const [visibleCards, setVisibleCards] = useState<{ starter: boolean; pro: boolean; org: boolean }>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return { starter: true, pro: true, org: true };
+    if (typeof window === 'undefined' || !window.matchMedia || typeof IntersectionObserver === 'undefined') {
+      return { starter: true, pro: true, org: true };
+    }
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     return { starter: reduced, pro: reduced, org: reduced };
   });
 
   const [visibleFaq, setVisibleFaq] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    if (typeof window === 'undefined' || !window.matchMedia || typeof IntersectionObserver === 'undefined') return true;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   });
 
   // Reveal header & toggle when header enters viewport
   useEffect(() => {
     if (visibleHeader || typeof IntersectionObserver === 'undefined') {
-      setVisibleHeader(true);
       return;
     }
     const el = headerRef.current;
@@ -108,7 +110,6 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
 
   useEffect(() => {
     if (visibleFaq || typeof IntersectionObserver === 'undefined') {
-      setVisibleFaq(true);
       return;
     }
     const el = faqRef.current;
@@ -200,8 +201,10 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
   ];
 
   return (
-    <section
-      id="pricing"
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={domMax} strict>
+        <section
+          id="pricing"
       className="relative w-full pt-32 pb-24 sm:pb-28 px-6 sm:px-10 bg-[#000000] border-t border-white/[0.06] overflow-hidden scroll-mt-20 font-jakarta"
       style={{ contentVisibility: 'auto', containIntrinsicSize: '1px 900px' }}
     >
@@ -246,7 +249,7 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
               className="relative z-10 px-6 sm:px-8 py-3 rounded-full text-sm sm:text-base font-bold transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
             >
               {billingCycle === 'monthly' && (
-                <motion.div
+                <m.div
                   layoutId="billingCycleActivePill"
                   className="absolute inset-0 bg-white rounded-full shadow-md -z-10"
                   transition={{ type: 'spring', stiffness: 450, damping: 32 }}
@@ -278,7 +281,7 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
                 className="relative z-10 px-6 sm:px-8 py-3 rounded-full text-sm sm:text-base font-bold transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
               >
                 {billingCycle === 'yearly' && (
-                  <motion.div
+                  <m.div
                     layoutId="billingCycleActivePill"
                     className="absolute inset-0 bg-white rounded-full shadow-md -z-10"
                     transition={{ type: 'spring', stiffness: 450, damping: 32 }}
@@ -318,15 +321,15 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
               </svg>
               <div className="absolute top-[11px] right-4 flex items-center gap-2 text-black font-black text-[15px] sm:text-base font-jakarta tracking-tight">
                 <AnimatePresence mode="wait">
-                  <motion.span
+                  <m.span
                     key={billingCycle}
                     initial={{ opacity: 0, y: 3 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -3 }}
                     transition={{ duration: 0.18 }}
                   >
-                    {billingCycle === 'yearly' ? 'Save 22%' : 'Individual'}
-                  </motion.span>
+                    {billingCycle === 'yearly' ? PLAN_CATALOG.starter.yearlySavingsLabel : PLAN_CATALOG.starter.monthlyBadgeLabel}
+                  </m.span>
                 </AnimatePresence>
                 {renderStar('text-black')}
               </div>
@@ -342,7 +345,7 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
                 {/* Animated Pricing Row switching smoothly between Yearly & Monthly */}
                 <div className="h-20 mb-6 flex items-center overflow-hidden">
                   <AnimatePresence mode="wait">
-                    <motion.div
+                    <m.div
                       key={billingCycle}
                       initial={{ opacity: 0, y: 10, filter: 'blur(4px)' }}
                       animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
@@ -353,17 +356,17 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
                       {/* Strikethrough Price (shown on yearly) */}
                       {billingCycle === 'yearly' && (
                         <span className="text-4xl sm:text-5xl font-normal text-zinc-500 line-through decoration-zinc-500 decoration-2 mr-1">
-                          $9
+                          {PLAN_CATALOG.starter.monthlyPrice}
                         </span>
                       )}
                       {/* Active Price - Clean White */}
                       <span className="text-5xl sm:text-6xl font-extrabold text-white tracking-tight font-jakarta">
-                        {billingCycle === 'yearly' ? '$7' : '$9'}
+                        {billingCycle === 'yearly' ? PLAN_CATALOG.starter.yearlyPrice : PLAN_CATALOG.starter.monthlyPrice}
                       </span>
                       <span className="text-sm sm:text-base font-semibold text-zinc-200 font-jakarta ml-1.5">
                         / month (USD)
                       </span>
-                    </motion.div>
+                    </m.div>
                   </AnimatePresence>
                 </div>
 
@@ -433,15 +436,15 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
               </svg>
               <div className="absolute top-[11px] right-[18px] flex items-center gap-2 text-black font-black text-base sm:text-[17px] font-jakarta tracking-tight">
                 <AnimatePresence mode="wait">
-                  <motion.span
+                  <m.span
                     key={billingCycle}
                     initial={{ opacity: 0, y: 3 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -3 }}
                     transition={{ duration: 0.18 }}
                   >
-                    {billingCycle === 'yearly' ? 'Save 25%' : 'Popular'}
-                  </motion.span>
+                    {billingCycle === 'yearly' ? PLAN_CATALOG.pro.yearlySavingsLabel : PLAN_CATALOG.pro.monthlyBadgeLabel}
+                  </m.span>
                 </AnimatePresence>
                 {renderStar('text-black')}
               </div>
@@ -456,7 +459,7 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
               {/* Animated Pricing Row switching smoothly between Yearly & Monthly */}
               <div className="h-20 mb-6 flex items-center overflow-hidden">
                 <AnimatePresence mode="wait">
-                  <motion.div
+                  <m.div
                     key={billingCycle}
                     initial={{ opacity: 0, y: 10, filter: 'blur(4px)' }}
                     animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
@@ -467,17 +470,17 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
                     {/* Strikethrough Price (shown on yearly) */}
                     {billingCycle === 'yearly' && (
                       <span className="text-4xl sm:text-5xl font-normal text-zinc-500 line-through decoration-zinc-500 decoration-2 mr-1">
-                        $16
+                        {PLAN_CATALOG.pro.monthlyPrice}
                       </span>
                     )}
                     {/* Active Price - Clean White */}
                     <span className="text-5xl sm:text-6xl font-extrabold text-white tracking-tight font-jakarta">
-                      {billingCycle === 'yearly' ? '$12' : '$16'}
+                      {billingCycle === 'yearly' ? PLAN_CATALOG.pro.yearlyPrice : PLAN_CATALOG.pro.monthlyPrice}
                     </span>
                     <span className="text-sm sm:text-base font-semibold text-zinc-200 font-jakarta ml-1.5">
                       / month (USD)
                     </span>
-                  </motion.div>
+                  </m.div>
                 </AnimatePresence>
               </div>
 
@@ -669,7 +672,7 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
 
                   <AnimatePresence initial={false}>
                     {isOpen && (
-                      <motion.div
+                      <m.div
                         key={`faq-content-${index}`}
                         initial={{ height: 0, opacity: 0 }}
                         animate={{
@@ -693,7 +696,7 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
                         <div className="px-7 pb-6 pt-2 text-base sm:text-[17px] text-zinc-300 leading-relaxed font-sans border-t border-white/[0.06]">
                           {item.answer}
                         </div>
-                      </motion.div>
+                      </m.div>
                     )}
                   </AnimatePresence>
                 </div>
@@ -715,7 +718,9 @@ export const Pricing: React.FC<PricingProps> = ({ onNavigateApp, onOpenAuth }) =
           </div>
         </div>
       </div>
-    </section>
+        </section>
+      </LazyMotion>
+    </MotionConfig>
   );
 };
 

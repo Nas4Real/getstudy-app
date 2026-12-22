@@ -29,12 +29,51 @@ export async function readUnreadCount(client: Client) {
   return result.count ?? 0;
 }
 
+export interface NotificationCounts {
+  all: number;
+  unread: number;
+  exam: number;
+  task: number;
+}
+
+export async function readNotificationCounts(client: Client): Promise<NotificationCounts> {
+  const raw = check(await client.rpc('get_notification_counts'));
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const toInt = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0);
+  return {
+    all: toInt(obj.all),
+    unread: toInt(obj.unread),
+    exam: toInt(obj.exam),
+    task: toInt(obj.task),
+  };
+}
+
+const notificationFormatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatNotificationTimestamp(value: string, zone: string): string {
+  let fmt = notificationFormatters.get(zone);
+  if (!fmt) {
+    if (notificationFormatters.size >= 32) {
+      const oldest = notificationFormatters.keys().next().value;
+      if (oldest !== undefined) notificationFormatters.delete(oldest);
+    }
+    fmt = new Intl.DateTimeFormat(undefined, {
+      timeZone: zone,
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    notificationFormatters.set(zone, fmt);
+  }
+  return fmt.format(new Date(value));
+}
+
 export function notificationItem(row: NotificationRow, subject: string | undefined, zone: string) {
   const today = workspaceToday(zone);
   const created = instantDate(row.created_at, zone);
   const dateGroup = created === today ? 'Today' : created === shiftDate(today, 'day', -1) ? 'Yesterday' : 'Earlier';
-  const timestamp = new Intl.DateTimeFormat(undefined, { timeZone: zone, month: 'short', day: 'numeric',
-    hour: 'numeric', minute: '2-digit' }).format(new Date(row.created_at));
+  const timestamp = formatNotificationTimestamp(row.created_at, zone);
   return { id: row.id, type: row.category, title: row.title, message: row.message, subject, timestamp,
     dateGroup, read: row.is_read, actionLabel: row.category === 'task' ? 'View task' : row.category === 'exam' ? 'View exam' : 'View class' };
 }

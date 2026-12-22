@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(22);
+select plan(25);
 
 insert into auth.users (id) values
   ('00000000-0000-4000-8000-000000000041'),
@@ -66,6 +66,11 @@ select is(public.refresh_notifications(), 0, 'Dismissing an alert does not bring
 
 update public.notification_preferences set exam_48h = true;
 select is(public.refresh_notifications(), 1, 'Enabling an eligible reminder delivers it once');
+select is(
+  public.get_notification_counts(),
+  '{"all": 2, "exam": 1, "task": 0, "unread": 1}'::jsonb,
+  'get_notification_counts aggregates active, unread, exam, and task counts while excluding dismissed rows'
+);
 
 select ok(
   not has_column_privilege('authenticated', 'public.notifications', 'title', 'UPDATE')
@@ -84,8 +89,14 @@ select is_empty(
 );
 select ok(
   not has_table_privilege('anon', 'public.notifications', 'SELECT')
-    and not has_function_privilege('anon', 'public.refresh_notifications()', 'EXECUTE'),
-  'Anonymous clients cannot read or refresh private alerts'
+    and not has_function_privilege('anon', 'public.refresh_notifications()', 'EXECUTE')
+    and not has_function_privilege('anon', 'public.get_notification_counts()', 'EXECUTE'),
+  'Anonymous clients cannot read, count, or refresh private alerts'
+);
+select is(
+  public.get_notification_counts(),
+  '{"all": 0, "exam": 0, "task": 0, "unread": 0}'::jsonb,
+  'A second student receives zeroed notification counts under RLS'
 );
 
 -- Select a fixed-offset zone in which the current local hour is 22.
@@ -130,6 +141,11 @@ select lives_ok(
 select is(
   public.refresh_notifications(), 1,
   'Refreshing the inbox creates a reminder for a task without a subject'
+);
+select is(
+  public.get_notification_counts(),
+  '{"all": 3, "exam": 1, "task": 2, "unread": 3}'::jsonb,
+  'get_notification_counts reflects the second student''s own active exam and task reminders'
 );
 
 select * from finish();

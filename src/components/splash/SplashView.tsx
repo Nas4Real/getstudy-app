@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { LazyMotion, MotionConfig, domAnimation, m, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { ArrowRight, RotateCcw } from 'lucide-react';
 
 interface SplashViewProps {
@@ -104,11 +104,12 @@ export const SplashView: React.FC<SplashViewProps> = ({
   const stageLabel = getStageLabel(progress);
 
   return (
-    <div
-      id="view-splash"
-      style={{ fontFamily: '"Plus Jakarta Sans", sans-serif' }}
-      className="min-h-[100dvh] w-full bg-black text-white relative overflow-hidden flex flex-col justify-between px-6 sm:px-10 py-6 sm:py-8 font-jakarta select-none selection:bg-white selection:text-black"
-    >
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={domAnimation} strict>
+        <div
+          id="view-splash"
+          className="min-h-[100dvh] w-full bg-black text-white relative overflow-hidden flex flex-col justify-between px-6 sm:px-10 py-6 sm:py-8 font-jakarta select-none selection:bg-white selection:text-black"
+        >
       {/* Precision Observatory Geometric Calibration Rings (1px Hairlines) */}
       <div
         className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
@@ -179,43 +180,43 @@ export const SplashView: React.FC<SplashViewProps> = ({
       <main className="relative z-10 flex-1 flex flex-col items-center justify-center py-8">
         <div key={runKey} className="w-full max-w-md flex flex-col items-center text-center">
           {/* Brand Emblem Housing */}
-          <motion.div
+          <m.div
             initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
             className="w-16 h-16 rounded-2xl bg-[#09090b] border border-[#27272a] flex items-center justify-center mb-7"
           >
-            <motion.div
+            <m.div
               initial={prefersReducedMotion ? { rotate: 0 } : { rotate: -35, scale: 0.85 }}
               animate={{ rotate: 0, scale: 1 }}
               transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
             >
               <BrandStarMark className="w-7 h-7 text-[#facc15]" />
-            </motion.div>
-          </motion.div>
+            </m.div>
+          </m.div>
 
           {/* Wordmark */}
-          <motion.h1
+          <m.h1
             initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
             className="text-[42px] sm:text-[54px] font-jakarta font-extrabold tracking-[-0.035em] leading-none text-white"
           >
             GetStudy
-          </motion.h1>
+          </m.h1>
 
           {/* Calm Subtitle */}
-          <motion.p
+          <m.p
             initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.45, delay: 0.16, ease: [0.16, 1, 0.3, 1] }}
             className="mt-3.5 text-[15px] sm:text-[16px] text-zinc-400 font-normal tracking-[-0.01em] max-w-xs"
           >
             Your academic cockpit for rigorous STEM study.
-          </motion.p>
+          </m.p>
 
           {/* Instrument Progress Rail */}
-          <motion.div
+          <m.div
             initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.35, delay: 0.22 }}
@@ -239,7 +240,7 @@ export const SplashView: React.FC<SplashViewProps> = ({
 
             <div className="flex items-center justify-between gap-3 text-[12px] font-mono tracking-[0.04em]">
               <AnimatePresence mode="wait" initial={false}>
-                <motion.span
+                <m.span
                   key={stageLabel}
                   initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 3 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -248,20 +249,20 @@ export const SplashView: React.FC<SplashViewProps> = ({
                   className={isReady ? 'text-zinc-200' : 'text-zinc-500'}
                 >
                   {stageLabel}
-                </motion.span>
+                </m.span>
               </AnimatePresence>
 
               <span className="font-semibold text-zinc-300 tabular-nums shrink-0">
                 {String(progress).padStart(2, '0')}%
               </span>
             </div>
-          </motion.div>
+          </m.div>
 
           {/* Ready Action Controls (Fixed height container avoids vertical jump) */}
           <div className="mt-9 min-h-[48px] flex items-center justify-center">
             <AnimatePresence>
               {isReady && (
-                <motion.div
+                <m.div
                   initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
@@ -289,7 +290,7 @@ export const SplashView: React.FC<SplashViewProps> = ({
                     <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Replay</span>
                   </button>
-                </motion.div>
+                </m.div>
               )}
             </AnimatePresence>
           </div>
@@ -303,6 +304,8 @@ export const SplashView: React.FC<SplashViewProps> = ({
           {isReady ? 'ENTER TO CONTINUE · R TO REPLAY' : 'CALIBRATING ENVIRONMENT'}
         </span>
       </footer>
-    </div>
+        </div>
+      </LazyMotion>
+    </MotionConfig>
   );
 };

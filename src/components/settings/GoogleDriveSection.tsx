@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Check, RefreshCw } from 'lucide-react';
 
 export const GoogleDriveIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
   <svg className={className} viewBox="0 0 87.3 78" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -111,10 +112,9 @@ export const GoogleDriveSection: React.FC<GoogleDriveSectionProps> = ({ onShowTo
                   disabled={isSyncing}
                   className="px-4 py-2 border border-[#2b2b32] bg-[#141418] hover:bg-[#1a1a20] text-white rounded-xl text-[13px] font-bold transition-all shadow-sm flex items-center gap-2 active:scale-95 disabled:opacity-50 cursor-pointer"
                 >
-                  <iconify-icon
-                    icon="lucide:refresh-cw"
-                    width="14"
-                    className={`text-zinc-400 ${isSyncing ? 'animate-spin text-white' : ''}`}
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-zinc-400 ${isSyncing ? 'animate-spin text-white' : ''}`}
+                    aria-hidden="true"
                   />
                   <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
                 </button>
@@ -161,7 +161,7 @@ export const GoogleDriveSection: React.FC<GoogleDriveSectionProps> = ({ onShowTo
               <div className="flex items-center justify-between text-[11.5px] text-textSubtle mt-2">
                 <span>{(totalGB - usedGB).toFixed(1)} GB available</span>
                 <span className="flex items-center gap-1 text-zinc-400">
-                  <iconify-icon icon="lucide:check" width="12" className="text-emerald-400" />
+                  <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
                   Last synced: {lastSyncedTime}
                 </span>
               </div>

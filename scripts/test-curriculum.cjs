@@ -1,12 +1,13 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { execFileSync } = require('node:child_process');
 const { test } = require('node:test');
 const { chromium, expect } = require('playwright/test');
 const { createClient } = require('@supabase/supabase-js');
+const { readVerifiedSupabaseStatus, resolveLocalTestTarget } = require('./local-test-target.mjs');
 
-const app = 'http://127.0.0.1:' + Number(process.env.GETSTUDY_TEST_PORT ?? 3100);
-const localApi = 'http://127.0.0.1:55421';
+const target = resolveLocalTestTarget();
+const app = target.appUrl;
+const localApi = target.apiUrl;
 const options = { auth: { persistSession: false, autoRefreshToken: false } };
 
 function data({ data, error }) {
@@ -25,10 +26,7 @@ async function signIn(page, { email, password }) {
 }
 
 test('large curriculum, on-demand chapters, mastery and shared task picker', async (t) => {
-  const status = JSON.parse(execFileSync(process.env.SUPABASE_CLI || 'supabase', ['status', '-o', 'json'], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-  }));
-  assert.equal(status.API_URL, localApi);
+  const { status } = readVerifiedSupabaseStatus();
   const admin = createClient(localApi, status.SERVICE_ROLE_KEY, options);
   async function student() {
     const email = 'curriculum-' + randomUUID() + '@example.com';

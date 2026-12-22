@@ -21,6 +21,22 @@ export type AuthViewType = 'signin' | 'signup' | 'forgot';
 
 export type SessionType = 'revision' | 'exam' | 'university';
 
+export type SessionDetailSection = 'details' | 'notes' | 'files';
+
+export interface SessionAttachedFile {
+  id: string;
+  title: string;
+  fileName: string;
+  storagePath: string;
+  size: string;
+  type: 'pdf' | 'image' | 'doc';
+  mimeType: string;
+  source?: 'session' | 'chapter';
+  chapterId?: string;
+  directAttached?: boolean;
+  chapterLinks?: { chapterId: string; chapterTitle?: string }[];
+}
+
 export interface SessionData {
   id?: string;
   subjectId?: string;
@@ -34,9 +50,14 @@ export interface SessionData {
   boxColor?: string;
   date: string;
   time: string;
+  duration?: string;
+  startsIn?: string;
   room?: string;
   professor?: string;
   notes?: string[];
+  notesVersion?: number;
+  filesCount?: number;
+  attachedFiles?: SessionAttachedFile[];
   description?: string;
   status?: 'past' | 'current' | 'upcoming';
   type?: string;
@@ -104,6 +125,8 @@ export interface ExamData extends TaskData {
   duration?: string;
   allowedMaterial?: string;
   formatGuidelines?: string[];
+  filesCount?: number;
+  attachedFiles?: SessionAttachedFile[];
   chapters: ExamChapter[];
 }
 

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence, useScroll, useMotionValueEvent, useReducedMotion } from 'framer-motion';
+import { LazyMotion, MotionConfig, domMax, m, AnimatePresence, useScroll, useMotionValueEvent, useReducedMotion } from 'framer-motion';
 import {
   Calendar,
   CheckSquare,
@@ -315,13 +315,15 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
       : currentScenario.prompt;
 
   return (
-    <section
-      id="ai-copilot"
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={domMax} strict>
+        <section
+          id="ai-copilot"
       className="relative w-full py-24 sm:py-28 px-6 sm:px-10 bg-[#000000] border-t border-white/[0.04] overflow-hidden scroll-mt-20"
     >
       <div className="max-w-7xl mx-auto w-full relative z-10">
         {/* Section Header */}
-        <motion.div
+        <m.div
           initial={{ opacity: 0, y: 20 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true, margin: '-40px' }}
@@ -329,17 +331,17 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
           className="max-w-2xl text-left mb-6"
         >
           <h2 className="text-3xl sm:text-4xl md:text-5xl font-extrabold text-white tracking-tight leading-[1.08] mb-3 text-balance font-jakarta">
-            An assistant that doesn't just chat.{' '}
+            An assistant that doesn&apos;t just chat.{' '}
             <span className="font-serif italic font-normal text-[#facc15]">It executes.</span>
           </h2>
           <p className="text-sm sm:text-base text-zinc-300 max-w-xl leading-relaxed font-sans">
             Ask questions, create tasks, or schedule study sessions. Just send a message, and it operates your entire study workflow for you.
           </p>
-        </motion.div>
+        </m.div>
 
         {/* Master Workbench Container */}
         <div ref={workbenchRef}>
-          <motion.div
+          <m.div
             initial={{ opacity: 0, y: 24 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, margin: '-40px' }}
@@ -389,7 +391,7 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                         </span>
 
                         {isActive && (
-                          <motion.span
+                          <m.span
                             layoutId="copilot-scenario-underline"
                             data-copilot-underline="true"
                             transition={
@@ -420,7 +422,7 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                   </div>
 
                   <AnimatePresence mode="wait" initial={false}>
-                    <motion.div
+                    <m.div
                       key={activeScenario}
                       initial={
                         hasSwitchedTab && !prefersReducedMotion
@@ -448,12 +450,12 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                       {isTyping && (
                         <span className="inline-block w-[2px] h-[1em] bg-white ml-0.5 align-middle animate-pulse" />
                       )}”
-                    </motion.div>
+                    </m.div>
                   </AnimatePresence>
                 </div>
 
                 <AnimatePresence mode="wait" initial={false}>
-                  <motion.div
+                  <m.div
                     key={activeScenario}
                     initial={
                       hasSwitchedTab && !prefersReducedMotion
@@ -486,7 +488,7 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                   {activeScenario === 'reschedule' && (
                     <>
                       {/* 1. Calendar */}
-                      <motion.div
+                      <m.div
                         {...(hasSwitchedTab
                           ? getSwitchedCardMotion(0)
                           : {
@@ -569,10 +571,10 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             ))}
                           </div>
                         </div>
-                      </motion.div>
+                      </m.div>
 
                       {/* 2. Tasks */}
-                      <motion.div
+                      <m.div
                         {...(hasSwitchedTab
                           ? getSwitchedCardMotion(1)
                           : {
@@ -627,10 +629,10 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             </button>
                           ))}
                         </div>
-                      </motion.div>
+                      </m.div>
 
                       {/* 3. Smart Summary */}
-                      <motion.div
+                      <m.div
                         {...(hasSwitchedTab
                           ? getSwitchedCardMotion(2)
                           : {
@@ -670,7 +672,7 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             {currentScenario.summary.snippet}
                           </p>
                         </div>
-                      </motion.div>
+                      </m.div>
                     </>
                   )}
 
@@ -680,7 +682,7 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                   {activeScenario === 'sprint' && (
                     <>
                       {/* Card 1: Problem Queue */}
-                      <motion.div
+                      <m.div
                         {...getSwitchedCardMotion(0)}
                         className="rounded-2xl bg-black border border-white/[0.06] hover:border-white/[0.12] p-5 sm:p-6 space-y-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_8px_24px_-6px_rgba(0,0,0,0.85)] flex flex-col transition-[background-color,border-color,box-shadow] duration-200"
                       >
@@ -736,10 +738,10 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             </button>
                           ))}
                         </div>
-                      </motion.div>
+                      </m.div>
 
                       {/* Card 2: Countdown Runway */}
-                      <motion.div
+                      <m.div
                         {...getSwitchedCardMotion(1)}
                         className="rounded-2xl bg-black border border-white/[0.06] hover:border-white/[0.12] p-5 sm:p-6 space-y-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_8px_24px_-6px_rgba(0,0,0,0.85)] flex flex-col transition-[background-color,border-color,box-shadow] duration-200"
                       >
@@ -773,10 +775,10 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             <span className="text-sm sm:text-base font-bold text-white font-mono">4 / 5 Exams</span>
                           </div>
                         </div>
-                      </motion.div>
+                      </m.div>
 
                       {/* Card 3: Quick Self-Quiz */}
-                      <motion.div
+                      <m.div
                         {...getSwitchedCardMotion(2)}
                         className="rounded-2xl bg-black border border-white/[0.06] hover:border-white/[0.12] p-5 sm:p-6 space-y-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_8px_24px_-6px_rgba(0,0,0,0.85)] flex flex-col transition-[background-color,border-color,box-shadow] duration-200"
                       >
@@ -804,7 +806,7 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             Direct sum condition for E = ker(f) ⊕ im(f) when dim E is finite.
                           </p>
                         </div>
-                      </motion.div>
+                      </m.div>
                     </>
                   )}
 
@@ -814,7 +816,7 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                   {activeScenario === 'catchup' && (
                     <>
                       {/* Card 1: 3-Step Action Plan */}
-                      <motion.div
+                      <m.div
                         {...getSwitchedCardMotion(0)}
                         className="rounded-2xl bg-black border border-white/[0.06] hover:border-white/[0.12] p-5 sm:p-6 space-y-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_8px_24px_-6px_rgba(0,0,0,0.85)] flex flex-col transition-[background-color,border-color,box-shadow] duration-200"
                       >
@@ -873,10 +875,10 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             </button>
                           ))}
                         </div>
-                      </motion.div>
+                      </m.div>
 
                       {/* Card 2: Allocated Timeline Slots */}
-                      <motion.div
+                      <m.div
                         {...getSwitchedCardMotion(1)}
                         className="rounded-2xl bg-black border border-white/[0.06] hover:border-white/[0.12] p-5 sm:p-6 space-y-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_8px_24px_-6px_rgba(0,0,0,0.85)] flex flex-col transition-[background-color,border-color,box-shadow] duration-200"
                       >
@@ -912,10 +914,10 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             <span className="text-xs font-semibold px-2 py-0.5 rounded bg-white/[0.06] text-zinc-200">Booked</span>
                           </div>
                         </div>
-                      </motion.div>
+                      </m.div>
 
                       {/* Card 3: Essential Identities */}
-                      <motion.div
+                      <m.div
                         {...getSwitchedCardMotion(2)}
                         className="rounded-2xl bg-black border border-white/[0.06] hover:border-white/[0.12] p-5 sm:p-6 space-y-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_8px_24px_-6px_rgba(0,0,0,0.85)] flex flex-col transition-[background-color,border-color,box-shadow] duration-200"
                       >
@@ -943,18 +945,20 @@ export const AlulaCopilot: React.FC<AlulaCopilotProps> = React.memo(() => {
                             Required criterion for Question 3 on Friday&apos;s calculus submission.
                           </p>
                         </div>
-                      </motion.div>
+                      </m.div>
                     </>
                   )}
                     </div>
-                  </motion.div>
+                  </m.div>
                 </AnimatePresence>
               </div>
             </div>
-          </motion.div>
+          </m.div>
         </div>
       </div>
-    </section>
+        </section>
+      </LazyMotion>
+    </MotionConfig>
   );
 });
 

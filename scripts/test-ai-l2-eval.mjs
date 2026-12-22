@@ -3,8 +3,11 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   buildRollbackEvalSql,
+  buildRollbackLexicalFeaturesSql,
   buildStudioEvalDigest,
+  chunkTextByCodepoints,
   corpusSha256,
+  runHybridEvalFromFeatures,
   scoreRetrievalRun,
   validateCorpus,
 } from './ai-l2-eval.mjs';
@@ -373,4 +376,92 @@ test('buildStudioEvalDigest emits deterministic digests for passing and failing 
   assert.throws(() => buildStudioEvalDigest(badFailures), /failures length/i);
 
   assert.throws(() => buildStudioEvalDigest(passingReport, '../bad'), /corpusId/i);
+});
+
+test('F1 runHybridEvalFromFeatures reports tested hybrid vs untested missing encoder with verified model and corpus digests', () => {
+  const corpus = makeMiniCorpus();
+  const lexicalById = new Map([
+    ['q-exact-ok', { id: 'q-exact-ok', outcome: 'excerpts', pages: [1] }],
+    ['q-exact-bad', { id: 'q-exact-bad', outcome: 'excerpts', pages: [2] }],
+    ['q-ambig', { id: 'q-ambig', outcome: 'clarify', pages: [] }],
+    ['q-lex', { id: 'q-lex', outcome: 'no_evidence', pages: [] }],
+    ['q-neg', { id: 'q-neg', outcome: 'no_evidence', pages: [] }],
+  ]);
+  const features = [
+    { id: 'q-exact-ok', courseId: 'math', isIdentifier: true, candidates: [] },
+    { id: 'q-exact-bad', courseId: 'math', isIdentifier: true, candidates: [] },
+    { id: 'q-ambig', courseId: 'math', isIdentifier: true, candidates: [] },
+    {
+      id: 'q-lex',
+      courseId: 'phys',
+      isIdentifier: false,
+      candidates: [{ page: 1, lo: 0, text: 'La loi d Ohm relie U, R et I.', lexicalScore: 0 }],
+    },
+    {
+      id: 'q-neg',
+      courseId: 'phys',
+      isIdentifier: false,
+      candidates: [{ page: 1, lo: 0, text: 'La loi d Ohm relie U, R et I.', lexicalScore: 0 }],
+    },
+  ];
+
+  // Missing encoder MUST appear as untested with report=null (never silently pass hybrid)
+  const untested = runHybridEvalFromFeatures(corpus, lexicalById, features, {
+    available: false,
+    reason: 'encoder_unavailable',
+    model: 'intfloat/multilingual-e5-small',
+    revision: '614241f622f53c4eeff9890bdc4f31cfecc418b3',
+    latencyMs: 0,
+  });
+  assert.equal(untested.status, 'untested');
+  assert.equal(untested.encoderAvailable, false);
+  assert.equal(untested.report, null);
+  assert.equal(untested.corpusSha256, corpusSha256(corpus));
+
+  // Synthetic unit vectors matching phys page 1 for q-lex (cos=0.95) and orthogonal for q-neg (cos=0)
+  const vMatch = [1, ...Array(383).fill(0)];
+  const vNeg = [0, 1, ...Array(382).fill(0)];
+  const tested = runHybridEvalFromFeatures(corpus, lexicalById, features, {
+    available: true,
+    model: 'intfloat/multilingual-e5-small',
+    revision: '614241f622f53c4eeff9890bdc4f31cfecc418b3',
+    passages: [vNeg, vNeg, vMatch],
+    queries: [vNeg, vNeg, vNeg, vMatch, vNeg],
+    latencyMs: 12.5,
+  });
+  assert.equal(tested.status, 'tested');
+  assert.equal(tested.encoderAvailable, true);
+  assert.equal(tested.model, 'intfloat/multilingual-e5-small');
+  assert.equal(tested.revision, '614241f622f53c4eeff9890bdc4f31cfecc418b3');
+  assert.equal(tested.corpusSha256, corpusSha256(corpus));
+  assert.ok(tested.latencyMs >= 12.5);
+  assert.equal(tested.report.summary.answerablePassed, 3);
+  assert.equal(tested.report.summary.negativeFalsePositiveCount, 0);
+
+  // Hybrid feature extraction SQL is strictly rolled back and local-only
+  const featSql = buildRollbackLexicalFeaturesSql(corpus);
+  assert.match(featSql, /^BEGIN;/i);
+  assert.match(featSql, /ROLLBACK;\s*\n\\echo __L2_ROLLED_BACK__\s*$/i);
+  assert.doesNotMatch(featSql, /\bCOMMIT\b/i);
+
+  // Codepoint chunking preserves astral math symbols intact and mismatched embedding counts fail closed
+  const astral = '𝑥'.repeat(1002); // 1002 codepoints, 2004 UTF-16 code units
+  const chunks = chunkTextByCodepoints(astral, 1000);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].lo, 0);
+  assert.equal(Array.from(chunks[0].text).length, 1000);
+  assert.equal(chunks[1].lo, 1000);
+  assert.equal(Array.from(chunks[1].text).length, 2);
+
+  const mismatched = runHybridEvalFromFeatures(corpus, lexicalById, features, {
+    available: true,
+    model: 'intfloat/multilingual-e5-small',
+    revision: '614241f622f53c4eeff9890bdc4f31cfecc418b3',
+    passages: [vNeg], // too short!
+    queries: [vNeg],
+    latencyMs: 1,
+  });
+  assert.equal(mismatched.status, 'untested');
+  assert.equal(mismatched.reason, 'embedding_count_mismatch');
+  assert.equal(mismatched.report, null);
 });

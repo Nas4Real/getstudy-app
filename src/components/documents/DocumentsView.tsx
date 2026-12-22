@@ -1,17 +1,18 @@
 'use client';
 
-import React, { lazy, Suspense, useCallback, useRef, useEffect, useState, type FormEvent } from 'react';
+import React, { lazy, Suspense, useCallback, useMemo, useRef, useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import { Dialog } from '../common/Dialog';
+import { CreateFolderModal, DeleteFolderModal } from './FolderModals';
 import { useChats } from '../ai/ChatProvider';
 import type { DocumentItem } from '../modals/DocumentDetailsModal';
 import { useResource } from '../workspace/useResource';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { browserSupabase } from '@/lib/supabase/client';
 import { type Client } from '@/lib/workspace/data';
-import { discardPendingDocument, downloadDocument, fileSizeLabel, readAllDocumentFolders, readDirectoryFiles, readDirectoryFolders,
+import { printMediumDate } from '@/lib/workspace/dates';
+import { discardPendingDocument, downloadDocument, fileSizeLabel, readDirectoryFiles, readDirectoryFolders, readDocumentFolderPaths,
   readDocumentsIndexStatus, readPendingUploads, removeDocument, retryDocumentIndex, uploadDocument,
-  type DirectoryQuery, type DocumentFolder, type DocumentFolderPathOption, type DocumentIndexState } from '@/lib/workspace/documents';
+  type DirectoryQuery, type DocumentFolder, type DocumentFolderPathOption, type DocumentIndexState, type FolderPathCursor } from '@/lib/workspace/documents';
 
 import {
   Plus,
@@ -21,8 +22,6 @@ import {
   HardDrive,
   ChevronLeft,
   ChevronRight,
-  ChevronDown,
-  Check,
   FolderOpen,
   Folder,
   FileText,
@@ -41,17 +40,7 @@ const UploadDocumentModal = lazy(() =>
 const DocumentDetailsModal = lazy(() =>
   import('../modals/DocumentDetailsModal').then((m) => ({ default: m.DocumentDetailsModal }))
 );
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 
 const ROW_INDEX_BADGE: Record<
   Exclude<DocumentIndexState['status'], 'unsupported'>,
@@ -113,7 +102,9 @@ function useDirectoryPage<T>(
   namespace: string,
   ownerId: string,
   read: (client: Client, query: DirectoryQuery) => Promise<{ rows: T[]; hasNext: boolean }>,
-  folderId: string | null, search = '',
+  folderId: string | null,
+  search = '',
+  initialRoot?: { rows: T[]; hasNext: boolean },
 ) {
   const scope = JSON.stringify([folderId, search]);
   const [position, setPosition] = useState({ scope, page: 0 });
@@ -122,15 +113,25 @@ function useDirectoryPage<T>(
   const load = useCallback(async () => ({
     ...await read(browserSupabase(), { folderId, search, page }), scope, page,
   }), [read, folderId, search, page, scope]);
+  const isDefaultRoot = folderId === null && search === '' && page === 0;
+  const initialData = isDefaultRoot && initialRoot ? { ...initialRoot, scope, page: 0 } : undefined;
   const resource = useResource(load, 0, {
     ownerId,
     key: `documents:${namespace}:${scope}:${page}`,
     staleTimeMs: 30_000,
+    initialData,
   });
   const data = resource.value?.scope === scope && resource.value.page === page ? resource.value : undefined;
   const emptyPage = page > 0 && data?.rows.length === 0 && !resource.pending;
   useEffect(() => {
-    if (emptyPage) setPosition({ scope, page: page - 1 });
+    if (!emptyPage) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) setPosition({ scope, page: page - 1 });
+    });
+    return () => {
+      active = false;
+    };
   }, [emptyPage, scope, page]);
   return {
     rows: data?.rows ?? [],
@@ -157,7 +158,13 @@ function DirectoryPagination({ label, page, hasNext, pending, goTo }: {
   );
 }
 
-export function DocumentsView() {
+export interface InitialDocumentsData {
+  readonly folders?: Awaited<ReturnType<typeof readDirectoryFolders>>;
+  readonly files?: Awaited<ReturnType<typeof readDirectoryFiles>>;
+  readonly pending?: Awaited<ReturnType<typeof readPendingUploads>>;
+}
+
+export function DocumentsView({ initialData }: { readonly initialData?: InitialDocumentsData } = {}) {
   const router = useRouter();
   const { setConversations, setActiveConvId } = useChats();
   const { user, subjects, invalidateCache, notify: onShowToast } = useWorkspace();
@@ -168,21 +175,41 @@ export function DocumentsView() {
   const [selectedDoc, setSelectedDoc] = useState<DocumentItem | null>(null);
   const [folderAction, setFolderAction] = useState<'create' | 'delete'>();
   const [newFolderName, setNewFolderName] = useState('');
-  const [targetParentId, setTargetParentId] = useState<string | null>(null);
+  const [selectedTargetFolder, setSelectedTargetFolder] = useState<DocumentFolderPathOption>({
+    id: null,
+    name: 'Documents',
+    parentId: null,
+    path: 'Documents',
+  });
   const [folderPathOptions, setFolderPathOptions] = useState<DocumentFolderPathOption[]>([
     { id: null, name: 'Documents', parentId: null, path: 'Documents' },
   ]);
+  const [folderPathCursor, setFolderPathCursor] = useState<FolderPathCursor | null>(null);
+  const [folderPathSearch, setFolderPathSearch] = useState('');
+  const [settledFolderPathSearch, setSettledFolderPathSearch] = useState('');
+  const [folderPathError, setFolderPathError] = useState('');
   const [loadingFolderPaths, setLoadingFolderPaths] = useState(false);
+  const [loadingMoreFolderPaths, setLoadingMoreFolderPaths] = useState(false);
   const [pathMenuOpen, setPathMenuOpen] = useState(false);
   const [folderBusy, setFolderBusy] = useState(false);
   const [folderError, setFolderError] = useState('');
   const [discarding, setDiscarding] = useState<string>();
   const [discardError, setDiscardError] = useState('');
   const pathPickerRef = useRef<HTMLDivElement>(null);
+  const pathTriggerRef = useRef<HTMLButtonElement>(null);
+  const folderPathSeqRef = useRef(0);
   const activeFolder = path.at(-1);
   const folderId = activeFolder?.id ?? null;
   const currentPath = path.map((folder) => folder.name);
   const currentFullPath = ['Documents', ...currentPath].join(' / ');
+  const currentFolderOption: DocumentFolderPathOption = folderId
+    ? {
+        id: folderId,
+        name: activeFolder?.name ?? 'Current folder',
+        parentId: path.at(-2)?.id ?? null,
+        path: currentFullPath,
+      }
+    : { id: null, name: 'Documents', parentId: null, path: 'Documents' };
   const term = searchQuery.trim();
   const searching = term !== settledSearch;
   useEffect(() => {
@@ -202,9 +229,9 @@ export function DocumentsView() {
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [pathMenuOpen]);
 
-  const folderPage = useDirectoryPage('folders', user.id, readDirectoryFolders, folderId, settledSearch);
-  const filePage = useDirectoryPage('files', user.id, readDirectoryFiles, folderId, settledSearch);
-  const pendingPage = useDirectoryPage('pending', user.id, readPendingUploads, folderId);
+  const folderPage = useDirectoryPage('folders', user.id, readDirectoryFolders, folderId, settledSearch, initialData?.folders);
+  const filePage = useDirectoryPage('files', user.id, readDirectoryFiles, folderId, settledSearch, initialData?.files);
+  const pendingPage = useDirectoryPage('pending', user.id, readPendingUploads, folderId, '', initialData?.pending);
 
   function navigate(next: DocumentFolder[]) {
     setSearchQuery('');
@@ -228,32 +255,117 @@ export function DocumentsView() {
     }
   }
 
+  useEffect(() => {
+    if (folderPathSearch === settledFolderPathSearch) return;
+    const timer = window.setTimeout(() => setSettledFolderPathSearch(folderPathSearch), 180);
+    return () => window.clearTimeout(timer);
+  }, [folderPathSearch, settledFolderPathSearch]);
+
+  useEffect(() => {
+    let active = true;
+    if (folderAction !== 'create') {
+      folderPathSeqRef.current += 1;
+      queueMicrotask(() => {
+        if (!active) return;
+        setLoadingFolderPaths(false);
+        setLoadingMoreFolderPaths(false);
+      });
+      return () => {
+        active = false;
+      };
+    }
+    const seq = ++folderPathSeqRef.current;
+    const rootOption: DocumentFolderPathOption = { id: null, name: 'Documents', parentId: null, path: 'Documents' };
+    const currentOption: DocumentFolderPathOption | null = folderId
+      ? {
+          id: folderId,
+          name: activeFolder?.name ?? 'Current folder',
+          parentId: path.at(-2)?.id ?? null,
+          path: currentFullPath,
+        }
+      : null;
+
+    queueMicrotask(() => {
+      if (!active || folderPathSeqRef.current !== seq) return;
+      setLoadingFolderPaths(true);
+      setLoadingMoreFolderPaths(false);
+      setFolderPathCursor(null);
+      setFolderPathError('');
+
+      void readDocumentFolderPaths(browserSupabase(), {
+        search: settledFolderPathSearch,
+        pageSize: 50,
+      })
+        .then((page) => {
+          if (!active || folderPathSeqRef.current !== seq) return;
+          const termLower = settledFolderPathSearch.trim().toLowerCase();
+          const includeRoot = !termLower || 'documents'.includes(termLower);
+          const list: DocumentFolderPathOption[] = [];
+          if (includeRoot) list.push(rootOption);
+          if (currentOption && !termLower && !page.items.some((item) => item.id === currentOption.id)) {
+            list.push(currentOption);
+          }
+          list.push(...page.items);
+          setFolderPathOptions(list);
+          setFolderPathCursor(page.nextCursor);
+        })
+        .catch((cause: unknown) => {
+          if (!active || folderPathSeqRef.current !== seq) return;
+          setFolderPathOptions([]);
+          setFolderPathCursor(null);
+          setFolderPathError(cause instanceof Error ? cause.message : 'Could not load destination folders.');
+        })
+        .finally(() => {
+          if (active && folderPathSeqRef.current === seq) setLoadingFolderPaths(false);
+        });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [folderAction, settledFolderPathSearch, folderId, activeFolder?.name, currentFullPath, path]);
+
+  async function loadMoreFolderPaths() {
+    if (!folderPathCursor || loadingMoreFolderPaths || loadingFolderPaths) return;
+    const seq = ++folderPathSeqRef.current;
+    setLoadingMoreFolderPaths(true);
+    setFolderPathError('');
+    try {
+      const page = await readDocumentFolderPaths(browserSupabase(), {
+        search: settledFolderPathSearch,
+        pageSize: 50,
+        cursor: folderPathCursor,
+      });
+      if (folderPathSeqRef.current !== seq) return;
+      setFolderPathOptions((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        return [...prev, ...page.items.filter((item) => !seen.has(item.id))];
+      });
+      setFolderPathCursor(page.nextCursor);
+    } catch (cause) {
+      if (folderPathSeqRef.current === seq) {
+        setFolderPathError(cause instanceof Error ? cause.message : 'Could not load more folders.');
+      }
+    } finally {
+      if (folderPathSeqRef.current === seq) setLoadingMoreFolderPaths(false);
+    }
+  }
+
   function openFolderAction(action: 'create' | 'delete') {
     setFolderError('');
+    setFolderPathError('');
     setPathMenuOpen(false);
     if (action === 'create') {
       setNewFolderName('');
-      setTargetParentId(folderId);
+      setFolderPathSearch('');
+      setSettledFolderPathSearch('');
+      setFolderPathCursor(null);
+      setSelectedTargetFolder(currentFolderOption);
       setFolderPathOptions(
         folderId
-          ? [
-              { id: null, name: 'Documents', parentId: null, path: 'Documents' },
-              {
-                id: folderId,
-                name: activeFolder?.name ?? 'Current folder',
-                parentId: path.at(-2)?.id ?? null,
-                path: currentFullPath,
-              },
-            ]
+          ? [{ id: null, name: 'Documents', parentId: null, path: 'Documents' }, currentFolderOption]
           : [{ id: null, name: 'Documents', parentId: null, path: 'Documents' }]
       );
-      setLoadingFolderPaths(true);
-      void readAllDocumentFolders(browserSupabase())
-        .then((options) => setFolderPathOptions(options))
-        .catch(() => {
-          // Keep current directory option if listing fails.
-        })
-        .finally(() => setLoadingFolderPaths(false));
     }
     setFolderAction(action);
   }
@@ -287,11 +399,16 @@ export function DocumentsView() {
     try {
       const client = browserSupabase();
       if (folderAction === 'create') {
-        const { error } = await client.from('document_folders').insert({ name, parent_id: targetParentId });
+        const { error } = await client
+          .from('document_folders')
+          .insert({ name, parent_id: selectedTargetFolder.id });
         if (error?.code === '23505') throw new Error('A folder with that name already exists in this path.');
         if (error) throw new Error('Could not create this folder. Try again.');
-        const dest = folderPathOptions.find((opt) => opt.id === targetParentId)?.path ?? 'Documents';
-        onShowToast(targetParentId === folderId ? 'Folder created.' : `Folder created in ${dest}.`);
+        onShowToast(
+          selectedTargetFolder.id === folderId
+            ? 'Folder created.'
+            : `Folder created in ${selectedTargetFolder.path}.`,
+        );
       } else if (activeFolder) {
         const { error } = await client.from('document_folders').delete().eq('id', activeFolder.id);
         if (error?.code === '23503') throw new Error('Empty the folder before deleting it.');
@@ -317,14 +434,20 @@ export function DocumentsView() {
     return [{
       id: row.id, storagePath: row.storage_path, fileName: row.file_name, title: row.title,
       subject: row.subject_name ?? 'No subject', subjectColor: row.subject_color ?? '#71717a',
-      date: new Intl.DateTimeFormat('en', { dateStyle: 'medium' }).format(new Date(row.created_at)),
+      date: printMediumDate(row.created_at),
       size: row.size_bytes === null ? '—' : fileSizeLabel(row.size_bytes),
       type: row.file_name.includes('.') ? row.file_name.split('.').at(-1)!.toUpperCase() : 'File',
       category: row.category,
     }];
   });
 
-  const visibleIdsKey = currentFolderDocs.map((d) => d.id).join(',');
+  const visibleIdsKey = useMemo(() => {
+    if (searching) return '';
+    return filePage.rows
+      .filter((row) => Boolean(row.id && row.storage_path && row.file_name && row.title && row.created_at && row.category))
+      .map((row) => row.id)
+      .join(',');
+  }, [searching, filePage.rows]);
   const loadIndexStatuses = useCallback(async () => {
     const ids = visibleIdsKey ? visibleIdsKey.split(',') : [];
     const statuses = ids.length > 0 ? await readDocumentsIndexStatus(browserSupabase(), ids) : {};
@@ -343,13 +466,43 @@ export function DocumentsView() {
   const refreshIndexStatuses = indexStatusResource.refresh;
   useEffect(() => {
     if (!hasActiveIndexing) return;
-    const interval = window.setInterval(() => {
+    let timer: number | undefined;
+    let delayMs = 4_000;
+    let cancelled = false;
+
+    const schedule = () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (document.visibilityState === 'visible') {
+          invalidateCache(['documents:index-status:']);
+          refreshIndexStatuses();
+          delayMs = Math.min(30_000, Math.round(delayMs * 1.75));
+        }
+        schedule();
+      }, delayMs);
+    };
+
+    const onVisibility = () => {
       if (document.visibilityState === 'visible') {
+        if (timer !== undefined) window.clearTimeout(timer);
+        delayMs = 4_000;
         invalidateCache(['documents:index-status:']);
         refreshIndexStatuses();
+        schedule();
+      } else if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
       }
-    }, 8_000);
-    return () => window.clearInterval(interval);
+    };
+
+    schedule();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [hasActiveIndexing, invalidateCache, refreshIndexStatuses]);
 
   function refreshAllDocuments() {
@@ -399,10 +552,10 @@ export function DocumentsView() {
       {/* Header — TasksView design system, larger scale */}
       <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-10">
         <div>
-          <h1 className="text-[28px] sm:text-[34px] font-bold text-white tracking-tight leading-none mb-2">
+          <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
             Documents
           </h1>
-          <p className="text-[15px] font-medium text-white/55">
+          <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">
             Course directories, tutorial sheets, and uploaded files.
           </p>
         </div>
@@ -648,7 +801,7 @@ export function DocumentsView() {
                 <div className="rounded-2xl bg-[#050507] border border-white/[0.12] py-16 px-6 text-center flex flex-col items-center justify-center">
                   <SearchX className="w-9 h-9 text-white/55 mb-4" aria-hidden="true" />
                   <h3 className="text-xl font-bold text-white mb-2 tracking-tight">
-                    No files matching "{searchQuery}"
+                    No files matching &ldquo;{searchQuery}&rdquo;
                   </h3>
                   <p className="text-[15px] text-white/55 max-w-sm mb-6">
                     Try another keyword or clear your search filter.
@@ -847,253 +1000,45 @@ export function DocumentsView() {
           onShowToast('Document deleted.');
         }} />}
       </Suspense>
-      {folderAction === 'create' && (() => {
-        const selectedTarget =
-          folderPathOptions.find((opt) => opt.id === targetParentId) ??
-          { id: null, name: 'Documents', parentId: null, path: 'Documents' };
-        const closeCreate = () => {
-          if (folderBusy) return;
-          if (pathMenuOpen) {
-            setPathMenuOpen(false);
-            return;
-          }
-          setFolderAction(undefined);
-        };
-        return (
-          <Dialog label="New Folder" onClose={closeCreate}>
-            <div
-              style={LANDING_SANS_STYLE}
-              className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85"
-              onClick={closeCreate}
-            >
-              <section
-                tabIndex={-1}
-                onClick={(e) => e.stopPropagation()}
-                className="relative w-full max-w-[560px] rounded-2xl bg-[#050507] border border-white/[0.14] flex flex-col outline-none focus:outline-none focus-visible:outline-none"
-              >
-                <form onSubmit={saveFolder} noValidate className="flex flex-col">
-                  {/* 1. Direct Quick-Capture Canvas (matches NewTaskModal / NewSessionModal) */}
-                  <div className="px-6 pt-5 pb-4 flex flex-col gap-1.5">
-                    <div className="flex items-start justify-between gap-3">
-                      <input
-                        name="name"
-                        type="text"
-                        autoFocus
-                        data-autofocus
-                        required
-                        maxLength={120}
-                        disabled={folderBusy}
-                        value={newFolderName}
-                        onChange={(e) => {
-                          setNewFolderName(e.target.value);
-                          if (folderError) setFolderError('');
-                        }}
-                        aria-label="Folder name"
-                        aria-invalid={!!folderError}
-                        placeholder="Folder name..."
-                        className="flex-1 min-w-0 bg-transparent text-[21px] sm:text-[22px] font-extrabold text-white placeholder:text-white/45 outline-none tracking-[-0.025em] leading-[1.25] caret-white"
-                      />
-
-                      <button
-                        type="button"
-                        disabled={folderBusy}
-                        onClick={() => setFolderAction(undefined)}
-                        aria-label="Close new folder popup"
-                        title="Close (Esc)"
-                        className={`w-8 h-8 -mr-1 -mt-0.5 rounded-full text-white/65 hover:text-white hover:bg-white/[0.08] flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
-                      >
-                        <X className="w-[18px] h-[18px]" aria-hidden="true" />
-                      </button>
-                    </div>
-
-                    {folderError && (
-                      <p role="alert" className="text-[13px] font-medium text-red-400">
-                        {folderError}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* 2. Destination Path Bar (visible & changeable) */}
-                  <div className="px-6 pb-4">
-                    <div ref={pathPickerRef} className="relative">
-                      <button
-                        type="button"
-                        disabled={folderBusy}
-                        aria-label={`Folder path: ${selectedTarget.path}`}
-                        aria-haspopup="listbox"
-                        aria-expanded={pathMenuOpen}
-                        onClick={() => setPathMenuOpen((prev) => !prev)}
-                        className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#000000] border transition-colors flex items-center justify-between gap-2.5 text-left cursor-pointer ${FOCUS_RING} ${
-                          pathMenuOpen
-                            ? 'border-white/40 text-white'
-                            : 'border-white/[0.14] hover:border-white/30 text-white/85'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2.5 min-w-0">
-                          <Folder className="w-4 h-4 text-white/55 shrink-0" aria-hidden="true" />
-                          <span className="text-[12px] font-bold uppercase tracking-[0.07em] text-white/45 shrink-0">
-                            Path
-                          </span>
-                          <span
-                            style={LANDING_NUMERAL_STYLE}
-                            className="text-[13.5px] font-semibold text-white/85 truncate"
-                          >
-                            {selectedTarget.path}
-                            {newFolderName.trim() ? (
-                              <>
-                                <span className="text-white/40"> / </span>
-                                <span className="text-white font-bold">{newFolderName.trim()}</span>
-                              </>
-                            ) : null}
-                          </span>
-                        </span>
-                        <ChevronDown
-                          className={`w-4 h-4 text-white/55 shrink-0 transition-transform ${
-                            pathMenuOpen ? 'rotate-180 text-white' : ''
-                          }`}
-                          aria-hidden="true"
-                        />
-                      </button>
-
-                      {pathMenuOpen && (
-                        <div
-                          role="listbox"
-                          aria-label="Choose destination folder"
-                          className="absolute left-0 right-0 top-full mt-2 z-50 max-h-56 overflow-y-auto overscroll-contain rounded-xl border border-white/[0.16] bg-[#000000] p-1.5"
-                        >
-                          {loadingFolderPaths && folderPathOptions.length <= 1 ? (
-                            <div className="px-3 py-2 text-[13px] text-white/55">Loading folders…</div>
-                          ) : (
-                            <div className="space-y-0.5">
-                              {folderPathOptions.map((opt) => {
-                                const isSelected = opt.id === targetParentId;
-                                return (
-                                  <button
-                                    key={opt.id ?? '__root__'}
-                                    type="button"
-                                    role="option"
-                                    aria-selected={isSelected}
-                                    onClick={() => {
-                                      setTargetParentId(opt.id);
-                                      setPathMenuOpen(false);
-                                      if (folderError) setFolderError('');
-                                    }}
-                                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13.5px] font-semibold transition-colors cursor-pointer text-left ${FOCUS_RING} ${
-                                      isSelected
-                                        ? 'bg-white/[0.08] text-white'
-                                        : 'text-white/80 hover:text-white hover:bg-white/[0.06]'
-                                    }`}
-                                  >
-                                    <span className="flex items-center gap-2 min-w-0">
-                                      {opt.id === null ? (
-                                        <HardDrive className="w-3.5 h-3.5 text-white/55 shrink-0" aria-hidden="true" />
-                                      ) : (
-                                        <Folder className="w-3.5 h-3.5 text-white/55 shrink-0" aria-hidden="true" />
-                                      )}
-                                      <span className="truncate">{opt.path}</span>
-                                    </span>
-                                    {isSelected && <Check className="w-4 h-4 text-white shrink-0" aria-hidden="true" />}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* 3. Framed #000000 Footer (1:1 match with NewTaskModal / NewSessionModal) */}
-                  <div className="px-5 sm:px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] rounded-b-2xl flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 -ml-2">
-                      {targetParentId !== folderId && (
-                        <button
-                          type="button"
-                          onClick={() => setTargetParentId(folderId)}
-                          className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] font-semibold text-white/65 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer ${FOCUS_RING}`}
-                        >
-                          <span>Use current path</span>
-                        </button>
-                      )}
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={folderBusy}
-                      className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-white hover:bg-white/90 text-black text-[14px] font-bold transition-colors cursor-pointer shrink-0 ml-auto disabled:opacity-50 ${FOCUS_RING}`}
-                    >
-                      <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-                      <span>{folderBusy ? 'Saving…' : 'Create Folder'}</span>
-                    </button>
-                  </div>
-                </form>
-              </section>
-            </div>
-          </Dialog>
-        );
-      })()}
+      {folderAction === 'create' && (
+        <CreateFolderModal
+          folderBusy={folderBusy}
+          folderId={folderId}
+          newFolderName={newFolderName}
+          folderError={folderError}
+          selectedTarget={selectedTargetFolder}
+          currentFolderOption={currentFolderOption}
+          pathMenuOpen={pathMenuOpen}
+          folderPathSearch={folderPathSearch}
+          settledFolderPathSearch={settledFolderPathSearch}
+          folderPathError={folderPathError}
+          loadingFolderPaths={loadingFolderPaths}
+          loadingMoreFolderPaths={loadingMoreFolderPaths}
+          folderPathOptions={folderPathOptions}
+          folderPathCursor={folderPathCursor}
+          pathPickerRef={pathPickerRef}
+          pathTriggerRef={pathTriggerRef}
+          onNameChange={setNewFolderName}
+          onClearError={() => setFolderError('')}
+          onTogglePathMenu={() => setPathMenuOpen((prev) => !prev)}
+          onClosePathMenu={() => setPathMenuOpen(false)}
+          onFolderPathSearchChange={setFolderPathSearch}
+          onSelectTargetFolder={setSelectedTargetFolder}
+          onLoadMoreFolderPaths={() => void loadMoreFolderPaths()}
+          onClose={() => setFolderAction(undefined)}
+          onSubmit={saveFolder}
+        />
+      )}
 
       {folderAction === 'delete' && activeFolder && (
-        <Dialog label="Delete Folder" onClose={() => { if (!folderBusy) setFolderAction(undefined); }}>
-          <div
-            style={LANDING_SANS_STYLE}
-            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85"
-            onClick={() => { if (!folderBusy) setFolderAction(undefined); }}
-          >
-            <section
-              tabIndex={-1}
-              data-autofocus
-              onClick={(e) => e.stopPropagation()}
-              className="relative w-full max-w-[460px] rounded-2xl bg-[#050507] border border-white/[0.14] overflow-hidden flex flex-col outline-none"
-            >
-              <form onSubmit={saveFolder} className="flex flex-col">
-                <div className="px-6 pt-6 pb-5 flex items-start gap-4">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-red-500/35 bg-red-500/15 text-red-400">
-                    <Trash2 className="w-5 h-5" aria-hidden="true" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="text-[18px] font-extrabold text-white tracking-[-0.02em]">
-                      Delete Folder
-                    </h2>
-                    <p className="text-[14px] text-white/65 mt-1.5 leading-relaxed">
-                      Delete the empty folder <strong className="text-white">“{activeFolder.name}”</strong>? This action cannot be undone.
-                    </p>
-                    <p
-                      style={LANDING_NUMERAL_STYLE}
-                      className="text-[12.5px] font-medium text-white/45 mt-2 truncate"
-                    >
-                      {currentFullPath}
-                    </p>
-                    {folderError && (
-                      <p role="alert" className="text-[13px] font-medium text-red-400 mt-3">
-                        {folderError}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] flex items-center justify-end gap-2.5">
-                  <button
-                    type="button"
-                    disabled={folderBusy}
-                    onClick={() => setFolderAction(undefined)}
-                    className={`px-4 py-2 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.08] text-[13.5px] font-semibold text-white/85 hover:text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={folderBusy}
-                    className={`inline-flex items-center gap-2 px-5 py-2 rounded-full bg-red-500 hover:bg-red-600 text-[13.5px] font-bold text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{folderBusy ? 'Deleting…' : 'Delete Folder'}</span>
-                  </button>
-                </div>
-              </form>
-            </section>
-          </div>
-        </Dialog>
+        <DeleteFolderModal
+          activeFolder={activeFolder}
+          currentFullPath={currentFullPath}
+          folderBusy={folderBusy}
+          folderError={folderError}
+          onClose={() => setFolderAction(undefined)}
+          onSubmit={saveFolder}
+        />
       )}
     </div>
   );

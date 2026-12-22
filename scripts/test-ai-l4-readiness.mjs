@@ -85,10 +85,10 @@ test('evaluateL4Readiness fails closed on every automated gate violation', () =>
   }
 });
 
-test('extractActiveNodeTestScripts ignores YAML comments, shell comments, echo lines, and if: false steps', () => {
+test('extractActiveNodeTestScripts ignores YAML comments, shell comments, echo lines, and disabled jobs or steps', () => {
   const yaml = `
 jobs:
-  verify:
+  offline:
     steps:
       - name: Mention scripts/test-ai-mentioned.mjs in name only
         run: echo scripts/test-ai-echoed.mjs
@@ -104,9 +104,18 @@ jobs:
         run: node --test scripts/test-ai-disabled-expr.mjs
       # - name: Fully commented YAML step
       #   run: node --test scripts/test-ai-yaml-comment.mjs
+  database:
+    steps:
+      - name: Second active job step
+        run: node --test scripts/test-ai-second-job.mjs
+  skipped-job:
+    if: \${{ false }}
+    steps:
+      - name: Inside disabled job
+        run: node --test scripts/test-ai-disabled-job.mjs
 `;
   const active = extractActiveNodeTestScripts(yaml);
-  assert.deepEqual([...active], ['test-ai-active.mjs']);
+  assert.deepEqual([...active].sort(), ['test-ai-active.mjs', 'test-ai-second-job.mjs']);
 });
 
 test('checkStudentUiContainment fails closed on transitive forbidden imports from root layout or missing assistant routes', (t) => {

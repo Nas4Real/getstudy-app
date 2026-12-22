@@ -1,12 +1,20 @@
 'use client';
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  Bell,
+  Bot,
+  CalendarDays,
+  CheckSquare,
+  FolderOpen,
+  LayoutDashboard,
+  Menu,
+} from 'lucide-react';
 import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import { countDueFlashcards } from '@/lib/workspace/flashcards';
 import { workspaceToday } from '@/lib/workspace/dates';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { ProfileDropdown } from '@/components/layout/ProfileDropdown';
-import { IconRegistry } from '@/components/common/IconRegistry';
 import { Dialog } from '@/components/common/Dialog';
 import { Toast } from '@/components/common/Toast';
 import { ToastContext } from '@/components/common/ToastContext';
@@ -19,9 +27,8 @@ import type { WorkspaceUser } from '@/lib/workspace/requireWorkspaceUser';
 import { ChatProvider } from '../ai/ChatProvider';
 import { WorkspaceContext } from './WorkspaceContext';
 import { useResource } from './useResource';
+import { isWorkspacePage } from '@/lib/workspace/navigation';
 import type { PageType } from '@/types';
-
-const workspacePages: readonly PageType[] = ['dashboard', 'calendar', 'tasks', 'subjects', 'documents', 'flashcards', 'ai-assistant', 'notifications', 'settings'];
 
 export function WorkspaceApp({
   user,
@@ -36,7 +43,7 @@ export function WorkspaceApp({
 }) {
   const router = useRouter();
   const segment = useSelectedLayoutSegment();
-  const section = workspacePages.find((page) => page === segment) ?? 'dashboard';
+  const section: PageType = isWorkspacePage(segment) ? segment : 'dashboard';
   const [pendingTasks, setPendingTasks] = useState<number>();
   const [dueCards, setDueCards] = useState(0);
   const [mobile, setMobile] = useState(false);
@@ -69,10 +76,28 @@ export function WorkspaceApp({
     return () => subscription.unsubscribe();
   }, [router, user.id]);
 
-  useEffect(() => {
+  const [prevSection, setPrevSection] = useState(section);
+  if (prevSection !== section) {
+    setPrevSection(section);
     setMobile(false);
     setProfile(false);
-  }, [section]);
+  }
+
+  useEffect(() => {
+    const key = `gs_session_telemetry:${user.id}`;
+    try {
+      if (window.sessionStorage.getItem(key) === '1') return;
+      window.sessionStorage.setItem(key, '1');
+    } catch {
+      // sessionStorage may be unavailable in strict privacy contexts
+    }
+    void fetch('/api/auth/session-telemetry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: '{}',
+    }).catch(() => {});
+  }, [user.id]);
 
   const loadSubjects = useCallback(() => readWorkspaceSubjects(browserSupabase()), []);
   const loadZone = useCallback(async () => {
@@ -143,29 +168,82 @@ export function WorkspaceApp({
     window.setTimeout(() => setMessage((current) => current === text ? null : current), 3200);
   }, []);
 
-  function navigate(page: PageType) {
-    if (!workspacePages.includes(page)) return;
+  const navigate = useCallback((page: PageType) => {
+    if (!isWorkspacePage(page)) return;
     setMobile(false);
     setProfile(false);
     router.push('/' + page);
-  }
+  }, [router]);
 
-  async function signOut() {
+  const prefetchPage = useCallback((page: PageType) => {
+    router.prefetch('/' + page);
+  }, [router]);
+
+  const signOut = useCallback(async () => {
     try {
       const { error } = await browserSupabase().auth.signOut({ scope: 'local' });
       if (error) throw error;
       workspaceCache.clearAccount(user.id);
       workspaceCache.clearAll();
+      try {
+        const reminderPrefix = `getstudy:reminders:${user.id}:`;
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const key = window.localStorage.key(i);
+          if (key && key.startsWith(reminderPrefix)) keysToRemove.push(key);
+        }
+        for (const key of keysToRemove) window.localStorage.removeItem(key);
+      } catch {
+        // localStorage may be unavailable in strict privacy contexts
+      }
       router.replace('/login');
       router.refresh();
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : 'Could not sign out.');
     }
-  }
+  }, [router, user.id]);
 
-  const sidebar = {
-    currentPage: section, pendingTasks, dueCards, name: user.name, email: user.email, onSignOut: () => void signOut(),
-  };
+  const handleSignOut = useCallback(() => {
+    void signOut();
+  }, [signOut]);
+
+  const sidebar = useMemo(() => ({
+    currentPage: section,
+    pendingTasks,
+    dueCards,
+    name: user.name,
+    email: user.email,
+    onSignOut: handleSignOut,
+  }), [section, pendingTasks, dueCards, user.name, user.email, handleSignOut]);
+
+  const workspaceContextValue = useMemo(() => {
+    if (!subjects.value || zone.value === undefined) return null;
+    return {
+      user,
+      subjects: subjects.value,
+      zone: zone.value,
+      notifications,
+      refreshSubjects,
+      refreshZone,
+      refreshReminders,
+      invalidateCache,
+      notify,
+      signOut,
+      setPendingTasks,
+      setDueCards,
+    };
+  }, [
+    user,
+    subjects.value,
+    zone.value,
+    notifications,
+    refreshSubjects,
+    refreshZone,
+    refreshReminders,
+    invalidateCache,
+    notify,
+    signOut,
+  ]);
   const workspaceError = subjects.error || zone.error;
   const ready = subjects.value !== undefined && zone.value !== undefined;
 
@@ -173,8 +251,6 @@ export function WorkspaceApp({
 
   return (
     <ToastContext.Provider value={message}>
-      <IconRegistry />
-      <link rel="stylesheet" precedence="workspace" href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800&family=Geist+Mono:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600&family=JetBrains+Mono:wght@400;500;600;700&family=Poppins:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" />
       <div className="h-[100dvh] w-screen bg-black text-zinc-200 font-jakarta flex flex-col lg:flex-row p-0 sm:p-2 lg:p-3 gap-0 lg:gap-3 antialiased overflow-hidden selection:bg-white selection:text-black">
         {/* Mobile App Bar Header */}
         <header className="lg:hidden flex items-center justify-between px-4 py-3 bg-[#0c0c0e] border-b border-[#202026] shrink-0 z-30">
@@ -185,7 +261,7 @@ export function WorkspaceApp({
               className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-xl bg-[#18181b] border border-[#27272a] text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
               aria-label="Open navigation menu"
             >
-              <iconify-icon icon="lucide:menu" width="18" />
+              <Menu className="w-[18px] h-[18px]" aria-hidden="true" />
             </button>
             <div className="flex items-center gap-2">
               <div className="w-7 h-7 rounded-lg bg-zinc-100 text-black flex items-center justify-center font-bold text-sm">
@@ -203,7 +279,7 @@ export function WorkspaceApp({
               aria-label="View notifications"
               title={`${notifications.unreadCount} unread notifications`}
             >
-              <iconify-icon icon="lucide:bell" width="16" />
+              <Bell className="w-4 h-4" aria-hidden="true" />
               {notifications.unreadCount > 0 && <span className="absolute top-2.5 right-2.5 size-2 rounded-full bg-red-500" />}
             </button>
 
@@ -246,7 +322,7 @@ export function WorkspaceApp({
         <Sidebar
           {...sidebar}
           onSelectPage={navigate}
-          onPrefetchPage={(page) => router.prefetch("/" + page)}
+          onPrefetchPage={prefetchPage}
         />
 
         <main className="flex-1 min-w-0 min-h-0 bg-black rounded-none lg:rounded-2xl border-0 lg:border lg:border-white/[0.08] font-jakarta shadow-2xl flex flex-col h-full overflow-hidden relative">
@@ -259,24 +335,18 @@ export function WorkspaceApp({
               }}>Retry</button>
             </div>}
             {!ready && (subjects.pending || zone.pending) && <p role="status" className="p-6 text-sm text-zinc-400">Loading workspace…</p>}
-            {subjects.value && zone.value !== undefined && <WorkspaceContext.Provider value={{
-              user, subjects: subjects.value, zone: zone.value, notifications,
-              refreshSubjects, refreshZone, refreshReminders, invalidateCache, notify, signOut,
-              setPendingTasks, setDueCards,
-            }}>
+            {workspaceContextValue && <WorkspaceContext.Provider value={workspaceContextValue}>
               <ChatProvider>{children}</ChatProvider>
             </WorkspaceContext.Provider>}
           </div>
-          {/* Mobile Bottom Navigation Bar (1-Tap Tab Switching) */}
-          <nav aria-label="Main navigation" className="app-bottom-nav lg:hidden flex items-center justify-around bg-black/90 backdrop-blur-xl border-t border-white/[0.08] py-1.5 px-0 sm:px-2 shrink-0 z-30">
+          {/* Mobile Bottom Navigation Bar (5 Primary Tabs; Subjects & Flashcards live in the Drawer) */}
+          <nav aria-label="Main navigation" className="app-bottom-nav lg:hidden flex items-center justify-around bg-black/90 backdrop-blur-xl border-t border-white/[0.08] py-1.5 px-1 sm:px-2 shrink-0 z-30">
             {[
-              { id: 'dashboard', label: 'Overview', icon: 'lucide:layout-dashboard' },
-              { id: 'calendar', label: 'Calendar', icon: 'lucide:calendar-days' },
-              { id: 'tasks', label: 'Tasks', icon: 'lucide:check-square' },
-              { id: 'flashcards', label: 'Cards', icon: 'lucide:layers' },
-              { id: 'ai-assistant', label: 'AI', icon: 'lucide:bot' },
-              { id: 'subjects', label: 'Subjects', icon: 'lucide:book-open' },
-              { id: 'documents', label: 'Docs', icon: 'lucide:folder-open' },
+              { id: 'dashboard', label: 'Overview', Icon: LayoutDashboard },
+              { id: 'calendar', label: 'Calendar', Icon: CalendarDays },
+              { id: 'tasks', label: 'Tasks', Icon: CheckSquare },
+              { id: 'documents', label: 'Docs', Icon: FolderOpen },
+              { id: 'ai-assistant', label: 'AI', Icon: Bot },
             ].map((item) => {
               const isActive = section === item.id;
               return (
@@ -286,19 +356,19 @@ export function WorkspaceApp({
                   onClick={() => navigate(item.id as PageType)}
                   aria-label={item.label}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`flex flex-col items-center justify-center flex-1 py-1 min-h-[44px] rounded-xl transition-all cursor-pointer ${
+                  className={`flex flex-col items-center justify-center flex-1 py-1 min-h-[44px] rounded-xl transition-colors cursor-pointer ${
                     isActive ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
                   <div
-                    className={`p-1 rounded-lg transition-all ${
+                    className={`p-1 rounded-lg transition-colors ${
                       isActive ? 'bg-white/10 text-white' : 'text-zinc-400'
                     }`}
                   >
-                    <iconify-icon icon={item.icon} width="18" />
+                    <item.Icon className="w-[18px] h-[18px]" aria-hidden="true" />
                   </div>
                   <span
-                    className={`max-w-full truncate text-[10px] sm:text-xs tracking-tight transition-colors ${
+                    className={`max-w-full truncate text-[11.5px] sm:text-xs tracking-tight transition-colors ${
                       isActive ? 'font-bold text-white' : 'font-medium text-zinc-400'
                     }`}
                   >

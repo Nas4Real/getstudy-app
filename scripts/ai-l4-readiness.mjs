@@ -1,15 +1,11 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { execTargetPsqlSync, resolveLocalTestTarget } from './local-test-target.mjs';
 
 const defaultRoot = fileURLToPath(new URL('../', import.meta.url));
-const localEngine =
-  process.platform === 'win32'
-    ? 'npipe:////./pipe/dockerDesktopLinuxEngine'
-    : 'unix:///var/run/docker.sock';
 
 const FORBIDDEN_STUDENT_IMPORT_RE =
   /(?:assistant(?:Generation|Model|Embeddings)|studio-api|studio-http|\/studio\/.+)\.ts$/;
@@ -220,9 +216,17 @@ function stripShellComment(line) {
   return line;
 }
 
+function isDisabledIfCondition(rawIfValue) {
+  const cond = rawIfValue.replace(/\s+#.*$/, '').trim().toLowerCase();
+  return cond === 'false' || cond === '${{ false }}' || cond === '${{false}}';
+}
+
 export function extractActiveNodeTestScripts(ciText) {
   const lines = ciText.split(/\r?\n/);
-  const steps = [];
+  const jobs = [];
+  let inJobs = false;
+  let jobsIndent = -1;
+  let currentJob = null;
   let inSteps = false;
   let stepsIndent = -1;
   let currentStep = null;
@@ -244,9 +248,27 @@ export function extractActiveNodeTestScripts(ciText) {
 
     if (trimmed === '' || trimmed.startsWith('#')) continue;
 
-    if (/^steps\s*:/.test(trimmed)) {
-      inSteps = true;
-      stepsIndent = indent;
+    if (/^jobs\s*:/.test(trimmed)) {
+      inJobs = true;
+      jobsIndent = indent;
+      currentJob = null;
+      inSteps = false;
+      currentStep = null;
+      continue;
+    }
+
+    if (inJobs && indent <= jobsIndent) {
+      inJobs = false;
+      currentJob = null;
+      inSteps = false;
+      currentStep = null;
+      continue;
+    }
+
+    if (inJobs && (!currentJob || indent <= currentJob.indent) && /^[A-Za-z0-9_-]+\s*:/.test(trimmed)) {
+      currentJob = { indent, disabled: false, steps: [] };
+      jobs.push(currentJob);
+      inSteps = false;
       currentStep = null;
       continue;
     }
@@ -254,19 +276,35 @@ export function extractActiveNodeTestScripts(ciText) {
     if (inSteps && indent <= stepsIndent && !trimmed.startsWith('-')) {
       inSteps = false;
       currentStep = null;
+    }
+
+    if (currentJob && !inSteps && indent > currentJob.indent && /^if\s*:/.test(trimmed)) {
+      if (isDisabledIfCondition(trimmed.replace(/^if\s*:\s*/, ''))) {
+        currentJob.disabled = true;
+      }
       continue;
     }
 
-    if (!inSteps) continue;
+    if (/^steps\s*:/.test(trimmed)) {
+      if (!currentJob) {
+        currentJob = { indent: Math.max(0, indent - 2), disabled: false, steps: [] };
+        jobs.push(currentJob);
+      }
+      inSteps = true;
+      stepsIndent = indent;
+      currentStep = null;
+      continue;
+    }
+
+    if (!inSteps || !currentJob) continue;
 
     const itemMatch = rawLine.match(/^(\s*)-\s+(.*)$/);
     if (itemMatch && (!currentStep || indent <= currentStep.indent)) {
       currentStep = { indent, disabled: false, runLines: [] };
-      steps.push(currentStep);
+      currentJob.steps.push(currentStep);
       const rest = itemMatch[2].trim();
       if (/^if\s*:/.test(rest)) {
-        const cond = rest.replace(/^if\s*:\s*/, '').replace(/\s+#.*$/, '').trim().toLowerCase();
-        if (cond === 'false' || cond === '${{ false }}' || cond === '${{false}}') {
+        if (isDisabledIfCondition(rest.replace(/^if\s*:\s*/, ''))) {
           currentStep.disabled = true;
         }
       } else if (/^run\s*:/.test(rest)) {
@@ -284,8 +322,7 @@ export function extractActiveNodeTestScripts(ciText) {
     if (!currentStep) continue;
 
     if (/^if\s*:/.test(trimmed)) {
-      const cond = trimmed.replace(/^if\s*:\s*/, '').replace(/\s+#.*$/, '').trim().toLowerCase();
-      if (cond === 'false' || cond === '${{ false }}' || cond === '${{false}}') {
+      if (isDisabledIfCondition(trimmed.replace(/^if\s*:\s*/, ''))) {
         currentStep.disabled = true;
       }
       continue;
@@ -303,20 +340,23 @@ export function extractActiveNodeTestScripts(ciText) {
   }
 
   const executed = new Set();
-  for (const step of steps) {
-    if (step.disabled) continue;
-    // Join backslash line continuations before splitting shell commands
-    const joined = step.runLines
-      .map((line) => stripShellComment(line))
-      .join('\n')
-      .replace(/\\\n/g, ' ');
-    for (const cmdLine of joined.split(/[\n;]|&&|\|\|/)) {
-      const cleaned = cmdLine.trim();
-      if (!/(?:^|\s)node\s+(?:--[a-z0-9-]+\s+)*--test(?:\s|$)/.test(cleaned)) continue;
-      for (const token of cleaned.split(/\s+/)) {
-        const unquoted = token.replace(/^['"]|['"]$/g, '');
-        const match = unquoted.match(/^scripts\/([a-z0-9._-]+\.mjs)$/);
-        if (match) executed.add(match[1]);
+  for (const job of jobs) {
+    if (job.disabled) continue;
+    for (const step of job.steps) {
+      if (step.disabled) continue;
+      // Join backslash line continuations before splitting shell commands
+      const joined = step.runLines
+        .map((line) => stripShellComment(line))
+        .join('\n')
+        .replace(/\\\n/g, ' ');
+      for (const cmdLine of joined.split(/[\n;]|&&|\|\|/)) {
+        const cleaned = cmdLine.trim();
+        if (!/(?:^|\s)node\s+(?:--[a-z0-9-]+\s+)*--test(?:\s|$)/.test(cleaned)) continue;
+        for (const token of cleaned.split(/\s+/)) {
+          const unquoted = token.replace(/^['"]|['"]$/g, '');
+          const match = unquoted.match(/^scripts\/([a-z0-9._-]+\.mjs)$/);
+          if (match) executed.add(match[1]);
+        }
       }
     }
   }
@@ -404,40 +444,16 @@ end $$;`,
   ].join('\n');
 }
 
-export function queryLocalDbPosture() {
-  const safeEnv = Object.fromEntries(
-    ['PATH', 'SystemRoot', 'USERPROFILE', 'HOME', 'TEMP', 'TMP']
-      .filter((k) => process.env[k])
-      .map((k) => [k, process.env[k]]),
-  );
+export function queryLocalDbPosture(targetOverride = undefined) {
   try {
-    const out = execFileSync(
-      'docker',
-      [
-        '--host',
-        localEngine,
-        'exec',
-        '-i',
-        'supabase_db_GetStudy',
-        'psql',
-        '-XAtq',
-        '-U',
-        'postgres',
-        '-d',
-        'postgres',
-        '-v',
-        'ON_ERROR_STOP=1',
-      ],
-      {
-        input: buildReadOnlyPostureSql(),
-        encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-        maxBuffer: 1024 * 1024,
-        timeout: 10000,
-        windowsHide: true,
-        env: { ...safeEnv, DOCKER_CONTEXT: '', DOCKER_HOST: localEngine },
-      },
-    ).trim();
+    const target = resolveLocalTestTarget(targetOverride);
+    const out = execTargetPsqlSync(target, {
+      input: buildReadOnlyPostureSql(),
+      flags: ['-XAtq'],
+      timeout: 10000,
+      maxBuffer: 1024 * 1024,
+      minimalEnv: true,
+    }).trim();
     const lines = out.split(/\r?\n/).filter((l) => l.startsWith('{'));
     if (lines.length !== 1) return { reachable: false };
     const parsed = JSON.parse(lines[0]);

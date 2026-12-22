@@ -6,8 +6,9 @@ import { check, type SubjectRow } from '@/lib/workspace/data';
 import {
   notificationDestination,
   notificationItem,
+  readNotificationCounts,
   readNotifications,
-  readUnreadCount,
+  type NotificationCounts,
   type NotificationFilter,
   type NotificationItem,
 } from '@/lib/workspace/notifications';
@@ -81,12 +82,14 @@ export function useNotifications({
         generationFailed = true;
       }
     }
+    const counts: NotificationCounts = await readNotificationCounts(client);
     const result = {
       generated: shouldGenerate,
       version,
       revision,
       generatedAt: Date.now(),
-      count: await readUnreadCount(client),
+      count: counts.unread,
+      counts,
       generationFailed,
     };
     if (shouldGenerate) {
@@ -139,7 +142,14 @@ export function useNotifications({
     !count.error && !list.error && (!ready || !feed || list.pending || search !== settledSearch);
   const emptyPage = !list.pending && feed?.rows.length === 0 && page > 0;
   useEffect(() => {
-    if (emptyPage) setPage((value) => Math.max(0, value - 1));
+    if (!emptyPage) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) setPage((value) => Math.max(0, value - 1));
+    });
+    return () => {
+      active = false;
+    };
   }, [emptyPage]);
 
   async function perform(action: () => Promise<void>) {
@@ -212,6 +222,7 @@ export function useNotifications({
       notificationItem(row, subjects.find(({ id }) => id === row.subject_id)?.name, zone),
     ),
     unreadCount: count.value?.count ?? 0,
+    counts: count.value?.counts ?? { all: 0, unread: 0, exam: 0, task: 0 },
     error:
       actionError ||
       (count.error || list.error

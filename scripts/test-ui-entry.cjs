@@ -1,12 +1,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { execFileSync } = require('node:child_process');
 const { chromium, expect } = require('playwright/test');
 const { createClient } = require('@supabase/supabase-js');
+const { readVerifiedSupabaseStatus, resolveLocalTestTarget } = require('./local-test-target.mjs');
 
-const app = 'http://127.0.0.1:' + Number(process.env.GETSTUDY_TEST_PORT ?? 3100);
-const api = 'http://127.0.0.1:55421';
+const target = resolveLocalTestTarget();
+const app = target.appUrl;
+const api = target.apiUrl;
 
 function data({ data, error }) {
   if (error) throw error;
@@ -26,11 +27,7 @@ function minimalPdfBuffer() {
 }
 
 function getSupabaseAdmin() {
-  const status = JSON.parse(execFileSync(process.env.SUPABASE_CLI || 'supabase', ['status', '-o', 'json'], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }));
-  assert.equal(status.API_URL, api);
+  const { status } = readVerifiedSupabaseStatus();
   return createClient(api, status.SERVICE_ROLE_KEY, { auth: { persistSession: false } });
 }
 

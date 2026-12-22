@@ -11,6 +11,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from document_types import (
     IMAGE_FORMATS, MAX_CROP_EDGE, MAX_FILE_BYTES, MAX_IMAGE_PIXELS, MAX_PAGES, PDF_MIME, crop_bounds,
 )
+from extract_document import check_pdf_decompression_bounds
 
 
 def encode_crop(image, bounds):
@@ -31,6 +32,7 @@ def render_document_crop(file_bytes, mime_type, page_number, bounds):
     if type(page_number) is not int or not 1 <= page_number <= MAX_PAGES:
         raise ValueError("Crop page is out of range")
     if mime_type == PDF_MIME:
+        check_pdf_decompression_bounds(file_bytes)
         with pdfium.PdfDocument(file_bytes) as document:
             if not page_number <= len(document) <= MAX_PAGES:
                 raise ValueError("Crop page is out of range")

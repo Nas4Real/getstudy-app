@@ -79,7 +79,7 @@ export const ADMIN_ROLE_PERMISSIONS: Readonly<Record<AdminRole, readonly AdminPe
 };
 
 const SENSITIVE_AUDIT_KEY_RE =
-  /(secret|key|token|password|auth|bearer|cookie|credential|prompt|quote|content|transcript|body)/i;
+  /(secret|key|token|password|auth|bearer|cookie|credential|prompt|quote|content|transcript|body|email|ipaddress|\bip\b|fullname|adminnote|fingerprint|location|webhookurl)/i;
 const FORMULA_PREFIX_RE = /^[\s]*[=+\-@\t\r\n]/;
 
 function isTrimmedNonEmpty(value: unknown, maxLen: number): value is string {

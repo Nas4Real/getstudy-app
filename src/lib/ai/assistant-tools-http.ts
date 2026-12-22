@@ -1,4 +1,6 @@
-export const NO_STORE_HEADERS = { 'Cache-Control': 'private, no-store' } as const;
+import { NO_STORE_API_HEADERS, apiJson } from '../http/api-response.ts';
+
+export const NO_STORE_HEADERS = NO_STORE_API_HEADERS;
 
 export const UUID_PARAM_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -9,9 +11,10 @@ export function toolProblem(
   extra?: Record<string, unknown>,
   headers?: Record<string, string>,
 ): Response {
-  return Response.json(
+  return apiJson(
     { error: { code, ...(extra ?? {}) } },
-    { status, headers: { ...NO_STORE_HEADERS, ...(headers ?? {}) } },
+    status,
+    headers,
   );
 }
 
@@ -62,6 +65,32 @@ export function verifySameOriginMutation(request: Request): boolean {
   const originHeader = request.headers.get('origin')?.trim();
   if (!originHeader) {
     return false;
+  }
+  const expectedOrigin = resolveExpectedOrigin(request);
+  if (!expectedOrigin) {
+    return false;
+  }
+  try {
+    const providedOrigin = new URL(originHeader).origin;
+    return providedOrigin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Defense-in-depth CSRF guard for JSON POST routes that also accept non-browser clients
+ * (which omit Origin/Sec-Fetch-Site): rejects any cross-site Sec-Fetch-Site or mismatched Origin
+ * whenever browser fetch metadata or Origin headers are present.
+ */
+export function verifySameOriginIfPresent(request: Request): boolean {
+  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return false;
+  }
+  const originHeader = request.headers.get('origin')?.trim();
+  if (!originHeader) {
+    return true;
   }
   const expectedOrigin = resolveExpectedOrigin(request);
   if (!expectedOrigin) {

@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { test } from 'node:test';
-import { executeCheckedWorkflow, executeRoutedTutorTurn } from '../src/lib/ai/model-router.ts';
+import {
+  evaluateBackupFailoverDecision,
+  evaluatePrimaryBudgetAndEnvelope,
+  evaluatePrimaryRouteEligibility,
+  executeCheckedWorkflow,
+  executeRoutedTutorTurn,
+} from '../src/lib/ai/model-router.ts';
 import {
   createCourseAiLedgerPort,
   loadActiveRoutingState,
@@ -1488,4 +1494,129 @@ test('S3-F2: executeCheckedWorkflow propagates real critic telemetry, quarantine
   const repairSettleRecord = repSettles[2];
   assert.equal(repairSettleRecord.outcome, 'uncertain');
   assert.equal(repairSettleRecord.httpStatus, 504);
+});
+
+test('G3 pure routing decision table covers primary eligibility, budget/envelope, permitted backup failover, denials, and cancellation', () => {
+  const primaryEp = makeEndpoint();
+  const backupEp = makeBackupEndpoint();
+  const publishedConfig = makePublishedConfig(primaryEp.endpointId, backupEp.endpointId);
+  const routingState = {
+    environment: 'local',
+    generation: 1,
+    activeRevisionId: '33333333-3333-4333-8333-333333333333',
+    configSha256: 'c'.repeat(64),
+    configJson: publishedConfig,
+    reviewCurrent: true,
+    configValid: true,
+    emergencyControls: {
+      globalAiDisabled: false,
+      externalInferenceDisabled: false,
+      ingestionDisabled: false,
+    },
+    primaryEndpoint: primaryEp,
+    backupEndpoint: backupEp,
+    budget: {
+      periodKey: PERIOD,
+      policyConfigured: true,
+      accountPaused: false,
+      remainingBudgetMicroUsd: 25_000n,
+    },
+  };
+
+  const baseEligibility = {
+    route: 'standard',
+    requiredEvidenceComplete: true,
+    routingState,
+    publishedConfig,
+    actorPeriodKey: PERIOD,
+    baseIdempotencyKey: 'turn-g3-0001',
+    openRouterOrigin: 'https://openrouter.ai',
+    openRouterApiKey: 'sk-test-key',
+    allowLoopbackMock: false,
+    maxOutputTokens: 600,
+    aborted: false,
+    now: NOW,
+  };
+
+  // 1. Primary eligible
+  const ok = evaluatePrimaryRouteEligibility(baseEligibility);
+  assert.equal(ok.allowed, true);
+  assert.equal(ok.primaryIdemKey, 'turn-g3-0001:primary');
+  assert.equal(ok.backupIdemKey, 'turn-g3-0001:backup');
+
+  // 2. Denial, exhausted budget, and cancellation table
+  const denialCases = [
+    ['direct_route_no_generation', { route: 'direct' }],
+    ['global_ai_disabled', { routingState: { ...routingState, emergencyControls: { ...routingState.emergencyControls, globalAiDisabled: true } } }],
+    ['external_inference_disabled', { routingState: { ...routingState, emergencyControls: { ...routingState.emergencyControls, externalInferenceDisabled: true } } }],
+    ['account_ai_paused', { routingState: { ...routingState, budget: { ...routingState.budget, accountPaused: true } } }],
+    ['budget_unavailable', { routingState: { ...routingState, budget: { ...routingState.budget, remainingBudgetMicroUsd: 0n } } }],
+    ['aborted', { aborted: true }],
+    ['invalid_idempotency_key', { baseIdempotencyKey: 'bad\nkey' }],
+    ['openrouter_unconfigured', { openRouterApiKey: null }],
+  ];
+  for (const [expectedReason, patch] of denialCases) {
+    const decision = evaluatePrimaryRouteEligibility({ ...baseEligibility, ...patch });
+    assert.equal(decision.allowed, false, `expected denial for ${expectedReason}`);
+    assert.equal(decision.reason, expectedReason);
+  }
+
+  // 3. Budget & route envelope check
+  const budgetOk = evaluatePrimaryBudgetAndEnvelope({
+    mvpRoute: 'standard',
+    primaryEndpoint: primaryEp,
+    estInputTokens: 400,
+    maxOutputTokens: 600,
+    remainingBudgetMicroUsd: 25_000n,
+  });
+  assert.equal(budgetOk.allowed, true);
+
+  const budgetExhausted = evaluatePrimaryBudgetAndEnvelope({
+    mvpRoute: 'standard',
+    primaryEndpoint: primaryEp,
+    estInputTokens: 400,
+    maxOutputTokens: 600,
+    remainingBudgetMicroUsd: 1n,
+  });
+  assert.equal(budgetExhausted.allowed, false);
+  assert.equal(budgetExhausted.reason, 'remaining_budget_insufficient');
+
+  // 4. Backup failover table: permitted 503 vs denied 429, cancelled, and deadline exceeded
+  const baseBackup = {
+    mvpRoute: 'standard',
+    primaryResult: { status: 'provider_failed', httpStatus: 503, backupEligible: true },
+    primaryEndpoint: primaryEp,
+    publishedConfig,
+    routingState,
+    estInputTokens: 400,
+    maxOutputTokens: 600,
+    elapsedBefore: 0.5,
+    plansPerRound: [1],
+    newSubquestions: 0,
+    startMs: NOW.getTime(),
+    nowBackup: new Date(NOW.getTime() + 500),
+    timeoutMs: 3000,
+    aborted: false,
+  };
+  const backupOk = evaluateBackupFailoverDecision(baseBackup);
+  assert.equal(backupOk.allowed, true);
+  assert.equal(backupOk.backupEndpoint.endpointId, backupEp.endpointId);
+  assert.equal(backupOk.backupTimeoutMs, 3000);
+
+  const backupAborted = evaluateBackupFailoverDecision({ ...baseBackup, aborted: true });
+  assert.deepEqual(backupAborted, { allowed: false, reason: 'aborted' });
+
+  const backupRateLimited = evaluateBackupFailoverDecision({
+    ...baseBackup,
+    primaryResult: { status: 'rate_limited', httpStatus: 429, retryAfterSec: 10, backupEligible: false },
+  });
+  assert.deepEqual(backupRateLimited, { allowed: false, reason: 'primary_rate_limited' });
+
+  const backupDeadline = evaluateBackupFailoverDecision({
+    ...baseBackup,
+    elapsedBefore: 14.0,
+    nowBackup: new Date(NOW.getTime() + 100),
+  });
+  assert.equal(backupDeadline.allowed, false);
+  assert.equal(backupDeadline.reason, 'backup_route_deadline_exceeded');
 });

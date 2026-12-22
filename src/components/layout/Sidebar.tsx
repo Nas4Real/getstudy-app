@@ -129,7 +129,7 @@ const getActiveTabStyles = (isActive: boolean): TabStyleOutput => {
   };
 };
 
-export const Sidebar: React.FC<SidebarProps> = React.memo(({
+export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
   currentPage,
   onSelectPage,
   onPrefetchPage,
@@ -137,7 +137,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onCloseMobile,
   isMobile = false,
   styleVariant,
-}) => {
+}: SidebarProps) {
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
   const profileCardRef = useRef<HTMLDivElement>(null);
 

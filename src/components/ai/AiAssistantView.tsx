@@ -3,8 +3,29 @@
 // Presentation imported from Desktop/web/src/components/ai/AiAssistantView.tsx.
 // Only live workspace actions are connected. No showcase chats or simulated replies.
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  ArrowUpRight,
+  Check,
+  CheckSquare,
+  Copy,
+  FileText,
+  Flag,
+  GraduationCap,
+  History,
+  MicOff,
+  Paperclip,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { formatScopedVerificationLabel } from '@/lib/ai/tutor-types';
 import { Dialog } from '../common/Dialog';
+import { FOCUS_RING } from '../common/uiTokens';
 import { LatexMath, RichMathText } from '../common/LatexMath';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { useChats, type Message, type Source } from './ChatProvider';
@@ -13,13 +34,11 @@ import { ask, openCitation } from './ask';
 const SourcePicker = lazy(() => import('./SourcePicker').then(m => ({ default: m.SourcePicker })));
 const TutorMemoryDrawer = lazy(() => import('./TutorMemoryDrawer').then(m => ({ default: m.TutorMemoryDrawer })));
 const ActionProposalDrawer = lazy(() => import('./ActionProposalDrawer').then(m => ({ default: m.ActionProposalDrawer })));
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
 
 const quickActions = [
-  { title: 'Search Documents', icon: 'lucide:file-text', kind: 'document' },
-  { title: 'Browse Chapters', icon: 'lucide:graduation-cap', kind: 'chapter' },
-  { title: 'Upload to Documents', icon: 'lucide:upload', kind: 'upload' },
+  { title: 'Search Documents', Icon: FileText, kind: 'document' },
+  { title: 'Browse Chapters', Icon: GraduationCap, kind: 'chapter' },
+  { title: 'Upload to Documents', Icon: Upload, kind: 'upload' },
 ] as const;
 
 function time() {
@@ -38,6 +57,10 @@ export function AiAssistantView() {
   const [picker, setPicker] = useState<Source['kind'] | 'upload'>();
   const [draftSource, setDraftSource] = useState<Source>();
   const [copiedMessageId, setCopiedMessageId] = useState('');
+  const [reportingMessageId, setReportingMessageId] = useState<string | null>(null);
+  const [reportText, setReportText] = useState('');
+  const [reportedIds, setReportedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [submittingReport, setSubmittingReport] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
   const request = useRef<AbortController | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
@@ -77,6 +100,36 @@ export function AiAssistantView() {
   function handleDeleteConversation(id: string) {
     if (id === activeConvId) selectChat('');
     setConversations(list => list.filter(chat => chat.id !== id));
+  }
+
+  async function handleSubmitFeedback(msg: Message) {
+    if (submittingReport) return;
+    const summary = reportText.trim() || `Issue reported on AI reply (${msg.question?.slice(0, 80) ?? 'response'})`;
+    setSubmittingReport(true);
+    try {
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          kind: 'thumbs_down',
+          summary: summary.slice(0, 240),
+          detail: msg.question ? `Question: ${msg.question.slice(0, 300)}` : '',
+        }),
+      });
+      if (res.ok) {
+        setReportedIds((prev) => new Set(prev).add(msg.id));
+        setReportingMessageId(null);
+        setReportText('');
+        notify('Feedback sent to review queue.');
+      } else {
+        notify('Could not send feedback right now.');
+      }
+    } catch {
+      notify('Could not send feedback right now.');
+    } finally {
+      setSubmittingReport(false);
+    }
   }
 
   async function handleCopyMessage(msg: Message) {
@@ -165,7 +218,7 @@ export function AiAssistantView() {
                   key={file.id}
                   className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black border border-white/[0.12] text-[13px] text-zinc-100"
                 >
-                  <iconify-icon icon="lucide:file-text" width="14" className="text-zinc-400" />
+                  <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
                   <span className="font-semibold max-w-[200px] truncate">{file.name}</span>
                   <span className="text-zinc-500 text-xs capitalize">{file.kind}</span>
                   <button
@@ -174,7 +227,7 @@ export function AiAssistantView() {
                     aria-label="Remove attachment"
                     className={`text-zinc-400 hover:text-red-400 transition-colors ml-0.5 cursor-pointer rounded ${FOCUS_RING}`}
                   >
-                    <iconify-icon icon="lucide:x" width="14" />
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               ))}
@@ -207,7 +260,7 @@ export function AiAssistantView() {
                 aria-label="Voice input"
                 title="Voice input is unavailable"
               >
-                <iconify-icon icon="lucide:mic-off" width="16" />
+                <MicOff className="w-4 h-4" aria-hidden="true" />
               </button>
 
               <button
@@ -217,7 +270,7 @@ export function AiAssistantView() {
                 title="Attach file"
                 aria-label="Attach file"
               >
-                <iconify-icon icon="lucide:paperclip" width="15" />
+                <Paperclip className="w-[15px] h-[15px]" aria-hidden="true" />
                 <span>Attach</span>
                 {attachedFiles.length > 0 && (
                   <span className="text-xs font-space font-bold text-white tabular-nums">({attachedFiles.length})</span>
@@ -251,7 +304,7 @@ export function AiAssistantView() {
                   aria-label="Stop search"
                   className={`w-10 h-10 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
                 >
-                  <iconify-icon icon="lucide:square" width="16" />
+                  <Square className="w-4 h-4" aria-hidden="true" />
                 </button>
               ) : (
                 <button
@@ -266,7 +319,7 @@ export function AiAssistantView() {
                   aria-label="Send message"
                   title="Send message"
                 >
-                  <iconify-icon icon="lucide:arrow-up" width="18" />
+                  <ArrowUp className="w-[18px] h-[18px]" aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -283,10 +336,10 @@ export function AiAssistantView() {
       <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
         <header className="px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-10">
           <div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-none mb-1.5 sm:mb-2">
+            <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
               AI Assistant
             </h1>
-            <p className="text-sm font-medium text-zinc-400">
+            <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">
               Search your uploaded courses, chapters, and study drafts.
             </p>
           </div>
@@ -298,7 +351,7 @@ export function AiAssistantView() {
               className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/25 text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
               aria-label="Open tutor memory and preferences"
             >
-              <iconify-icon icon="lucide:sliders-horizontal" width="15" />
+              <SlidersHorizontal className="w-[15px] h-[15px]" aria-hidden="true" />
               <span>Memory</span>
             </button>
 
@@ -308,7 +361,7 @@ export function AiAssistantView() {
               className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/25 text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
               aria-label="Draft account action"
             >
-              <iconify-icon icon="lucide:check-square" width="15" />
+              <CheckSquare className="w-[15px] h-[15px]" aria-hidden="true" />
               <span>Actions</span>
             </button>
 
@@ -323,7 +376,7 @@ export function AiAssistantView() {
               aria-label={isHistorySidebarOpen ? 'Hide conversation history' : 'Open conversation history'}
               aria-expanded={isHistorySidebarOpen}
             >
-              <iconify-icon icon="lucide:history" width="15" />
+              <History className="w-[15px] h-[15px]" aria-hidden="true" />
               <span>History</span>
               <span className="text-xs font-space font-bold text-zinc-300 bg-white/[0.06] px-2 py-0.5 rounded-full tabular-nums">
                 {conversations.length}
@@ -335,7 +388,7 @@ export function AiAssistantView() {
               onClick={handleCreateNewChat}
               className={`h-10 bg-white hover:bg-zinc-200 text-black px-5 rounded-full text-sm font-bold inline-flex items-center gap-2 transition-colors active:scale-95 cursor-pointer ${FOCUS_RING}`}
             >
-              <iconify-icon icon="lucide:plus" width="16" />
+              <Plus className="w-4 h-4" aria-hidden="true" />
               <span>New Chat</span>
             </button>
           </div>
@@ -358,7 +411,7 @@ export function AiAssistantView() {
                     onClick={() => setPicker(qa.kind)}
                     className={`inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#050507] hover:bg-white/[0.06] border border-white/[0.12] hover:border-white/25 text-sm font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
                   >
-                    <iconify-icon icon={qa.icon} width="15" className="text-white/60" />
+                    <qa.Icon className="w-[15px] h-[15px] text-white/60 shrink-0" aria-hidden="true" />
                     <span>{qa.title}</span>
                   </button>
                 ))}
@@ -383,7 +436,7 @@ export function AiAssistantView() {
                                 key={f.id}
                                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black border border-white/[0.10] text-xs font-medium text-zinc-200"
                               >
-                                <iconify-icon icon="lucide:file-text" width="13" className="text-zinc-400" />
+                                <FileText className="w-[13px] h-[13px] text-zinc-400 shrink-0" aria-hidden="true" />
                                 {f.name}
                               </span>
                             ))}
@@ -402,19 +455,73 @@ export function AiAssistantView() {
                               {msg.timestamp}
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyMessage(msg)}
-                            className={`opacity-70 group-hover:opacity-100 text-zinc-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
-                          >
-                            <iconify-icon
-                              icon={copiedMessageId === msg.id ? 'lucide:check' : 'lucide:copy'}
-                              width="14"
-                              className={copiedMessageId === msg.id ? 'text-emerald-400' : ''}
-                            />
-                            <span>{copiedMessageId === msg.id ? 'Copied' : 'Copy'}</span>
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyMessage(msg)}
+                              className={`opacity-70 group-hover:opacity-100 text-zinc-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
+                            >
+                              {copiedMessageId === msg.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              <span>{copiedMessageId === msg.id ? 'Copied' : 'Copy'}</span>
+                            </button>
+                            {reportedIds.has(msg.id) ? (
+                              <span className="text-xs font-semibold text-emerald-400 px-2 py-1">
+                                Reported
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReportingMessageId((cur) => (cur === msg.id ? null : msg.id));
+                                  setReportText('');
+                                }}
+                                className={`opacity-70 group-hover:opacity-100 text-zinc-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
+                                title="Report an issue with this answer"
+                              >
+                                <Flag className="w-[13px] h-[13px]" aria-hidden="true" />
+                                <span>Report</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
+
+                        {reportingMessageId === msg.id && (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void handleSubmitFeedback(msg);
+                            }}
+                            className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.12] bg-[#050507] px-3 py-2"
+                          >
+                            <input
+                              type="text"
+                              maxLength={220}
+                              value={reportText}
+                              onChange={(e) => setReportText(e.target.value)}
+                              placeholder="What was wrong or missing? (optional)"
+                              aria-label="Report reason"
+                              className="flex-1 min-w-[180px] bg-transparent text-xs text-white placeholder:text-zinc-500 focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={submittingReport}
+                              className="px-3 py-1 rounded-lg bg-white text-black text-xs font-bold hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
+                            >
+                              {submittingReport ? 'Sending…' : 'Send'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReportingMessageId(null)}
+                              className="px-2 py-1 text-xs font-semibold text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </form>
+                        )}
 
                         <p className="text-[15px] sm:text-[15.5px] font-normal leading-[1.7] text-zinc-200 whitespace-pre-line">
                           {msg.text}
@@ -512,7 +619,7 @@ export function AiAssistantView() {
                               onClick={() => void openCitation(citation).catch(() => notify('Could not open this source. Check Documents.'))}
                             >
                               <span>{citation.title} · p. {citation.page}</span>
-                              <iconify-icon icon="lucide:arrow-up-right" width="14" className="text-zinc-400 shrink-0" />
+                              <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
                             </button>
                             {citation.continuations?.filter(c => c.position === 'before').map(cont => (
                               <p key={`before:${cont.page}:${cont.passageNumber}`} className="mt-2 text-xs text-zinc-400 border-l border-white/[0.12] pl-3 whitespace-pre-wrap break-words">
@@ -614,14 +721,14 @@ export function AiAssistantView() {
                     aria-label="Close conversation history"
                     className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
                   >
-                    <iconify-icon icon="lucide:x" width="16" />
+                    <X className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>
 
               <div className="p-4 border-b border-white/[0.08]">
                 <div className="flex items-center bg-black border border-white/[0.12] focus-within:border-white/35 rounded-xl px-3.5 h-11 transition-colors">
-                  <iconify-icon icon="lucide:search" width="15" className="text-zinc-500 mr-2.5 shrink-0" />
+                  <Search className="w-[15px] h-[15px] text-zinc-500 mr-2.5 shrink-0" aria-hidden="true" />
                   <input
                     type="text"
                     aria-label="Search conversations"
@@ -637,7 +744,7 @@ export function AiAssistantView() {
                       aria-label="Clear search"
                       className={`text-zinc-400 hover:text-white ml-1 cursor-pointer rounded ${FOCUS_RING}`}
                     >
-                      <iconify-icon icon="lucide:x" width="14" />
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -682,7 +789,7 @@ export function AiAssistantView() {
                             aria-label={`Delete ${conv.title}`}
                             className={`opacity-60 group-hover:opacity-100 focus:opacity-100 w-7 h-7 rounded-lg hover:bg-red-500/10 text-zinc-400 hover:text-red-400 flex items-center justify-center transition-colors shrink-0 cursor-pointer ${FOCUS_RING}`}
                           >
-                            <iconify-icon icon="lucide:trash-2" width="14" />
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       );

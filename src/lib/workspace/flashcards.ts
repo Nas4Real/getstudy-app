@@ -3,7 +3,7 @@ import type { FlashcardItem, FlashcardMastery, StudyFilterOptions } from '@/type
 import {
   mapDeckSummary,
   type FlashcardDeckSummaryResult,
-} from '@/components/flashcards/summarizeDecks';
+} from './summarizeDecks';
 import { check, type Client, type SubjectRow } from './data';
 
 export { mapDeckSummary, type FlashcardDeckSummaryResult };

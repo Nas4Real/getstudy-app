@@ -806,6 +806,32 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "decompression safety limit"):
             check_pdf_decompression_bounds(chained_bomb, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
 
+        hex_escaped_bomb = b"%%PDF-1.4\n1 0 obj\n<< /Filter /Fl#61teDecode /Length %d >>\nstream\n%s\nendstream\nendobj\n" % (
+            len(bomb_payload), bomb_payload,
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+            check_pdf_decompression_bounds(hex_escaped_bomb, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        indirect_filter_bomb = (
+            b"%%PDF-1.4\n9 0 obj\n/Fl#61teDecode\nendobj\n"
+            b"1 0 obj\n<< /Filter 9 0 R /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (len(bomb_payload), bomb_payload)
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+            check_pdf_decompression_bounds(indirect_filter_bomb, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        # 1b. Docker OOM kill (exit 137) maps to permanent PdfContentError (zero retries)
+        from parser_sandbox import DockerDocumentParser, PdfContentError
+        fake_child = Mock()
+        fake_child.__enter__ = Mock(return_value=fake_child)
+        fake_child.__exit__ = Mock(return_value=False)
+        fake_child.stdout.read.return_value = b""
+        fake_child.wait.return_value = 137
+        parser = DockerDocumentParser("test-parser")
+        with patch("parser_sandbox.subprocess.Popen", return_value=fake_child):
+            with self.assertRaises(PdfContentError):
+                parser.run(["docker"], "oom-test", io.BytesIO(b""), {})
+
         # 2. Oversized image exceeds 20-megapixel limit
         with patch("extract_document.MAX_IMAGE_PIXELS", 100):
             with example_image() as image:
@@ -944,6 +970,209 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
                 "18200000-0000-4000-8000-000000000001",
                 job={"job_id": 2, "attempt": 1, "storage_object_id": "obj-1", "storage_version": "v1"},
             )
+
+    def test_j3_worker_observability_redacts_secrets_tracks_retries_and_emits_recovery(self):
+        import threading
+        from urllib.error import HTTPError, URLError
+        from index_pdf import (
+            SupabaseHttpError,
+            SupabaseIndexer,
+            classify_worker_exception,
+            classify_worker_outcome,
+            log_worker_event,
+            process_next_job,
+            run_worker,
+        )
+
+        # 1. Bounded exception classification preserves HTTP status codes across SupabaseIndexer.request()
+        #    and classifies URLError(TimeoutError) as timeout rather than connection_error.
+        indexer_http = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock())
+        indexer_http.opener = Mock()
+        for status_code, expected_code, expected_outcome in [
+            (503, "http_5xx", "unavailable"),
+            (401, "http_401", "denied"),
+            (429, "http_429", "denied"),
+        ]:
+            indexer_http.opener.open.side_effect = HTTPError(
+                "https://proj.supabase.co/rest/v1/rpc/claim_pdf_index_job_v2?apikey=sb_secret",
+                status_code,
+                "alice@example.com",
+                {},
+                None,
+            )
+            with self.assertRaises(SupabaseHttpError) as ctx:
+                indexer_http.request("/rest/v1/rpc/claim_pdf_index_job_v2", payload={})
+            self.assertIsInstance(ctx.exception, ValueError)
+            code = classify_worker_exception(ctx.exception)
+            self.assertEqual(code, expected_code)
+            self.assertEqual(classify_worker_outcome(code), expected_outcome)
+
+        url_timeout = URLError(TimeoutError("connect timed out"))
+        self.assertEqual(classify_worker_exception(url_timeout), "timeout")
+        self.assertEqual(classify_worker_outcome("timeout"), "timeout")
+        self.assertEqual(classify_worker_exception(OSError("connection reset")), "connection_error")
+        self.assertEqual(classify_worker_exception(ValueError("bad payload")), "invalid_response")
+
+        # 2. log_worker_event strips unknown/PII keys and unsafe values
+        buf = io.StringIO()
+        log_worker_event(
+            "pdf_worker_poll_error",
+            stream=buf,
+            worker_id="worker-1",
+            outcome="unavailable",
+            error_code="http_5xx",
+            detail="https://proj.supabase.co?token=secret alice@example.com",
+            correlation_id="Bearer sk-secret-value",
+        )
+        logged = json.loads(buf.getvalue().strip())
+        self.assertEqual(logged["event"], "pdf_worker_poll_error")
+        self.assertEqual(logged["error_code"], "http_5xx")
+        self.assertNotIn("detail", logged)
+        self.assertNotIn("correlation_id", logged)
+        self.assertNotIn("secret", buf.getvalue())
+        self.assertNotIn("alice@example.com", buf.getvalue())
+
+        # 3. process_next_job records correlation_id, retry_total, and queue_wait_ms
+        fake_indexer = Mock()
+        fake_indexer.claim_next_job.return_value = {
+            "job_id": 42,
+            "document_id": "18200000-0000-4000-8000-000000000042",
+            "attempt": 3,
+            "enqueued_at": "2026-12-20T00:00:00Z",
+        }
+        fake_indexer.index_document.return_value = 7
+        out_buf = io.StringIO()
+        with patch("sys.stdout", out_buf):
+            result = process_next_job(fake_indexer, worker_id="worker-obs", heartbeat_interval=60.0)
+        self.assertEqual(result["retry_total"], 2)
+        self.assertEqual(result["outcome"], "published")
+        self.assertTrue(result["correlation_id"])
+        self.assertGreaterEqual(result["queue_wait_ms"], 0)
+        job_log = json.loads(out_buf.getvalue().strip())
+        self.assertEqual(job_log["event"], "pdf_job_completed")
+        self.assertEqual(job_log["retry_total"], 2)
+        self.assertEqual(job_log["correlation_id"], result["correlation_id"])
+
+        # 4. run_worker emits bounded poll error (no raw exception text) then pdf_worker_recovered on next healthy poll
+        stop_event = threading.Event()
+        poll_indexer = Mock()
+        calls = {"n": 0}
+
+        def claim_side_effect():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("https://secret.supabase.co?apikey=sb_secret_123 alice@example.com")
+            stop_event.set()
+            return None
+
+        poll_indexer.claim_next_job.side_effect = claim_side_effect
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with patch("sys.stdout", stdout_buf), patch("sys.stderr", stderr_buf):
+            run_worker(
+                poll_indexer,
+                once=False,
+                worker_id="worker-recover",
+                poll_seconds=0.01,
+                max_backoff_seconds=0.02,
+                heartbeat_interval=60.0,
+                stop_event=stop_event,
+                sleep_fn=lambda _s: None,
+            )
+        err_text = stderr_buf.getvalue()
+        out_text = stdout_buf.getvalue()
+        self.assertNotIn("sb_secret_123", err_text)
+        self.assertNotIn("alice@example.com", err_text)
+        err_event = json.loads(err_text.strip().splitlines()[0])
+        self.assertEqual(err_event["event"], "pdf_worker_poll_error")
+        self.assertEqual(err_event["outcome"], "unavailable")
+        self.assertEqual(err_event["error_code"], "connection_error")
+        out_events = [json.loads(line) for line in out_text.strip().splitlines() if line.strip()]
+        recovered = [e for e in out_events if e.get("event") == "pdf_worker_recovered"]
+        self.assertEqual(len(recovered), 1)
+        self.assertEqual(recovered[0]["outcome"], "recovered")
+        self.assertEqual(recovered[0]["previous_consecutive_errors"], 1)
+
+    def test_stage2_job_lease_renewer_and_staged_batch_publish(self):
+        import time
+        from index_pdf import PdfLeaseLost, SupabaseIndexer
+
+        # 1. _JobLeaseRenewer renews during slow extraction and surfaces PdfLeaseLost on exit
+        def slow_extract(_bytes, _mime):
+            time.sleep(0.08)
+            return {"passages": [{"page_number": 1, "passage_number": 1, "passage": "x"}], "pages": []}
+
+        indexer = SupabaseIndexer(
+            "http://127.0.0.1:55421",
+            "test-key",
+            extractor=slow_extract,
+            lease_renew_interval=0.02,
+        )
+        renew_calls = []
+
+        def fake_request(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            if path.endswith("get_document_index_source"):
+                return json.dumps([{
+                    "storage_object_id": "obj-1",
+                    "storage_version": "v1",
+                    "storage_path": "u/doc.pdf",
+                    "mime_type": "application/pdf",
+                }]).encode("utf-8")
+            if path.startswith("/storage/"):
+                return b"%PDF-1.4\n%%EOF"
+            if path.endswith("renew_pdf_index_job"):
+                renew_calls.append(1)
+                return b"true" if len(renew_calls) == 1 else b"false"
+            return b"1"
+
+        indexer.request = fake_request
+        with self.assertRaises(PdfLeaseLost):
+            indexer.index_document(
+                "18200000-0000-4000-8000-000000000001",
+                job={"job_id": 7, "attempt": 1, "storage_object_id": "obj-1", "storage_version": "v1"},
+            )
+        self.assertGreaterEqual(len(renew_calls), 2)
+
+        # 2. Large passage payloads (>1.9 MB) automatically take staged batch path (stage_pdf_index_batch -> commit)
+        big_passages = [
+            {"page_number": 1, "passage_number": i + 1, "passage": "A" * 10_000}
+            for i in range(210)
+        ]
+        staged_indexer = SupabaseIndexer(
+            "http://127.0.0.1:55421",
+            "test-key",
+            extractor=Mock(return_value={"passages": big_passages, "pages": [{"page": 1}]}),
+        )
+        rpc_paths = []
+
+        def fake_staged_request(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            rpc_paths.append(path)
+            if path.endswith("get_document_index_source"):
+                return json.dumps([{
+                    "storage_object_id": "obj-2",
+                    "storage_version": "v1",
+                    "storage_path": "u/big.pdf",
+                    "mime_type": "application/pdf",
+                }]).encode("utf-8")
+            if path.startswith("/storage/"):
+                return b"%PDF-1.4\n%%EOF"
+            if path.endswith("renew_pdf_index_job"):
+                return b"true"
+            if path.endswith("stage_pdf_index_batch"):
+                return json.dumps(len(payload["p_passages"])).encode("utf-8")
+            if path.endswith("commit_staged_pdf_evidence_job"):
+                return b"210"
+            raise AssertionError(f"Unexpected RPC path: {path}")
+
+        staged_indexer.request = fake_staged_request
+        result = staged_indexer.index_document(
+            "18200000-0000-4000-8000-000000000002",
+            job={"job_id": 8, "attempt": 1, "storage_object_id": "obj-2", "storage_version": "v1"},
+        )
+        self.assertEqual(result, 210)
+        self.assertGreaterEqual(rpc_paths.count("/rest/v1/rpc/stage_pdf_index_batch"), 2)
+        self.assertEqual(rpc_paths[-1], "/rest/v1/rpc/commit_staged_pdf_evidence_job")
+
 
 
 

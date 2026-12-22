@@ -1,5 +1,6 @@
 import type React from 'react';
-import { shiftDate } from '@/lib/workspace/dates';
+import { Plus } from 'lucide-react';
+import { formatClockHHMM, shiftDate } from '@/lib/workspace/dates';
 import { daySegments, positionSessions, timeInMinutes, type CalendarSession } from './calendarEvents';
 
 const HOUR_HEIGHT = 112;
@@ -62,17 +63,23 @@ interface WeekViewProps {
 }
 
 export const WeekView: React.FC<WeekViewProps> = ({ from, today, sessions, onOpenNewSession, onSelectSession }) => {
+  const rawDays = Array.from({ length: 7 }, (_, index) => {
+    const date = shiftDate(from, 'day', index);
+    return { date, items: daySegments(sessions, date) };
+  });
   let firstHour = 8;
   let lastHour = 18;
-  const weekDays = Array.from({ length: 7 }, (_, index) => {
-    const date = shiftDate(from, 'day', index);
-    const items = daySegments(sessions, date);
-    for (const item of items) {
+  for (const day of rawDays) {
+    for (const item of day.items) {
       firstHour = Math.min(firstHour, Math.floor(timeInMinutes(item.startTime) / 60));
       lastHour = Math.max(lastHour, Math.ceil(timeInMinutes(item.endTime) / 60));
     }
-    return { date, isToday: date === today, sessions: positionSessions(items, Math.ceil(30 * 60 / HOUR_HEIGHT)) };
-  });
+  }
+  const weekDays = rawDays.map(({ date, items }) => ({
+    date,
+    isToday: date === today,
+    sessions: positionSessions(items, Math.ceil(30 * 60 / HOUR_HEIGHT)),
+  }));
   const DAY_HOURS = Array.from({ length: lastHour - firstHour + 1 }, (_, i) => firstHour + i);
   const totalGridHeight = (lastHour - firstHour) * HOUR_HEIGHT;
   const timegridBody = (
@@ -89,8 +96,8 @@ export const WeekView: React.FC<WeekViewProps> = ({ from, today, sessions, onOpe
               style={{ top: `${idx * HOUR_HEIGHT}px`, height: `${HOUR_HEIGHT}px` }}
               className="absolute inset-x-0 flex items-start justify-center pt-3"
             >
-              <span className="text-[15px] sm:text-[16px] font-space font-bold text-zinc-400 tabular-nums tracking-[-0.02em]">
-                {String(hour).padStart(2, '0')}:00
+              <span className="text-[13.5px] sm:text-[14.5px] font-space font-bold text-zinc-400 tabular-nums tracking-[-0.02em] whitespace-nowrap">
+                {hour === 0 ? '12 AM' : hour < 12 ? `${hour} AM` : hour === 12 ? '12 PM' : `${hour - 12} PM`}
               </span>
             </div>
           ))}
@@ -126,9 +133,9 @@ export const WeekView: React.FC<WeekViewProps> = ({ from, today, sessions, onOpe
                     className="flex-1 flex flex-col items-center justify-center py-8 px-2 text-center border border-dashed border-white/[0.07] rounded-xl group hover:border-white/[0.18] hover:bg-white/[0.02] transition-all cursor-pointer"
                   >
                     <div className="w-10 h-10 rounded-xl bg-black border border-white/[0.08] flex items-center justify-center text-zinc-400 mb-2.5 group-hover:text-white group-hover:border-white/[0.18] transition-colors">
-                      <iconify-icon icon="lucide:plus" width="18" />
+                      <Plus className="w-[18px] h-[18px]" aria-hidden="true" />
                     </div>
-                    <span className="text-[13px] font-geist font-semibold text-zinc-400 group-hover:text-white transition-colors">
+                    <span className="text-[13px] font-jakarta font-semibold text-zinc-400 group-hover:text-white transition-colors">
                       No classes
                     </span>
                   </button>
@@ -146,9 +153,11 @@ export const WeekView: React.FC<WeekViewProps> = ({ from, today, sessions, onOpe
                   const isCompactCard = heightPx < 160;
 
                   // Split Info Chamber: Colored Subject Cap + Room & Prof Top + Big Hours Bottom
-                  return (
+                    const startLabel = formatClockHHMM(sess.startTime);
+                    const endLabel = formatClockHHMM(endTime);
+                    return (
                     <button
-                      key={sess.id} aria-label={[sess.title, sess.subject, sess.startTime, endTime].join(" ")} title={sess.title}
+                      key={sess.id} aria-label={[sess.title, sess.subject, startLabel, endLabel].join(" ")} title={sess.title}
                       type="button"
                       onClick={openDetails}
                       style={{ left: 'calc(' + lane * width + '% + 4px)', width: 'calc(' + width + '% - 8px)', top: `${topPx}px`, height: `${heightPx}px` }}
@@ -158,7 +167,7 @@ export const WeekView: React.FC<WeekViewProps> = ({ from, today, sessions, onOpe
                         <div className={`flex h-full w-full flex-col justify-center px-1.5 gap-1 ${palette.capBg}`}>
                           <span className={`truncate text-sm font-bold ${palette.text}`}>{sess.subject}</span>
                           {heightPx >= 54 && <span className="truncate text-xs font-semibold">{sess.room || sess.title}</span>}
-                          {heightPx >= 75 && <span className="truncate font-space text-xs">{sess.startTime} – {endTime}</span>}
+                          {heightPx >= 75 && <span className="truncate font-space text-[11px] tabular-nums">{startLabel.replace(/^0/, '')} – {endLabel.replace(/^0/, '')}</span>}
                         </div>
                       ) : <>
                       {/* Top Colored Subject Cap */}
@@ -191,13 +200,13 @@ export const WeekView: React.FC<WeekViewProps> = ({ from, today, sessions, onOpe
                         <div className="pt-2 border-t border-white/[0.08] flex flex-col min-w-0">
                           <span
                             className={`${
-                              isCompactCard ? 'text-[20px] sm:text-[21px]' : 'text-[22px] sm:text-[24px]'
-                            } font-space font-bold text-white leading-none tabular-nums tracking-[-0.03em] whitespace-nowrap`}
+                              isCompactCard ? 'text-[16.5px] sm:text-[17.5px]' : 'text-[18px] sm:text-[19px]'
+                            } font-space font-bold text-white leading-none tabular-nums tracking-[-0.025em] whitespace-nowrap`}
                           >
-                            {sess.startTime}
+                            {startLabel}
                           </span>
-                          <span className={`text-[14px] font-space font-semibold leading-none tabular-nums mt-1.5 whitespace-nowrap ${palette.text}`}>
-                            to {endTime}
+                          <span className={`text-[13px] font-space font-semibold leading-none tabular-nums mt-1.5 whitespace-nowrap ${palette.text}`}>
+                            to {endLabel}
                           </span>
                         </div>
                       </div>

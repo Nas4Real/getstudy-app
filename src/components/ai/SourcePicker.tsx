@@ -1,17 +1,17 @@
 'use client';
 
 import { useCallback, useState } from 'react';
+import { X } from 'lucide-react';
 import { browserSupabase } from '@/lib/supabase/client';
 import { discardPendingDocument, uploadDocument } from '@/lib/workspace/documents';
 import { Dialog } from '../common/Dialog';
+import { FOCUS_RING } from '../common/uiTokens';
 import { UploadDocumentModal } from '../modals/UploadDocumentModal';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { useResource } from '../workspace/useResource';
 import type { Source } from './ChatProvider';
 
 const size = 20;
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
 const secondaryPill = `rounded-full px-4 py-2 border border-white/[0.14] bg-[#000000] hover:bg-white/[0.08] hover:border-white/25 text-xs font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${FOCUS_RING}`;
 
 export function SourcePicker({ onPick, close, initial }: {
@@ -77,7 +77,7 @@ export function SourcePicker({ onPick, close, initial }: {
               aria-label="Close sources"
               className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
             >
-              <iconify-icon icon="lucide:x" width="16" />
+              <X className="w-4 h-4" aria-hidden="true" />
             </button>
           </div>
 

@@ -5,7 +5,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra tesseract-ocr-ara \
     && rm -rf /var/lib/apt/lists/*
 COPY pdf-indexer-requirements.txt .
-RUN python -m pip install --no-cache-dir --only-binary=:all: -r pdf-indexer-requirements.txt
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r pdf-indexer-requirements.txt
 COPY index_pdf.py extract_document.py document_http.py document_types.py parser_sandbox.py document_crop.py render_document_crop.py ./
 
 ENV GETSTUDY_OCR_LANGS=eng+fra+ara

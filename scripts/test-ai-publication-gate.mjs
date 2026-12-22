@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import {
   createAnswerRevision,
   evaluateObligationRecall,
   evaluatePublicationGate,
 } from '../src/lib/ai/publication-gate.ts';
+import { dispatchTutorViaOpenRouter } from '../src/lib/ai/openrouter-gateway.ts';
+import { executeRoutedTutorTurn } from '../src/lib/ai/model-router.ts';
+import { compileTutorPrompt } from '../src/lib/ai/tutor-context.ts';
 
 const CROP_HASH = 'c'.repeat(64);
 const REP_HASH = 'r'.repeat(64);
@@ -361,4 +366,237 @@ test('evaluateObligationRecall catches incomplete automatic obligation extractio
   assert.equal(complete.totalRecall, 1);
   assert.equal(complete.criticalRecall, 1);
   assert.deepEqual(complete.extraObligationIds, ['ob-bonus']);
+});
+
+test('F3 holdout separation, citation support, cost-per-accepted-answer, and outage/cancellation/disabled spending guards', async () => {
+  const sha = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+  // 1. Strict separation between dev examples and protected holdout cases (zero overlap by normalized question digest)
+  const devCorpus = JSON.parse(readFileSync('scripts/ai-l2-dev-corpus.json', 'utf8'));
+  const devParas = JSON.parse(readFileSync('scripts/ai-l2-paraphrases.json', 'utf8'));
+  const devDigests = new Set(
+    [...devCorpus.queries, ...devParas].map((q) => sha(q.question.trim().toLowerCase())),
+  );
+  const protectedHoldoutCases = [
+    { id: 'hold-1', question: 'Demonstrate the convergence radius of a geometric power series.', expectSupported: true, costMicroUsd: 420n },
+    { id: 'hold-2', question: 'Derive the energy stored in an ideal capacitor from charge integration.', expectSupported: true, costMicroUsd: 510n },
+    { id: 'hold-3', question: 'Explain an unsupported claim missing critic verification.', expectSupported: false, costMicroUsd: 380n },
+    { id: 'hold-4', question: 'Simulate upstream outage fallback to excerpts only.', expectSupported: false, costMicroUsd: 0n },
+  ];
+  for (const h of protectedHoldoutCases) {
+    assert.equal(devDigests.has(sha(h.question.trim().toLowerCase())), false, `holdout leak detected: ${h.id}`);
+  }
+
+  // 2. Measure citation support, unsupported-answer verification (MUST be 0), fallback frequency, and exact BigInt cost/accepted answer
+  let acceptedCount = 0;
+  let unsupportedMarkedVerified = 0;
+  let fallbackCount = 0;
+  let totalSpentMicroUsd = 0n;
+
+  for (const h of protectedHoldoutCases) {
+    const f = makeValidFixture();
+    f.snapshot.questionDigest = sha(h.question);
+    if (!h.expectSupported) {
+      // hold-3: explicit critic failure -> blocked with 0 verified/scoped badges; hold-4: empty receipts (outage fallback)
+      f.receipts = h.id === 'hold-3' ? [f.receipts[0], { ...f.receipts[1], outcome: 'fail' }] : [];
+    }
+    const gate = evaluatePublicationGate(f);
+    totalSpentMicroUsd += h.costMicroUsd;
+    if (gate.allowedForCheckedPublication) {
+      acceptedCount += 1;
+    } else {
+      fallbackCount += 1;
+      const anyVerified = gate.blockBadges.some(
+        (b) => b.badge !== 'unchecked' || b.verifiedScopes.length > 0,
+      );
+      if (anyVerified) unsupportedMarkedVerified += 1;
+    }
+  }
+  // Also confirm V1-only draft never receives independent verification badges
+  {
+    const v1Only = makeValidFixture();
+    v1Only.receipts = [v1Only.receipts[0]];
+    const gateV1 = evaluatePublicationGate(v1Only);
+    assert.equal(gateV1.allowedForCheckedPublication, false);
+    assert.equal(
+      gateV1.blockBadges.some((b) => b.badge === 'v2_independently_checked' || b.badge === 'visual_crop_verified'),
+      false,
+    );
+  }
+  assert.equal(acceptedCount, 2);
+  assert.equal(fallbackCount, 2);
+  assert.equal(unsupportedMarkedVerified, 0, 'No unsupported answer may ever be marked verified');
+  const costPerAcceptedMicroUsd = totalSpentMicroUsd / BigInt(acceptedCount);
+  assert.equal(costPerAcceptedMicroUsd, 655n); // (420 + 510 + 380 + 0) / 2 = 655 micro-USD exact BigInt
+
+  // 3. Disabled external inference kill-switch MUST block remote dispatch with 0 ledger/external requests
+  const quote = 'La variance mesure la dispersion autour de l espérance.';
+  const span = {
+    id: 'sp-f3-1',
+    documentId: '11111111-1111-4111-8111-111111111111',
+    sourceVersion: '22222222-2222-4222-8222-222222222222',
+    sourceSha256: 'a'.repeat(64),
+    parser: 'pdfium',
+    page: 3,
+    start: 0,
+    end: [...quote].length,
+    quote,
+    quoteSha256: sha(quote),
+  };
+  const ep = {
+    endpointId: 'ep-f3-test',
+    provider: 'approved-eu-host',
+    modelRevision: 'deepseek/deepseek-v4.1-flash',
+    modality: 'text',
+    capabilityClass: 'routine_tutor',
+    region: 'eu-west',
+    retentionPolicy: 'zero_data_retention',
+    zdrEnforced: true,
+    allowDataCollection: false,
+    privateDataApproved: true,
+    inputNanoUsdPerToken: 200,
+    outputNanoUsdPerToken: 600,
+    maxRpm: 60,
+    maxTpm: 100000,
+    maxConcurrency: 5,
+    approvalStatus: 'approved',
+    expiresAt: '2027-01-01T00:00:00Z',
+  };
+  let disabledLedgerCalls = 0;
+  const disabledTurn = await executeRoutedTutorTurn({
+    question: 'Explique la variance',
+    route: 'standard',
+    canonicalSpans: [span],
+    routingState: {
+      environment: 'local',
+      generation: 1,
+      activeRevisionId: '33333333-3333-4333-8333-333333333333',
+      configSha256: 'c'.repeat(64),
+      configJson: {
+        schemaVersion: 'getstudy-ai-studio-v1',
+        routing: { routineTutorEndpointId: ep.endpointId, routineTutorBackupEndpointId: null },
+        retrieval: { maxEvidenceSpans: 6 },
+        skills: { enabledBuiltins: ['course_explainer_v1'] },
+        budgets: { defaultAccountCapMicroUsd: 10_000 },
+        policies: { allowExternalInference: true },
+      },
+      reviewCurrent: true,
+      configValid: true,
+      emergencyControls: {
+        globalAiDisabled: false,
+        externalInferenceDisabled: true,
+        ingestionDisabled: false,
+      },
+      primaryEndpoint: ep,
+      backupEndpoint: null,
+      budget: { periodKey: '2026-12', policyConfigured: true, accountPaused: false, remainingBudgetMicroUsd: 10_000n },
+    },
+    openRouterOrigin: 'https://openrouter.ai',
+    openRouterApiKey: 'sk-test-key',
+    ledger: {
+      async reserve() { disabledLedgerCalls += 1; return { error: 'should_not_run' }; },
+      async claim() { disabledLedgerCalls += 1; return { error: 'should_not_run' }; },
+      async settle() { disabledLedgerCalls += 1; return { error: 'should_not_run' }; },
+    },
+    actor: { userId: 'u-f3', runId: 'r-f3', periodKey: '2026-12', baseIdempotencyKey: 'f3-disabled-001' },
+    now: () => new Date('2026-12-20T12:00:00Z'),
+  });
+  assert.equal(disabledTurn.mode, 'fallback_excerpts_only');
+  assert.equal(disabledTurn.reason, 'external_inference_disabled');
+  assert.equal(disabledLedgerCalls, 0);
+
+  // 4. Outage (503), cancellation (AbortController), uncertain billing (504), and duplicate settlement guard
+  const prompt = compileTutorPrompt({
+    question: 'Explique la variance',
+    skillId: 'course_explainer_v1',
+    preferences: { language: 'fr', depth: 'standard', courseFirst: true },
+    evidence: [span],
+    maxTotalChars: 4000,
+  });
+
+  function makeSingleSettleLedger() {
+    let settledCount = 0;
+    let state = 'reserved';
+    return {
+      getSettledCount: () => settledCount,
+      async reserve() {
+        return { attemptId: 'att-f3-1', reservedMicroUsd: 300n };
+      },
+      async claim(attemptId) {
+        if (state !== 'reserved') return { error: 'already_dispatched' };
+        state = 'sending';
+        return { attemptId, state };
+      },
+      async settle(args) {
+        if (settledCount > 0) return { error: 'already_settled' };
+        settledCount += 1;
+        state = args.outcome === 'uncertain' ? 'uncertain_quarantined' : args.outcome;
+        return { attemptId: args.attemptId, state, settledMicroUsd: 0n, backupAuthorized: true };
+      },
+    };
+  }
+
+  // Outage 503 -> single failed_unbilled settlement
+  const outageLedger = makeSingleSettleLedger();
+  const outageRes = await dispatchTutorViaOpenRouter({
+    origin: 'https://openrouter.ai',
+    apiKey: 'sk-test-key',
+    endpoint: ep,
+    compiledPrompt: prompt,
+    canonicalSpans: [span],
+    ledger: outageLedger,
+    transport: { async sendChatCompletion() { return { kind: 'http_non_200', httpStatus: 503, retryAfterSec: null }; } },
+    actor: { userId: 'u-f3', runId: 'r-f3', periodKey: '2026-12', idempotencyKey: 'f3-outage-503' },
+    route: 'standard',
+    maxOutputTokens: 400,
+    estInputTokens: 300,
+    now: new Date('2026-12-20T12:00:00Z'),
+  });
+  assert.equal(outageRes.status, 'provider_failed');
+  assert.equal(outageLedger.getSettledCount(), 1);
+
+  // Cancellation before dispatch -> 0 settlements, 0 transport calls
+  const cancelAc = new AbortController();
+  cancelAc.abort();
+  const cancelLedger = makeSingleSettleLedger();
+  let cancelTransportCalls = 0;
+  const cancelRes = await dispatchTutorViaOpenRouter({
+    origin: 'https://openrouter.ai',
+    apiKey: 'sk-test-key',
+    endpoint: ep,
+    compiledPrompt: prompt,
+    canonicalSpans: [span],
+    ledger: cancelLedger,
+    transport: { async sendChatCompletion() { cancelTransportCalls += 1; return { kind: 'transport_error' }; } },
+    actor: { userId: 'u-f3', runId: 'r-f3', periodKey: '2026-12', idempotencyKey: 'f3-cancel-abort' },
+    route: 'standard',
+    maxOutputTokens: 400,
+    estInputTokens: 300,
+    signal: cancelAc.signal,
+    now: new Date('2026-12-20T12:00:00Z'),
+  });
+  assert.equal(cancelRes.status, 'denied');
+  assert.equal(cancelRes.reason, 'aborted_before_dispatch');
+  assert.equal(cancelLedger.getSettledCount(), 0);
+  assert.equal(cancelTransportCalls, 0);
+
+  // Uncertain 504 -> single uncertain settlement, backupEligible: false, no duplicate settlement
+  const uncertainLedger = makeSingleSettleLedger();
+  const uncertainRes = await dispatchTutorViaOpenRouter({
+    origin: 'https://openrouter.ai',
+    apiKey: 'sk-test-key',
+    endpoint: ep,
+    compiledPrompt: prompt,
+    canonicalSpans: [span],
+    ledger: uncertainLedger,
+    transport: { async sendChatCompletion() { return { kind: 'http_non_200', httpStatus: 504, retryAfterSec: null }; } },
+    actor: { userId: 'u-f3', runId: 'r-f3', periodKey: '2026-12', idempotencyKey: 'f3-uncertain-504' },
+    route: 'standard',
+    maxOutputTokens: 400,
+    estInputTokens: 300,
+    now: new Date('2026-12-20T12:00:00Z'),
+  });
+  assert.equal(uncertainRes.status, 'uncertain_quarantined');
+  assert.equal(uncertainRes.backupEligible, false);
+  assert.equal(uncertainLedger.getSettledCount(), 1);
 });

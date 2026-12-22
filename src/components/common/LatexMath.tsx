@@ -14,7 +14,7 @@ interface LatexMathProps {
 }
 
 export const LatexMath: React.FC<LatexMathProps> = memo(
-  ({ math, displayMode = false, className = '' }) => {
+  function LatexMath({ math, displayMode = false, className = '' }: LatexMathProps) {
     return (
       <bdi dir="ltr" className={displayMode ? 'block' : 'inline'}>
         <Suspense fallback={<span className={`inline-math-container ${className}`}>{math}</span>}>
@@ -30,18 +30,18 @@ interface RichMathTextProps {
   className?: string;
 }
 
-const HAS_MATH_RE = /\$|\\\(/;
+const HAS_MATH_RE = /\$|\\\(|\\\[/;
 
 /**
- * Renders prose containing inline ($...$ or \(...\)) or display ($$...$$) LaTeX segments
+ * Renders prose containing inline ($...$ or \(...\)) or display ($$...$$ or \[...\]) LaTeX segments
  * with native KaTeX typesetting while preserving plain text with zero KaTeX bundle overhead.
  */
-export const RichMathText: React.FC<RichMathTextProps> = memo(({ text, className = '' }) => {
+export const RichMathText: React.FC<RichMathTextProps> = memo(function RichMathText({ text, className = '' }: RichMathTextProps) {
   const hasMath = Boolean(text) && HAS_MATH_RE.test(text);
 
   const segments = useMemo(() => {
     if (!text || !hasMath) return null;
-    const segmentRe = /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\))/g;
+    const segmentRe = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]+?\$|\\\([\s\S]+?\\\))/g;
     const parts: { type: 'text' | 'inline' | 'display'; value: string }[] = [];
     let lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -52,6 +52,8 @@ export const RichMathText: React.FC<RichMathTextProps> = memo(({ text, className
       }
       const token = match[0];
       if (token.startsWith('$$') && token.endsWith('$$')) {
+        parts.push({ type: 'display', value: token.slice(2, -2).trim() });
+      } else if (token.startsWith('\\[') && token.endsWith('\\]')) {
         parts.push({ type: 'display', value: token.slice(2, -2).trim() });
       } else if (token.startsWith('\\(') && token.endsWith('\\)')) {
         parts.push({ type: 'inline', value: token.slice(2, -2).trim() });

@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { AskResult, Citation } from '@/lib/workspace/assistant';
 import type { AskGenerationResult } from '@/lib/ai/tutor-types';
 
@@ -25,7 +25,10 @@ export type Chat = { id: string; title: string; timestamp: string; messages: Mes
 function useChatState() {
   const [conversations, setConversations] = useState<Chat[]>([]);
   const [activeConvId, setActiveConvId] = useState('');
-  return { conversations, setConversations, activeConvId, setActiveConvId };
+  return useMemo(
+    () => ({ conversations, setConversations, activeConvId, setActiveConvId }),
+    [conversations, activeConvId],
+  );
 }
 
 const ChatContext = createContext<ReturnType<typeof useChatState> | null>(null);

@@ -462,3 +462,45 @@ test('T3.5: scope-first filtering, exact lookup 0-embedding flag, Vision Page-In
   );
   assert.equal(untaggedDense.passages.length, 0, 'Untagged dense row must not bypass expectedEmbeddingSpaceId');
 });
+
+test('F2 rankAndFilterHybridPassages prunes trailing dense-only sibling noise and preserves exact lexical dominance', () => {
+  // 1. Dense-only mode: strong top match (0.878) prunes trailing sibling (0.836, drop 0.042 > 0.025)
+  //    while keeping a genuinely close co-relevant page (0.865, drop 0.013 <= 0.025).
+  const denseOnlyRows = [
+    row({ page_number: 3, passage: 'Toute famille libre se complète en une base.', lexical_score: 0, dense_score: 0.8783, dense_rank: 1 }),
+    row({ page_number: 2, passage: 'Base canonique et famille génératrice libre.', lexical_score: 0, dense_score: 0.865, dense_rank: 2 }),
+    row({ page_number: 1, passage: 'Espace vectoriel sur un corps K.', lexical_score: 0, dense_score: 0.8361, dense_rank: 3 }),
+  ];
+  const pruned = rankAndFilterHybridPassages(
+    'Étendre des vecteurs linéairement indépendants pour générer tout l espace',
+    denseOnlyRows,
+  );
+  assert.equal(pruned.retrievalMode, 'hybrid');
+  assert.deepEqual(pruned.passages.map((p) => p.page_number), [3, 2]);
+  assert.equal(pruned.abstainedDenseCount, 1);
+
+  // 2. Dense-confirmed lexical dominance: when SQL lexical search matched Page 1 WITH high-confidence
+  //    dense agreement (0.88), do not append weaker dense-only sibling Page 2 (0.865) as noise.
+  const mixedRows = [
+    row({ page_number: 1, passage: 'Calculer la dérivée du produit (u*v)\' = u\'*v + u*v\'.', lexical_score: 0.32, lexical_rank: 1, dense_score: 0.88, dense_rank: 1 }),
+    row({ page_number: 2, passage: 'La dérivée mesure le taux de variation instantané.', lexical_score: 0, lexical_rank: null, dense_score: 0.865, dense_rank: 2 }),
+  ];
+  const lexicalDominant = rankAndFilterHybridPassages(
+    'Quelle est la formule de la dérivée du produit ?',
+    mixedRows,
+  );
+  assert.equal(lexicalDominant.retrievalMode, 'hybrid');
+  assert.deepEqual(lexicalDominant.passages.map((p) => p.page_number), [1]);
+  assert.equal(lexicalDominant.abstainedDenseCount, 1);
+
+  // 3. Disjunctive OR lexical noise (live assistant.ts path): a weak incidental lexical match on Doc A
+  //    (dense=0.72 < 0.835) MUST NOT suppress a high-confidence semantic paraphrase on Doc B (dense=0.89).
+  const liveOrRows = [
+    row({ document_id: 'doc-a', page_number: 1, passage: 'Explique la règle du chapitre 1.', lexical_score: 0.01, lexical_rank: 1, dense_score: 0.72, dense_rank: 2 }),
+    row({ document_id: 'doc-b', page_number: 4, passage: 'La vaporisation transforme le liquide en gaz.', lexical_score: 0, lexical_rank: null, dense_score: 0.89, dense_rank: 1 }),
+  ];
+  const liveOrResult = rankAndFilterHybridPassages('Explique comment on obtient de la vapeur ?', liveOrRows);
+  assert.equal(liveOrResult.retrievalMode, 'hybrid');
+  assert.equal(liveOrResult.passages.some((p) => p.document_id === 'doc-b' && p.page_number === 4), true);
+  assert.equal(liveOrResult.abstainedDenseCount, 0);
+});

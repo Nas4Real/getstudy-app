@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServerClient } from '@supabase/ssr';
 import { createClient } from '@supabase/supabase-js';
-import { localEngine } from './ai-fixture-parser.mjs';
+import { execTargetPsqlSync, resolveLocalTestTarget } from './local-test-target.mjs';
 
 const { NEXT_PUBLIC_SUPABASE_URL: origin, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: publishableKey, SUPABASE_INDEXER_KEY: serviceKey } = process.env;
-const app = process.env.GETSTUDY_TEST_APP_URL ?? 'http://127.0.0.1:3135';
+const target = resolveLocalTestTarget({
+  appUrl: process.env.GETSTUDY_TEST_APP_URL ?? 'http://127.0.0.1:3135',
+});
+const app = target.appUrl;
 const expectHybrid = process.env.GETSTUDY_TEST_HYBRID === '1';
-assert(origin === 'http://127.0.0.1:55421' && /^http:\/\/127\.0\.0\.1:\d+$/.test(app) && publishableKey && serviceKey,
-  'Use the disposable GetStudy Supabase stack and a local app server');
+assert(origin === target.apiUrl && publishableKey && serviceKey,
+  `Use the verified disposable Supabase stack (${target.apiUrl}) and a local app server (${app})`);
 
 const admin = createClient(origin, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 const accounts = [];
@@ -22,8 +24,7 @@ function checked({ data, error }) {
 }
 
 function sql(statement) {
-  return execFileSync('docker', ['--host', localEngine, 'exec', 'supabase_db_GetStudy', 'psql', '-U', 'postgres', '-d', 'postgres',
-    '-AtX', '-v', 'ON_ERROR_STOP=1', '-c', statement], { encoding: 'utf8', timeout: 30_000 }).trim();
+  return execTargetPsqlSync(target, { command: statement, flags: ['-AtX'], timeout: 30_000 }).trim();
 }
 
 async function testAccount() {

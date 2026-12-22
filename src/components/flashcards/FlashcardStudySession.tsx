@@ -11,19 +11,8 @@ import {
 } from 'lucide-react';
 import type { FlashcardItem } from '../../types';
 import { RichMathText, preloadKatex } from '../common/LatexMath';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import { getQuizForCard } from './quizBank';
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/45 focus-visible:ring-offset-1 focus-visible:ring-offset-black';
-
 
 interface FlashcardStudySessionProps {
   cards: FlashcardItem[];
@@ -81,7 +70,9 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
   }, []);
 
   const currentCard = cards[currentIndex] || cards[0];
-  currentCardIdRef.current = currentCard?.id ?? null;
+  useEffect(() => {
+    currentCardIdRef.current = currentCard?.id ?? null;
+  }, [currentCard?.id]);
   const quiz = useMemo(
     () => (currentCard ? getQuizForCard(currentCard, cards) : null),
     [currentCard, cards]
@@ -559,9 +550,9 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
                   >
                     {String(idx + 1).padStart(2, '0')}
                   </span>
-                  <p className="flex-1 text-[16px] font-jakarta font-semibold text-white leading-[1.45] min-w-0">
+                  <div className="flex-1 text-[16px] font-jakarta font-semibold text-white leading-[1.45] min-w-0 overflow-x-auto">
                     <RichMathText text={hint} />
-                  </p>
+                  </div>
                 </div>
               );
             }
@@ -872,13 +863,13 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
                           </div>
 
                           {(showCorrectState || showWrongState) && (
-                            <p
-                              className={`pt-3.5 border-t text-[16.5px] sm:text-[17.5px] font-jakarta text-zinc-100 leading-[1.55] font-medium ${
+                            <div
+                              className={`pt-3.5 border-t text-[16.5px] sm:text-[17.5px] font-jakarta text-zinc-100 leading-[1.55] font-medium overflow-x-auto ${
                                 showCorrectState ? 'border-emerald-400/20' : 'border-rose-400/20'
                               }`}
                             >
                               <RichMathText text={opt.explanation} />
-                            </p>
+                            </div>
                           )}
                         </div>
                       </div>

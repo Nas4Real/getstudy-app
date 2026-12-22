@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Bell, Plus, X } from 'lucide-react';
 import type { SessionData } from '../../types';
 import { RichMathText } from '../common/LatexMath';
+import { formatClockHHMM, printDate } from '@/lib/workspace/dates';
 import { daySegments, type CalendarSession } from './calendarEvents';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 
@@ -63,7 +64,8 @@ export const DayView: React.FC<DayViewProps> = ({ date, sessions, nextExam, onSe
   const isEmpty = events.length === 0;
   const examInfo = {
     label: 'Next exam', badgeText: nextExam?.subject, title: nextExam?.title ?? 'No upcoming exam',
-    date: nextExam?.date ?? '—', time: nextExam?.time ?? '—', room: nextExam?.room ?? '—',
+    date: nextExam?.date && /^\d{4}-\d{2}-\d{2}$/.test(nextExam.date) ? printDate(nextExam.date) : (nextExam?.date ?? '—'),
+    time: nextExam?.time ?? '—', room: nextExam?.room ?? '—',
   };
   const handleAddNote = (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,14 +144,14 @@ export const DayView: React.FC<DayViewProps> = ({ date, sessions, nextExam, onSe
                       } ${rowTintClass}`}
                     >
                       {/* Cell 1: Locked Display Hours */}
-                      <div className="sm:w-[132px] shrink-0 sm:border-r sm:border-white/[0.09] px-5 pt-5 sm:py-6 flex sm:flex-col items-baseline sm:items-end justify-between sm:justify-center select-none gap-2 sm:gap-0">
+                      <div className="sm:w-[164px] shrink-0 sm:border-r sm:border-white/[0.09] px-5 pt-5 sm:py-6 flex sm:flex-col items-baseline sm:items-end justify-between sm:justify-center select-none gap-2 sm:gap-0">
                         <span
-                          className={`text-[28px] sm:text-[32px] font-jakarta font-extrabold leading-none tabular-nums tracking-[-0.045em] ${primaryTimeColor}`}
+                          className={`text-[22px] sm:text-[24px] font-jakarta font-extrabold leading-none tabular-nums tracking-[-0.03em] whitespace-nowrap ${primaryTimeColor}`}
                         >
-                          {item.startTime}
+                          {formatClockHHMM(item.startTime)}
                         </span>
-                        <span className="text-[16px] sm:text-[17.5px] font-jakarta font-bold text-white/75 leading-none tabular-nums tracking-[-0.02em] sm:mt-2.5">
-                          {item.endTime}
+                        <span className="text-[14.5px] sm:text-[15px] font-jakarta font-bold text-white/75 leading-none tabular-nums tracking-[-0.02em] whitespace-nowrap sm:mt-2.5">
+                          {formatClockHHMM(item.endTime)}
                         </span>
                       </div>
 
@@ -174,7 +176,13 @@ export const DayView: React.FC<DayViewProps> = ({ date, sessions, nextExam, onSe
                             </>
                           )}
                           <span className={`font-semibold whitespace-nowrap shrink-0 ${statusTextColor}`}>
-                            {isActive ? 'In progress' : isCompleted ? 'Completed' : 'Upcoming'}
+                            {isActive
+                              ? item.type === 'university'
+                                ? 'In class'
+                                : 'In progress'
+                              : isCompleted
+                                ? 'Completed'
+                                : 'Upcoming'}
                           </span>
                         </div>
                       </div>
@@ -201,7 +209,7 @@ export const DayView: React.FC<DayViewProps> = ({ date, sessions, nextExam, onSe
                     {/* Attached Interstitial Break Row — Larger, Clearer Typography */}
                     {nextItem && (
                       <div className="flex items-stretch border-y border-white/[0.08] bg-[#050507] select-none">
-                        <div className="hidden sm:block sm:w-[132px] shrink-0 border-r border-white/[0.09]" />
+                        <div className="hidden sm:block sm:w-[164px] shrink-0 border-r border-white/[0.09]" />
                         <div className="flex-1 px-6 py-3 flex items-center justify-center">
                           {gapMins > 0 && (
                             <span className="text-[14.5px] sm:text-[15px] font-space font-bold text-white/60 tabular-nums whitespace-nowrap">

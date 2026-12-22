@@ -3,12 +3,13 @@ import {
   X,
   Plus,
   Minus,
-  Tag,
   ChevronDown,
   Check,
   AlignLeft,
 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { SubjectPickerPopover } from './SubjectPickerPopover';
+import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import type { SubjectData, ChapterData, ChapterLevel } from '../../types';
 
 interface NewChapterModalProps {
@@ -19,17 +20,6 @@ interface NewChapterModalProps {
   onClose: () => void;
   onSubmit: (subjectId: string, chapter: Omit<ChapterData, 'id'>) => Promise<void>;
 }
-
-const LANDING_SANS_STYLE: React.CSSProperties = {
-  fontFamily: '"Plus Jakarta Sans", sans-serif',
-};
-
-const LANDING_NUMERAL_STYLE: React.CSSProperties = {
-  fontFamily: '"Space Grotesk", "Plus Jakarta Sans", sans-serif',
-};
-
-const FOCUS_RING =
-  'focus:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-1 focus-visible:ring-offset-[#050507]';
 
 const DIFFICULTIES: ('Easy' | 'Medium' | 'Hard')[] = ['Easy', 'Medium', 'Hard'];
 
@@ -344,67 +334,15 @@ const NewChapterModalComponent: React.FC<NewChapterModalProps> = ({
             {/* 4. Framed #000000 Footer: Monochrome Subject Picker + Note + Primary CTA */}
             <div className="px-5 sm:px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] rounded-b-2xl flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
               <div className="flex items-center flex-wrap gap-1 -ml-2">
-                {/* Monochrome Subject Picker */}
-                <div ref={subjectRef} className="relative">
-                  <button
-                    type="button"
-                    aria-label={
-                      selectedSubject ? `Subject: ${selectedSubject.name}` : 'Select subject'
-                    }
-                    aria-haspopup="listbox"
-                    aria-expanded={openMenu === 'subject'}
-                    onClick={() => setOpenMenu(openMenu === 'subject' ? null : 'subject')}
-                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[13px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
-                      openMenu === 'subject' || selectedSubject
-                        ? 'bg-white/[0.1] text-white'
-                        : 'text-white/65 hover:text-white hover:bg-white/[0.08]'
-                    }`}
-                  >
-                    <Tag className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
-                    <span className="font-bold text-white">
-                      {selectedSubject?.name || 'Subject'}
-                    </span>
-                    <ChevronDown
-                      className={`w-3 h-3 text-white/55 transition-transform ${
-                        openMenu === 'subject' ? 'rotate-180 text-white' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  {openMenu === 'subject' && (
-                    <div
-                      role="listbox"
-                      aria-label="Choose subject"
-                      className="absolute left-0 bottom-full mb-2 z-50 w-[200px] max-h-56 overflow-y-auto rounded-xl border border-white/[0.16] bg-[#000000] p-1.5 scrollbar-hide"
-                    >
-                      <div className="space-y-0.5">
-                        {subjects.map((sub) => {
-                          const isSelected = sub.id === selectedSubject?.id;
-                          return (
-                            <button
-                              key={sub.id}
-                              type="button"
-                              role="option"
-                              aria-selected={isSelected}
-                              onClick={() => handleSubjectChange(sub.id)}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
-                                isSelected
-                                  ? 'bg-white/[0.1] text-white'
-                                  : 'text-white/80 hover:text-white hover:bg-white/[0.06]'
-                              }`}
-                            >
-                              <span className="truncate">{sub.name}</span>
-                              {isSelected && (
-                                <Check className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <SubjectPickerPopover
+                  subjects={subjects}
+                  selectedId={selectedSubject?.id ?? ''}
+                  isOpen={openMenu === 'subject'}
+                  containerRef={subjectRef}
+                  menuWidthClass="w-[200px]"
+                  onToggleOpen={() => setOpenMenu(openMenu === 'subject' ? null : 'subject')}
+                  onSelect={handleSubjectChange}
+                />
 
                 {!showNote && (
                   <button

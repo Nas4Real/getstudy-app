@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { LazyMotion, MotionConfig, domAnimation, m, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   FileText,
   Image as ImageIcon,
@@ -46,7 +46,7 @@ const ScanningProgressBar: React.FC<{ reducedMotion: boolean }> = ({ reducedMoti
     aria-hidden="true"
     className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-white/[0.06] overflow-hidden"
   >
-    <motion.div
+    <m.div
       initial={reducedMotion ? { x: '0%' } : { x: '-100%' }}
       animate={reducedMotion ? { x: '0%' } : { x: '200%' }}
       transition={
@@ -94,7 +94,9 @@ export const UploadedFilesList: React.FC<UploadedFilesListProps> = ({
   };
 
   return (
-    <div className="space-y-3.5 font-jakarta">
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={domAnimation} strict>
+        <div className="space-y-3.5 font-jakarta">
       {/* Clear, Readable Header Row */}
       <div className="flex items-center justify-between gap-3">
         <span className="text-base sm:text-[17px] font-bold text-white tracking-[-0.015em] tabular-nums">
@@ -161,7 +163,7 @@ export const UploadedFilesList: React.FC<UploadedFilesListProps> = ({
             {visibleFiles.map((f) => {
               const scanning = scanningId === f.id;
               return (
-                <motion.div
+                <m.div
                   key={f.id}
                   {...motionProps}
                   className="group relative overflow-hidden rounded-2xl border border-white/[0.11] hover:border-white/[0.22] bg-[#07070b] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] px-4 sm:px-5 py-4 flex items-center justify-between gap-4 transition-colors"
@@ -217,7 +219,7 @@ export const UploadedFilesList: React.FC<UploadedFilesListProps> = ({
                   </button>
 
                   {scanning && <ScanningProgressBar reducedMotion={prefersReducedMotion} />}
-                </motion.div>
+                </m.div>
               );
             })}
           </AnimatePresence>
@@ -251,6 +253,8 @@ export const UploadedFilesList: React.FC<UploadedFilesListProps> = ({
           )}
         </button>
       )}
-    </div>
+        </div>
+      </LazyMotion>
+    </MotionConfig>
   );
 };

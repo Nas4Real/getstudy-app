@@ -1,5 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import { ArrowRight, ChevronDown, Zap } from 'lucide-react';
+
+type LenisWindow = Window & {
+  __lenis?: { scrollTo: (target: HTMLElement | number, options?: { offset?: number; duration?: number }) => void };
+};
 
 interface AlulaHeroProps {
   onNavigateApp?: () => void;
@@ -9,19 +13,24 @@ interface AlulaHeroProps {
 
 const ROTATING_WORDS = ['mind', 'studies', 'memory', 'focus', 'education'];
 
-const RotatingHeroWord: React.FC = React.memo(() => {
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+const subscribeReducedMotion = (onChange: () => void) => {
+  if (typeof window === 'undefined' || !window.matchMedia) return () => {};
+  const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+  mq.addEventListener('change', onChange);
+  return () => mq.removeEventListener('change', onChange);
+};
+const getReducedMotionSnapshot = () =>
+  typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+const getReducedMotionServerSnapshot = () => false;
+
+const RotatingHeroWord: React.FC = React.memo(function RotatingHeroWord() {
+  const prefersReducedMotion = useSyncExternalStore(
+    subscribeReducedMotion,
+    getReducedMotionSnapshot,
+    getReducedMotionServerSnapshot,
+  );
   const [currentIndex, setCurrentIndex] = useState(1);
   const [hasRotated, setHasRotated] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    setPrefersReducedMotion(mq.matches);
-    const onChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
 
   useEffect(() => {
     if (prefersReducedMotion) return;
@@ -56,11 +65,11 @@ const RotatingHeroWord: React.FC = React.memo(() => {
   );
 });
 
-export const AlulaHero: React.FC<AlulaHeroProps> = React.memo(({ onNavigateApp, onOpenAuth, onPreloadAuth }) => {
+export const AlulaHero: React.FC<AlulaHeroProps> = React.memo(function AlulaHero({ onNavigateApp, onOpenAuth, onPreloadAuth }: AlulaHeroProps) {
   const scrollTo = (id: string) => {
     const el = document.getElementById(id);
     if (el) {
-      const lenis = (window as any).__lenis;
+      const lenis = (window as LenisWindow).__lenis;
       if (lenis) {
         lenis.scrollTo(el, { offset: -80, duration: 0.8 });
       } else {

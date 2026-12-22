@@ -1,6 +1,23 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Bell,
+  BellOff,
+  CheckCheck,
+  CheckCircle2,
+  Clock,
+  FilterX,
+  Mail,
+  MailCheck,
+  Search,
+  SearchX,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import { notificationGroups as groups, type NotificationItem } from '@/lib/workspace/notifications';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 
@@ -17,27 +34,27 @@ export function NotificationsView() {
     switch (type) {
       case 'exam':
         return {
-          icon: 'lucide:alert-circle',
+          Icon: AlertCircle,
           badgeColor: 'text-rose-400 bg-rose-500/10 border-rose-500/30',
           accentColor: '#f43f5e',
           label: 'Exam Alert',
         };
       case 'task':
         return {
-          icon: 'lucide:check-circle-2',
+          Icon: CheckCircle2,
           badgeColor: 'text-sky-400 bg-sky-500/10 border-sky-500/30',
           accentColor: '#38bdf8',
           label: 'Assignment',
         };
       case 'session':
         return {
-          icon: 'lucide:clock',
+          Icon: Clock,
           badgeColor: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30',
           accentColor: '#34d399',
           label: 'Class & Lab',
         };
       default:
-        return { icon: 'lucide:bell', badgeColor: 'text-zinc-300 border-borderPanel', label: 'Reminder' };
+        return { Icon: Bell, badgeColor: 'text-zinc-300 border-borderPanel', label: 'Reminder' };
     }
   };
 
@@ -54,16 +71,15 @@ export function NotificationsView() {
               className="p-2 sm:p-2.5 rounded-xl border border-[#24242a] bg-[#0d0d10] hover:bg-[#16161c] text-zinc-300 hover:text-white transition-all shadow-sm flex items-center justify-center cursor-pointer group shrink-0"
               title="Return to Dashboard"
             >
-              <iconify-icon
-                icon="lucide:arrow-left"
-                width="18"
-                className="group-hover:-translate-x-0.5 transition-transform"
+              <ArrowLeft
+                className="w-[18px] h-[18px] group-hover:-translate-x-0.5 transition-transform"
+                aria-hidden="true"
               />
             </button>
           )}
           <div>
-            <div className="flex items-center gap-3 flex-wrap mb-1.5 sm:mb-2">
-              <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight leading-none">
+            <div className="flex items-center gap-3 flex-wrap mb-2">
+              <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none">
                 Notifications
               </h1>
               {unreadCount > 0 && (
@@ -72,7 +88,7 @@ export function NotificationsView() {
                 </span>
               )}
             </div>
-            <p className="text-sm font-medium text-textMuted">
+            <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">
               Reminders for upcoming exams, assignments, and classes.
             </p>
           </div>
@@ -86,7 +102,7 @@ export function NotificationsView() {
               disabled={busy || loading}
               className="px-4 py-2.5 rounded-full border border-[#272730] bg-cardHover hover:bg-[#27272a] text-zinc-200 hover:text-white text-sm font-bold transition-all shadow-sm flex items-center gap-2 cursor-pointer active:scale-95"
             >
-              <iconify-icon icon="lucide:check-check" width="16" className="text-emerald-400" />
+              <CheckCheck className="w-4 h-4 text-emerald-400" aria-hidden="true" />
               <span>Mark all as read</span>
             </button>
           )}
@@ -99,7 +115,7 @@ export function NotificationsView() {
               className="p-2.5 rounded-full border border-[#272730] bg-cardHover hover:bg-[#27272a] text-zinc-400 hover:text-white transition-colors cursor-pointer"
               title="Notification Settings"
             >
-              <iconify-icon icon="lucide:sliders-horizontal" width="16" />
+              <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -146,10 +162,9 @@ export function NotificationsView() {
               placeholder="Search notifications..."
               className="w-full h-[44px] sm:h-[48px] bg-[#0c0c0f] border border-[#24242e] focus:border-zinc-300 rounded-2xl px-4 pl-11 pr-10 text-[14px] sm:text-[14.5px] text-white placeholder:text-textSubtle outline-none transition-colors shadow-sm"
             />
-            <iconify-icon
-              icon="lucide:search"
-              width="18"
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-textSubtle pointer-events-none"
+            <Search
+              className="w-[18px] h-[18px] absolute left-3.5 top-1/2 -translate-y-1/2 text-textSubtle pointer-events-none"
+              aria-hidden="true"
             />
             {searchQuery && (
               <button
@@ -158,7 +173,7 @@ export function NotificationsView() {
                 aria-label="Clear notification search"
                 className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white transition-colors cursor-pointer"
               >
-                <iconify-icon icon="lucide:x" width="16" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -173,7 +188,7 @@ export function NotificationsView() {
             {filterType === 'all' && !searchQuery.trim() ? (
               <>
                 <div className="w-16 h-16 rounded-2xl bg-[#141418] border border-[#25252c] flex items-center justify-center text-zinc-300 mb-4 shadow-inner ring-1 ring-white/5">
-                  <iconify-icon icon="lucide:bell-off" width="32" className="text-zinc-400" />
+                  <BellOff className="w-8 h-8 text-zinc-400" aria-hidden="true" />
                 </div>
                 <h3 className="text-xl sm:text-xl font-bold text-white mb-2 tracking-tight">
                   No notifications right now
@@ -187,7 +202,7 @@ export function NotificationsView() {
                     onClick={onBack}
                     className="px-6 sm:px-7 py-2.5 bg-[#18181e] hover:bg-[#22222a] text-zinc-100 hover:text-white border border-[#2b2b34] hover:border-zinc-500 rounded-xl text-[14px] font-bold transition-all shadow-md cursor-pointer active:scale-95 flex items-center gap-2"
                   >
-                    <iconify-icon icon="lucide:arrow-left" width="16" />
+                    <ArrowLeft className="w-4 h-4" aria-hidden="true" />
                     <span>Return to Dashboard</span>
                   </button>
                 )}
@@ -195,13 +210,13 @@ export function NotificationsView() {
             ) : searchQuery.trim() ? (
               <>
                 <div className="w-16 h-16 rounded-2xl bg-[#141418] border border-[#25252c] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
-                  <iconify-icon icon="lucide:search-x" width="32" className="text-zinc-400" />
+                  <SearchX className="w-8 h-8 text-zinc-400" aria-hidden="true" />
                 </div>
                 <h3 className="text-xl sm:text-xl font-bold text-white mb-2 tracking-tight">
                   No notifications matching &ldquo;{searchQuery}&rdquo;
                 </h3>
                 <p className="text-[14.5px] sm:text-[15px] text-zinc-400 max-w-md mb-6 leading-relaxed">
-                  We couldn't find any notification matching that search query. Try adjusting your query or reset filters.
+                  We couldn&apos;t find any notification matching that search query. Try adjusting your query or reset filters.
                 </p>
                 <button
                   type="button"
@@ -217,10 +232,10 @@ export function NotificationsView() {
             ) : filterType === 'unread' ? (
               <>
                 <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-4 shadow-inner ring-1 ring-emerald-500/20">
-                  <iconify-icon icon="lucide:check-check" width="32" className="text-emerald-400" />
+                  <CheckCheck className="w-8 h-8 text-emerald-400" aria-hidden="true" />
                 </div>
                 <h3 className="text-xl sm:text-xl font-bold text-white mb-2 tracking-tight">
-                  You're all caught up!
+                  You&apos;re all caught up!
                 </h3>
                 <p className="text-[14.5px] sm:text-[15px] text-zinc-400 max-w-md mb-6 leading-relaxed">
                   You have no unread reminders in this view.
@@ -236,7 +251,7 @@ export function NotificationsView() {
             ) : (
               <>
                 <div className="w-16 h-16 rounded-2xl bg-[#141418] border border-[#25252c] flex items-center justify-center text-zinc-400 mb-4 shadow-inner">
-                  <iconify-icon icon="lucide:filter-x" width="32" />
+                  <FilterX className="w-8 h-8" aria-hidden="true" />
                 </div>
                 <h3 className="text-xl sm:text-xl font-bold text-white mb-2 tracking-tight">
                   No notifications in this category
@@ -291,7 +306,7 @@ export function NotificationsView() {
                             <div
                               className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border mt-0.5 shadow-inner ${meta.badgeColor}`}
                             >
-                              <iconify-icon icon={meta.icon} width="19" />
+                              <meta.Icon className="w-[19px] h-[19px]" aria-hidden="true" />
                             </div>
 
                             <div className="min-w-0 flex-1">
@@ -341,7 +356,7 @@ export function NotificationsView() {
                                 className="px-3.5 py-1.5 bg-[#16161c] hover:bg-[#202028] text-white border border-[#2a2a34] rounded-lg text-[12px] font-bold transition-all shadow-sm active:scale-95 cursor-pointer flex items-center gap-1.5"
                               >
                                 <span>{n.actionLabel}</span>
-                                <iconify-icon icon="lucide:arrow-right" width="13" />
+                                <ArrowRight className="w-[13px] h-[13px]" aria-hidden="true" />
                               </button>
                             )}
 
@@ -353,10 +368,11 @@ export function NotificationsView() {
                               className="w-8 h-8 rounded-lg border border-[#222228] bg-[#101014] hover:bg-[#181820] text-zinc-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                               title={n.read ? 'Mark as unread' : 'Mark as read'}
                             >
-                              <iconify-icon
-                                icon={n.read ? 'lucide:mail' : 'lucide:mail-check'}
-                                width="15"
-                              />
+                              {n.read ? (
+                                <Mail className="w-[15px] h-[15px]" aria-hidden="true" />
+                              ) : (
+                                <MailCheck className="w-[15px] h-[15px]" aria-hidden="true" />
+                              )}
                             </button>
 
                             <button
@@ -367,7 +383,7 @@ export function NotificationsView() {
                               className="w-8 h-8 rounded-lg border border-[#222228] bg-[#101014] hover:bg-rose-950/20 text-zinc-400 hover:text-rose-400 hover:border-rose-900/40 flex items-center justify-center transition-colors cursor-pointer"
                               title="Dismiss"
                             >
-                              <iconify-icon icon="lucide:x" width="15" />
+                              <X className="w-[15px] h-[15px]" aria-hidden="true" />
                             </button>
                           </div>
                         </div>
