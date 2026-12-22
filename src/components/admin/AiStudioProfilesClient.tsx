@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import {
@@ -181,12 +181,15 @@ export function AiStudioProfilesClient({
     [endpoints, primaryEndpointId],
   );
 
+  const consumedEditRevisionRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!initialEditRevisionId) return;
+    if (!initialEditRevisionId || consumedEditRevisionRef.current === initialEditRevisionId) return;
     const rev = revisions.find(
       r => r.revisionId === initialEditRevisionId && (r.status === 'draft' || r.status === 'validated'),
     );
     if (!rev) return;
+    consumedEditRevisionRef.current = initialEditRevisionId;
     let active = true;
     queueMicrotask(() => {
       if (!active) return;

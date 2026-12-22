@@ -57,7 +57,12 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
   const { user, subjects, notify: onShowToast, zone, setDueCards, invalidateCache } = useWorkspace();
   const today = workspaceToday(zone);
   const subjectsById = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
-  const hasMatchingInitial = Boolean(initialData && initialData.today === today);
+  const hasMatchingInitial = Boolean(
+    initialData &&
+      initialData.today === today &&
+      !workspaceCache.hasBeenInvalidated(user.id, `flashcards:summary:${today}`) &&
+      !workspaceCache.hasBeenInvalidated(user.id, `flashcards:page1:${today}:${DEFAULT_FLASHCARD_FILTERS_KEY}`),
+  );
 
   // Controlled server-backed filters
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);

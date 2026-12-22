@@ -43,6 +43,8 @@ interface AccountBucket {
   readonly entries: Map<string, CacheEntry<unknown>>;
   readonly inflight: Map<string, InflightEntry>;
   readonly generations: Map<string, number>;
+  readonly invalidatedKeys: Set<string>;
+  readonly invalidatedPrefixes: Set<string>;
 }
 
 function normalizeOwnerId(ownerId: string): string | null {
@@ -93,6 +95,8 @@ export class AccountScopedCache {
         entries: new Map(),
         inflight: new Map(),
         generations: new Map(),
+        invalidatedKeys: new Set(),
+        invalidatedPrefixes: new Set(),
       };
       this.buckets.set(ownerId, bucket);
     }
@@ -204,11 +208,30 @@ export class AccountScopedCache {
   }
 
   /**
-   * Seeds the cache only if no live (non-expired) entry already exists for this key.
+   * Returns true if `key` or a matching prefix has been invalidated in this
+   * browser session, meaning stale RSC Router Cache `initialData` props must
+   * not re-seed the cache on client-side tab switches.
+   */
+  hasBeenInvalidated(ownerId: string, key: string): boolean {
+    const owner = normalizeOwnerId(ownerId);
+    if (!owner || !key) return false;
+    const bucket = this.getBucket(owner, false);
+    if (!bucket) return false;
+    if (bucket.invalidatedKeys.has(key)) return true;
+    for (const prefix of bucket.invalidatedPrefixes) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Seeds the cache only if no live (non-expired) entry already exists for this key
+   * and the key/prefix has not been invalidated since page load.
    */
   seed<T>(ownerId: string, key: string, value: T, options?: CacheSetOptions): void {
     const now = options?.now ?? Date.now();
     if (this.peek(ownerId, key, now) !== undefined) return;
+    if (this.hasBeenInvalidated(ownerId, key)) return;
     this.set(ownerId, key, value, options);
   }
 
@@ -290,8 +313,8 @@ export class AccountScopedCache {
   invalidateKey(ownerId: string, key: string): void {
     const owner = normalizeOwnerId(ownerId);
     if (!owner || !key) return;
-    const bucket = this.getBucket(owner, false);
-    if (!bucket) return;
+    const bucket = this.getBucket(owner, true);
+    bucket.invalidatedKeys.add(key);
     this.bumpKeyGeneration(bucket, key);
     bucket.entries.delete(key);
     bucket.inflight.delete(key);
@@ -300,8 +323,8 @@ export class AccountScopedCache {
   invalidatePrefix(ownerId: string, prefix: string): void {
     const owner = normalizeOwnerId(ownerId);
     if (!owner || !prefix) return;
-    const bucket = this.getBucket(owner, false);
-    if (!bucket) return;
+    const bucket = this.getBucket(owner, true);
+    bucket.invalidatedPrefixes.add(prefix);
     const keysToInvalidate = new Set<string>();
     for (const key of bucket.entries.keys()) {
       if (key.startsWith(prefix)) keysToInvalidate.add(key);
@@ -334,6 +357,8 @@ export class AccountScopedCache {
     bucket.entries.clear();
     bucket.inflight.clear();
     bucket.generations.clear();
+    bucket.invalidatedKeys.clear();
+    bucket.invalidatedPrefixes.clear();
     this.buckets.delete(owner);
   }
 
@@ -343,6 +368,8 @@ export class AccountScopedCache {
       bucket.entries.clear();
       bucket.inflight.clear();
       bucket.generations.clear();
+      bucket.invalidatedKeys.clear();
+      bucket.invalidatedPrefixes.clear();
     }
     this.buckets.clear();
   }

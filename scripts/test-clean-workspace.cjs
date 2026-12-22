@@ -571,11 +571,12 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
     if (url.includes('/rest/v1/notifications') && req.method() === 'HEAD') unreadHeadCount += 1;
   });
 
-  // Switch Dashboard -> Tasks (1st visit fetches) -> Calendar -> Dashboard (cached!) -> Tasks (cached!)
+  // Switch Dashboard -> Tasks (RSC-preloaded, 0 client fetches) -> Calendar -> Dashboard (cached!) -> Tasks (cached!)
   await button('Tasks').click();
   await page.waitForURL(app + '/tasks');
   await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
-  assert.equal(tasksRpcCount, 1);
+  const initialTasksRpcCount = tasksRpcCount;
+  assert.ok(initialTasksRpcCount <= 1, `expected at most 1 client list_tasks call on first Tasks visit, got ${initialTasksRpcCount}`);
 
   await button('Calendar').click();
   await page.waitForURL(app + '/calendar');
@@ -589,7 +590,7 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
   await button('Tasks').click();
   await page.waitForURL(app + '/tasks');
   await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
-  assert.equal(tasksRpcCount, 1, 'returning to Tasks within TTL should serve from account-scoped cache');
+  assert.equal(tasksRpcCount, initialTasksRpcCount, 'returning to Tasks within TTL should serve from account-scoped cache');
   assert.equal(unreadHeadCount, 0, 'navigating between cached tabs should not poll unread notifications');
 
   // Mutating a task on Tasks invalidates Dashboard cache so Overview sees updated state immediately

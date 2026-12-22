@@ -77,10 +77,12 @@ test('large curriculum, on-demand chapters, mastery and shared task picker', asy
   const accordion = (name) => page.getByRole('button').filter({ has: heading(name) });
   const mastery = (ready, total) => page.getByText(ready + ' of ' + total + ' chapters exam-ready', { exact: false });
 
+  await signIn(page, owner);
+  await expect(mastery(1, 27)).toBeVisible();
   await page.route('**/rest/v1/rpc/get_curriculum_subjects', (route) => route.fulfill({
     status: 400, contentType: 'application/json', body: JSON.stringify({ message: 'Temporary summary failure' }),
   }), { times: 1 });
-  await signIn(page, owner);
+  await page.goto(app + '/subjects?level=all');
   await expect(page.getByRole('alert').filter({ hasText: 'Could not load the curriculum' })).toBeVisible();
   await expect(page.locator('#cta-new-chapter')).toBeDisabled();
   await button('Retry').click();

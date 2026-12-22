@@ -114,7 +114,10 @@ function useDirectoryPage<T>(
     ...await read(browserSupabase(), { folderId, search, page }), scope, page,
   }), [read, folderId, search, page, scope]);
   const isDefaultRoot = folderId === null && search === '' && page === 0;
-  const initialData = isDefaultRoot && initialRoot ? { ...initialRoot, scope, page: 0 } : undefined;
+  const initialData = useMemo(
+    () => (isDefaultRoot && initialRoot ? { ...initialRoot, scope, page: 0 } : undefined),
+    [isDefaultRoot, initialRoot, scope],
+  );
   const resource = useResource(load, 0, {
     ownerId,
     key: `documents:${namespace}:${scope}:${page}`,

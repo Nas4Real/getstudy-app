@@ -134,56 +134,61 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   editorPage.setDefaultTimeout(15000);
 
   await signInPage(editorPage, editor.email, editor.password);
-  const edRes = await editorPage.goto(app + '/admin/ai');
+  const edRes = await editorPage.goto(app + '/admin');
   assert.equal(edRes.status(), 200);
-  assert.ok((edRes.headers()['content-security-policy'] || '').includes("'nonce-"), '/admin/ai must enforce nonce CSP');
+  assert.ok((edRes.headers()['content-security-policy'] || '').includes("'nonce-"), '/admin must enforce nonce CSP');
   assert.equal(edRes.headers()['content-security-policy-report-only'], undefined);
-  await expect(editorPage.getByRole('heading', { name: 'AI Studio Overview', exact: true })).toBeVisible();
-  await expect(editorPage.locator('header').getByText('config_editor', { exact: true })).toBeVisible();
+  await expect(editorPage.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  await expect(editorPage.getByText('config_editor', { exact: true }).first()).toBeVisible();
   await expect(editorPage.getByText('$0.00', { exact: true }).first()).toBeVisible();
 
-  // Overview executive cockpit
-  await expect(editorPage.getByText('Paused', { exact: true }).first()).toBeVisible();
-
-  // AI Profiles: switch profile, open layer editor modal, verify live routing drawer
-  await editorPage.getByRole('button', { name: 'AI Profiles', exact: true }).first().click();
-  await expect(editorPage.getByRole('heading', { name: 'AI Profiles', exact: true })).toBeVisible();
+  // AI Profiles (/admin/ai): switch profile, verify live routing drawer
+  const aiRes = await editorPage.goto(app + '/admin/ai');
+  assert.equal(aiRes.status(), 200);
+  assert.ok((aiRes.headers()['content-security-policy'] || '').includes("'nonce-"), '/admin/ai must enforce nonce CSP');
+  await expect(editorPage.getByRole('heading', { name: 'Profiles & Prompts', exact: true })).toBeVisible();
   await expect(editorPage.getByTestId('ai-studio-profiles-page')).toBeVisible();
-  await editorPage.getByRole('button', { name: /Premium AI/i }).first().click();
+  await editorPage.locator('#ai-profile-dropdown').click();
+  await editorPage.getByRole('option', { name: /Premium AI/i }).first().click();
 
-  // Models -> Model Library: V8.3 candidates live here, owner-only Add Model button hidden for config_editor
-  await editorPage.getByRole('button', { name: /^Models/i }).first().click();
-  await expect(editorPage.getByRole('heading', { name: 'Models & Releases', exact: true })).toBeVisible();
+  // Model Registry (/admin/ai/models): V8.3 candidates live here, owner-only Add Model button hidden for config_editor
+  await editorPage.goto(app + '/admin/ai/models');
+  await expect(editorPage.getByRole('heading', { name: 'Model Registry', exact: true })).toBeVisible();
   await expect(editorPage.getByRole('button', { name: 'Add Model', exact: true })).toHaveCount(0);
   await expect(editorPage.getByText('Verification Locked').first()).toBeVisible();
 
-  // Safety & Logs hides Export Audit CSV for config_editor
-  await editorPage.getByRole('button', { name: /Safety & Logs/i }).first().click();
-  await expect(editorPage.getByRole('button', { name: 'Export Audit CSV' })).toHaveCount(0);
+  // Safety & Team (/admin/safety?tab=logs) hides Export CSV for config_editor
+  await editorPage.goto(app + '/admin/safety?tab=logs');
+  await expect(editorPage.getByRole('heading', { name: 'Safety & Team', exact: true })).toBeVisible();
+  await expect(editorPage.getByRole('button', { name: 'Export CSV' })).toHaveCount(0);
 
-  // Analytics & Users -> Estimator: BigInt cost diff & fee toggle
-  await editorPage.getByRole('button', { name: /Analytics & Users/i }).first().click();
-  await editorPage.getByRole('tab', { name: /Estimator/i }).click();
+  // Margin & Cost Simulator (/admin/business/simulator): BigInt cost diff & fee toggle
+  await editorPage.goto(app + '/admin/business/simulator');
   await expect(editorPage.getByTestId('v83-cost-diff-preview')).toBeVisible();
   await editorPage.getByRole('button', { name: '8.0% fee', exact: true }).click();
   await expect(editorPage.getByRole('button', { name: '8.0% fee', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
-  // AI Profiles -> Advanced Direct Live Tutor Routing: create local-only draft, then edit (PATCH) & validate under Models -> Releases
-  await editorPage.getByRole('button', { name: 'AI Profiles', exact: true }).first().click();
+  // AI Profiles -> Advanced Direct Live Tutor Routing: create local-only draft, then edit (PATCH) & validate under Releases
+  await editorPage.goto(app + '/admin/ai');
   await editorPage.getByRole('button', { name: /Advanced: Direct Live Tutor Routing/i }).click();
   await editorPage.locator('#studio-audit-reason').fill('E2E local draft creation');
   await editorPage.getByRole('button', { name: 'Create Local-Only Draft', exact: true }).click();
+  await expect(editorPage.getByText(/Saved new configuration draft/i).first()).toBeVisible({ timeout: 15000 });
 
-  await expect(editorPage.getByRole('button', { name: 'Edit Config', exact: true }).first()).toBeVisible({ timeout: 15000 });
-  await editorPage.getByRole('button', { name: 'Edit Config', exact: true }).first().click();
+  await editorPage.goto(app + '/admin/ai/releases');
+  await expect(editorPage.getByRole('heading', { name: 'Releases & Rollout', exact: true })).toBeVisible();
+  await expect(editorPage.getByRole('button', { name: 'Edit', exact: true }).first()).toBeVisible({ timeout: 15000 });
+  await editorPage.getByRole('button', { name: 'Edit', exact: true }).first().click();
+  await editorPage.waitForURL(/\/admin\/ai\?editRevision=/);
   await editorPage.locator('#draft-rrf-k').fill('50');
   await editorPage.locator('#studio-audit-reason').fill('E2E tune RRF K via draft editor');
   await editorPage.getByRole('button', { name: /Update Draft v\d+/i }).click();
+  await expect(editorPage.getByText(/Updated draft v\d+/i).first()).toBeVisible({ timeout: 15000 });
 
+  await editorPage.goto(app + '/admin/ai/releases');
   await expect(editorPage.getByText(/k=50/i).first()).toBeVisible({ timeout: 15000 });
-  await editorPage.getByRole('button', { name: 'Close release inspector' }).click().catch(() => {});
   await editorPage.getByRole('button', { name: 'Validate', exact: true }).first().click();
-  await expect(editorPage.getByText('validated', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+  await expect(editorPage.getByText(/^validated$/i).first()).toBeVisible({ timeout: 15000 });
 
   // Editor cannot self-record evaluation evidence (403 forbidden)
   const revId = psql(`select revision_id::text from course_ai.config_revisions where created_by = '${editor.user.id}'::uuid order by created_at desc limit 1;`);
@@ -209,26 +214,22 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   await signInPage(obsPage, observer.email, observer.password);
   const obsRes = await obsPage.goto(app + '/admin/ai');
   assert.equal(obsRes.status(), 200);
-  await obsPage.getByRole('button', { name: 'AI Profiles', exact: true }).first().click();
-  await expect(obsPage.getByRole('button', { name: 'Save Profile Draft' })).toHaveCount(0);
+  await expect(obsPage.getByRole('button', { name: 'Save Draft' })).toHaveCount(0);
   await expect(obsPage.getByRole('button', { name: 'Create Local-Only Draft' })).toHaveCount(0);
 
-  await obsPage.getByRole('button', { name: /^Models/i }).first().click();
-  await obsPage.getByRole('tab', { name: /Releases/i }).click();
-  await obsPage.getByRole('button', { name: 'Inspect Governance', exact: true }).first().click();
+  await obsPage.goto(app + '/admin/ai/releases');
+  await obsPage.getByRole('button', { name: 'Inspect', exact: true }).first().click();
   await expect(obsPage.getByText(/Live Review Binding:/i)).toBeVisible({ timeout: 10000 });
   await expect(obsPage.getByText('Review Current: NO')).toBeVisible();
   await expect(obsPage.getByRole('button', { name: 'Record Evaluation Run' })).toHaveCount(0);
   await expect(obsPage.getByRole('button', { name: 'Record Release Decision' })).toHaveCount(0);
   await obsPage.getByRole('button', { name: 'Close release inspector' }).click();
 
-  await obsPage.getByRole('button', { name: /Safety & Logs/i }).first().click();
-  await expect(obsPage.getByRole('button', { name: 'Export Audit CSV' })).toHaveCount(0);
+  await obsPage.goto(app + '/admin/safety?tab=logs');
+  await expect(obsPage.getByRole('button', { name: 'Export CSV' })).toHaveCount(0);
 
-  await obsPage.getByRole('button', { name: /Analytics & Users/i }).first().click();
-  await expect(obsPage.getByRole('heading', { name: 'Live Spend & Usage', exact: true })).toBeVisible();
-  await expect(obsPage.getByRole('heading', { name: 'Latency by Layer & Total', exact: true })).toBeVisible();
-  await expect(obsPage.getByRole('tab', { name: /Users & Plans/i })).toHaveCount(0);
+  await obsPage.goto(app + '/admin/business/spend');
+  await expect(obsPage.getByRole('heading', { name: 'Live Spend & Speed', exact: true })).toBeVisible();
   await expect(obsPage.getByRole('button', { name: 'Load Account Usage (Audited)' })).toHaveCount(0);
   await expect(obsPage.getByRole('button', { name: 'Export Usage CSV' })).toHaveCount(0);
   const obsAccountsForbidden = await obsPage.evaluate(async () => {
@@ -255,11 +256,10 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   ownerPage.setDefaultTimeout(15000);
 
   await signInPage(ownerPage, owner.email, owner.password);
-  const ownerRes = await ownerPage.goto(app + '/admin/ai');
+  const ownerRes = await ownerPage.goto(app + '/admin/ai/models');
   assert.equal(ownerRes.status(), 200);
 
-  // Models -> Model Library: Add Model modal + OpenRouter preset prefill + forbidden :free slug block + valid draft registration
-  await ownerPage.getByRole('button', { name: /^Models/i }).first().click();
+  // Model Registry: Add Model modal + OpenRouter preset prefill + forbidden :free slug block + valid draft registration
   await ownerPage.getByRole('button', { name: 'Add Model', exact: true }).click();
   await expect(ownerPage.getByRole('heading', { name: 'Register Model Endpoint', exact: true })).toBeVisible();
   await ownerPage.getByRole('button', { name: /Gemini 2\.5 Flash/i }).click();
@@ -276,19 +276,19 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   await ownerPage.locator('#studio-ops-reason').fill('E2E register draft ZDR endpoint');
   await ownerPage.getByRole('button', { name: 'Register Model Endpoint', exact: true }).click();
   await expect(ownerPage.getByText(tempEndpointId, { exact: true }).first()).toBeVisible({ timeout: 15000 });
-  await expect(ownerPage.getByText('Not Routable', { exact: true }).first()).toBeVisible();
 
   // AI Profiles -> Advanced Direct Live Tutor Routing: selecting an unapproved draft model surfaces live validation preview
-  await ownerPage.getByRole('button', { name: 'AI Profiles', exact: true }).first().click();
+  await ownerPage.goto(app + '/admin/ai');
   await ownerPage.getByRole('button', { name: /Advanced: Direct Live Tutor Routing/i }).click();
   await ownerPage.locator('#draft-primary-endpoint').selectOption(tempEndpointId);
   await expect(ownerPage.getByText(/Will fail validation: Status is draft/i)).toBeVisible();
 
-  // Safety & Logs
-  await ownerPage.getByRole('button', { name: /Safety & Logs/i }).first().click();
-  await expect(ownerPage.getByText('external_inference_disabled', { exact: true })).toBeVisible();
-  await expect(ownerPage.getByText('Paused', { exact: true }).first()).toBeVisible();
-  await expect(ownerPage.getByText('config.draft.create').first()).toBeVisible();
+  // Safety & Team: Kill switches & Activity Log + audited CSV export
+  await ownerPage.goto(app + '/admin/safety?tab=switches');
+  await expect(ownerPage.getByText(/External AI|external_inference_disabled/i).first()).toBeVisible();
+  await ownerPage.getByRole('tab', { name: /Activity Log/i }).click();
+  await expect(ownerPage.getByRole('button', { name: 'Export CSV' })).toBeVisible();
+  await expect(ownerPage.getByText(/Created Config Draft|config\.draft\.create/i).first()).toBeVisible();
 
   const csvResult = await ownerPage.evaluate(async () => {
     const r = await fetch('/api/admin/ai/audit/export', { method: 'POST', cache: 'no-store' });
@@ -307,12 +307,19 @@ test('/admin/ai live browser control plane enforces RBAC across config_editor, o
   assert.match(csvResult.text, /config\.draft\.create/);
   assert.ok(csvResult.text.includes(revId), 'expected current run revision id in exported audit CSV');
 
-  // Analytics & Users -> Users & Plans: Owner loads audited per-account usage ledger and exports formula-safe usage CSV
-  await ownerPage.getByRole('button', { name: /Analytics & Users/i }).first().click();
-  await ownerPage.getByRole('tab', { name: /Users & Plans/i }).click();
-  await expect(ownerPage.getByRole('button', { name: 'Load Account Usage (Audited)', exact: true })).toBeVisible();
-  await ownerPage.getByRole('button', { name: 'Load Account Usage (Audited)', exact: true }).click();
-  await expect(ownerPage.getByText(/Loaded \d+ account usage record/i)).toBeVisible({ timeout: 10000 });
+  // Owner audited per-account usage ledger API & formula-safe CSV export
+  const usageJsonRes = await ownerPage.evaluate(async () => {
+    const r = await fetch('/api/admin/ai/analytics/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({}),
+    });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  });
+  assert.equal(usageJsonRes.status, 200);
+  assert.ok(Array.isArray(usageJsonRes.body?.items), 'expected items array from owner analytics endpoint');
+
   const usageCsvRes = await ownerPage.evaluate(async () => {
     const r = await fetch('/api/admin/ai/analytics/accounts/export', { method: 'POST', cache: 'no-store' });
     return {

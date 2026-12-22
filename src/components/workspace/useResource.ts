@@ -23,12 +23,18 @@ export function useResource<T>(
   const initialData = cache?.initialData;
   const revalidateTrigger = cache?.revalidateTrigger;
 
+  const usableInitialData =
+    initialData !== undefined &&
+    !(ownerId && cacheKey && workspaceCache.hasBeenInvalidated(ownerId, cacheKey))
+      ? initialData
+      : undefined;
+
   const [value, setValue] = useState<T | undefined>(() => {
     if (ownerId && cacheKey) {
       const hit = workspaceCache.peek<T>(ownerId, cacheKey);
       if (hit) return hit.value;
     }
-    return initialData;
+    return usableInitialData;
   });
   const [error, setError] = useState('');
   const [pending, setPending] = useState<boolean>(() => {
@@ -36,7 +42,7 @@ export function useResource<T>(
       const hit = workspaceCache.peek<T>(ownerId, cacheKey);
       if (hit?.fresh) return false;
     }
-    return initialData === undefined;
+    return usableInitialData === undefined;
   });
   const [revision, setRevision] = useState(0);
   const lastLoadedRef = useRef<{ revision: number; version: number; ownerId?: string }>({
@@ -83,7 +89,9 @@ export function useResource<T>(
           const isFirstSeed = !seededInitialRef.current.seeded;
           seededInitialRef.current = { seeded: true, data: initialData };
           if (isFirstSeed) {
-            workspaceCache.seed(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
+            if (!workspaceCache.hasBeenInvalidated(ownerId, cacheKey)) {
+              workspaceCache.seed(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
+            }
           } else {
             // Fresh server bootstrap arrived (e.g. router.refresh): update cache directly instead of re-fetching.
             workspaceCache.set(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
