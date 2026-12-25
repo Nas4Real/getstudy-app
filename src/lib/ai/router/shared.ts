@@ -5,6 +5,7 @@ import type {
   RouteName,
 } from '../gateway-policy.ts';
 import type {
+  DispatchStageTimings,
   DispatchTutorResult,
   LedgerPort,
 } from '../gateway/types.ts';
@@ -34,7 +35,9 @@ export interface AttemptTelemetry {
   readonly settledInputTokens: number;
   readonly settledOutputTokens: number;
   readonly reportedMicroUsd: bigint | null;
+  readonly settledMicroUsd?: bigint | null;
   readonly reason: string | null;
+  readonly timings?: DispatchStageTimings;
 }
 
 export interface ExecuteRoutedTutorInput {
@@ -95,6 +98,7 @@ export type RoutedTutorResult =
       readonly verification: AcademicVerificationReport;
       readonly canonicalSpans: readonly CanonicalEvidenceSpan[];
       readonly attempts: readonly AttemptTelemetry[];
+      readonly verifyMs?: number;
     }
   | {
       readonly mode: 'fallback_excerpts_only';
@@ -104,6 +108,7 @@ export type RoutedTutorResult =
       readonly fallbackSpans: readonly CanonicalEvidenceSpan[];
       readonly verification?: AcademicVerificationReport;
       readonly attempts: readonly AttemptTelemetry[];
+      readonly verifyMs?: number;
     }
   | {
       readonly mode: 'no_evidence';
@@ -250,6 +255,7 @@ export function toTelemetry(
   endpoint: EndpointApprovalRecord,
   result: DispatchTutorResult,
 ): AttemptTelemetry {
+  const timingsOpt = result.timings ? { timings: result.timings } : {};
   switch (result.status) {
     case 'completed':
     case 'partial':
@@ -266,7 +272,9 @@ export function toTelemetry(
         settledInputTokens: result.settledInputTokens,
         settledOutputTokens: result.settledOutputTokens,
         reportedMicroUsd: result.reportedMicroUsd,
+        ...(result.settledMicroUsd !== undefined ? { settledMicroUsd: result.settledMicroUsd } : {}),
         reason: null,
+        ...timingsOpt,
       };
     case 'fallback_excerpts_only':
       return {
@@ -280,7 +288,9 @@ export function toTelemetry(
         settledInputTokens: result.settledInputTokens,
         settledOutputTokens: result.settledOutputTokens,
         reportedMicroUsd: result.reportedMicroUsd,
+        ...(result.settledMicroUsd !== undefined ? { settledMicroUsd: result.settledMicroUsd } : {}),
         reason: result.reason,
+        ...timingsOpt,
       };
     case 'rate_limited':
       return {
@@ -295,6 +305,7 @@ export function toTelemetry(
         settledOutputTokens: 0,
         reportedMicroUsd: null,
         reason: result.retryAfterSec !== null ? `rate_limited_retry_after_${result.retryAfterSec}` : 'rate_limited',
+        ...timingsOpt,
       };
     case 'provider_failed':
       return {
@@ -309,6 +320,7 @@ export function toTelemetry(
         settledOutputTokens: 0,
         reportedMicroUsd: null,
         reason: `provider_http_${result.httpStatus}`,
+        ...timingsOpt,
       };
     case 'denied':
     case 'uncertain_quarantined':
@@ -324,6 +336,7 @@ export function toTelemetry(
         settledOutputTokens: 0,
         reportedMicroUsd: null,
         reason: result.reason,
+        ...timingsOpt,
       };
   }
 }
@@ -377,6 +390,7 @@ export function finalizeAcademicVerification(args: {
   readonly courseFirst: boolean;
   readonly question: string;
 }): RoutedTutorResult {
+  const verifyStart = performance.now();
   let verification: AcademicVerificationReport;
   try {
     verification = verifyAcademicAnswer(args.dispatchResult.projection, args.canonicalSpans, {
@@ -384,6 +398,7 @@ export function finalizeAcademicVerification(args: {
       question: args.question,
     });
   } catch {
+    const verifyMs = Math.max(0, Math.round((performance.now() - verifyStart) * 100) / 100);
     return {
       mode: 'fallback_excerpts_only',
       reason: 'academic_verification_error',
@@ -391,8 +406,10 @@ export function finalizeAcademicVerification(args: {
       usedBackup: args.usedBackup,
       fallbackSpans: args.canonicalSpans,
       attempts: args.attempts,
+      verifyMs,
     };
   }
+  const verifyMs = Math.max(0, Math.round((performance.now() - verifyStart) * 100) / 100);
 
   if (!verification.passed || verification.status === 'validation_failed') {
     return {
@@ -403,6 +420,7 @@ export function finalizeAcademicVerification(args: {
       fallbackSpans: args.canonicalSpans,
       verification,
       attempts: args.attempts,
+      verifyMs,
     };
   }
 
@@ -426,6 +444,7 @@ export function finalizeAcademicVerification(args: {
     verification,
     canonicalSpans: args.canonicalSpans,
     attempts: args.attempts,
+    verifyMs,
   };
 }
 

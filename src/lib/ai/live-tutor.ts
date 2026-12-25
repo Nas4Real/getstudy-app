@@ -320,6 +320,20 @@ function currentUtcPeriodKey(now: Date = new Date()): string {
   return `${y}-${m}`;
 }
 
+export interface LiveTutorServerTelemetry {
+  readonly routingStateMs: number;
+  readonly reserveMs: number;
+  readonly claimMs: number;
+  readonly providerTtftMs: number;
+  readonly providerGenMs: number;
+  readonly settleMs: number;
+  readonly verifyMs: number;
+  readonly settledMicroUsd: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly attemptCount: number;
+}
+
 export async function runLiveRoutedTutorForAsk(input: {
   readonly question: string;
   readonly userId: string;
@@ -335,6 +349,7 @@ export async function runLiveRoutedTutorForAsk(input: {
   readonly runtimeConfig?: LiveTutorRuntimeConfig;
   readonly serviceRpcClient?: ServiceRoleRpcClient;
   readonly now?: () => Date;
+  readonly onServerTelemetry?: (telemetry: LiveTutorServerTelemetry) => void;
 }): Promise<AskGenerationResult> {
   const cfg = input.runtimeConfig ?? resolveLiveTutorRuntimeConfig();
   if (!cfg.environment) {
@@ -405,13 +420,32 @@ export async function runLiveRoutedTutorForAsk(input: {
   const nowFn = input.now ?? (() => new Date());
   const periodKey = currentUtcPeriodKey(nowFn());
 
+  const routingStart = performance.now();
   const routingState = await loadActiveRoutingState(rpcClient, {
     environment: cfg.environment,
     userId: input.userId,
     periodKey,
   });
+  const routingStateMs = Math.max(0, Math.round((performance.now() - routingStart) * 100) / 100);
 
   if (!routingState) {
+    try {
+      input.onServerTelemetry?.({
+        routingStateMs,
+        reserveMs: 0,
+        claimMs: 0,
+        providerTtftMs: 0,
+        providerGenMs: 0,
+        settleMs: 0,
+        verifyMs: 0,
+        settledMicroUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        attemptCount: 0,
+      });
+    } catch {
+      // Telemetry callbacks must never alter generation behavior.
+    }
     return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
   }
 
@@ -454,6 +488,51 @@ export async function runLiveRoutedTutorForAsk(input: {
     signal: input.signal,
     now: nowFn,
   });
+
+  if (input.onServerTelemetry) {
+    let reserveMs = 0;
+    let claimMs = 0;
+    let providerGenMs = 0;
+    let settleMs = 0;
+    let settledMicroUsdBig = BigInt(0);
+    let inputTokens = 0;
+    let outputTokens = 0;
+    for (const attempt of routed.attempts) {
+      reserveMs += attempt.timings?.reserveMs ?? 0;
+      claimMs += attempt.timings?.claimMs ?? 0;
+      providerGenMs += attempt.timings?.providerGenMs ?? 0;
+      settleMs += attempt.timings?.settleMs ?? 0;
+      const authoritativeMicroUsd =
+        attempt.settledMicroUsd !== undefined && attempt.settledMicroUsd !== null
+          ? attempt.settledMicroUsd
+          : attempt.reportedMicroUsd;
+      if (authoritativeMicroUsd !== null && authoritativeMicroUsd > BigInt(0)) {
+        settledMicroUsdBig += authoritativeMicroUsd;
+      }
+      inputTokens += attempt.settledInputTokens;
+      outputTokens += attempt.settledOutputTokens;
+    }
+    const verifyMs = 'verifyMs' in routed && typeof routed.verifyMs === 'number' ? routed.verifyMs : 0;
+    const settledMicroUsd = Number(settledMicroUsdBig > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : settledMicroUsdBig);
+    try {
+      input.onServerTelemetry({
+        routingStateMs,
+        reserveMs: Math.round(reserveMs * 100) / 100,
+        claimMs: Math.round(claimMs * 100) / 100,
+        // Non-streaming transport completes provider response atomically; TTFT equals providerGenMs until SSE lands.
+        providerTtftMs: Math.round(providerGenMs * 100) / 100,
+        providerGenMs: Math.round(providerGenMs * 100) / 100,
+        settleMs: Math.round(settleMs * 100) / 100,
+        verifyMs: Math.round(verifyMs * 100) / 100,
+        settledMicroUsd,
+        inputTokens,
+        outputTokens,
+        attemptCount: routed.attempts.length,
+      });
+    } catch {
+      // Telemetry callbacks must never alter generation behavior.
+    }
+  }
 
   if (routed.mode === 'generated') {
     const formulaCount = routed.verification.verifiedFormulaCount;

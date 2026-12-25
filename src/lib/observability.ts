@@ -10,6 +10,8 @@ export type StructuredOutcome =
   | 'aborted'
   | 'recovered';
 
+export type TelemetryEntryPoint = 'http' | 'cron' | 'worker' | 'cli';
+
 export interface StructuredEventInput {
   readonly level: LogLevel;
   readonly scope: string;
@@ -21,6 +23,9 @@ export interface StructuredEventInput {
   readonly correlationId?: string;
   readonly queueWaitMs?: number;
   readonly retryCount?: number;
+  readonly entryPoint?: TelemetryEntryPoint;
+  readonly lexicalFallbackReason?: string;
+  readonly stages?: Readonly<Record<string, number>>;
 }
 
 export interface StructuredLogRecord {
@@ -35,12 +40,80 @@ export interface StructuredLogRecord {
   readonly correlationId?: string;
   readonly queueWaitMs?: number;
   readonly retryCount?: number;
+  readonly entryPoint?: TelemetryEntryPoint;
+  readonly lexicalFallbackReason?: string;
+  readonly stages?: Readonly<Record<string, number>>;
 }
 
 const SAFE_TOKEN_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
 const SAFE_CORRELATION_ID_RE = /^[a-f0-9-]{8,64}$/i;
+const SAFE_METRIC_NAME_RE = /^[a-z][a-z0-9._-]{0,63}$/;
+const SAFE_METRIC_TAG_VALUE_RE = /^[a-z0-9/._\[\]:-]{1,64}$/i;
+const UUID_VALUE_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const MAX_QUEUE_WAIT_MS = 86_400_000;
 const MAX_RETRY_COUNT = 1_000;
+const MAX_STAGE_KEYS = 16;
+const ALLOWED_ENTRY_POINTS = new Set<TelemetryEntryPoint>(['http', 'cron', 'worker', 'cli']);
+const ALLOWED_METRIC_TAG_KEYS = new Set<string>([
+  'outcome',
+  'route',
+  'scope',
+  'status_class',
+  'error_code',
+  'stage',
+  'fallback_reason',
+  'intent',
+  'provider',
+  'mode',
+  'entry_point',
+]);
+
+export function sanitizeMetricName(name: string): string | null {
+  if (typeof name !== 'string') return null;
+  const trimmed = name.trim();
+  if (!SAFE_METRIC_NAME_RE.test(trimmed)) return null;
+  if (trimmed.startsWith('vercel.')) return null;
+  return trimmed;
+}
+
+/**
+ * Enforces bounded low-cardinality zero-PII metric tags.
+ * Drops any non-allowlisted key (e.g. userId, email, requestId, correlationId, question)
+ * and any value containing whitespace, `@`, query parameters, or UUIDs.
+ */
+export function sanitizeMetricTags(
+  rawTags?: Readonly<Record<string, string | undefined>>,
+): Record<string, string> | undefined {
+  if (!rawTags || typeof rawTags !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(rawTags)) {
+    if (!ALLOWED_METRIC_TAG_KEYS.has(key)) continue;
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.includes('@') || UUID_VALUE_RE.test(trimmed)) continue;
+    if (!SAFE_METRIC_TAG_VALUE_RE.test(trimmed)) continue;
+    out[key] = trimmed;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeStages(
+  rawStages: Readonly<Record<string, number>> | undefined,
+): Record<string, number> | undefined {
+  if (!rawStages || typeof rawStages !== 'object') return undefined;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(rawStages)) {
+    if (count >= MAX_STAGE_KEYS) break;
+    if (!SAFE_TOKEN_RE.test(key)) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > MAX_QUEUE_WAIT_MS) {
+      continue;
+    }
+    out[key] = Math.round(value * 100) / 100;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
 
 function sanitizeToken(value: string | undefined, fallback: string): string {
   if (!value) return fallback;
@@ -101,6 +174,9 @@ export function buildStructuredLogEvent(
     correlationId?: string;
     queueWaitMs?: number;
     retryCount?: number;
+    entryPoint?: TelemetryEntryPoint;
+    lexicalFallbackReason?: string;
+    stages?: Record<string, number>;
   } = {
     ts: nowIso,
     level: input.level,
@@ -140,6 +216,16 @@ export function buildStructuredLogEvent(
   ) {
     record.retryCount = input.retryCount;
   }
+  if (input.entryPoint && ALLOWED_ENTRY_POINTS.has(input.entryPoint)) {
+    record.entryPoint = input.entryPoint;
+  }
+  if (typeof input.lexicalFallbackReason === 'string' && input.lexicalFallbackReason.trim()) {
+    record.lexicalFallbackReason = sanitizeToken(input.lexicalFallbackReason, 'unknown');
+  }
+  const safeStages = sanitizeStages(input.stages);
+  if (safeStages) {
+    record.stages = safeStages;
+  }
   return record;
 }
 
@@ -173,6 +259,7 @@ export interface ApiTelemetryContext {
   readonly requestId: string;
   readonly setErrorCode: (code: string) => void;
   readonly setOutcome: (outcome: StructuredOutcome) => void;
+  readonly captureError: (error: unknown, errorCode?: string) => void;
 }
 
 function attachRequestIdHeader(response: Response, requestId: string): Response {
@@ -199,16 +286,40 @@ function deriveOutcomeFromStatus(status: number): StructuredOutcome {
   return 'error';
 }
 
+export interface ApiTelemetryOptions {
+  readonly suppressRequestIdOnStatuses?: readonly number[];
+  readonly routeTemplate?: string;
+  readonly entryPoint?: TelemetryEntryPoint;
+  readonly onRecord?: (record: StructuredLogRecord, error?: unknown) => void;
+  readonly onError?: (error: unknown, meta: { readonly scope: string; readonly correlationId: string; readonly errorCode?: string }) => void;
+}
+
 /**
  * Next 16-compatible API route telemetry wrapper supporting both static `(request)`
  * and dynamic `(request, context)` handlers. Uses Web Crypto (`globalThis.crypto`)
  * so it remains safe under containment checks and emits strictly zero-PII RED JSON logs.
+ * Telemetry hook failures are always swallowed so observability can never alter responses.
  */
 export function withApiTelemetry<TContext = { readonly params: Promise<Record<string, unknown>> }>(
   scope: string,
   event: string,
   handler: (request: Request, telemetry: ApiTelemetryContext, context: TContext) => Promise<Response>,
+  options?: ApiTelemetryOptions,
 ): (request: Request, context: TContext) => Promise<Response> {
+  const suppressedStatuses = options?.suppressRequestIdOnStatuses?.length
+    ? new Set(options.suppressRequestIdOnStatuses)
+    : null;
+  const entryPoint = options?.entryPoint ?? 'http';
+
+  const safeNotify = (record: StructuredLogRecord, error?: unknown) => {
+    if (!options?.onRecord) return;
+    try {
+      options.onRecord(record, error);
+    } catch {
+      // Observability hooks must never alter or fail an HTTP response (H13).
+    }
+  };
+
   return async (request: Request, context: TContext): Promise<Response> => {
     const startedAtMs = Date.now();
     const incomingId = request.headers.get('x-request-id') ?? undefined;
@@ -225,6 +336,19 @@ export function withApiTelemetry<TContext = { readonly params: Promise<Record<st
       setOutcome: (outcome: StructuredOutcome) => {
         explicitOutcome = outcome;
       },
+      captureError: (error: unknown, errorCode?: string) => {
+        if (errorCode) explicitErrorCode = errorCode;
+        if (!options?.onError) return;
+        try {
+          options.onError(error, {
+            scope,
+            correlationId: requestId,
+            errorCode: errorCode ?? explicitErrorCode,
+          });
+        } catch {
+          // Observability hooks must never alter or fail an HTTP response (H13).
+        }
+      },
     };
 
     try {
@@ -232,7 +356,7 @@ export function withApiTelemetry<TContext = { readonly params: Promise<Record<st
       const status = response.status;
       const outcome = explicitOutcome ?? deriveOutcomeFromStatus(status);
       const level: LogLevel = status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info';
-      logServerEvent({
+      const record = logServerEvent({
         level,
         scope,
         event,
@@ -241,11 +365,16 @@ export function withApiTelemetry<TContext = { readonly params: Promise<Record<st
         outcome,
         errorCode: explicitErrorCode,
         correlationId: requestId,
+        entryPoint,
       });
+      safeNotify(record);
+      if (suppressedStatuses?.has(status)) {
+        return response;
+      }
       return attachRequestIdHeader(response, requestId);
     } catch (err) {
       const classified = classifyErrorOutcome(err, request.signal);
-      logServerEvent({
+      const record = logServerEvent({
         level: classified.outcome === 'aborted' ? 'info' : 'error',
         scope,
         event,
@@ -254,7 +383,9 @@ export function withApiTelemetry<TContext = { readonly params: Promise<Record<st
         outcome: explicitOutcome ?? classified.outcome,
         errorCode: explicitErrorCode ?? classified.errorCode,
         correlationId: requestId,
+        entryPoint,
       });
+      safeNotify(record, err);
       throw err;
     }
   };

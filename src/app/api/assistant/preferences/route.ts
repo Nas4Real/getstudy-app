@@ -17,6 +17,8 @@ import {
   detectStudentContextFromChat,
   detectStudentContextFromWorkspace,
 } from '@/lib/ai/student-context-detector';
+import { withServerApiTelemetry } from '@/lib/observability-server';
+import type { ApiTelemetryContext } from '@/lib/observability';
 
 export const maxDuration = 10;
 
@@ -36,7 +38,7 @@ function isMissingRpcError(err: { code?: string; message?: string } | null): boo
  * When academicLevelSource is still 'default' and memory is enabled, returns an in-memory
  * workspace/timetable preview plus timetableSubjectCandidateCount without mutating DB state.
  */
-export async function GET(request: Request) {
+async function handleGet(request: Request, telemetry: ApiTelemetryContext) {
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
   try {
     const auth = await requireAuthenticatedStudent(signal);
@@ -76,7 +78,10 @@ export async function GET(request: Request) {
       { preferences, timetableSubjectCandidateCount },
       { headers: NO_STORE_HEADERS },
     );
-  } catch {
+  } catch (err) {
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'assistant_preferences_get_exception');
+    }
     return signal.aborted
       ? toolProblem('request_timeout', 504)
       : toolProblem('temporarily_unavailable', 503);
@@ -86,7 +91,7 @@ export async function GET(request: Request) {
 /**
  * CSRF-protected explicit context detection trigger (called after onboarding uploads save).
  */
-export async function POST(request: Request) {
+async function handlePost(request: Request, telemetry: ApiTelemetryContext) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
@@ -141,14 +146,17 @@ export async function POST(request: Request) {
       },
       { headers: NO_STORE_HEADERS },
     );
-  } catch {
+  } catch (err) {
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'assistant_preferences_post_exception');
+    }
     return signal.aborted
       ? toolProblem('request_timeout', 504)
       : toolProblem('temporarily_unavailable', 503);
   }
 }
 
-export async function PUT(request: Request) {
+async function handlePut(request: Request, telemetry: ApiTelemetryContext) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
@@ -294,14 +302,17 @@ export async function PUT(request: Request) {
       { preferences: normalizeStudentMemoryRow(data) },
       { headers: NO_STORE_HEADERS },
     );
-  } catch {
+  } catch (err) {
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'assistant_preferences_put_exception');
+    }
     return signal.aborted
       ? toolProblem('request_timeout', 504)
       : toolProblem('temporarily_unavailable', 503);
   }
 }
 
-export async function DELETE(request: Request) {
+async function handleDelete(request: Request, telemetry: ApiTelemetryContext) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
@@ -338,9 +349,25 @@ export async function DELETE(request: Request) {
       },
       { headers: NO_STORE_HEADERS },
     );
-  } catch {
+  } catch (err) {
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'assistant_preferences_delete_exception');
+    }
     return signal.aborted
       ? toolProblem('request_timeout', 504)
       : toolProblem('temporarily_unavailable', 503);
   }
 }
+
+export const GET = withServerApiTelemetry('assistant.preferences', 'get_preferences', handleGet, {
+  routeTemplate: '/api/assistant/preferences',
+});
+export const POST = withServerApiTelemetry('assistant.preferences', 'detect_preferences', handlePost, {
+  routeTemplate: '/api/assistant/preferences',
+});
+export const PUT = withServerApiTelemetry('assistant.preferences', 'save_preferences', handlePut, {
+  routeTemplate: '/api/assistant/preferences',
+});
+export const DELETE = withServerApiTelemetry('assistant.preferences', 'clear_preferences', handleDelete, {
+  routeTemplate: '/api/assistant/preferences',
+});

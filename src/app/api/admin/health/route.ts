@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { serverSupabase } from '@/lib/supabase/server';
 import { resolveAdminEnvironment } from '@/lib/admin/loadAdminDashboardData';
-import { withApiTelemetry } from '@/lib/observability';
+import { withServerApiTelemetry } from '@/lib/observability-server';
 import { verifySameOriginIfPresent } from '@/lib/ai/assistant-tools-http';
 
 export const dynamic = 'force-dynamic';
@@ -16,7 +16,7 @@ const NO_STORE_HEADERS = {
  * Enforces ADM-01 zero-oracle boundary: returns 404 for unauthenticated or non-admin callers.
  * Exposes zero secret values (only reachability, single-ping latency, and boolean env presence).
  */
-export const GET = withApiTelemetry('admin.health', 'health_probe', async (request, telemetry) => {
+export const GET = withServerApiTelemetry('admin.health', 'health_probe', async (request, telemetry) => {
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(4000)]);
   let isAdminConfirmed = false;
   try {
@@ -104,11 +104,15 @@ export const GET = withApiTelemetry('admin.health', 'health_probe', async (reque
       },
       { status: 200, headers: NO_STORE_HEADERS },
     );
-  } catch {
+  } catch (err) {
     if (!isAdminConfirmed) {
       return NextResponse.json({ error: 'not_found' }, { status: 404, headers: NO_STORE_HEADERS });
     }
-    telemetry.setErrorCode('admin_health_exception');
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'admin_health_exception');
+    } else {
+      telemetry.setErrorCode('admin_health_exception');
+    }
     return NextResponse.json({ error: 'temporarily_unavailable' }, { status: 503, headers: NO_STORE_HEADERS });
   }
-});
+}, { routeTemplate: '/api/admin/health', suppressRequestIdOn404: true });

@@ -239,7 +239,11 @@ async function settleInterpretedOutcome(
       backupEligible: false,
     };
   }
-  return validateBilledTutorChoice(parsed, receipt, canonicalSpans);
+  const choiceResult = validateBilledTutorChoice(parsed, receipt, canonicalSpans);
+  return {
+    ...choiceResult,
+    ...(settled.settledMicroUsd !== null ? { settledMicroUsd: settled.settledMicroUsd } : {}),
+  };
 }
 
 export async function dispatchTutorViaOpenRouter(
@@ -267,6 +271,7 @@ export async function dispatchTutorViaOpenRouter(
   }
 
   // 1. Atomic ledger reservation BEFORE any network call.
+  const reserveStart = performance.now();
   const reserved = await input.ledger.reserve({
     userId: input.actor.userId,
     runId: input.actor.runId,
@@ -280,25 +285,32 @@ export async function dispatchTutorViaOpenRouter(
     estInputTokens: input.estInputTokens,
     estOutputTokens: input.maxOutputTokens,
   });
+  const reserveMs = Math.max(0, Math.round((performance.now() - reserveStart) * 100) / 100);
   if ('error' in reserved) {
-    return { status: 'denied', reason: reserved.error, backupEligible: false };
+    return { status: 'denied', reason: reserved.error, backupEligible: false, timings: { reserveMs } };
   }
 
   // 2. Claim remote dispatch once, separately from reservation.
   // Ownership is established ONLY by claim(); never settle before claim() so an aborted
   // idempotent replay cannot clobber another worker's live 'sending' or 'settled' attempt.
+  const claimStart = performance.now();
   const claimed = await input.ledger.claim(reserved.attemptId, input.actor.userId);
+  const claimMs = Math.max(0, Math.round((performance.now() - claimStart) * 100) / 100);
   if ('error' in claimed) {
-    return { status: 'denied', reason: claimed.error, backupEligible: false };
+    return { status: 'denied', reason: claimed.error, backupEligible: false, timings: { reserveMs, claimMs } };
   }
   if (input.signal?.aborted) {
-    return settleCancelledBeforeNetwork(input.ledger, reserved.attemptId);
+    const settleStart = performance.now();
+    const cancelled = await settleCancelledBeforeNetwork(input.ledger, reserved.attemptId);
+    const settleMs = Math.max(0, Math.round((performance.now() - settleStart) * 100) / 100);
+    return { ...cancelled, timings: { reserveMs, claimMs, settleMs } };
   }
 
   // 3. Execute transport with bounded timeout/body, then interpret & settle in one place.
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
   const transport = input.transport ?? fetchOpenRouterTransport;
+  const providerStart = performance.now();
   let transportOutcome: OpenRouterTransportOutcome;
   try {
     transportOutcome = await transport.sendChatCompletion({
@@ -312,7 +324,14 @@ export async function dispatchTutorViaOpenRouter(
   } catch {
     transportOutcome = { kind: 'transport_error' };
   }
+  const providerGenMs = Math.max(0, Math.round((performance.now() - providerStart) * 100) / 100);
   const interpreted = interpretOpenRouterTransportOutcome(transportOutcome, input.endpoint.modelRevision);
-  return settleInterpretedOutcome(input.ledger, reserved.attemptId, interpreted, input.canonicalSpans);
+  const settleStart = performance.now();
+  const settledResult = await settleInterpretedOutcome(input.ledger, reserved.attemptId, interpreted, input.canonicalSpans);
+  const settleMs = Math.max(0, Math.round((performance.now() - settleStart) * 100) / 100);
+  return {
+    ...settledResult,
+    timings: { reserveMs, claimMs, providerGenMs, settleMs },
+  };
 }
 

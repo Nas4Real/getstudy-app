@@ -62,6 +62,7 @@ export async function handleAdminStudioApi(
   request: Request,
   action: AdminStudioAction,
   getClient: (signal: AbortSignal) => Promise<StudioRpcClient>,
+  onError?: (error: unknown) => void,
 ): Promise<Response> {
   const startedAt = performance.now();
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
@@ -125,7 +126,14 @@ export async function handleAdminStudioApi(
               : 'invalid',
     });
     return response;
-  } catch {
+  } catch (err) {
+    if (!signal.aborted && onError) {
+      try {
+        onError(err);
+      } catch {
+        // Telemetry hook errors must never alter the zero-oracle response.
+      }
+    }
     logServerEvent({
       level: 'error',
       scope: 'ai.studio',

@@ -6,6 +6,8 @@ import {
   toolProblem,
   verifySameOriginMutation,
 } from '@/lib/ai/assistant-tools-http';
+import { withServerApiTelemetry } from '@/lib/observability-server';
+import type { ApiTelemetryContext } from '@/lib/observability';
 
 export const maxDuration = 10;
 
@@ -30,7 +32,7 @@ function isMissingRpcError(err: { code?: string; message?: string } | null): boo
   );
 }
 
-export async function GET(request: Request) {
+async function handleGet(request: Request, telemetry: ApiTelemetryContext) {
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
   try {
     const auth = await requireAuthenticatedStudent(signal);
@@ -57,14 +59,17 @@ export async function GET(request: Request) {
       },
       { headers: NO_STORE_HEADERS },
     );
-  } catch {
+  } catch (err) {
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'assistant_memory_get_exception');
+    }
     return signal.aborted
       ? toolProblem('request_timeout', 504)
       : toolProblem('temporarily_unavailable', 503);
   }
 }
 
-export async function POST(request: Request) {
+async function handlePost(request: Request, telemetry: ApiTelemetryContext) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
@@ -158,14 +163,17 @@ export async function POST(request: Request) {
       return toolProblem(obj.error, mapProposalRpcErrorStatus(obj.error));
     }
     return Response.json({ item: obj }, { status: 201, headers: NO_STORE_HEADERS });
-  } catch {
+  } catch (err) {
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'assistant_memory_post_exception');
+    }
     return signal.aborted
       ? toolProblem('request_timeout', 504)
       : toolProblem('temporarily_unavailable', 503);
   }
 }
 
-export async function DELETE(request: Request) {
+async function handleDelete(request: Request, telemetry: ApiTelemetryContext) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
@@ -200,9 +208,22 @@ export async function DELETE(request: Request) {
       return toolProblem(obj.error, mapProposalRpcErrorStatus(obj.error));
     }
     return Response.json({ revoked: true, prefKey }, { headers: NO_STORE_HEADERS });
-  } catch {
+  } catch (err) {
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'assistant_memory_delete_exception');
+    }
     return signal.aborted
       ? toolProblem('request_timeout', 504)
       : toolProblem('temporarily_unavailable', 503);
   }
 }
+
+export const GET = withServerApiTelemetry('assistant.memory', 'list_memory', handleGet, {
+  routeTemplate: '/api/assistant/memory',
+});
+export const POST = withServerApiTelemetry('assistant.memory', 'save_memory', handlePost, {
+  routeTemplate: '/api/assistant/memory',
+});
+export const DELETE = withServerApiTelemetry('assistant.memory', 'delete_memory', handleDelete, {
+  routeTemplate: '/api/assistant/memory',
+});

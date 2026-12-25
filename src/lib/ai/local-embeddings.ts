@@ -113,19 +113,52 @@ export function parseRemoteEmbeddingConfig(
   };
 }
 
-export async function getLocalAssistantEmbedding(
+export type EmbeddingFallbackReason =
+  | 'none'
+  | 'empty_question'
+  | 'aborted'
+  | 'unconfigured'
+  | 'timeout'
+  | 'http_error'
+  | 'body_too_large'
+  | 'invalid_response'
+  | 'unavailable';
+
+export interface EmbeddingFetchOutcome {
+  readonly vector: string | undefined;
+  readonly fallbackReason: EmbeddingFallbackReason;
+  readonly durationMs: number;
+  readonly truncated?: boolean;
+}
+
+export async function getLocalAssistantEmbeddingDetailed(
   question: string,
   requestSignal: AbortSignal,
   options: LocalEmbeddingOptions = {},
-): Promise<string | undefined> {
-  if (typeof question !== 'string' || !question.trim() || requestSignal.aborted) {
-    return undefined;
+): Promise<EmbeddingFetchOutcome> {
+  const startedAt = performance.now();
+  const finish = (
+    vector: string | undefined,
+    fallbackReason: EmbeddingFallbackReason,
+    truncated?: boolean,
+  ): EmbeddingFetchOutcome => ({
+    vector,
+    fallbackReason,
+    durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 100) / 100),
+    ...(truncated !== undefined ? { truncated } : {}),
+  });
+
+  if (typeof question !== 'string' || !question.trim()) {
+    return finish(undefined, 'empty_question');
+  }
+  if (requestSignal.aborted) {
+    return finish(undefined, 'aborted');
   }
   const env = options.env ?? process.env;
   const localConfig = parseLocalEmbeddingConfig(env);
   const remoteConfig = localConfig ? null : parseRemoteEmbeddingConfig(env);
   const config = localConfig ?? remoteConfig;
-  if (!config) return undefined;
+  if (!config) return finish(undefined, 'unconfigured');
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const defaultTimeoutMs = remoteConfig ? DEFAULT_REMOTE_TIMEOUT_MS : DEFAULT_LOCAL_TIMEOUT_MS;
@@ -133,6 +166,7 @@ export async function getLocalAssistantEmbedding(
     typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? Math.min(options.timeoutMs, 2000)
       : defaultTimeoutMs;
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
 
   try {
     const response = await fetchImpl(config.endpoint, {
@@ -142,11 +176,13 @@ export async function getLocalAssistantEmbedding(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ question: question.trim() }),
-      signal: AbortSignal.any([requestSignal, AbortSignal.timeout(timeoutMs)]),
+      signal: AbortSignal.any([requestSignal, timeoutSignal]),
       cache: 'no-store',
       redirect: 'error',
     });
-    if (!response.ok || !response.body) return undefined;
+    if (!response.ok || !response.body) {
+      return finish(undefined, 'http_error');
+    }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -159,7 +195,7 @@ export async function getLocalAssistantEmbedding(
         size += value.byteLength;
         if (size > MAX_RESPONSE_BYTES) {
           void reader.cancel().catch(() => {});
-          return undefined;
+          return finish(undefined, 'body_too_large');
         }
         body += decoder.decode(value, { stream: true });
       }
@@ -181,19 +217,39 @@ export async function getLocalAssistantEmbedding(
       parsed.model !== E5_SMALL_SPACE.model ||
       parsed.revision !== E5_SMALL_SPACE.revision
     ) {
-      return undefined;
+      return finish(undefined, 'invalid_response');
     }
     if (parsed.space !== undefined && parsed.space !== EXPECTED_EMBEDDING_SPACE) {
-      return undefined;
+      return finish(undefined, 'invalid_response');
     }
     if (parsed.truncated !== undefined && typeof parsed.truncated !== 'boolean') {
-      return undefined;
+      return finish(undefined, 'invalid_response');
     }
 
     const unit = validateUnitVector(parsed.embedding, E5_SMALL_SPACE);
-    return JSON.stringify(Array.from(unit));
-  } catch {
+    return finish(
+      JSON.stringify(Array.from(unit)),
+      'none',
+      typeof parsed.truncated === 'boolean' ? parsed.truncated : undefined,
+    );
+  } catch (err) {
+    if (requestSignal.aborted) return finish(undefined, 'aborted');
+    if (timeoutSignal.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
+      return finish(undefined, 'timeout');
+    }
+    if (err instanceof SyntaxError) {
+      return finish(undefined, 'invalid_response');
+    }
     // Keyword retrieval remains available whenever the encoder is absent, busy, or timed out.
-    return undefined;
+    return finish(undefined, 'unavailable');
   }
+}
+
+export async function getLocalAssistantEmbedding(
+  question: string,
+  requestSignal: AbortSignal,
+  options: LocalEmbeddingOptions = {},
+): Promise<string | undefined> {
+  const outcome = await getLocalAssistantEmbeddingDetailed(question, requestSignal, options);
+  return outcome.vector;
 }

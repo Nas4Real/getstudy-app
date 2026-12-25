@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { serverSupabase } from '@/lib/supabase/server';
-import { withApiTelemetry } from '@/lib/observability';
+import { withServerApiTelemetry } from '@/lib/observability-server';
 import { verifySameOriginIfPresent } from '@/lib/ai/assistant-tools-http';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +15,7 @@ function isMissingRpcError(err: { code?: string; message?: string } | null): boo
   return err.code === '42883' || err.code === 'PGRST202' || (err.message ?? '').includes('Could not find the function');
 }
 
-export const GET = withApiTelemetry('admin.analytics', 'analytics_snapshot', async (request, telemetry) => {
+export const GET = withServerApiTelemetry('admin.analytics', 'analytics_snapshot', async (request, telemetry) => {
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(4000)]);
   let isAdminConfirmed = false;
   try {
@@ -59,11 +59,15 @@ export const GET = withApiTelemetry('admin.analytics', 'analytics_snapshot', asy
     }
 
     return NextResponse.json({ live: true, migrationRequired: false, ...data }, { status: 200, headers: NO_STORE_HEADERS });
-  } catch {
+  } catch (err) {
     if (!isAdminConfirmed) {
       return NextResponse.json({ error: 'not_found' }, { status: 404, headers: NO_STORE_HEADERS });
     }
-    telemetry.setErrorCode('admin_analytics_exception');
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'admin_analytics_exception');
+    } else {
+      telemetry.setErrorCode('admin_analytics_exception');
+    }
     return NextResponse.json({ error: 'temporarily_unavailable' }, { status: 503, headers: NO_STORE_HEADERS });
   }
-});
+}, { routeTemplate: '/api/admin/analytics', suppressRequestIdOn404: true });

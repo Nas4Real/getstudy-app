@@ -8,6 +8,8 @@ import {
 } from '@/lib/ai/assistant-tools-http';
 import { runChatStudyWorkflow } from '@/lib/ai/chat-study-workflows';
 import type { ChatWorkflowKind, ResolvedTutorLanguage } from '@/lib/ai/chat-intent-router';
+import { withServerApiTelemetry } from '@/lib/observability-server';
+import type { ApiTelemetryContext } from '@/lib/observability';
 
 export const maxDuration = 10;
 
@@ -24,7 +26,7 @@ const ALLOWED_WORKFLOWS = new Set<string>([
  * Backward-compatible thin HTTP wrapper delegating to `src/lib/ai/chat-study-workflows.ts`.
  * In the student UI, workflows now trigger automatically inside `/api/assistant/ask` chat.
  */
-export async function POST(request: Request) {
+async function handlePost(request: Request, telemetry: ApiTelemetryContext) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
@@ -76,8 +78,15 @@ export async function POST(request: Request) {
     return Response.json(result, { status: 200, headers: NO_STORE_HEADERS });
   } catch (err) {
     if (err instanceof AccountProposalError) return toolProblem(err.code, 400);
+    if (!signal.aborted) {
+      telemetry.captureError(err, 'assistant_workflows_exception');
+    }
     return signal.aborted
       ? toolProblem('request_timeout', 504)
       : toolProblem('temporarily_unavailable', 503);
   }
 }
+
+export const POST = withServerApiTelemetry('assistant.workflows', 'run_workflow', handlePost, {
+  routeTemplate: '/api/assistant/workflows',
+});

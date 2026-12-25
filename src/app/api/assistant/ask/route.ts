@@ -2,12 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { after } from 'next/server';
 import { serverSupabase } from '@/lib/supabase/server';
 import { getServiceRoleSupabase } from '@/lib/supabase/service';
-import { getLocalAssistantEmbedding } from '@/lib/ai/local-embeddings';
+import {
+  getLocalAssistantEmbeddingDetailed,
+  type EmbeddingFallbackReason,
+} from '@/lib/ai/local-embeddings';
 import { verifySameOriginIfPresent } from '@/lib/ai/assistant-tools-http';
 import {
   formatConversationalGreeting,
   matchConversationalGreeting,
   runLiveRoutedTutorForAsk,
+  type LiveTutorServerTelemetry,
 } from '@/lib/ai/live-tutor';
 import {
   detectPromptLanguage,
@@ -33,6 +37,11 @@ import {
   type StudentTutorMemory,
 } from '@/lib/ai/personalization';
 import { classifyErrorOutcome, logServerEvent } from '@/lib/observability';
+import {
+  captureServerError,
+  emitServerMetric,
+  statusClassOf,
+} from '@/lib/observability-server';
 import { parseAskInput, retrieveAssistantEvidence } from '@/lib/workspace/assistant';
 
 export const maxDuration = 30;
@@ -132,15 +141,28 @@ export async function POST(request: Request) {
   const readSignal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
   const logAbortOrTimeout = (sig: AbortSignal) => {
     const classified = classifyErrorOutcome(undefined, sig);
+    const durationMs = Math.max(0, Date.now() - startedAtMs);
     logServerEvent({
       level: classified.outcome === 'aborted' ? 'info' : 'error',
       scope: 'assistant.ask',
       event: 'ask_request',
       status: 504,
-      durationMs: Math.max(0, Date.now() - startedAtMs),
+      durationMs,
       outcome: classified.outcome,
       errorCode: classified.errorCode,
       correlationId: requestId,
+      entryPoint: 'http',
+    });
+    emitServerMetric('ai.ask.requests', 1, {
+      scope: 'assistant.ask',
+      route: '/api/assistant/ask',
+      status_class: '5xx',
+      outcome: classified.outcome,
+    });
+    emitServerMetric('ai.ask.duration_ms', durationMs, {
+      scope: 'assistant.ask',
+      route: '/api/assistant/ask',
+      outcome: classified.outcome,
     });
     return problem('request_timeout', 504, { 'X-Request-Id': requestId });
   };
@@ -160,37 +182,59 @@ export async function POST(request: Request) {
   ]);
 
   try {
+    const authStart = performance.now();
     const client = await serverSupabase(signal);
     const { data, error } = await client.auth.getUser();
+    const authMs = Math.max(0, Math.round((performance.now() - authStart) * 100) / 100);
     if (signal.aborted) return logAbortOrTimeout(signal);
     if (error && error.name !== 'AuthSessionMissingError' && ![400, 401, 403].includes(error.status ?? 0)) {
+      const durationMs = Math.max(0, Date.now() - startedAtMs);
       logServerEvent({
         level: 'error',
         scope: 'assistant.ask',
         event: 'ask_request',
         status: 503,
-        durationMs: Math.max(0, Date.now() - startedAtMs),
+        durationMs,
         outcome: 'unavailable',
         errorCode: 'auth_dependency_unavailable',
         correlationId: requestId,
+        entryPoint: 'http',
+        stages: { authMs },
+      });
+      emitServerMetric('ai.ask.requests', 1, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        status_class: '5xx',
+        outcome: 'unavailable',
       });
       return problem('temporarily_unavailable', 503, { 'X-Request-Id': requestId });
     }
     if (!data.user || data.user.is_anonymous) {
+      const durationMs = Math.max(0, Date.now() - startedAtMs);
       logServerEvent({
         level: 'warn',
         scope: 'assistant.ask',
         event: 'ask_request',
         status: 401,
-        durationMs: Math.max(0, Date.now() - startedAtMs),
+        durationMs,
         outcome: 'denied',
         errorCode: 'sign_in_required',
         correlationId: requestId,
+        entryPoint: 'http',
+        stages: { authMs },
+      });
+      emitServerMetric('ai.ask.requests', 1, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        status_class: '4xx',
+        outcome: 'denied',
       });
       return problem('sign_in_required', 401, { 'X-Request-Id': requestId });
     }
 
+    const rateLimitStart = performance.now();
     const { data: wait } = await client.rpc('consume_assistant_query').throwOnError();
+    const rateLimitMs = Math.max(0, Math.round((performance.now() - rateLimitStart) * 100) / 100);
     if (wait > 0) {
       // Non-blocking zero-PII safety telemetry via service_role inside after() (no-op when service key unset)
       scheduleAfterResponse(async () => {
@@ -201,15 +245,24 @@ export async function POST(request: Request) {
           p_route_template: '/api/assistant/ask',
         });
       });
+      const durationMs = Math.max(0, Date.now() - startedAtMs);
       logServerEvent({
         level: 'warn',
         scope: 'assistant.ask',
         event: 'ask_request',
         status: 429,
-        durationMs: Math.max(0, Date.now() - startedAtMs),
+        durationMs,
         outcome: 'denied',
         errorCode: 'rate_limited',
         correlationId: requestId,
+        entryPoint: 'http',
+        stages: { authMs, rateLimitMs },
+      });
+      emitServerMetric('ai.ask.requests', 1, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        status_class: '4xx',
+        outcome: 'denied',
       });
       return problem('rate_limited', 429, { 'Retry-After': String(wait), 'X-Request-Id': requestId });
     }
@@ -218,7 +271,9 @@ export async function POST(request: Request) {
 
     // Load saved student tutor preferences once for auto mode or explicit generation.
     let studentMemory = DEFAULT_STUDENT_TUTOR_MEMORY;
+    let prefsMs = 0;
     if (isAutoMode || input.generate === true) {
+      const prefsStart = performance.now();
       try {
         const { data: prefData } = await client.rpc('get_ai_tutor_preferences');
         if (prefData !== null && prefData !== undefined) {
@@ -227,6 +282,7 @@ export async function POST(request: Request) {
       } catch {
         studentMemory = DEFAULT_STUDENT_TUTOR_MEMORY;
       }
+      prefsMs = Math.max(0, Math.round((performance.now() - prefsStart) * 100) / 100);
     }
 
     // Every-turn synchronous learner signal detection & non-blocking academic context auto-detection
@@ -297,6 +353,34 @@ export async function POST(request: Request) {
       });
     };
 
+    const emitEarlyAskOk = (eventName: string, intentTag: string) => {
+      const durationMs = Math.max(0, Date.now() - startedAtMs);
+      logServerEvent({
+        level: 'info',
+        scope: 'assistant.ask',
+        event: eventName,
+        status: 200,
+        durationMs,
+        outcome: 'ok',
+        correlationId: requestId,
+        entryPoint: 'http',
+        stages: { authMs, rateLimitMs, prefsMs },
+      });
+      emitServerMetric('ai.ask.requests', 1, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        status_class: '2xx',
+        outcome: 'ok',
+        intent: intentTag,
+      });
+      emitServerMetric('ai.ask.duration_ms', durationMs, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        outcome: 'ok',
+        intent: intentTag,
+      });
+    };
+
     // Unified zero-mode routing when Student UI sends `mode: 'auto'`.
     let autoRouteIntent: string = input.generate === true ? 'legacy_generate' : 'legacy_search';
     let autoSuggestedSkill: PedagogicalSkillId | undefined;
@@ -309,15 +393,7 @@ export async function POST(request: Request) {
 
       if (route.intent === 'greeting') {
         const greeting = formatConversationalGreeting(detectedLanguage);
-        logServerEvent({
-          level: 'info',
-          scope: 'assistant.ask',
-          event: 'ask_greeting',
-          status: 200,
-          durationMs: Math.max(0, Date.now() - startedAtMs),
-          outcome: 'ok',
-          correlationId: requestId,
-        });
+        emitEarlyAskOk('ask_greeting', 'greeting');
         return Response.json(
           { status: 'chat', reply: greeting, detectedLanguage },
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
@@ -337,15 +413,7 @@ export async function POST(request: Request) {
           timeZone: input.timeZone,
           idempotencyKey,
         });
-        logServerEvent({
-          level: 'info',
-          scope: 'assistant.ask',
-          event: `ask_workflow_${route.workflowKind}`,
-          status: 200,
-          durationMs: Math.max(0, Date.now() - startedAtMs),
-          outcome: 'ok',
-          correlationId: requestId,
-        });
+        emitEarlyAskOk(`ask_workflow_${route.workflowKind}`, 'workspace_workflow');
         return Response.json(
           {
             ...wfResult,
@@ -375,15 +443,7 @@ export async function POST(request: Request) {
           readKind: route.workspaceReadKind,
           timeZone: resolvedTz,
         });
-        logServerEvent({
-          level: 'info',
-          scope: 'assistant.ask',
-          event: 'ask_workspace_read',
-          status: 200,
-          durationMs: Math.max(0, Date.now() - startedAtMs),
-          outcome: 'ok',
-          correlationId: requestId,
-        });
+        emitEarlyAskOk('ask_workspace_read', 'workspace_read');
         return Response.json(
           {
             ...snapshot,
@@ -405,15 +465,7 @@ export async function POST(request: Request) {
           language: detectedLanguage,
         });
         if (drafted) {
-          logServerEvent({
-            level: 'info',
-            scope: 'assistant.ask',
-            event: 'ask_workspace_action',
-            status: 200,
-            durationMs: Math.max(0, Date.now() - startedAtMs),
-            outcome: 'ok',
-            correlationId: requestId,
-          });
+          emitEarlyAskOk('ask_workspace_action', 'workspace_action');
           return Response.json(
             {
               ...drafted,
@@ -430,6 +482,7 @@ export async function POST(request: Request) {
             : detectedLanguage === 'ar'
               ? 'يمكنني إنشاء مادة أو فصل أو مهمة أو حصة مراجعة أو بطاقة تعليمية لك. أضف العنوان والمادة أو الموعد (مثال: «أضف مادة الفيزياء» أو «أضف فصل المصفوفات في الجبر»).'
               : 'I can draft a subject, chapter, task, revision session, or flashcard for you. Include a title and optional subject or date (e.g., “Add subject Thermodynamics coeff 4” or “Add chapter 3 Integrals in Calculus”).';
+        emitEarlyAskOk('ask_workspace_action_clarify', 'workspace_action');
         return Response.json(
           {
             status: 'chat',
@@ -445,15 +498,7 @@ export async function POST(request: Request) {
       // Legacy explicit generate=true greeting fast-path.
       const greeting = matchConversationalGreeting(input.question, studentMemory.language);
       if (greeting) {
-        logServerEvent({
-          level: 'info',
-          scope: 'assistant.ask',
-          event: 'ask_request',
-          status: 200,
-          durationMs: Math.max(0, Date.now() - startedAtMs),
-          outcome: 'ok',
-          correlationId: requestId,
-        });
+        emitEarlyAskOk('ask_request', 'greeting');
         return Response.json(
           { status: 'chat', reply: greeting },
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
@@ -461,13 +506,30 @@ export async function POST(request: Request) {
       }
     }
 
-    const retrievalStartedAtMs = Date.now();
+    const retrievalStartedAtMs = performance.now();
+    let embedMs = 0;
+    let lexicalFallbackReason: EmbeddingFallbackReason = 'none';
+    let embedCalled = false;
     const response = await retrieveAssistantEvidence(
       client,
       input,
-      (question) => getLocalAssistantEmbedding(question, signal),
+      async (question) => {
+        embedCalled = true;
+        const outcome = await getLocalAssistantEmbeddingDetailed(question, signal);
+        embedMs = Math.round((embedMs + outcome.durationMs) * 100) / 100;
+        lexicalFallbackReason = outcome.fallbackReason;
+        return outcome.vector;
+      },
     );
-    const retrievalMs = Math.max(0, Date.now() - retrievalStartedAtMs);
+    const retrievalTotalMs = Math.max(0, Math.round((performance.now() - retrievalStartedAtMs) * 100) / 100);
+    const retrievalMs = Math.max(0, Math.round((retrievalTotalMs - embedMs) * 100) / 100);
+    if (embedCalled && lexicalFallbackReason !== 'none') {
+      emitServerMetric('ai.ask.lexical_fallback', 1, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        fallback_reason: lexicalFallbackReason,
+      });
+    }
 
     const shouldGenerate =
       response.status === 'evidence' &&
@@ -518,6 +580,7 @@ export async function POST(request: Request) {
       const suggestedMemory = turnSuggestedMemory;
       const autoSavedMemory = turnAutoSavedMemory;
 
+      let serverTutorTelemetry: LiveTutorServerTelemetry | null = null;
       const generation = await runLiveRoutedTutorForAsk({
         question: input.question,
         userId: data.user.id,
@@ -530,9 +593,40 @@ export async function POST(request: Request) {
         idempotencyKey,
         elapsedSecondsBeforeGeneration,
         signal,
+        onServerTelemetry: (t) => {
+          serverTutorTelemetry = t;
+        },
       });
       const generationMs = Math.max(0, Date.now() - generationStartedAtMs);
       const totalMs = Math.max(0, Date.now() - startedAtMs);
+      const t = serverTutorTelemetry as LiveTutorServerTelemetry | null;
+      const routingStateMs = t?.routingStateMs ?? 0;
+      const reserveMs = t?.reserveMs ?? 0;
+      const claimMs = t?.claimMs ?? 0;
+      const providerTtftMs = t?.providerTtftMs ?? 0;
+      const providerGenMs = t?.providerGenMs ?? 0;
+      const settleMs = t?.settleMs ?? 0;
+      const verifyMs = t?.verifyMs ?? 0;
+      const settledMicroUsd = t?.settledMicroUsd ?? 0;
+      const outputTokens = t?.outputTokens ?? 0;
+      const tokensPerSec =
+        outputTokens > 0 && providerGenMs > 0
+          ? Math.min(10_000, Math.round((outputTokens * 1000) / providerGenMs))
+          : 0;
+      const stageTimings = {
+        authMs,
+        rateLimitMs,
+        prefsMs,
+        embedMs,
+        retrievalMs,
+        routingStateMs,
+        reserveMs,
+        claimMs,
+        providerTtftMs,
+        providerGenMs,
+        settleMs,
+        verifyMs,
+      };
       const stageOutcome =
         generation.mode === 'generated'
           ? generation.usedBackup
@@ -546,15 +640,27 @@ export async function POST(request: Request) {
         await serviceClient.rpc('record_ai_run_stage_metric', {
           p_owner_id: data.user.id,
           p_profile_id: 'affordable',
-          p_ttft_ms: Math.min(totalMs, retrievalMs + Math.round(generationMs * 0.25)),
+          p_ttft_ms: Math.min(
+            totalMs,
+            Math.round(authMs + rateLimitMs + prefsMs + embedMs + retrievalMs + routingStateMs + reserveMs + claimMs + providerTtftMs),
+          ),
           p_total_ms: totalMs,
-          p_tokens_per_sec: 0,
+          p_tokens_per_sec: tokensPerSec,
           p_outcome: stageOutcome,
           p_failure_code: generation.mode === 'fallback_excerpts_only' ? generation.reason : undefined,
-          p_total_micro_usd: 0,
+          p_total_micro_usd: settledMicroUsd,
           p_stages: [
+            { stage: 'auth', ms: authMs, ok: true },
+            { stage: 'rate_limit', ms: rateLimitMs, ok: true },
+            { stage: 'prefs', ms: prefsMs, ok: true },
+            { stage: 'embed', ms: embedMs, ok: lexicalFallbackReason === 'none' },
             { stage: 'retrieve', ms: retrievalMs, ok: true },
-            { stage: 'generate_verify', ms: generationMs, ok: generation.mode === 'generated' },
+            { stage: 'routing_state', ms: routingStateMs, ok: true },
+            { stage: 'reserve', ms: reserveMs, ok: true },
+            { stage: 'claim', ms: claimMs, ok: true },
+            { stage: 'provider_gen', ms: providerGenMs, ok: generation.mode === 'generated' },
+            { stage: 'settle', ms: settleMs, ok: true },
+            { stage: 'verify', ms: verifyMs, ok: generation.mode === 'generated' },
           ],
         });
       });
@@ -564,10 +670,20 @@ export async function POST(request: Request) {
           scope: 'assistant.ask',
           event: 'ask_request',
           status: 422,
-          durationMs: Math.max(0, Date.now() - startedAtMs),
+          durationMs: totalMs,
           outcome: 'invalid',
           errorCode: 'idempotency_payload_mismatch',
           correlationId: requestId,
+          entryPoint: 'http',
+          lexicalFallbackReason,
+          stages: stageTimings,
+        });
+        emitServerMetric('ai.ask.requests', 1, {
+          scope: 'assistant.ask',
+          route: '/api/assistant/ask',
+          status_class: '4xx',
+          outcome: 'invalid',
+          mode: generation.mode,
         });
         return problem('idempotency_payload_mismatch', 422, { 'X-Request-Id': requestId });
       }
@@ -576,9 +692,38 @@ export async function POST(request: Request) {
         scope: 'assistant.ask',
         event: isAutoMode ? 'ask_course_tutor' : 'ask_request',
         status: 200,
-        durationMs: Math.max(0, Date.now() - startedAtMs),
+        durationMs: totalMs,
         outcome: 'ok',
         correlationId: requestId,
+        entryPoint: 'http',
+        lexicalFallbackReason,
+        stages: stageTimings,
+      });
+      emitServerMetric('ai.ask.requests', 1, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        status_class: '2xx',
+        outcome: 'ok',
+        mode: generation.mode,
+        intent: autoRouteIntent,
+      });
+      emitServerMetric('ai.ask.duration_ms', totalMs, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        outcome: 'ok',
+        mode: generation.mode,
+      });
+      if (generationMs > 0) {
+        emitServerMetric('ai.ask.stage_duration_ms', generationMs, {
+          scope: 'assistant.ask',
+          route: '/api/assistant/ask',
+          stage: 'generate_verify',
+        });
+      }
+      emitServerMetric('ai.ask.stage_duration_ms', retrievalTotalMs, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        stage: 'retrieve',
       });
       return Response.json(
         {
@@ -601,14 +746,31 @@ export async function POST(request: Request) {
       await persistLearnerSignalIfAny(null);
     }
 
+    const totalMs = Math.max(0, Date.now() - startedAtMs);
     logServerEvent({
       level: 'info',
       scope: 'assistant.ask',
       event: isAutoMode ? `ask_${autoRouteIntent}` : 'ask_request',
       status: 200,
-      durationMs: Math.max(0, Date.now() - startedAtMs),
+      durationMs: totalMs,
       outcome: 'ok',
       correlationId: requestId,
+      entryPoint: 'http',
+      lexicalFallbackReason,
+      stages: { authMs, rateLimitMs, prefsMs, embedMs, retrievalMs },
+    });
+    emitServerMetric('ai.ask.requests', 1, {
+      scope: 'assistant.ask',
+      route: '/api/assistant/ask',
+      status_class: '2xx',
+      outcome: 'ok',
+      intent: autoRouteIntent,
+    });
+    emitServerMetric('ai.ask.duration_ms', totalMs, {
+      scope: 'assistant.ask',
+      route: '/api/assistant/ask',
+      outcome: 'ok',
+      intent: autoRouteIntent,
     });
     return Response.json(
       isAutoMode
@@ -622,19 +784,41 @@ export async function POST(request: Request) {
       { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
     );
   } catch (err) {
+    const status = signal.aborted ? 504 : 503;
     const code = signal.aborted ? 'request_timeout' : 'temporarily_unavailable';
     const classified = classifyErrorOutcome(err, signal);
+    const totalMs = Math.max(0, Date.now() - startedAtMs);
     // Zero-PII structured correlation telemetry (never log question text or raw DB errors).
     logServerEvent({
       level: classified.outcome === 'aborted' ? 'info' : 'error',
       scope: 'assistant.ask',
       event: 'ask_request',
-      status: signal.aborted ? 504 : 503,
-      durationMs: Math.max(0, Date.now() - startedAtMs),
+      status,
+      durationMs: totalMs,
       outcome: classified.outcome,
       errorCode: classified.errorCode,
       correlationId: requestId,
+      entryPoint: 'http',
     });
-    return problem(code, signal.aborted ? 504 : 503, { 'X-Request-Id': requestId });
+    emitServerMetric('ai.ask.requests', 1, {
+      scope: 'assistant.ask',
+      route: '/api/assistant/ask',
+      status_class: statusClassOf(status),
+      outcome: classified.outcome,
+    });
+    emitServerMetric('ai.ask.duration_ms', totalMs, {
+      scope: 'assistant.ask',
+      route: '/api/assistant/ask',
+      outcome: classified.outcome,
+    });
+    if (classified.outcome !== 'aborted') {
+      captureServerError(err, {
+        scope: 'assistant.ask',
+        routeTemplate: '/api/assistant/ask',
+        correlationId: requestId,
+        errorCode: classified.errorCode,
+      });
+    }
+    return problem(code, status, { 'X-Request-Id': requestId });
   }
 }

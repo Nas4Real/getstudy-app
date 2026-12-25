@@ -190,6 +190,13 @@ export interface DispatchTutorInput {
   readonly now: Date;
 }
 
+export interface DispatchStageTimings {
+  readonly reserveMs?: number;
+  readonly claimMs?: number;
+  readonly providerGenMs?: number;
+  readonly settleMs?: number;
+}
+
 export type DispatchTutorResult =
   | {
       readonly status: 'completed' | 'partial' | 'no_evidence' | 'insufficient_evidence';
@@ -198,6 +205,8 @@ export type DispatchTutorResult =
       readonly settledInputTokens: number;
       readonly settledOutputTokens: number;
       readonly reportedMicroUsd: bigint | null;
+      readonly settledMicroUsd?: bigint | null;
+      readonly timings?: DispatchStageTimings;
     }
   | {
       readonly status: 'fallback_excerpts_only';
@@ -207,28 +216,34 @@ export type DispatchTutorResult =
       readonly settledInputTokens: number;
       readonly settledOutputTokens: number;
       readonly reportedMicroUsd: bigint | null;
+      readonly settledMicroUsd?: bigint | null;
       readonly reasoningStarved?: boolean;
+      readonly timings?: DispatchStageTimings;
     }
   | {
       readonly status: 'denied';
       readonly reason: string;
       readonly backupEligible: false;
+      readonly timings?: DispatchStageTimings;
     }
   | {
       readonly status: 'rate_limited';
       readonly httpStatus: number;
       readonly retryAfterSec: number | null;
       readonly backupEligible: false;
+      readonly timings?: DispatchStageTimings;
     }
   | {
       readonly status: 'provider_failed';
       readonly httpStatus: number;
       readonly backupEligible: boolean;
+      readonly timings?: DispatchStageTimings;
     }
   | {
       readonly status: 'uncertain_quarantined';
       readonly reason: string;
       readonly backupEligible: false;
+      readonly timings?: DispatchStageTimings;
     };
 
 export class OpenRouterGatewayError extends Error {

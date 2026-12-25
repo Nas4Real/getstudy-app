@@ -316,7 +316,10 @@ export function parseRetryAfterHeader(raw: string | null, nowMs: number): number
 export async function settleLedgerOrFail(
   ledger: LedgerPort,
   payload: LedgerSettleInput,
-): Promise<{ readonly ok: true; readonly backupAuthorized: boolean } | { readonly ok: false; readonly error: string }> {
+): Promise<
+  | { readonly ok: true; readonly backupAuthorized: boolean; readonly settledMicroUsd: bigint | null }
+  | { readonly ok: false; readonly error: string }
+> {
   const res = await ledger.settle(payload);
   if (!res || typeof res !== 'object') {
     return { ok: false, error: 'empty_settle_response' };
@@ -324,7 +327,8 @@ export async function settleLedgerOrFail(
   if ('error' in res && typeof res.error === 'string' && res.error.length > 0) {
     return { ok: false, error: res.error };
   }
-  return { ok: true, backupAuthorized: res.backupAuthorized !== false };
+  const settledMicroUsd = typeof res.settledMicroUsd === 'bigint' ? res.settledMicroUsd : null;
+  return { ok: true, backupAuthorized: res.backupAuthorized !== false, settledMicroUsd };
 }
 
 export async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
