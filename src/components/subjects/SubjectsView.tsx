@@ -26,6 +26,7 @@ import { useWorkspace } from '../workspace/WorkspaceContext';
 import { CurriculumPagination } from './CurriculumChapters';
 import { SubjectTableRow } from './SubjectTableRow';
 import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
+import { NotificationBell } from '../notifications/NotificationBell';
 
 export type CurriculumSummaryMap = Awaited<ReturnType<typeof readCurriculumSummaries>>;
 export type CurriculumSummaryEntry = CurriculumSummaryMap extends Map<string, infer V> ? readonly [string, V] : never;
@@ -41,6 +42,7 @@ interface SubjectsViewProps {
   onAddSubject: (subject: Omit<SubjectData, 'id' | 'chapters'>) => Promise<void>;
   onAddChapter: (subjectId: string, chapter: Omit<ChapterData, 'id'>) => Promise<void>;
   onUpdateLevel: (chapterId: string, level: ChapterLevel) => Promise<void>;
+  onDeleteChapter?: (chapterId: string) => Promise<void>;
   startNewSubject?: boolean;
   onOpenNewSession?: (prefill: { title: string; subjectId: string }) => void;
   initialOverview?: InitialCurriculumOverview;
@@ -134,7 +136,7 @@ const parseSearchQueryFromUrl = (p: SearchParamReader): string => {
 };
 
 export const SubjectsView: React.FC<SubjectsViewProps> = ({
-  subjects, onAddSubject, onAddChapter, onUpdateLevel, startNewSubject, onOpenNewSession, initialOverview,
+  subjects, onAddSubject, onAddChapter, onUpdateLevel, onDeleteChapter, startNewSubject, onOpenNewSession, initialOverview,
 }) => {
   const { user } = useWorkspace();
   const searchParams = useSearchParams();
@@ -239,6 +241,19 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
         : current);
     } catch (cause) {
       setWriteError(cause instanceof Error ? cause.message : 'Could not change chapter mastery.');
+    }
+  }
+
+  async function handleDeleteChapter(subjectId: string, chapterId: string) {
+    if (!onDeleteChapter) return;
+    setActiveDropdownChapterId(null);
+    setWriteError('');
+    try {
+      await onDeleteChapter(chapterId);
+      setSelectedChapterDetails((current) => (current?.chapter.id === chapterId ? null : current));
+      updateUrlParam('modal', null);
+    } finally {
+      refreshCurriculum(subjectId);
     }
   }
 
@@ -532,7 +547,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
       className="flex flex-col h-full w-full bg-black text-white relative overflow-hidden"
     >
       {/* Header — Obsidian design system matched to Tasks & Documents */}
-      <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20">
+      <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-30">
         <div className="min-w-0">
           <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
             Subjects
@@ -544,6 +559,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 sm:gap-3 w-full sm:w-auto justify-end shrink-0">
+          <NotificationBell />
           <button
             type="button" id="cta-new-chapter" disabled={!canAddChapter}
             onClick={() => {
@@ -573,22 +589,22 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
         {writeError && <p role="alert" className="text-rose-300">{writeError}</p>}
         {overview.error && <p role="alert" className="text-rose-300">Could not load the curriculum. <button onClick={overview.refresh} className="underline">Retry</button></p>}
         {subjects.length === 0 ? (
-          <div className="shrink-0 py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto">
-            <div className="w-16 h-16 rounded-2xl bg-[#050507] border border-white/[0.12] flex items-center justify-center text-white/80 mb-5">
-              <BookOpen className="w-8 h-8" aria-hidden="true" />
+          <div className="shrink-0 py-16 sm:py-20 px-6 text-center flex flex-col items-center justify-center max-w-md mx-auto">
+            <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+              <BookOpen className="w-6 h-6" aria-hidden="true" />
             </div>
-            <h2 className="text-xl font-bold text-white tracking-tight mb-2">
+            <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2.5">
               No subjects added yet
             </h2>
-            <p className="text-[15px] text-white/55 leading-relaxed mb-6">
+            <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md leading-relaxed mb-7">
               Add your courses and chapters to organize your syllabus.
             </p>
             <button
               type="button"
               onClick={() => setIsNewSubjectModalOpen(true)}
-              className={`px-6 py-3 rounded-full bg-white hover:bg-white/90 text-black font-bold text-[15px] transition-colors inline-flex items-center gap-2 cursor-pointer ${FOCUS_RING}`}
+              className={`px-7 py-3 rounded-full bg-white hover:bg-zinc-200 text-black font-bold text-[15px] sm:text-base transition-all shadow-md inline-flex items-center gap-2 cursor-pointer active:scale-95 ${FOCUS_RING}`}
             >
-              <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
+              <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
               <span>Add First Subject</span>
             </button>
           </div>
@@ -942,17 +958,20 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
               </div>
 
               {overviewLoading ? <div role="status" className="p-4 text-zinc-400">{!overview.error && 'Loading curriculum…'}</div> : !visibleSubjects.length ? (
-                <div className="px-6 py-16 text-center rounded-b-2xl">
-                  <p className="text-[16px] font-bold text-white mb-1.5">
+                <div className="px-6 py-16 text-center rounded-b-2xl flex flex-col items-center justify-center">
+                  <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+                    <Search className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <p className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2.5">
                     No matching courses or chapters
                   </p>
-                  <p className="text-[14.5px] text-white/55 mb-5">
+                  <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md leading-relaxed mb-7">
                     Clear your search or active filters to view all courses.
                   </p>
                   <button
                     type="button"
                     onClick={resetAllFilters}
-                    className={`px-5 py-2.5 rounded-full bg-[#000000] border border-white/[0.16] hover:border-white/30 text-[14px] font-bold text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                    className={`px-7 py-3 rounded-full bg-white hover:bg-zinc-200 text-black text-[15px] sm:text-base font-bold transition-all shadow-md cursor-pointer active:scale-95 ${FOCUS_RING}`}
                   >
                     Reset Filters
                   </button>
@@ -1061,6 +1080,11 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
             subjectId: sub.id,
           });
         }}
+        onDelete={
+          onDeleteChapter && selectedChapterDetails
+            ? () => handleDeleteChapter(selectedChapterDetails.subject.id, selectedChapterDetails.chapter.id)
+            : undefined
+        }
       />}
       </Suspense>
     </div>

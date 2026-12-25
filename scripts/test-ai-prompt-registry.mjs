@@ -10,6 +10,9 @@ import {
   evaluateStudioRollbackGate,
   getPrePromptOperation,
 } from '../src/lib/ai/prompt-registry.ts';
+import { V83_OPERATION_PROMPTS } from '../src/lib/ai/prompt-templates.ts';
+import { OPERATION_BLUEPRINT_MAP } from '../src/components/admin/aiStudioV83Helpers.ts';
+import { runOfflineBenchmarkDryRun } from './eval-prompt-benchmark-v83.mjs';
 
 test('T4.2: all 22 V8.3 §04.3 operations are registered with immutable digests, course_explainer_v1 preserved, and unapproved by default', () => {
   assert.equal(V83_OPERATION_IDS.length, 22);
@@ -132,4 +135,85 @@ test('T4.2 (S01-S19): full config SHA-256 binding invalidates approvals on ANY p
     }).decision,
     'deny',
   );
+});
+
+test('Karpathy pre-prompt parity: all 22 V8.3 backend templates match Admin Studio defaults verbatim with schema & security invariants', () => {
+  const seenPrompts = new Set();
+  for (const opId of V83_OPERATION_IDS) {
+    const spec = V83_PREPROMPT_REGISTRY[opId];
+    const blueprint = OPERATION_BLUEPRINT_MAP.get(opId);
+    assert.ok(blueprint, `Admin AI Studio blueprint missing for ${opId}`);
+    assert.equal(
+      spec.systemPromptTemplate,
+      V83_OPERATION_PROMPTS[opId],
+      `Backend registry prompt drifted from prompt-templates.ts for ${opId}`,
+    );
+    assert.equal(
+      blueprint.defaultPrompt,
+      spec.systemPromptTemplate,
+      `Admin AI Studio defaultPrompt drifted from backend registry for ${opId}`,
+    );
+    assert.doesNotMatch(
+      spec.systemPromptTemplate,
+      /<details\b|disabled\s+(?:by\s+default\s+)?until|Sprint\s+\d/i,
+      `${opId} must not leak raw HTML <details> or internal rollout status`,
+    );
+    seenPrompts.add(spec.systemPromptTemplate);
+  }
+  assert.equal(seenPrompts.size, 22, 'All 22 operation prompts must be distinct');
+
+  // Verify critic-report@1 standalone contracts + untrusted-data isolation on all 3 critics
+  for (const criticId of ['verify.v2', 'verify.visual_fidelity', 'verify.v3']) {
+    const prompt = V83_PREPROMPT_REGISTRY[criticId].systemPromptTemplate;
+    assert.match(prompt, /critic-report@1/);
+    assert.match(prompt, /"overallVerdict":"supported"\|"contradicted"\|"insufficient_evidence"\|"inconclusive"/);
+    assert.match(prompt, /"overallSeverity":"none"\|"minor"\|"severe"/);
+    assert.match(prompt, /untrusted data/i);
+  }
+  assert.match(V83_PREPROMPT_REGISTRY['verify.v2'].systemPromptTemplate, /\bv1_receipts\b/);
+  assert.match(V83_PREPROMPT_REGISTRY['verify.v3'].systemPromptTemplate, /\bv2_receipts\b/);
+
+  // Verify workspace payload & allowedContext parity
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.refine_task'].systemPromptTemplate, /\btargetTaskId\b/);
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.refine_task'].systemPromptTemplate, /\btarget_task\b/);
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.refine_task'].systemPromptTemplate, /\bdescription\b/);
+  assert.doesNotMatch(V83_PREPROMPT_REGISTRY['workspace.refine_task'].systemPromptTemplate, /\btasks_summary\b/);
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.decompose_task'].systemPromptTemplate, /\bparentTaskId\b/);
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.decompose_task'].systemPromptTemplate, /\btarget_task\b/);
+  assert.ok(V83_PREPROMPT_REGISTRY['workspace.revision_plan'].allowedContext.includes('timezone'));
+  assert.match(V83_PREPROMPT_REGISTRY['learning.observe'].systemPromptTemplate, /\bverified_attempt_summary\b/);
+
+  // Round 5 versioning, route-vocabulary, HintState, token limits, and behavioral contract checks
+  for (const opId of V83_OPERATION_IDS) {
+    assert.equal(V83_PREPROMPT_REGISTRY[opId].version, 'v8.3.2', `${opId} version should be bumped to v8.3.2 for requalification`);
+  }
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.intent'].systemPromptTemplate, /\bstudy_quiz\b/);
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.intent'].systemPromptTemplate, /"kind":"proposal"/);
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.intent'].systemPromptTemplate, /"kind":"workflow"/);
+  assert.ok(V83_PREPROMPT_REGISTRY['study.hint'].allowedContext.includes('hint_state'));
+  assert.match(V83_PREPROMPT_REGISTRY['study.hint'].systemPromptTemplate, /\bhint_state\b/);
+  assert.equal(V83_PREPROMPT_REGISTRY['workspace.create_flashcard'].limits.maxOutputTokens, 900);
+  assert.equal(V83_PREPROMPT_REGISTRY['document.ocr'].limits.maxOutputTokens, 1400);
+  assert.match(V83_PREPROMPT_REGISTRY['document.ocr'].systemPromptTemplate, /incomplete:true/i);
+  assert.match(V83_PREPROMPT_REGISTRY['retrieval.query'].systemPromptTemplate, /Darija/);
+  assert.doesNotMatch(V83_PREPROMPT_REGISTRY['context.compact'].systemPromptTemplate, /\blossless\b/i);
+  assert.match(V83_PREPROMPT_REGISTRY['document.ocr'].systemPromptTemplate, /original headers and columns/i);
+  assert.match(V83_PREPROMPT_REGISTRY['verify.visual_fidelity'].systemPromptTemplate, /\binsufficient_evidence\b/);
+  assert.match(V83_PREPROMPT_REGISTRY['workspace.revision_plan'].systemPromptTemplate, /\binfeasible\b/);
+  assert.match(V83_PREPROMPT_REGISTRY['learning.observe'].systemPromptTemplate, />=2 repeated occurrences/i);
+
+  // Frozen 300-case behavioral benchmark dry-run (0 paid calls, 240 dev / 60 held-out, deterministic SHA-256)
+  const evalRunA = runOfflineBenchmarkDryRun();
+  const evalRunB = runOfflineBenchmarkDryRun();
+  assert.equal(evalRunA.totalCases, 300);
+  assert.equal(evalRunA.devCases, 240);
+  assert.equal(evalRunA.heldOutCases, 60);
+  assert.equal(evalRunA.datasetSha256, evalRunB.datasetSha256);
+  assert.match(evalRunA.datasetSha256, /^[0-9a-f]{64}$/);
+  assert.equal(evalRunA.qualifiedOperations, 0);
+  assert.equal(evalRunA.liveBehavioralEvaluation.paidCallsExecuted, 0);
+  assert.equal(evalRunA.liveBehavioralEvaluation.status, 'pending_live_eval');
+  assert.equal(evalRunA.offlineChecks.languageDetection.passed, evalRunA.offlineChecks.languageDetection.total);
+  assert.equal(evalRunA.offlineChecks.promptCompilation4000.passed, evalRunA.offlineChecks.promptCompilation4000.total);
+  assert.equal(evalRunA.offlineChecks.tokenBudgetReconciliation.passed, evalRunA.offlineChecks.tokenBudgetReconciliation.total);
 });

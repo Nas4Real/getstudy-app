@@ -23,6 +23,8 @@ export interface VerifiedCitation {
 }
 
 export interface ValidatedTextBlock {
+  readonly id?: string;
+  readonly derivedFrom?: readonly string[];
   readonly type: 'text_block';
   readonly provenance: ClaimProvenance;
   readonly text: string;
@@ -31,6 +33,8 @@ export interface ValidatedTextBlock {
 }
 
 export interface ValidatedFormulaBlock {
+  readonly id?: string;
+  readonly derivedFrom?: readonly string[];
   readonly type: 'formula_block';
   readonly provenance: Exclude<ClaimProvenance, 'account_receipt'>;
   readonly latex: string;
@@ -40,6 +44,8 @@ export interface ValidatedFormulaBlock {
 }
 
 export interface ValidatedStepsBlock {
+  readonly id?: string;
+  readonly derivedFrom?: readonly string[];
   readonly type: 'steps_block';
   readonly provenance: Exclude<ClaimProvenance, 'account_receipt'>;
   readonly steps: readonly string[];
@@ -48,6 +54,8 @@ export interface ValidatedStepsBlock {
 }
 
 export interface ValidatedCalloutBlock {
+  readonly id?: string;
+  readonly derivedFrom?: readonly string[];
   readonly type: 'callout_block';
   readonly provenance: ClaimProvenance;
   readonly variant: CalloutVariant;

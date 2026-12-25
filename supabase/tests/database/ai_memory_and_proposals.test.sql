@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(73);
+select plan(100);
 
 -- Seed two isolated students, an anonymous user, live/expired sessions, and owned subjects
 insert into auth.users (id, created_at, is_anonymous) values
@@ -821,6 +821,373 @@ select is(
   public.disable_ai_memory_privacy()->>'status',
   'disabled',
   'T5.5/T5.6: student disable_ai_memory_privacy succeeds even under account_ai_paused kill switch'
+);
+
+-- Phase 2 Seam 7: Memory v2 profile, scoped learning memory RPCs, privacy_enabled trigger, and dual-table Clear All
+reset role;
+update course_ai.account_quotas
+   set ai_paused = false
+ where user_id = '1a111111-1111-4111-8111-111111111111';
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+
+select is(
+  public.save_ai_tutor_preferences('en', 'standard', true, '', '')->>'error',
+  'memory_disabled',
+  'Seam 7: save_ai_tutor_preferences fails closed while memory_enabled is false'
+);
+select throws_ok(
+  $$insert into public.ai_tutor_preferences (language, depth, course_first) values ('en', 'concise', true)$$,
+  '42501',
+  null,
+  'Seam 7: direct table insert into ai_tutor_preferences fails closed while memory_enabled is false'
+);
+select is(
+  (public.set_student_memory_enabled(true)->>'memoryEnabled')::boolean,
+  true,
+  'Seam 7: student can explicitly re-enable AI memory'
+);
+select is(
+  public.save_ai_tutor_profile_v2('prepa', 'guided_hints', array['show_all_steps','verify_units_and_domain'], true)->>'teachingMode',
+  'guided_hints',
+  'Seam 7: save_ai_tutor_profile_v2 persists structured Teaching Profile'
+);
+select is(
+  public.save_student_scoped_memory('analyse:eigenvalues', 'Struggles with diagonalization proofs', '3a111111-1111-4111-8111-111111111111', 'Analyse')->>'status',
+  'saved',
+  'Seam 7: save_student_scoped_memory saves owner-scoped subject learning note'
+);
+select is(
+  public.save_student_scoped_memory('other:secret', 'Cross tenant attempt', '4b222222-2222-4222-8222-222222222222', 'OtherSecret')->>'error',
+  'subject_not_found',
+  'Seam 7: save_student_scoped_memory rejects foreign subjectId'
+);
+select is(
+  (public.clear_ai_tutor_preferences()->>'cleared')::boolean,
+  true,
+  'Seam 7: clear_ai_tutor_preferences succeeds after Memory v2 writes'
+);
+select is(
+  jsonb_array_length(public.list_student_scoped_memory()->'items'),
+  0,
+  'Seam 7: clear_ai_tutor_preferences purges course_ai.scoped_preferences cleanly'
+);
+
+-- 11. Autonomous context provenance, spoof-protection trigger, anti-resurrection, & curriculum proposals
+select throws_ok(
+  $$insert into public.ai_tutor_preferences (language, depth, course_first, academic_level_source) values ('fr', 'standard', true, 'auto_detected')$$,
+  '42501',
+  null,
+  'Pillar A: direct PostgREST INSERT spoofing academic_level_source fails closed'
+);
+
+select is(
+  public.apply_detected_student_context(
+    'prepa',
+    '2MP1',
+    'timetable',
+    0.85,
+    (public.get_ai_tutor_preferences()->>'privacyEpoch')::bigint,
+    'doc:tt-test:v1'
+  )->>'academicLevelSource',
+  'auto_detected',
+  'Pillar A: apply_detected_student_context persists auto_detected provenance at live epoch'
+);
+
+select throws_ok(
+  $$update public.ai_tutor_preferences set detected_track = 'SPOOFED' where owner_id = '1a111111-1111-4111-8111-111111111111'$$,
+  '42501',
+  null,
+  'Pillar A: direct PostgREST UPDATE spoofing detected_track fails closed'
+);
+
+select is(
+  public.apply_detected_student_context(
+    'licence',
+    'L2',
+    'subjects',
+    0.70,
+    (public.get_ai_tutor_preferences()->>'privacyEpoch')::bigint,
+    'subjects:abc'
+  )->>'skipped',
+  'lower_confidence',
+  'Pillar A: lower confidence detection never downgrades higher confidence detection'
+);
+
+select is(
+  public.apply_detected_student_context(
+    'master',
+    'M1',
+    'chat',
+    0.95,
+    0,
+    'chat:stale-epoch'
+  )->>'skipped',
+  'privacy_epoch_mismatch',
+  'Pillar A: stale privacy_epoch fails closed on apply_detected_student_context'
+);
+
+select is(
+  public.save_ai_tutor_profile_v2('ingenieur', 'exam_rigor', array['show_all_steps'], true, false)->>'academicLevelSource',
+  'user_override',
+  'Pillar A: save_ai_tutor_profile_v2 marks manual selection as user_override'
+);
+
+select is(
+  public.apply_detected_student_context(
+    'bac',
+    'Bac Math',
+    'chat',
+    0.95,
+    (public.get_ai_tutor_preferences()->>'privacyEpoch')::bigint,
+    'chat:override-test'
+  )->>'skipped',
+  'user_override',
+  'Pillar A: auto-detection never overwrites user_override'
+);
+
+select is(
+  (
+    select (res->>'academicLevelSource') = 'default'
+       and (res->>'hasCustomMemory')::boolean = false
+      from (
+        select public.save_ai_tutor_profile_v2(
+          'licence',
+          'exam_rigor',
+          array['show_all_steps','verify_units_and_domain','flag_common_mistakes','use_course_notation'],
+          true,
+          true
+        ) as res
+      ) q
+  ),
+  true,
+  'Pillar A: save_ai_tutor_profile_v2 with p_reset_level_auto=true restores default source and hasCustomMemory=false'
+);
+
+create temp table _p_ep_before as
+select (public.get_ai_tutor_preferences()->>'privacyEpoch')::bigint as ep;
+
+select public.apply_detected_student_context('prepa', '2MP1', 'timetable', 0.85, (select ep from _p_ep_before), 'doc:tt-clear:v1');
+
+create temp table _p_cleared as
+select public.clear_ai_tutor_preferences() as c;
+
+select is(
+  (
+    select (c->>'cleared')::boolean
+       and (c->>'privacyEpoch')::bigint = (select ep from _p_ep_before) + 1
+       and (c->>'privacyEpoch')::bigint = (public.get_ai_tutor_preferences()->>'privacyEpoch')::bigint
+      from _p_cleared
+  ),
+  true,
+  'Pillar A: clear_ai_tutor_preferences increments privacy_epoch exactly once and matches get_ai_tutor_preferences'
+);
+
+select is(
+  public.is_ai_memory_source_revoked('doc:tt-clear:v1'),
+  true,
+  'Pillar A: is_ai_memory_source_revoked returns true for tombstoned source key'
+);
+
+select is(
+  public.apply_detected_student_context(
+    'prepa',
+    '2MP1',
+    'timetable',
+    0.85,
+    (public.get_ai_tutor_preferences()->>'privacyEpoch')::bigint,
+    'doc:tt-clear:v1'
+  )->>'skipped',
+  'source_revoked',
+  'Pillar A: Clear All tombstones detected_source_key_hash so cleared timetable never resurrects'
+);
+
+select is(
+  (
+    with step1 as (
+      select public.apply_detected_student_context(
+        'prepa', '2MP1', 'timetable', 0.85,
+        (public.get_ai_tutor_preferences()->>'privacyEpoch')::bigint,
+        'doc:tt-pause:v1'
+      ) as a
+    ),
+    step2 as (
+      select public.disable_ai_memory_privacy() as d from step1
+    ),
+    step3 as (
+      select public.set_student_memory_enabled(true) as e from step2
+    )
+    select public.apply_detected_student_context(
+      'prepa', '2MP1', 'timetable', 0.85,
+      (e->>'privacyEpoch')::bigint,
+      'doc:tt-pause:v1'
+    )->>'skipped'
+      from step3
+  ),
+  'source_revoked',
+  'Pillar A: Pause Memory tombstones detected_source_key_hash so re-enabling never resurrects paused source'
+);
+
+select is(
+  (
+    with ep as (
+      select (public.get_ai_tutor_preferences()->>'privacyEpoch')::bigint as e
+    ),
+    s1 as (
+      select public.save_auto_detected_scoped_memory(
+        'weak:integrals', 'Needs practice on integration by parts',
+        '3a111111-1111-4111-8111-111111111111', 'Analyse', e, 'chat:auto-1'
+      ) as r from ep
+    ),
+    s2 as (
+      select public.delete_student_scoped_memory('weak:integrals') as d from s1
+    )
+    select public.save_auto_detected_scoped_memory(
+      'weak:integrals', 'Needs practice on integration by parts',
+      '3a111111-1111-4111-8111-111111111111', 'Analyse',
+      (d->>'privacyEpoch')::bigint, 'chat:auto-2'
+    )->>'skipped'
+      from s2
+  ),
+  'key_revoked',
+  'Pillar A: save_auto_detected_scoped_memory refuses revoked preference keys without deleting revocations'
+);
+
+-- Pillar B: create_subject & create_chapter canonical SHA-256 parity, auto-code, auto-numbering, and conflicts
+create temp table _p_curr as
+select public.create_ai_action_proposal(
+  'create_subject',
+  '{"name":"  Quantum Mechanics  ","coefficient":2.5,"color":"#10b981","professor":"  Dr. Dirac  "}'::jsonb,
+  'Create subject Quantum Mechanics',
+  'req-subj-0001'
+) as res;
+
+select is(
+  (select res->>'payloadSha256' from _p_curr),
+  encode(sha256(convert_to('{"coefficient":2.5,"color":"#10B981","name":"Quantum Mechanics","professor":"Dr. Dirac"}', 'UTF8')), 'hex'),
+  'Pillar B: create_subject canonical JSON SHA-256 matches TS canonicalization exactly'
+);
+
+create temp table _p_subj_confirm as
+select public.confirm_ai_action_proposal(
+  (select (res->>'proposalId')::uuid from _p_curr),
+  (select res->>'payloadSha256' from _p_curr)
+) as res;
+
+select is(
+  (
+    select (c.res->>'entityType') = 'subject'
+       and s.name = 'Quantum Mechanics'
+       and s.code = 'QUA-101'
+       and s.coefficient = 2.5
+      from _p_subj_confirm c
+      join public.subjects s on s.id = (c.res->>'entityId')::uuid
+  ),
+  true,
+  'Pillar B: confirming create_subject creates subject row with auto-generated code QUA-101'
+);
+
+create temp table _p_ch1 as
+select public.create_ai_action_proposal(
+  'create_chapter',
+  jsonb_build_object(
+    'subjectId', (select res->>'entityId' from _p_subj_confirm),
+    'title', 'Wave Functions',
+    'number', null,
+    'level', 'not_started',
+    'difficulty', 'medium',
+    'description', 'Intro to Schrodinger equation'
+  ),
+  'Create chapter Wave Functions',
+  'req-chap-0001'
+) as res;
+
+create temp table _p_ch1_conf as
+select public.confirm_ai_action_proposal(
+  (select (res->>'proposalId')::uuid from _p_ch1),
+  (select res->>'payloadSha256' from _p_ch1)
+) as r;
+
+select is(
+  (
+    select (conf.r->>'entityType') = 'chapter'
+       and ch.number = 1
+       and ch.title = 'Wave Functions'
+      from _p_ch1_conf conf
+      join public.chapters ch on ch.id = (conf.r->>'entityId')::uuid
+  ),
+  true,
+  'Pillar B: confirming create_chapter with number=null auto-numbers to 1'
+);
+
+create temp table _p_ch_dup as
+select public.create_ai_action_proposal(
+  'create_chapter',
+  jsonb_build_object(
+    'subjectId', (select res->>'entityId' from _p_subj_confirm),
+    'title', 'Duplicate Number Chapter',
+    'number', 1,
+    'level', 'not_started',
+    'difficulty', null,
+    'description', null
+  ),
+  'Create chapter 1 duplicate',
+  'req-chap-0002'
+) as res;
+
+select is(
+  (
+    with conf as (
+      select public.confirm_ai_action_proposal(
+        (select (res->>'proposalId')::uuid from _p_ch_dup),
+        (select res->>'payloadSha256' from _p_ch_dup)
+      ) as r
+    )
+    select (conf.r->>'error') = 'chapter_number_conflict'
+       and (select status from public.ai_action_proposals where id = (select (res->>'proposalId')::uuid from _p_ch_dup)) = 'pending'
+      from conf
+  ),
+  true,
+  'Pillar B: colliding chapter number returns chapter_number_conflict and keeps proposal pending'
+);
+
+reset role;
+insert into public.chapters (owner_id, subject_id, number, title, level)
+values (
+  '1a111111-1111-4111-8111-111111111111',
+  (select (res->>'entityId')::uuid from _p_subj_confirm),
+  2147483647,
+  'Max Int Chapter',
+  'not_started'
+);
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"aaaaaaaa-1111-4111-8111-111111111111","is_anonymous":false}';
+
+create temp table _p_ch_ovf as
+select public.create_ai_action_proposal(
+  'create_chapter',
+  jsonb_build_object(
+    'subjectId', (select res->>'entityId' from _p_subj_confirm),
+    'title', 'Overflow Chapter',
+    'number', null
+  ),
+  'Create overflow chapter',
+  'req-chap-0003'
+) as res;
+
+select is(
+  public.confirm_ai_action_proposal(
+    (select (res->>'proposalId')::uuid from _p_ch_ovf),
+    (select res->>'payloadSha256' from _p_ch_ovf)
+  )->>'error',
+  'chapter_number_conflict',
+  'Pillar B: chapter auto-number overflow past 2147483647 returns chapter_number_conflict'
+);
+
+select ok(
+  not has_function_privilege('authenticated', 'course_ai._create_ai_action_proposal_impl(text,jsonb,text,text)', 'EXECUTE')
+  and not has_function_privilege('authenticated', 'course_ai._confirm_ai_action_proposal_impl(uuid,text)', 'EXECUTE'),
+  'Pillar B: internal proposal _impl functions keep REVOKE ALL from authenticated'
 );
 
 reset role;

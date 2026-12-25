@@ -3,6 +3,7 @@
 import React, { lazy, Suspense, useCallback, useMemo, useRef, useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { CreateFolderModal, DeleteFolderModal } from './FolderModals';
+import { NotificationBell } from '../notifications/NotificationBell';
 import { useChats } from '../ai/ChatProvider';
 import type { DocumentItem } from '../modals/DocumentDetailsModal';
 import { useResource } from '../workspace/useResource';
@@ -553,7 +554,7 @@ export function DocumentsView({ initialData }: { readonly initialData?: InitialD
       className="flex flex-col h-full w-full bg-black text-white relative overflow-hidden"
     >
       {/* Header — TasksView design system, larger scale */}
-      <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-10">
+      <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-30">
         <div>
           <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
             Documents
@@ -564,6 +565,7 @@ export function DocumentsView({ initialData }: { readonly initialData?: InitialD
         </div>
 
         <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
+          <NotificationBell />
           <button
             type="button"
             onClick={() => openFolderAction('create')}
@@ -685,7 +687,7 @@ export function DocumentsView({ initialData }: { readonly initialData?: InitialD
                 style={LANDING_NUMERAL_STYLE}
                 className="text-[14px] font-semibold text-white/55 tabular-nums"
               >
-                {currentFolders.length} folder{currentFolders.length !== 1 ? 's' : ''} · {currentFolderDocs.length} file{currentFolderDocs.length !== 1 ? 's' : ''}
+                {`${currentFolders.length} ${currentFolders.length === 1 ? 'folder' : 'folders'} · ${currentFolderDocs.length} ${currentFolderDocs.length === 1 ? 'file' : 'files'}`}
               </div>
               {activeFolder && (
                 <button
@@ -801,59 +803,63 @@ export function DocumentsView({ initialData }: { readonly initialData?: InitialD
             </p> : searching || filePage.pending ? <p role="status" className="p-4 text-zinc-400">Loading files…</p> :
             currentFolderDocs.length === 0 ? (
               searchQuery.trim() ? (
-                <div className="rounded-2xl bg-[#050507] border border-white/[0.12] py-16 px-6 text-center flex flex-col items-center justify-center">
-                  <SearchX className="w-9 h-9 text-white/55 mb-4" aria-hidden="true" />
-                  <h3 className="text-xl font-bold text-white mb-2 tracking-tight">
+                <div className="rounded-2xl bg-[#060609] border border-white/[0.08] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] py-14 sm:py-16 px-6 text-center flex flex-col items-center justify-center">
+                  <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+                    <SearchX className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <h3 className="text-xl sm:text-2xl font-bold text-white mb-2.5 tracking-tight">
                     No files matching &ldquo;{searchQuery}&rdquo;
                   </h3>
-                  <p className="text-[15px] text-white/55 max-w-sm mb-6">
+                  <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md mb-7 leading-relaxed">
                     Try another keyword or clear your search filter.
                   </p>
                   <button
                     type="button"
                     onClick={() => {
                       setSearchQuery('');
-
-
                     }}
-                    className={`px-6 py-2.5 bg-[#000000] hover:bg-white/[0.08] text-white border border-white/[0.16] rounded-full text-[15px] font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
+                    className={`px-7 py-3 bg-white hover:bg-zinc-200 text-black rounded-full text-[15px] sm:text-base font-bold transition-all shadow-md cursor-pointer active:scale-95 ${FOCUS_RING}`}
                   >
                     Clear Search
                   </button>
                 </div>
               ) : !activeFolder ? (
-                <div className="rounded-2xl bg-[#050507] border border-white/[0.12] py-16 px-6 text-center flex flex-col items-center justify-center">
-                  <FolderPlus className="w-9 h-9 text-white/55 mb-4" aria-hidden="true" />
-                  <h3 className="text-xl font-bold text-white mb-2 tracking-tight">
+                <div className="rounded-2xl bg-[#060609] border border-white/[0.08] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] py-14 sm:py-16 px-6 text-center flex flex-col items-center justify-center">
+                  <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+                    <FolderPlus className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <h3 className="text-xl sm:text-2xl font-bold text-white mb-2.5 tracking-tight">
                     No documents yet
                   </h3>
-                  <p className="text-[15px] text-white/55 max-w-sm mb-6">
+                  <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md mb-7 leading-relaxed">
                     Upload course notes, problem sets, or exam papers to organize your library.
                   </p>
                   <button
                     type="button"
                     onClick={() => setIsUploadModalOpen(true)}
-                    className={`px-6 py-3 bg-white hover:bg-white/90 text-black rounded-full text-[15px] font-bold inline-flex items-center gap-2 transition-colors cursor-pointer ${FOCUS_RING}`}
+                    className={`px-7 py-3 bg-white hover:bg-zinc-200 text-black rounded-full text-[15px] sm:text-base font-bold inline-flex items-center gap-2 transition-all shadow-md cursor-pointer active:scale-95 ${FOCUS_RING}`}
                   >
-                    <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
+                    <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
                     <span>Upload Document</span>
                   </button>
                 </div>
               ) : (
-                <div className="rounded-2xl bg-[#050507] border border-white/[0.12] py-16 px-6 text-center flex flex-col items-center justify-center">
-                  <FolderOpen className="w-9 h-9 text-white/55 mb-4" aria-hidden="true" />
-                  <h3 className="text-xl font-bold text-white mb-2 tracking-tight">
+                <div className="rounded-2xl bg-[#060609] border border-white/[0.08] shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)] py-14 sm:py-16 px-6 text-center flex flex-col items-center justify-center">
+                  <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+                    <FolderOpen className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <h3 className="text-xl sm:text-2xl font-bold text-white mb-2.5 tracking-tight">
                     This folder is empty
                   </h3>
-                  <p className="text-[15px] text-white/55 max-w-sm mb-6">
+                  <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md mb-7 leading-relaxed">
                     Upload a document directly into this directory.
                   </p>
                   <button
                     type="button"
                     onClick={() => setIsUploadModalOpen(true)}
-                    className={`px-6 py-3 bg-white hover:bg-white/90 text-black rounded-full text-[15px] font-bold inline-flex items-center gap-2 transition-colors cursor-pointer ${FOCUS_RING}`}
+                    className={`px-7 py-3 bg-white hover:bg-zinc-200 text-black rounded-full text-[15px] sm:text-base font-bold inline-flex items-center gap-2 transition-all shadow-md cursor-pointer active:scale-95 ${FOCUS_RING}`}
                   >
-                    <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
+                    <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
                     <span>Upload Here</span>
                   </button>
                 </div>

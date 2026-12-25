@@ -31,16 +31,16 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
             <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
               <Calendar className="w-6 h-6" aria-hidden="true" />
             </div>
-            <h3 className="text-lg sm:text-xl font-bold text-white mb-2 tracking-tight">
+            <h3 className="text-xl sm:text-2xl font-bold text-white mb-2.5 tracking-tight">
               No sessions today
             </h3>
-            <p className="text-sm text-zinc-400 max-w-sm mb-6 leading-relaxed">
+            <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md mb-7 leading-relaxed">
               Your schedule is clear today. Plan a revision block or review upcoming classes.
             </p>
             <button
               type="button"
               onClick={onViewCalendar}
-              className="px-6 py-2.5 rounded-full bg-white text-black text-sm font-bold hover:bg-zinc-200 transition-all shadow-md cursor-pointer inline-flex items-center gap-2 active:scale-95"
+              className="px-7 py-3 rounded-full bg-white text-black text-[15px] sm:text-base font-bold hover:bg-zinc-200 transition-all shadow-md cursor-pointer inline-flex items-center gap-2 active:scale-95"
             >
               <span>Open Calendar</span>
               <ChevronRight className="w-4 h-4" aria-hidden="true" />
@@ -67,22 +67,22 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
               }`}
             >
               {/* Left Column: Clean Stacked Times */}
-              <div className="flex flex-col gap-1 shrink-0 min-w-[84px] sm:min-w-[92px] tabular-nums">
-                <span className="text-base sm:text-[17px] font-bold text-white tracking-tight whitespace-nowrap">
+              <div className="flex flex-col gap-1 shrink-0 min-w-[88px] sm:min-w-[98px] tabular-nums">
+                <span className="text-[17px] sm:text-[18.5px] font-bold text-white tracking-tight whitespace-nowrap">
                   {startLabel}
                 </span>
-                <span className="text-base sm:text-[17px] font-bold text-zinc-400 tracking-tight whitespace-nowrap">
+                <span className="text-[17px] sm:text-[18.5px] font-bold text-zinc-300 tracking-tight whitespace-nowrap">
                   {endLabel}
                 </span>
               </div>
 
               {/* Center Column: Large Bold Title + Clear Notes & Files Tokens */}
               <div className="flex-1 flex flex-col gap-1.5 min-w-0 pr-1">
-                <h3 className="text-lg sm:text-[20px] font-bold text-white tracking-tight group-hover:text-zinc-100 transition-colors truncate">
+                <h3 className="text-xl sm:text-[22px] font-bold text-white tracking-tight group-hover:text-zinc-100 transition-colors truncate">
                   {item.title}
                 </h3>
 
-                <div className="flex items-center gap-1.5 sm:gap-2 text-[13.5px] sm:text-[14px] flex-wrap">
+                <div className="flex items-center gap-2 text-[15px] sm:text-[15.5px] flex-wrap">
                   <span
                     className="font-bold shrink-0 whitespace-nowrap"
                     style={{ color: item.subjectColor ?? '#38bdf8' }}
@@ -139,10 +139,10 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
               </div>
 
               {/* Right Column: Prominent Status & Unified Details Action */}
-              <div className="flex flex-col items-end justify-center shrink-0 min-w-[96px] sm:min-w-[108px] text-right gap-1">
+              <div className="flex flex-col items-end justify-center shrink-0 min-w-[100px] sm:min-w-[116px] text-right gap-1">
                 {isCurrent ? (
                   <>
-                    <span className="text-xs sm:text-[13px] font-extrabold text-emerald-400 uppercase tracking-wider whitespace-nowrap">
+                    <span className="text-[13px] sm:text-sm font-extrabold text-emerald-400 uppercase tracking-wider whitespace-nowrap">
                       {liveLabel}
                     </span>
                     <button
@@ -151,7 +151,7 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
                         e.stopPropagation();
                         onSelectSession(item, 'details');
                       }}
-                      className="text-sm sm:text-[15px] font-extrabold text-emerald-400 flex items-center gap-1 group-hover:translate-x-0.5 transition-transform cursor-pointer"
+                      className="text-[15px] sm:text-base font-extrabold text-emerald-400 flex items-center gap-1 group-hover:translate-x-0.5 transition-transform cursor-pointer"
                     >
                       <span>Details</span>
                       <ChevronRight className="w-4 h-4" aria-hidden="true" />
@@ -159,7 +159,7 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
                   </>
                 ) : isPast ? (
                   <>
-                    <span className="text-xs sm:text-[13px] font-bold text-zinc-500 uppercase tracking-wider whitespace-nowrap">
+                    <span className="text-[13px] sm:text-sm font-bold text-zinc-400 uppercase tracking-wider whitespace-nowrap">
                       COMPLETED
                     </span>
                     <button
@@ -168,7 +168,7 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
                         e.stopPropagation();
                         onSelectSession(item, 'details');
                       }}
-                      className="text-sm sm:text-[15px] font-bold text-zinc-400 group-hover:text-white flex items-center gap-1 group-hover:translate-x-0.5 transition-[color,transform] cursor-pointer"
+                      className="text-[15px] sm:text-base font-bold text-zinc-300 group-hover:text-white flex items-center gap-1 group-hover:translate-x-0.5 transition-[color,transform] cursor-pointer"
                     >
                       <span>Details</span>
                       <ChevronRight className="w-4 h-4" aria-hidden="true" />
@@ -177,7 +177,7 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
                 ) : (
                   <>
                     <span
-                      className="text-xs sm:text-[13px] font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap"
+                      className="text-[13px] sm:text-sm font-extrabold uppercase tracking-wider tabular-nums whitespace-nowrap"
                       style={{ color: item.subjectColor ?? '#38bdf8' }}
                     >
                       {item.startsIn ?? 'UPCOMING'}
@@ -188,7 +188,7 @@ export const TodayClassesFullWidth = memo(({ classes, onSelectSession, onViewCal
                         e.stopPropagation();
                         onSelectSession(item, 'details');
                       }}
-                      className="text-sm sm:text-[15px] font-bold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform cursor-pointer"
+                      className="text-[15px] sm:text-base font-bold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform cursor-pointer"
                       style={{ color: item.subjectColor ?? '#38bdf8' }}
                     >
                       <span>Details</span>

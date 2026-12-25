@@ -341,6 +341,42 @@ function isPureSymbolicTerm(raw: string): boolean {
   return true;
 }
 
+const ROUNDED_DECIMAL_LITERAL_RE = /^[+-]?\d+[.,](\d+)$/;
+
+function extractDecimalPlaces(raw: string): number | null {
+  const cleaned = raw.trim().replace(/^\((.+)\)$/, '$1').trim();
+  const match = ROUNDED_DECIMAL_LITERAL_RE.exec(cleaned);
+  if (!match) return null;
+  const digits = match[1]!;
+  return digits.length >= 2 ? digits.length : null;
+}
+
+function computeNumericTolerance(
+  lhsRaw: string,
+  rhsRaw: string,
+  a: number,
+  b: number,
+  exactBoth: boolean,
+): number {
+  if (exactBoth) return 1e-9;
+  const scale = Math.max(Math.abs(a), Math.abs(b));
+  const baseTol = Math.max(1e-6, 1e-4 * scale);
+
+  // Allow standard STEM significant-figure rounding (e.g. 1/3 = 0.333, pi = 3.14, sqrt(2) = 1.414)
+  // only when one side is a decimal literal (>= 2 decimal places) approximating a non-integer value,
+  // capped strictly at 1.5% relative error so wrong computations always fail.
+  const lhsDec = extractDecimalPlaces(lhsRaw);
+  const rhsDec = extractDecimalPlaces(rhsRaw);
+  const lhsApprox = lhsDec !== null && !Number.isInteger(b);
+  const rhsApprox = rhsDec !== null && !Number.isInteger(a);
+  if (!lhsApprox && !rhsApprox) return baseTol;
+
+  const places = Math.min(lhsApprox ? lhsDec! : 99, rhsApprox ? rhsDec! : 99);
+  const halfUlp = 0.55 * Math.pow(10, -places);
+  const maxRelCap = 0.015 * Math.max(scale, 1e-9);
+  return Math.max(baseTol, Math.min(halfUlp, maxRelCap));
+}
+
 /**
  * Checks all concrete numeric equalities in a formula or derivation step, including
  * French decimal commas (`2,5`, `2{,}5`), plain prose (`"Donc 5 * 2 = 12"`), and
@@ -385,7 +421,7 @@ export function verifyArithmeticEqualities(
             const a = lastNumeric.eval.value;
             const b = evaluated.value;
             const exactBoth = lastNumeric.eval.exactIntegerOnly && evaluated.exactIntegerOnly;
-            const tol = exactBoth ? 1e-9 : Math.max(1e-6, 1e-4 * Math.max(Math.abs(a), Math.abs(b)));
+            const tol = computeNumericTolerance(lastNumeric.raw, part, a, b, exactBoth);
             const valid = Math.abs(a - b) <= tol;
             results.push({
               expression: `${lastNumeric.raw} = ${part}`,

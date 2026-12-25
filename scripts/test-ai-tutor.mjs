@@ -6,12 +6,22 @@ import {
   TutorContextError,
   classifyTutorRequest,
   compileTutorPrompt,
+  estimateTutorPromptFixedChars,
   resolveTutorPreferences,
 } from '../src/lib/ai/tutor-context.ts';
 import {
+  TUTOR_OUTPUT_LIMITS,
   TutorOutputError,
   validateTutorDraft,
 } from '../src/lib/ai/tutor-output.ts';
+import {
+  DEFAULT_MAX_PROMPT_CHARS,
+  estimateMultilingualPromptTokens,
+  reconcilePromptTokenBudget,
+} from '../src/lib/ai/router/shared.ts';
+import { measureSerializedEvidenceSpanChars, packEvidence } from '../src/lib/ai/packing.ts';
+import { advanceHintState, buildBoundedHintState } from '../src/lib/ai/study-workflows.ts';
+import { detectPromptLanguage } from '../src/lib/ai/chat-intent-router.ts';
 import {
   AccountReadError,
   canonicalSnapshotJson,
@@ -19,6 +29,8 @@ import {
   renderAccountReceipt,
   validateScheduleWindow,
 } from '../src/lib/ai/account-reads.ts';
+import { stripMarkdownJsonFence } from '../src/lib/ai/gateway/transport.ts';
+import { buildOpenRouterTutorRequest } from '../src/lib/ai/gateway/protocol.ts';
 
 const sha = text => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -380,4 +392,415 @@ test('validateScheduleWindow and projectAccountSnapshot enforce strict RFC3339 d
     () => projectAccountSnapshot({ kind: 'tasks', readOnly: true, fetchedAt: '2026-12-13T01:00:00Z', snapshotSha256: 'bad', items }),
     AccountReadError,
   );
+});
+
+test('Phase 1 Seam 2: validateTutorDraft allows math inequalities/inner-products, normalizes PDF whitespace quotes, preserves XSS blocks, and supports 5 STEM skills', () => {
+  const s1 = makeSpan({
+    id: 'span-math-1',
+    quote: 'Si 0 < x et y > 1,\nalors le produit scalaire <u, v> = 0.\nOn retrouve U = R * I et U = R * I.',
+  });
+
+  const mathOk = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        {
+          type: 'text_block',
+          provenance: 'source',
+          text: 'Pour 0 < x et y > 1, on a <u, v> = 0 et <x|H|y> = E.',
+          // Whitespace-normalized quote (newline collapsed to space)
+          citations: [{ spanId: 'span-math-1', quote: 'Si 0 < x et y > 1, alors le produit scalaire <u, v> = 0.' }],
+        },
+        {
+          type: 'formula_block',
+          provenance: 'source',
+          latex: '0 < x \\land y > 1 \\implies U = R \\cdot I',
+          // Repeated verbatim substring inside the same span
+          citations: [{ spanId: 'span-math-1', quote: 'U = R * I' }],
+        },
+      ],
+    },
+    { canonicalSpans: [s1] },
+  );
+  assert.equal(mathOk.status, 'completed');
+  assert.equal(mathOk.blocks.length, 2);
+  assert.equal(mathOk.rejectedBlockCount, 0);
+
+  // Real XSS vectors (including slash attributes, `<` in attrs, SVG tags, and entity-obfuscated JS URIs) still fail closed
+  const xssBlocked = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        { type: 'text_block', provenance: 'general', text: '<script>alert(1)</script>', citations: [] },
+        { type: 'text_block', provenance: 'general', text: '<img src=x onerror=alert(1)>', citations: [] },
+        { type: 'text_block', provenance: 'general', text: '<svg/onload=alert(1)>', citations: [] },
+        { type: 'text_block', provenance: 'general', text: '<b>bold</b>', citations: [] },
+        { type: 'text_block', provenance: 'general', text: '<iframe src="https://evil.test/?a<b">', citations: [] },
+        { type: 'text_block', provenance: 'general', text: '<a/href=https://evil.test>x', citations: [] },
+        { type: 'text_block', provenance: 'general', text: '<foreignobject>x</foreignobject>', citations: [] },
+        { type: 'text_block', provenance: 'general', text: 'j&#97;vascript:alert(1)', citations: [] },
+        { type: 'text_block', provenance: 'general', text: 'java&#x09;script:alert(1)', citations: [] },
+        { type: 'text_block', provenance: 'general', text: '&#106avascript:alert(1)', citations: [] },
+      ],
+    },
+    { canonicalSpans: [s1] },
+  );
+  assert.equal(xssBlocked.status, 'validation_failed');
+  assert.equal(xssBlocked.blocks.length, 0);
+
+  // Markdown code fences are stripped cleanly before JSON parse
+  const fenced = stripMarkdownJsonFence('```json\n{"outcome":"answer","blocks":[]}\n```');
+  assert.equal(fenced, '{"outcome":"answer","blocks":[]}');
+
+  // All 5 new STEM skills + closed Teaching Profile preferences (including default licence & concept_first)
+  // compile AND pass strict OpenRouter gateway validation cleanly!
+  const mockEndpoint = {
+    endpointId: 'ep-eu-tutor-v1',
+    provider: 'approved-eu-host',
+    modelRevision: 'deepseek/deepseek-v4.1-flash',
+    modality: 'text',
+    capabilityClass: 'routine_tutor',
+    region: 'eu-west',
+    retentionPolicy: 'zdr_0d',
+    zdrEnforced: true,
+    allowDataCollection: false,
+    privateDataApproved: true,
+    inputNanoUsdPerToken: 180,
+    outputNanoUsdPerToken: 800,
+    maxRpm: 60,
+    maxTpm: 120000,
+    maxConcurrency: 4,
+    approvalStatus: 'approved',
+    expiresAt: '2027-01-01T00:00:00Z',
+  };
+  const now = new Date('2026-12-23T12:00:00Z');
+  for (const [skillId, academicLevel, teachingMode] of [
+    ['exam_rigor_v1', 'licence', 'exam_rigor'],
+    ['guided_hints_v1', 'lycee', 'guided_hints'],
+    ['check_work_v1', 'bac', 'concept_first'],
+    ['concept_intuition_v1', 'prepa', 'concept_first'],
+    ['direct_v1', 'master', 'direct'],
+    ['direct_v1', 'ingenieur', 'direct'],
+  ]) {
+    const compiled = compileTutorPrompt({
+      question: 'Explique ce théorème',
+      skillId,
+      preferences: {
+        language: 'auto',
+        depth: 'auto',
+        courseFirst: true,
+        academicLevel,
+        teachingMode,
+        rigorHabits: ['show_all_steps', 'verify_units_and_domain', 'flag_common_mistakes', 'use_course_notation'],
+      },
+      evidence: [s1],
+      recentTurns: [{ role: 'user', content: 'Question précédente' }],
+      scopedMemoryNotes: ['Linear Algebra: struggles with eigenvalues'],
+      maxTotalChars: 12000,
+    });
+    assert.equal(compiled.skill.id, skillId);
+    const req = buildOpenRouterTutorRequest({
+      endpoint: mockEndpoint,
+      compiledPrompt: compiled,
+      route: 'standard',
+      maxOutputTokens: 1150,
+      now,
+    });
+    assert.ok(req.serializedBody.includes(`level=${academicLevel}`));
+    assert.ok(req.serializedBody.includes(`mode=${teachingMode}`));
+  }
+
+  // Every built-in skill must compile cleanly under maxTotalChars: 4000 with realistic evidence + scoped notes,
+  // preserve exact runtime habit tokens, ban server-only account_receipt, require non-translated verbatim quotes,
+  // and never leak literal <untrusted_evidence> outside sections[0].
+  for (const skillId of Object.keys(BUILTIN_SKILLS)) {
+    const compiled = compileTutorPrompt({
+      question: 'Explique la loi d\'Ohm avec un exemple',
+      skillId,
+      preferences: {
+        language: 'auto',
+        depth: 'standard',
+        courseFirst: true,
+        academicLevel: 'prepa',
+        teachingMode: 'exam_rigor',
+        rigorHabits: ['show_all_steps', 'verify_units_and_domain', 'flag_common_mistakes', 'use_course_notation'],
+      },
+      evidence: [s1],
+      scopedMemoryNotes: ['Physics: check SI units carefully'],
+      maxTotalChars: 4000,
+    });
+    assert.ok(compiled.totalChars <= 4000, `${skillId} exceeded 4000-char test budget (${compiled.totalChars})`);
+    const policy = compiled.sections[0].content;
+    assert.match(policy, /never translate (?:citation )?quotes/i);
+    assert.match(policy, /show_all_steps/);
+    assert.match(policy, /verify_units_and_domain/);
+    assert.match(policy, /flag_common_mistakes/);
+    assert.match(policy, /use_course_notation/);
+    assert.match(policy, /account_receipt/);
+    const skillSection = compiled.sections.find((s) => s.layer === 'builtin_skill')?.content ?? '';
+    assert.match(skillSection, /"type"/);
+    assert.match(skillSection, /"reason"/);
+    assert.doesNotMatch(skillSection, /<details\b/i);
+    const nonPolicy = compiled.sections.slice(1).map((s) => s.content).join('\n');
+    assert.equal((nonPolicy.match(/<\s*\/\s*untrusted_evidence\b[^>]*>/gi) || []).length, 1);
+    assert.equal((nonPolicy.match(/<\s*untrusted_evidence\b[^>]*>/gi) || []).length, 1);
+  }
+});
+
+test('Round 4 budget & derived-grounding hardening: 2,000c under 4,000c, max-length production under DEFAULT_MAX_PROMPT_CHARS, and zero/orphaned derived rejection', () => {
+  const s1 = makeSpan();
+  const q2000 = 'Q'.repeat(2000);
+  const q4000 = 'Q'.repeat(4000);
+  const fullPrefs = {
+    language: 'fr',
+    depth: 'standard',
+    courseFirst: true,
+    academicLevel: 'prepa',
+    teachingMode: 'exam_rigor',
+    rigorHabits: ['show_all_steps', 'verify_units_and_domain', 'flag_common_mistakes', 'use_course_notation'],
+  };
+
+  // 1. Reproduce ChatGPT P0-1 experiment: 2,000-char student question + full prefs under maxTotalChars: 4000
+  for (const skillId of Object.keys(BUILTIN_SKILLS)) {
+    const basicCompiled = compileTutorPrompt({
+      question: q2000,
+      skillId,
+      preferences: { language: 'fr', depth: 'standard', courseFirst: true },
+      evidence: [],
+      maxTotalChars: 4000,
+    });
+    assert.ok(basicCompiled.totalChars <= 4000, `${skillId} exceeded 4000c with 2000c question (${basicCompiled.totalChars})`);
+
+    const fullCompiled = compileTutorPrompt({
+      question: q2000,
+      skillId,
+      preferences: fullPrefs,
+      evidence: [],
+      maxTotalChars: 4000,
+    });
+    assert.ok(fullCompiled.totalChars <= 4000, `${skillId} exceeded 4000c with 2000c question + full prefs (${fullCompiled.totalChars})`);
+    assert.equal(
+      estimateTutorPromptFixedChars({ question: q2000, skillId, preferences: fullPrefs }),
+      fullCompiled.totalChars,
+    );
+
+    // 2. Max-length supported production turn: 4000c question + max studyGoal/studyNotes + 4 turns + 8 notes + 11,000c evidence
+    const bigEvidenceSpan = makeSpan({ id: 'span-max-1', quote: 'E'.repeat(11000) });
+    const maxCompiled = compileTutorPrompt({
+      question: q4000,
+      skillId,
+      preferences: {
+        ...fullPrefs,
+        studyGoal: 'G'.repeat(400),
+        studyNotes: 'N'.repeat(1200),
+      },
+      evidence: [bigEvidenceSpan],
+      recentTurns: Array.from({ length: 4 }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: 'T'.repeat(400),
+      })),
+      scopedMemoryNotes: Array.from({ length: 8 }, () => 'M'.repeat(140)),
+      maxTotalChars: DEFAULT_MAX_PROMPT_CHARS,
+    });
+    assert.ok(
+      maxCompiled.totalChars <= DEFAULT_MAX_PROMPT_CHARS,
+      `${skillId} max supported turn (${maxCompiled.totalChars}) exceeded DEFAULT_MAX_PROMPT_CHARS (${DEFAULT_MAX_PROMPT_CHARS})`,
+    );
+
+    // 3. Authoritative TUTOR_OUTPUT_LIMITS reflected in compiled skill schema contract
+    const skillText = BUILTIN_SKILLS[skillId].instructions;
+    assert.ok(skillText.includes(String(TUTOR_OUTPUT_LIMITS.maxBlocks)));
+    assert.ok(skillText.includes(String(TUTOR_OUTPUT_LIMITS.maxTextChars)));
+    assert.ok(skillText.includes(String(TUTOR_OUTPUT_LIMITS.maxLatexChars)));
+    assert.ok(skillText.includes(String(TUTOR_OUTPUT_LIMITS.maxTitleChars)));
+    assert.ok(skillText.includes(String(TUTOR_OUTPUT_LIMITS.maxSteps)));
+    assert.ok(skillText.includes(String(TUTOR_OUTPUT_LIMITS.maxAbstainReasonChars)));
+  }
+
+  // 4. Reproduce ChatGPT P1-1 experiments on validateTutorDraft()
+  // 4a. Zero canonical spans + uncited derived block MUST fail closed (validation_failed)
+  const zeroSpanDerived = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        { type: 'formula_block', provenance: 'derived', latex: 'E = m c^3', citations: [] },
+      ],
+    },
+    { canonicalSpans: [] },
+  );
+  assert.equal(zeroSpanDerived.status, 'validation_failed');
+  assert.equal(zeroSpanDerived.blocks.length, 0);
+
+  // 4b. Invalid source block + uncited derived block MUST fail closed (NOT partial!)
+  const orphanedDerived = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        { type: 'text_block', provenance: 'source', text: 'Forged claim', citations: [{ spanId: s1.id, quote: 'not in source' }] },
+        { type: 'formula_block', provenance: 'derived', latex: 'U = 2 R I', citations: [] },
+      ],
+    },
+    { canonicalSpans: [s1] },
+  );
+  assert.equal(orphanedDerived.status, 'validation_failed');
+  assert.equal(orphanedDerived.blocks.length, 0);
+
+  // 4c. Uncited derived WITHOUT derivedFrom after an unrelated cited source block MUST be rejected (P1-01)
+  const unrelatedDerived = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        { id: 'b1', type: 'text_block', provenance: 'source', text: "La résistance est mesurée en ohms.", citations: [{ spanId: s1.id, quote: 'U = R * I.' }] },
+        { id: 'b2', type: 'formula_block', provenance: 'derived', latex: 'f_c = 15\\text{ kHz}', citations: [] },
+      ],
+    },
+    { canonicalSpans: [s1] },
+  );
+  assert.equal(unrelatedDerived.status, 'partial');
+  assert.equal(unrelatedDerived.blocks.length, 1);
+  assert.equal(unrelatedDerived.blocks[0].id, 'b1');
+
+  // 4d. Uncited derived alone (even with canonical spans present) MUST be rejected regardless of rejectedBlockCount
+  const loneUncitedDerived = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        { id: 'd1', type: 'formula_block', provenance: 'derived', latex: 'I = U / R', citations: [] },
+      ],
+    },
+    { canonicalSpans: [s1] },
+  );
+  assert.equal(loneUncitedDerived.status, 'validation_failed');
+  assert.equal(loneUncitedDerived.blocks.length, 0);
+
+  // 4e. Uncited derived placed BEFORE cited source (forward ref invalid) MUST be rejected while source survives
+  const forwardRefDerived = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        { id: 'd1', derivedFrom: ['b1'], type: 'formula_block', provenance: 'derived', latex: 'I = U / R', citations: [] },
+        { id: 'b1', type: 'text_block', provenance: 'source', text: "Loi d'Ohm", citations: [{ spanId: s1.id, quote: 'U = R * I.' }] },
+      ],
+    },
+    { canonicalSpans: [s1] },
+  );
+  assert.equal(forwardRefDerived.status, 'partial');
+  assert.equal(forwardRefDerived.blocks.length, 1);
+  assert.equal(forwardRefDerived.blocks[0].id, 'b1');
+
+  // 4f. Explicit derivedFrom referencing an earlier validated grounded source block succeeds cleanly (P1-01 + P2-02)
+  const groundedDerived = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        { id: 'b1', type: 'text_block', provenance: 'source', text: "Loi d'Ohm", citations: [{ spanId: s1.id, quote: 'U = R * I.' }] },
+        { id: 'b2', derivedFrom: ['b1'], type: 'formula_block', provenance: 'derived', latex: 'I = U / R', citations: [] },
+        { id: 'b3', derivedFrom: ['b2'], type: 'steps_block', provenance: 'derived', steps: ['On isole I.'], citations: [] },
+      ],
+    },
+    { canonicalSpans: [s1] },
+  );
+  assert.equal(groundedDerived.status, 'completed');
+  assert.equal(groundedDerived.blocks.length, 3);
+  assert.deepEqual(groundedDerived.blocks[1].derivedFrom, ['b1']);
+
+  // 4g. derivedFrom pointing to an ungrounded general block MUST be rejected
+  const generalBackedDerived = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [
+        { id: 'g1', type: 'text_block', provenance: 'general', text: 'Rappel général', citations: [] },
+        { id: 'd1', derivedFrom: ['g1'], type: 'formula_block', provenance: 'derived', latex: 'I = U / R', citations: [] },
+      ],
+    },
+    { canonicalSpans: [s1] },
+  );
+  assert.equal(generalBackedDerived.status, 'partial');
+  assert.equal(generalBackedDerived.blocks.length, 1);
+  assert.equal(generalBackedDerived.blocks[0].id, 'g1');
+});
+
+test('Round 5 P1-02..P1-04 & P2-01..P2-06: serialized LaTeX packing, multilingual token reconciliation, HintState, contextual citations, Darija, and skill v1.1.0', () => {
+  // P1-02: Reproduce dense LaTeX JSON expansion (`1000 x "\\alpha "`, raw 7,000c -> serialized >8,000c)
+  const latexQuote = '\\alpha '.repeat(1000);
+  const denseSpan = makeSpan({ id: 'span-latex-1', quote: latexQuote });
+  const serializedCost = measureSerializedEvidenceSpanChars(denseSpan);
+  assert.ok(serializedCost > latexQuote.length + 1000, `expected >1000c JSON escaping overhead, got ${serializedCost - latexQuote.length}`);
+  const packedTooTight = packEvidence([denseSpan], { maxChars: 7500, sizeMode: 'serialized_json_chars' });
+  assert.equal(packedTooTight.packed.length, 0, 'dense LaTeX span exceeding serialized budget must NOT be packed');
+  const packedFits = packEvidence([denseSpan], { maxChars: serializedCost, sizeMode: 'serialized_json_chars' });
+  assert.equal(packedFits.packed.length, 1);
+  assert.equal(packedFits.packed[0].quote, latexQuote, 'canonical quote must remain exact verbatim');
+
+  // P1-03: Multilingual token reconciliation accounts for dense Arabic/LaTeX/JSON & operation/model limits
+  const latinEst = estimateMultilingualPromptTokens('Explain Ohm law for linear resistive circuits. '.repeat(20));
+  const denseArabicLatexEst = estimateMultilingualPromptTokens('شرح معادلة \\frac{\\partial u}{\\partial t} = \\alpha \\nabla^2 u '.repeat(20));
+  assert.ok(denseArabicLatexEst.charsPerToken < latinEst.charsPerToken, 'dense Arabic/LaTeX must use stricter chars/token');
+  const opOverflow = reconcilePromptTokenBudget({
+    promptText: 'x'.repeat(24000),
+    operationId: 'study.explain',
+    maxOutputTokens: 800,
+  });
+  assert.equal(opOverflow.allowed, false);
+  assert.equal(opOverflow.reason, 'operation_input_token_budget_exceeded');
+  const windowOverflow = reconcilePromptTokenBudget({
+    promptText: 'x'.repeat(12000),
+    operationId: 'verify.v2',
+    maxOutputTokens: 2000,
+    modelContextWindowTokens: 4096,
+  });
+  assert.equal(windowOverflow.allowed, false);
+  assert.equal(windowOverflow.reason, 'model_context_window_exceeded');
+
+  // P1-04: Bounded server-generated HintState escalates 1 -> 2 -> 3 and caps history
+  const h1 = buildBoundedHintState({
+    exerciseId: 'ex-fourier-3',
+    conversationId: 'conv-1',
+    studentAttempt: 'On pose a_0 = 0',
+  });
+  assert.equal(h1.hintLevel, 1);
+  assert.equal(h1.solutionExplicitlyRequested, false);
+  const h2 = advanceHintState(h1, 'Vérifie la parité de f sur [-pi, pi].');
+  assert.equal(h2.hintLevel, 2);
+  assert.equal(h2.previousHints.length, 1);
+  const h3 = advanceHintState(h2, 'Utilise la symétrie impaire pour annuler a_n.');
+  assert.equal(h3.hintLevel, 3);
+  const h4 = advanceHintState(h3, 'Intègre par parties pour b_n.');
+  assert.equal(h4.hintLevel, 3);
+  assert.equal(h4.previousHints.length, 3);
+
+  // P2-01: Contextual citation minimum rejects bare 4-digit/weak tokens ("2026", "R = ") while allowing short math equations
+  const weakSpan = makeSpan({
+    id: 'span-weak-1',
+    quote: 'Examen 2026: R = 1000 Ohm, formule U=RI, session 2026.',
+  });
+  for (const badQuote of ['2026', '1000', 'R = ']) {
+    const res = validateTutorDraft(
+      {
+        outcome: 'answer',
+        blocks: [{ type: 'text_block', provenance: 'source', text: 'Test', citations: [{ spanId: weakSpan.id, quote: badQuote }] }],
+      },
+      { canonicalSpans: [weakSpan] },
+    );
+    assert.equal(res.status, 'validation_failed', `weak short citation "${badQuote}" should be rejected`);
+  }
+  const mathShort = validateTutorDraft(
+    {
+      outcome: 'answer',
+      blocks: [{ type: 'formula_block', provenance: 'source', latex: 'U = R I', citations: [{ spanId: weakSpan.id, quote: 'U=RI' }] }],
+    },
+    { canonicalSpans: [weakSpan] },
+  );
+  assert.equal(mathShort.status, 'completed', 'exact short math equation citation U=RI should be accepted');
+
+  // P2-05: Realistic Tunisian Darija & mixed-language prompts detect accurately
+  assert.equal(detectPromptLanguage('Fasserli exercice 3 bel derja.'), 'ar');
+  assert.equal(detectPromptLanguage('3lech nesta3mlou Fourier houni?'), 'ar');
+  assert.equal(detectPromptLanguage('شنوة الفرق بين convolution و corrélation؟'), 'ar');
+  assert.equal(detectPromptLanguage('Explique en français mais khalli les formules kif ma houma.'), 'fr');
+
+  // P2-06: All 6 built-in skills bumped to 1.1.0
+  for (const [id, spec] of Object.entries(BUILTIN_SKILLS)) {
+    assert.equal(spec.version, '1.1.0', `${id} must be bumped to 1.1.0`);
+  }
 });

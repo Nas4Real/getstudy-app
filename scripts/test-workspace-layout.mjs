@@ -478,7 +478,9 @@ test('dates.ts native Intl helpers match calendar, leap-year, and strict DST rej
   for (const file of [
     'src/lib/workspace/dates.ts',
     'src/components/workspace/CalendarPanel.tsx',
-    'src/components/ai/ActionProposalDrawer.tsx',
+    'src/components/ai/proposalDisplay.tsx',
+    'src/components/ai/InlineProposalGroup.tsx',
+    'src/components/ai/AiAssistantView.tsx',
   ]) {
     const content = fs.readFileSync(file, 'utf8');
     assert.equal(content.includes('@js-temporal/polyfill'), false, `${file} must not import @js-temporal/polyfill`);

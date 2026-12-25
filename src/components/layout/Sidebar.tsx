@@ -220,7 +220,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
         onMouseEnter={() => onPrefetchPage?.(id)}
         onFocus={() => onPrefetchPage?.(id)}
         aria-current={isActive ? 'page' : undefined}
-        className={`flex items-center gap-3.5 min-h-[50px] px-4 py-3.5 rounded-xl border transition-all text-base text-left w-full group cursor-pointer font-jakarta ${tabStyles.container}`}
+        className={`flex items-center gap-3.5 min-h-[44px] 2xl:min-h-[50px] px-4 py-2.5 2xl:py-3.5 rounded-xl border transition-all text-[15px] 2xl:text-base text-left w-full group cursor-pointer font-jakarta ${tabStyles.container}`}
       >
         <IconComponent
           className={`w-[22px] h-[22px] shrink-0 transition-colors ${tabStyles.icon}`}
@@ -362,18 +362,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
             : 'hidden lg:flex w-[295px] xl:w-[320px] h-full flex flex-col justify-between p-5 bg-[#050507] border border-white/[0.06] rounded-2xl text-white shrink-0 select-none font-jakarta'
         }
       >
-        <div className="flex flex-col gap-6 min-h-0 flex-1">
+        <div className="flex flex-col gap-4 2xl:gap-6 min-h-0 flex-1">
           {/* Minimal Wordmark Header */}
           {renderMinimalHeader()}
 
           {/* Navigation Body */}
-          <div className="flex-1 overflow-y-auto scrollbar-hide pr-0.5">
-            <nav className="flex flex-col gap-6 text-white" aria-label="Main navigation">
+          <div className="flex-1 overflow-y-auto scrollbar-hide pr-0.5 pb-3">
+            <nav className="flex flex-col gap-4 2xl:gap-6 text-white" aria-label="Main navigation">
               {CATEGORIES.map((cat) => (
-                <div key={cat.id} className="flex flex-col gap-2">
+                <div key={cat.id} className="flex flex-col gap-1.5 2xl:gap-2">
                   {/* Category Title: Larger, Clearer, Poppins Bold */}
-                  <div className="px-3.5 pt-2.5 pb-1">
-                    <span className="text-lg font-bold text-zinc-100 font-jakarta tracking-tight">
+                  <div className="px-3.5 pt-1.5 pb-0.5 2xl:pt-2.5 2xl:pb-1">
+                    <span className="text-[16px] 2xl:text-lg font-bold text-zinc-100 font-jakarta tracking-tight">
                       {cat.title}
                     </span>
                   </div>

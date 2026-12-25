@@ -849,3 +849,102 @@ export function isRevisionPlanFresh(
     return { fresh: false, reasonCode: 'plan_expired' };
   }
 }
+
+// ============================================================================
+// P1-04 — Bounded Server-Generated Hint Progression State (`study.hint`)
+// ============================================================================
+
+export type HintLevel = 1 | 2 | 3;
+
+export interface HintState {
+  readonly exerciseId: string;
+  readonly conversationId: string;
+  readonly hintLevel: HintLevel;
+  readonly previousHints: readonly string[];
+  readonly studentAttempt?: string;
+  readonly solutionExplicitlyRequested: boolean;
+}
+
+export interface BuildHintStateInput {
+  readonly exerciseId: string;
+  readonly conversationId: string;
+  readonly hintLevel?: number;
+  readonly previousHints?: readonly string[];
+  readonly studentAttempt?: string | null;
+  readonly solutionExplicitlyRequested?: boolean;
+}
+
+const MAX_PREVIOUS_HINTS = 3;
+const MAX_HINT_ENTRY_CHARS = 280;
+const MAX_STUDENT_ATTEMPT_CHARS = 1500;
+const SAFE_ENTITY_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function sanitizeHintText(raw: string, maxChars: number): string | null {
+  if (typeof raw !== 'string' || raw.includes('\0')) return null;
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return null;
+  const bounded = collapsed.slice(0, maxChars);
+  if (!validateSafeLatexText(bounded).safe) return null;
+  return bounded;
+}
+
+/**
+ * Constructs a validated, bounded server-owned HintState bound to a specific exercise & conversation
+ * so `study.hint` escalates deterministically (level 1 -> 2 -> 3) without repeating prior hints
+ * or prematurely revealing the full solution.
+ */
+export function buildBoundedHintState(input: BuildHintStateInput): HintState {
+  if (!input || !SAFE_ENTITY_ID_RE.test(input.exerciseId) || !SAFE_ENTITY_ID_RE.test(input.conversationId)) {
+    throw new Error('invalid_hint_state_binding');
+  }
+  const cleanPrevious: string[] = [];
+  if (Array.isArray(input.previousHints)) {
+    for (const h of input.previousHints) {
+      if (cleanPrevious.length >= MAX_PREVIOUS_HINTS) break;
+      const safe = sanitizeHintText(h, MAX_HINT_ENTRY_CHARS);
+      if (safe && !cleanPrevious.includes(safe)) {
+        cleanPrevious.push(safe);
+      }
+    }
+  }
+  const rawLevel =
+    typeof input.hintLevel === 'number' && Number.isSafeInteger(input.hintLevel)
+      ? input.hintLevel
+      : cleanPrevious.length + 1;
+  const hintLevel = Math.min(3, Math.max(1, rawLevel)) as HintLevel;
+  const attempt =
+    typeof input.studentAttempt === 'string' && input.studentAttempt.trim().length > 0
+      ? sanitizeHintText(input.studentAttempt, MAX_STUDENT_ATTEMPT_CHARS) ?? undefined
+      : undefined;
+
+  return Object.freeze({
+    exerciseId: input.exerciseId,
+    conversationId: input.conversationId,
+    hintLevel,
+    previousHints: Object.freeze(cleanPrevious),
+    ...(attempt ? { studentAttempt: attempt } : {}),
+    solutionExplicitlyRequested: input.solutionExplicitlyRequested === true,
+  });
+}
+
+export function advanceHintState(
+  current: HintState,
+  deliveredHint: string,
+  options: { readonly studentAttempt?: string | null; readonly solutionExplicitlyRequested?: boolean } = {},
+): HintState {
+  const safeHint = sanitizeHintText(deliveredHint, MAX_HINT_ENTRY_CHARS);
+  const nextHints = safeHint
+    ? [...current.previousHints, safeHint].slice(-MAX_PREVIOUS_HINTS)
+    : [...current.previousHints];
+  return buildBoundedHintState({
+    exerciseId: current.exerciseId,
+    conversationId: current.conversationId,
+    hintLevel: Math.min(3, current.hintLevel + 1),
+    previousHints: nextHints,
+    studentAttempt: options.studentAttempt !== undefined ? options.studentAttempt : current.studentAttempt,
+    solutionExplicitlyRequested:
+      options.solutionExplicitlyRequested !== undefined
+        ? options.solutionExplicitlyRequested
+        : current.solutionExplicitlyRequested,
+  });
+}

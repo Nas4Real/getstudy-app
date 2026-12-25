@@ -222,7 +222,7 @@ export function useNotifications({
       notificationItem(row, subjects.find(({ id }) => id === row.subject_id)?.name, zone),
     ),
     unreadCount: count.value?.count ?? 0,
-    counts: count.value?.counts ?? { all: 0, unread: 0, exam: 0, task: 0 },
+    counts: count.value?.counts ?? { all: 0, unread: 0, announcement: 0, exam: 0, task: 0 },
     error:
       actionError ||
       (count.error || list.error

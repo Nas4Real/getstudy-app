@@ -8,7 +8,9 @@ export type ActionProposalKind =
   | 'decompose_task'
   | 'create_session'
   | 'create_exam'
-  | 'create_flashcard';
+  | 'create_flashcard'
+  | 'create_subject'
+  | 'create_chapter';
 export type ActionProposalStatus = 'pending' | 'confirmed' | 'cancelled' | 'expired';
 
 export interface TaskProposalPayload {
@@ -58,13 +60,31 @@ export interface FlashcardProposalPayload {
   readonly tags: readonly string[];
 }
 
+export interface SubjectProposalPayload {
+  readonly coefficient: number;
+  readonly color: string;
+  readonly name: string;
+  readonly professor: string | null;
+}
+
+export interface ChapterProposalPayload {
+  readonly description: string | null;
+  readonly difficulty: 'easy' | 'medium' | 'hard' | null;
+  readonly level: 'not_started' | 'beginner' | 'intermediate' | 'mastered';
+  readonly number: number | null;
+  readonly subjectId: string;
+  readonly title: string;
+}
+
 export type CanonicalProposalPayload =
   | TaskProposalPayload
   | RefineTaskProposalPayload
   | DecomposeTaskProposalPayload
   | SessionProposalPayload
   | ExamProposalPayload
-  | FlashcardProposalPayload;
+  | FlashcardProposalPayload
+  | SubjectProposalPayload
+  | ChapterProposalPayload;
 
 export interface ValidatedProposalInput {
   readonly actionKind: ActionProposalKind;
@@ -115,6 +135,8 @@ export const ALLOWED_KINDS = new Set<string>([
   'create_session',
   'create_exam',
   'create_flashcard',
+  'create_subject',
+  'create_chapter',
 ]);
 export const UNSUPPORTED_WORKSPACE_OPERATIONS = new Set<string>([
   'revision_plan',
@@ -123,6 +145,9 @@ export const UNSUPPORTED_WORKSPACE_OPERATIONS = new Set<string>([
 ]);
 export const ALLOWED_PRIORITIES = new Set<string>(['high', 'medium', 'low']);
 export const ALLOWED_SESSION_KINDS = new Set<string>(['revision', 'university', 'exam']);
+export const ALLOWED_CHAPTER_LEVELS = new Set<string>(['not_started', 'beginner', 'intermediate', 'mastered']);
+export const ALLOWED_CHAPTER_DIFFICULTIES = new Set<string>(['easy', 'medium', 'hard']);
+export const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 
 export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');

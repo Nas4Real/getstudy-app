@@ -16,7 +16,11 @@ import {
 export type { DocumentIndexState, DocumentIndexStatus, RetryDocumentIndexResult };
 
 export const documentCategories = {
-  problem_set: 'Devoir / TD', course_notes: 'Course Notes', past_exam: 'Past Exam', summary: 'Summary Sheet',
+  problem_set: 'Devoir / TD',
+  course_notes: 'Course Notes',
+  past_exam: 'Past Exam',
+  summary: 'Summary Sheet',
+  schedule: 'Timetable / Schedule',
 } as const;
 export type DocumentCategory = keyof typeof documentCategories;
 export type DocumentFolder = Pick<Tables<'document_folders'>, 'id' | 'name'>;

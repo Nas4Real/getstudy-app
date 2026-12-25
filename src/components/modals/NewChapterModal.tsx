@@ -8,6 +8,7 @@ import {
   AlignLeft,
 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { AiAssistantInlineHint } from './AiAssistantInlineHint';
 import { SubjectPickerPopover } from './SubjectPickerPopover';
 import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import type { SubjectData, ChapterData, ChapterLevel } from '../../types';
@@ -330,6 +331,11 @@ const NewChapterModalComponent: React.FC<NewChapterModalProps> = ({
                 />
               </div>
             )}
+
+            <AiAssistantInlineHint
+              prefix="You can also create chapters by talking to the"
+              onNavigate={handleClose}
+            />
 
             {/* 4. Framed #000000 Footer: Monochrome Subject Picker + Note + Primary CTA */}
             <div className="px-5 sm:px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] rounded-b-2xl flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">

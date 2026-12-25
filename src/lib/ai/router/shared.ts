@@ -14,7 +14,8 @@ import {
   type AllowedEvidenceScope,
   type CanonicalEvidenceSpan,
 } from '../packing.ts';
-import type { TutorPreferences, TutorPreferencesOverride } from '../tutor-context.ts';
+import { V83_PREPROMPT_REGISTRY, type V83OperationId } from '../prompt-registry.ts';
+import type { TutorHistoryTurn, TutorPreferences, TutorPreferencesOverride } from '../tutor-context.ts';
 import {
   verifyAcademicAnswer,
   type AcademicVerificationReport,
@@ -60,9 +61,16 @@ export interface ExecuteRoutedTutorInput {
   };
   readonly preferences?: TutorPreferences;
   readonly turnOverrides?: TutorPreferencesOverride;
+  readonly skillId?: string;
   readonly accountContextJson?: string | null;
+  readonly recentTurns?: readonly TutorHistoryTurn[];
+  readonly scopedMemoryNotes?: readonly string[];
   readonly maxPromptChars?: number;
   readonly maxOutputTokens?: number;
+  readonly operationId?: V83OperationId;
+  readonly modelContextWindowTokens?: number;
+  readonly toolSchemaTokens?: number;
+  readonly structuredSchemaTokens?: number;
   readonly temperature?: number;
   readonly timeoutMs?: number;
   readonly maxResponseBytes?: number;
@@ -111,7 +119,7 @@ export const DEFAULT_PREFERENCES: TutorPreferences = {
   depth: 'standard',
   courseFirst: true,
 };
-export const DEFAULT_MAX_PROMPT_CHARS = 18_000;
+export const DEFAULT_MAX_PROMPT_CHARS = 24_000;
 export const DEFAULT_MAX_PACK_CHARS = 12_000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 800;
 export const MAX_ALLOWED_OUTPUT_TOKENS = 1200;
@@ -122,6 +130,107 @@ export const VISIBLE_ASCII_KEY_RE = /^[\x21-\x7e]{1,512}$/;
 
 export function estimatePromptTokens(totalChars: number): number {
   return Math.min(200_000, Math.max(64, Math.ceil(totalChars / 3) + 64));
+}
+
+export interface TokenBudgetReconciliationInput {
+  readonly promptText: string;
+  readonly operationId?: V83OperationId;
+  readonly maxOutputTokens: number;
+  readonly modelContextWindowTokens?: number;
+  readonly toolSchemaTokens?: number;
+  readonly structuredSchemaTokens?: number;
+  readonly providerFramingTokens?: number;
+}
+
+export interface TokenBudgetReconciliationResult {
+  readonly allowed: boolean;
+  readonly reason: 'ok' | 'operation_input_token_budget_exceeded' | 'model_context_window_exceeded';
+  readonly estPromptTokens: number;
+  readonly overheadTokens: number;
+  readonly totalInputTokens: number;
+  readonly effectiveMaxInputTokens: number;
+  readonly modelContextWindowTokens: number;
+  readonly charsPerTokenUsed: number;
+}
+
+const NON_ASCII_OR_SYMBOL_RE = /[\u0600-\u06FF\\{}[\]"'<>^_=+\-*/]/g;
+
+/**
+ * Estimates prompt tokens conservatively based on actual script/symbol density:
+ * Arabic, LaTeX, and escaped JSON tokenize much more densely (~2.2 chars/token)
+ * than plain Latin prose (~3.0 chars/token).
+ */
+export function estimateMultilingualPromptTokens(promptText: string): {
+  readonly tokens: number;
+  readonly charsPerToken: number;
+} {
+  const len = promptText.length;
+  if (len === 0) return { tokens: 0, charsPerToken: 3.0 };
+  const denseCount = promptText.match(NON_ASCII_OR_SYMBOL_RE)?.length ?? 0;
+  const denseRatio = denseCount / len;
+  // Linearly interpolate conservative chars/token between 3.0 (plain prose) and 2.1 (dense Arabic/LaTeX/JSON).
+  const charsPerToken = Math.max(2.1, Number((3.0 - Math.min(1, denseRatio * 2.5) * 0.9).toFixed(2)));
+  return {
+    tokens: Math.min(200_000, Math.ceil(len / charsPerToken)),
+    charsPerToken,
+  };
+}
+
+/**
+ * P1-03: Reconciles compiled prompt characters against operation maxInputTokens,
+ * tool/schema/provider framing overhead, and model context window minus reserved output tokens.
+ */
+export function reconcilePromptTokenBudget(
+  input: TokenBudgetReconciliationInput,
+): TokenBudgetReconciliationResult {
+  const opSpec = input.operationId ? V83_PREPROMPT_REGISTRY[input.operationId] : null;
+  const opMaxInput = opSpec ? opSpec.limits.maxInputTokens : 8000;
+  const modelWindow = Math.max(1024, Math.trunc(input.modelContextWindowTokens ?? 32_768));
+  const reservedOutput = Math.max(1, Math.trunc(input.maxOutputTokens));
+  const toolTokens = Math.max(0, Math.trunc(input.toolSchemaTokens ?? (opSpec ? opSpec.allowedTools.length * 140 : 0)));
+  const schemaTokens = Math.max(0, Math.trunc(input.structuredSchemaTokens ?? 0));
+  const framingTokens = Math.max(0, Math.trunc(input.providerFramingTokens ?? 96));
+  const overheadTokens = toolTokens + schemaTokens + framingTokens;
+
+  const { tokens: estPromptTokens, charsPerToken } = estimateMultilingualPromptTokens(input.promptText);
+  const totalInputTokens = estPromptTokens + overheadTokens;
+  const maxByWindow = Math.max(0, modelWindow - reservedOutput);
+  const effectiveMaxInputTokens = Math.min(opMaxInput, maxByWindow);
+
+  if (totalInputTokens > maxByWindow) {
+    return {
+      allowed: false,
+      reason: 'model_context_window_exceeded',
+      estPromptTokens,
+      overheadTokens,
+      totalInputTokens,
+      effectiveMaxInputTokens,
+      modelContextWindowTokens: modelWindow,
+      charsPerTokenUsed: charsPerToken,
+    };
+  }
+  if (totalInputTokens > opMaxInput) {
+    return {
+      allowed: false,
+      reason: 'operation_input_token_budget_exceeded',
+      estPromptTokens,
+      overheadTokens,
+      totalInputTokens,
+      effectiveMaxInputTokens,
+      modelContextWindowTokens: modelWindow,
+      charsPerTokenUsed: charsPerToken,
+    };
+  }
+  return {
+    allowed: true,
+    reason: 'ok',
+    estPromptTokens,
+    overheadTokens,
+    totalInputTokens,
+    effectiveMaxInputTokens,
+    modelContextWindowTokens: modelWindow,
+    charsPerTokenUsed: charsPerToken,
+  };
 }
 
 export function makeAttemptIdempotencyKey(baseKey: string, suffix: ':primary' | ':backup'): string | null {
@@ -222,12 +331,16 @@ export function toTelemetry(
 export function resolveCanonicalSpans(
   input: ExecuteRoutedTutorInput,
   maxEvidenceSpans: number,
+  maxSerializedCharsOverride?: number,
 ): { readonly spans: readonly CanonicalEvidenceSpan[]; readonly complete: boolean } {
   if (input.packInput) {
     const packed = packEvidence(input.packInput.candidates, {
       allowedScope: input.packInput.allowedScope,
       maxSpans: maxEvidenceSpans,
       maxChars: input.packInput.maxChars ?? DEFAULT_MAX_PACK_CHARS,
+      ...(typeof maxSerializedCharsOverride === 'number' && Number.isSafeInteger(maxSerializedCharsOverride) && maxSerializedCharsOverride >= 1
+        ? { maxSerializedChars: maxSerializedCharsOverride }
+        : {}),
     });
     const dedupedById: CanonicalEvidenceSpan[] = [];
     const seenIds = new Set<string>();

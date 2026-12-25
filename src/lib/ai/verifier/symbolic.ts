@@ -30,22 +30,42 @@ export function foldAccentLower(text: string): string {
 
 export function extractContentStems(text: string): Set<string> {
   const folded = foldAccentLower(text);
-  const tokens = folded.match(/[a-z0-9]+/g) ?? [];
+  const latinTokens = folded.match(/[a-z0-9]+/g) ?? [];
+  const arabicTokens = text.match(/[\u0621-\u064A0-9]{2,}/g) ?? [];
   const stems = new Set<string>();
-  for (const tok of tokens) {
+  for (const tok of latinTokens) {
     if (tok.length < 3 || STOPWORDS.has(tok)) continue;
     const stem = tok.length >= 5 && tok.endsWith('s') ? tok.slice(0, -1) : tok;
     stems.add(stem);
     if (stem.length >= 6) stems.add(stem.slice(0, 5));
   }
+  for (const tok of arabicTokens) {
+    const stripped = tok.startsWith('ال') && tok.length > 3 ? tok.slice(2) : tok;
+    stems.add(stripped);
+  }
   return stems;
 }
+
+const GREEK_TO_ASCII: Readonly<Record<string, string>> = {
+  'α': 'alpha', 'β': 'beta', 'γ': 'gamma', 'δ': 'delta', 'ε': 'epsilon', 'ζ': 'zeta',
+  'η': 'eta', 'θ': 'theta', 'λ': 'lambda', 'μ': 'mu', 'ν': 'nu', 'ξ': 'xi',
+  'π': 'pi', 'ρ': 'rho', 'σ': 'sigma', 'τ': 'tau', 'φ': 'phi', 'χ': 'chi',
+  'ψ': 'psi', 'ω': 'omega', 'Δ': 'Delta', 'Σ': 'Sigma', 'Π': 'Pi', 'Ω': 'Omega',
+  'Φ': 'Phi', 'Ψ': 'Psi', 'Λ': 'Lambda', 'Γ': 'Gamma',
+};
 
 export function extractMathSymbolsAndNumbers(text: string): Set<string> {
   const normalized = normalizeLatexToAscii(text);
   const out = new Set<string>();
   for (const m of normalized.matchAll(/\b\d+(?:[.,]\d+)?\b/g)) {
     out.add(m[0].replace(',', '.'));
+  }
+  for (const ch of text) {
+    const mapped = GREEK_TO_ASCII[ch];
+    if (mapped) out.add(mapped.toLowerCase());
+  }
+  for (const m of text.matchAll(/\\(alpha|beta|gamma|delta|epsilon|zeta|eta|theta|lambda|mu|nu|xi|pi|rho|sigma|tau|phi|chi|psi|omega)\b/gi)) {
+    out.add(m[1].toLowerCase());
   }
   for (const m of normalized.matchAll(/(?:^|[^a-zA-Z])([A-Za-z](?:_[A-Za-z0-9]+)?)(?=\s*[=+\-*/^)(,]|$)/g)) {
     const sym = m[1];

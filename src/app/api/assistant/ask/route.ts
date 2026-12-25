@@ -5,13 +5,32 @@ import { getServiceRoleSupabase } from '@/lib/supabase/service';
 import { getLocalAssistantEmbedding } from '@/lib/ai/local-embeddings';
 import { verifySameOriginIfPresent } from '@/lib/ai/assistant-tools-http';
 import {
+  formatConversationalGreeting,
   matchConversationalGreeting,
   runLiveRoutedTutorForAsk,
 } from '@/lib/ai/live-tutor';
 import {
+  detectPromptLanguage,
+  routeStudentChatIntent,
+  type PedagogicalSkillId,
+} from '@/lib/ai/chat-intent-router';
+import {
+  buildCompactWorkspaceContextJson,
+  loadWorkspaceReadSnapshot,
+  tryDraftChatActionProposal,
+} from '@/lib/ai/workspace-context';
+import { runChatStudyWorkflow } from '@/lib/ai/chat-study-workflows';
+import {
+  detectStudentContextFromChat,
+  detectStudentContextFromWorkspace,
+} from '@/lib/ai/student-context-detector';
+import { detectLearnerSignal } from '@/lib/ai/learner-signal-detector';
+import type { SuggestedMemoryChip } from '@/lib/workspace/assistant';
+import {
   DEFAULT_STUDENT_TUTOR_MEMORY,
   normalizeStudentMemoryRow,
   toTutorPreferences,
+  type StudentTutorMemory,
 } from '@/lib/ai/personalization';
 import { classifyErrorOutcome, logServerEvent } from '@/lib/observability';
 import { parseAskInput, retrieveAssistantEvidence } from '@/lib/workspace/assistant';
@@ -22,19 +41,35 @@ const maxBodyBytes = 4096;
 const cacheHeaders = { 'Cache-Control': 'private, no-store' };
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 
+const IANA_TZ_RE = /^(?:UTC|Etc\/GMT(?:[+-]\d{1,2})?|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)$/;
+
+function isValidIanaTimeZone(tz: string): boolean {
+  if (!IANA_TZ_RE.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function problem(code: string, status: number, headers?: Record<string, string>) {
   return Response.json({ error: { code } }, { status, headers: { ...cacheHeaders, ...headers } });
 }
 
 function scheduleAfterResponse(task: () => Promise<void> | void): void {
-  const safeTask = () => {
-    void Promise.resolve().then(task).catch(() => {});
+  const safeTask = async () => {
+    try {
+      await task();
+    } catch {
+      // Never throw inside after()
+    }
   };
   try {
     after(safeTask);
   } catch {
     // Fallback when invoked outside a Next.js request scope (e.g. unit tests)
-    safeTask();
+    void safeTask();
   }
 }
 
@@ -64,6 +99,21 @@ async function readBody(request: Request, signal: AbortSignal) {
     signal.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
+}
+
+function resolveSkillForTurn(
+  override: string | undefined,
+  suggested: PedagogicalSkillId | undefined,
+  memory: StudentTutorMemory,
+): string {
+  if (override && override !== 'auto') return override;
+  if (suggested) return suggested;
+  const mode = (memory as { teachingMode?: string }).teachingMode;
+  if (mode === 'exam_rigor') return 'exam_rigor_v1';
+  if (mode === 'guided_hints') return 'guided_hints_v1';
+  if (mode === 'concept_first') return 'concept_intuition_v1';
+  if (mode === 'direct') return 'direct_v1';
+  return 'course_explainer_v1';
 }
 
 export async function POST(request: Request) {
@@ -103,9 +153,10 @@ export async function POST(request: Request) {
 
   const idempotencyKey = rawHeaderIdemKey?.trim() || input.clientRequestId || null;
 
+  const isAutoMode = input.mode === 'auto';
   const signal = AbortSignal.any([
     request.signal,
-    AbortSignal.timeout(input.generate === true ? 15_500 : 8_000),
+    AbortSignal.timeout(input.generate === true || isAutoMode ? 15_500 : 8_000),
   ]);
 
   try {
@@ -163,9 +214,11 @@ export async function POST(request: Request) {
       return problem('rate_limited', 429, { 'Retry-After': String(wait), 'X-Request-Id': requestId });
     }
 
-    // Load saved student tutor preferences once when generation is requested.
+    const detectedLanguage = detectPromptLanguage(input.question);
+
+    // Load saved student tutor preferences once for auto mode or explicit generation.
     let studentMemory = DEFAULT_STUDENT_TUTOR_MEMORY;
-    if (input.generate === true) {
+    if (isAutoMode || input.generate === true) {
       try {
         const { data: prefData } = await client.rpc('get_ai_tutor_preferences');
         if (prefData !== null && prefData !== undefined) {
@@ -174,25 +227,237 @@ export async function POST(request: Request) {
       } catch {
         studentMemory = DEFAULT_STUDENT_TUTOR_MEMORY;
       }
+    }
 
-      // Zero-spend greeting & capability responder when no specific document/chapter is attached.
-      if (!input.documentId && !input.chapterId && !input.documentName) {
-        const greeting = matchConversationalGreeting(input.question, studentMemory.language);
-        if (greeting) {
+    // Every-turn synchronous learner signal detection & non-blocking academic context auto-detection
+    // (runs across all non-greeting auto turns, strictly respecting privacyEpoch & revocation tombstones).
+    let turnSuggestedMemory: SuggestedMemoryChip | null = null;
+    let turnAutoSavedMemory: SuggestedMemoryChip | null = null;
+
+    const persistLearnerSignalIfAny = async (subjectLabel: string | null) => {
+      if (!isAutoMode || studentMemory.memoryEnabled === false) return;
+      if (turnSuggestedMemory || turnAutoSavedMemory) return;
+      const signalMatch = detectLearnerSignal(input.question, { subjectLabel });
+      if (!signalMatch) return;
+      const chip: SuggestedMemoryChip = {
+        scopeKey: signalMatch.prefKey,
+        scopeLabel: signalMatch.subjectLabel ?? 'General',
+        preferenceKey: signalMatch.prefKey,
+        value: signalMatch.summary,
+        summary: signalMatch.summary,
+      };
+      if (studentMemory.autoLearn !== false) {
+        try {
+          const saveRes = await client.rpc('save_auto_detected_scoped_memory', {
+            p_pref_key: chip.preferenceKey,
+            p_summary: chip.summary,
+            p_subject_id: undefined,
+            p_subject_label: signalMatch.subjectLabel ?? undefined,
+            p_expected_epoch: studentMemory.privacyEpoch ?? 0,
+            p_source_key: `chat:${requestId}`,
+          });
+          const rec = (saveRes.data && typeof saveRes.data === 'object' ? saveRes.data : null) as Record<string, unknown> | null;
+          if (!saveRes.error && rec && rec.status === 'saved') {
+            turnAutoSavedMemory = chip;
+          } else if (rec && typeof rec.skipped === 'string' && rec.skipped.length > 0) {
+            // Respect all server skip reasons (revoked keys/sources, epoch mismatch, AI paused/disabled)
+            return;
+          } else {
+            turnSuggestedMemory = chip;
+          }
+        } catch {
+          turnSuggestedMemory = chip;
+        }
+      } else {
+        turnSuggestedMemory = chip;
+      }
+    };
+
+    const scheduleContextAutoDetection = () => {
+      if (!isAutoMode || studentMemory.memoryEnabled === false) return;
+      if (studentMemory.academicLevelSource === 'user_override') return;
+      const capturedEpoch = studentMemory.privacyEpoch ?? 0;
+      const chatDetected = detectStudentContextFromChat(input.question);
+      const shouldInspectWorkspace = !chatDetected && (studentMemory.academicLevelSource ?? 'default') === 'default';
+      if (!chatDetected && !shouldInspectWorkspace) return;
+
+      scheduleAfterResponse(async () => {
+        const freshClient = await serverSupabase(AbortSignal.timeout(4000));
+        const detected =
+          chatDetected ?? (await detectStudentContextFromWorkspace(freshClient)).detected;
+        if (!detected) return;
+        await freshClient.rpc('apply_detected_student_context', {
+          p_academic_level: detected.academicLevel,
+          p_detected_track: detected.detectedTrack,
+          p_detected_source: detected.detectedSource,
+          p_confidence: detected.confidence,
+          p_expected_epoch: capturedEpoch,
+          p_source_key: detected.sourceKey,
+        });
+      });
+    };
+
+    // Unified zero-mode routing when Student UI sends `mode: 'auto'`.
+    let autoRouteIntent: string = input.generate === true ? 'legacy_generate' : 'legacy_search';
+    let autoSuggestedSkill: PedagogicalSkillId | undefined;
+    if (isAutoMode) {
+      const route = routeStudentChatIntent(input.question, {
+        hasExplicitScope: Boolean(input.documentId || input.chapterId || input.documentName),
+      });
+      autoRouteIntent = route.intent;
+      autoSuggestedSkill = route.suggestedSkill;
+
+      if (route.intent === 'greeting') {
+        const greeting = formatConversationalGreeting(detectedLanguage);
+        logServerEvent({
+          level: 'info',
+          scope: 'assistant.ask',
+          event: 'ask_greeting',
+          status: 200,
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+          outcome: 'ok',
+          correlationId: requestId,
+        });
+        return Response.json(
+          { status: 'chat', reply: greeting, detectedLanguage },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
+
+      scheduleContextAutoDetection();
+
+      if (route.intent === 'workspace_workflow' && route.workflowKind) {
+        await persistLearnerSignalIfAny(null);
+        const wfResult = await runChatStudyWorkflow({
+          client,
+          userId: data.user.id,
+          workflow: route.workflowKind,
+          question: input.question,
+          language: detectedLanguage,
+          timeZone: input.timeZone,
+          idempotencyKey,
+        });
+        logServerEvent({
+          level: 'info',
+          scope: 'assistant.ask',
+          event: `ask_workflow_${route.workflowKind}`,
+          status: 200,
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+          outcome: 'ok',
+          correlationId: requestId,
+        });
+        return Response.json(
+          {
+            ...wfResult,
+            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+          },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
+
+      if (route.intent === 'workspace_read') {
+        await persistLearnerSignalIfAny(null);
+        const { data: profileData } = await client
+          .from('profiles')
+          .select('time_zone')
+          .eq('id', data.user.id)
+          .maybeSingle();
+        const profileTz = typeof profileData?.time_zone === 'string' ? profileData.time_zone.trim() : '';
+        const clientTz = input.timeZone?.trim() || '';
+        const resolvedTz =
+          profileTz && isValidIanaTimeZone(profileTz)
+            ? profileTz
+            : clientTz && isValidIanaTimeZone(clientTz)
+              ? clientTz
+              : 'UTC';
+        const snapshot = await loadWorkspaceReadSnapshot(client, input.question, detectedLanguage, {
+          readKind: route.workspaceReadKind,
+          timeZone: resolvedTz,
+        });
+        logServerEvent({
+          level: 'info',
+          scope: 'assistant.ask',
+          event: 'ask_workspace_read',
+          status: 200,
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+          outcome: 'ok',
+          correlationId: requestId,
+        });
+        return Response.json(
+          {
+            ...snapshot,
+            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+          },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
+
+      if (route.intent === 'workspace_action') {
+        await persistLearnerSignalIfAny(null);
+        const drafted = await tryDraftChatActionProposal({
+          client,
+          userId: data.user.id,
+          question: input.question,
+          timeZone: input.timeZone,
+          idempotencyKey,
+          language: detectedLanguage,
+        });
+        if (drafted) {
           logServerEvent({
             level: 'info',
             scope: 'assistant.ask',
-            event: 'ask_request',
+            event: 'ask_workspace_action',
             status: 200,
             durationMs: Math.max(0, Date.now() - startedAtMs),
             outcome: 'ok',
             correlationId: requestId,
           });
           return Response.json(
-            { status: 'chat', reply: greeting },
+            {
+              ...drafted,
+              ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+              ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+            },
             { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
           );
         }
+        // Prompt sounded like an action but missed required fields: give a concise localized hint.
+        const clarifyReply =
+          detectedLanguage === 'fr'
+            ? 'Je peux créer une matière, un chapitre, une tâche, une séance de révision ou une flashcard pour toi. Précise un titre et éventuellement la matière ou la date (ex. « Ajoute la matière Algèbre coeff 4 » ou « Ajoute le chapitre 3 Séries dans Analyse »).'
+            : detectedLanguage === 'ar'
+              ? 'يمكنني إنشاء مادة أو فصل أو مهمة أو حصة مراجعة أو بطاقة تعليمية لك. أضف العنوان والمادة أو الموعد (مثال: «أضف مادة الفيزياء» أو «أضف فصل المصفوفات في الجبر»).'
+              : 'I can draft a subject, chapter, task, revision session, or flashcard for you. Include a title and optional subject or date (e.g., “Add subject Thermodynamics coeff 4” or “Add chapter 3 Integrals in Calculus”).';
+        return Response.json(
+          {
+            status: 'chat',
+            reply: clarifyReply,
+            detectedLanguage,
+            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+          },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
+    } else if (input.generate === true && !input.documentId && !input.chapterId && !input.documentName) {
+      // Legacy explicit generate=true greeting fast-path.
+      const greeting = matchConversationalGreeting(input.question, studentMemory.language);
+      if (greeting) {
+        logServerEvent({
+          level: 'info',
+          scope: 'assistant.ask',
+          event: 'ask_request',
+          status: 200,
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+          outcome: 'ok',
+          correlationId: requestId,
+        });
+        return Response.json(
+          { status: 'chat', reply: greeting },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
       }
     }
 
@@ -204,16 +469,64 @@ export async function POST(request: Request) {
     );
     const retrievalMs = Math.max(0, Date.now() - retrievalStartedAtMs);
 
-    // When live generation is requested and authorized course evidence was retrieved,
-    // invoke the fail-closed ledger + ZDR OpenRouter + academic verifier router.
-    if (input.generate === true && response.status === 'evidence') {
+    const shouldGenerate =
+      response.status === 'evidence' &&
+      (isAutoMode ? autoRouteIntent === 'course_tutor' : input.generate === true);
+
+    // Invoke the fail-closed ledger + ZDR OpenRouter + academic verifier router when tutoring is needed.
+    if (shouldGenerate && response.status === 'evidence') {
       const generationStartedAtMs = Date.now();
       const elapsedSecondsBeforeGeneration = Math.max(0, (generationStartedAtMs - startedAtMs) / 1000);
+      const activeSkill = isAutoMode
+        ? resolveSkillForTurn(input.skillOverride, autoSuggestedSkill, studentMemory)
+        : undefined;
+      const basePrefs = toTutorPreferences(studentMemory);
+      const effectivePrefs = isAutoMode
+        ? { ...basePrefs, language: detectedLanguage }
+        : basePrefs;
+      const accountContextJson = isAutoMode ? await buildCompactWorkspaceContextJson(client) : null;
+      const discoveredSubject =
+        response.discoveredDocuments?.[0]?.subjectName?.trim() || null;
+
+      // Load active subject-scoped learning notes (gracefully skipped if Memory v2 RPC not yet migrated)
+      let scopedMemoryNotes: string[] = [];
+      if (isAutoMode && studentMemory.memoryEnabled !== false) {
+        try {
+          const dynRpc = client as unknown as {
+            rpc: (fn: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;
+          };
+          const memRes = await dynRpc.rpc('list_student_scoped_memory');
+          const memObj = memRes.data as { memoryEnabled?: boolean; items?: Array<{ subjectLabel?: string | null; summary?: string }> } | null;
+          if (!memRes.error && memObj && memObj.memoryEnabled !== false && Array.isArray(memObj.items)) {
+            const subjectLower = discoveredSubject?.toLowerCase() ?? null;
+            scopedMemoryNotes = memObj.items
+              .filter((item) => {
+                if (typeof item.summary !== 'string' || item.summary.trim().length === 0) return false;
+                if (!item.subjectLabel || !subjectLower) return true;
+                return item.subjectLabel.toLowerCase() === subjectLower;
+              })
+              .slice(0, 6)
+              .map((item) => (item.subjectLabel ? `[${item.subjectLabel}] ${item.summary}` : item.summary!));
+          }
+        } catch {
+          scopedMemoryNotes = [];
+        }
+      }
+
+      // Every-turn learner signal detection (uses privacy-fenced save_auto_detected_scoped_memory)
+      await persistLearnerSignalIfAny(discoveredSubject);
+      const suggestedMemory = turnSuggestedMemory;
+      const autoSavedMemory = turnAutoSavedMemory;
+
       const generation = await runLiveRoutedTutorForAsk({
         question: input.question,
         userId: data.user.id,
         citations: response.citations,
-        preferences: toTutorPreferences(studentMemory),
+        preferences: effectivePrefs,
+        skillId: activeSkill,
+        accountContextJson,
+        recentTurns: input.history,
+        scopedMemoryNotes,
         idempotencyKey,
         elapsedSecondsBeforeGeneration,
         signal,
@@ -261,25 +574,53 @@ export async function POST(request: Request) {
       logServerEvent({
         level: 'info',
         scope: 'assistant.ask',
-        event: 'ask_request',
+        event: isAutoMode ? 'ask_course_tutor' : 'ask_request',
         status: 200,
         durationMs: Math.max(0, Date.now() - startedAtMs),
         outcome: 'ok',
         correlationId: requestId,
       });
-      return Response.json({ ...response, generation }, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
+      return Response.json(
+        {
+          ...response,
+          generation,
+          ...(isAutoMode
+            ? {
+                detectedLanguage,
+                ...(activeSkill ? { activeSkill } : {}),
+                ...(suggestedMemory ? { suggestedMemory } : {}),
+                ...(autoSavedMemory ? { autoSavedMemory } : {}),
+              }
+            : {}),
+        },
+        { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+      );
+    }
+
+    if (isAutoMode) {
+      await persistLearnerSignalIfAny(null);
     }
 
     logServerEvent({
       level: 'info',
       scope: 'assistant.ask',
-      event: 'ask_request',
+      event: isAutoMode ? `ask_${autoRouteIntent}` : 'ask_request',
       status: 200,
       durationMs: Math.max(0, Date.now() - startedAtMs),
       outcome: 'ok',
       correlationId: requestId,
     });
-    return Response.json(response, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
+    return Response.json(
+      isAutoMode
+        ? {
+            ...response,
+            detectedLanguage,
+            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+          }
+        : response,
+      { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+    );
   } catch (err) {
     const code = signal.aborted ? 'request_timeout' : 'temporarily_unavailable';
     const classified = classifyErrorOutcome(err, signal);

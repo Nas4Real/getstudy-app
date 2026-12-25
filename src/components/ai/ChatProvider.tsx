@@ -1,10 +1,34 @@
 'use client';
 
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
-import type { AskResult, Citation } from '@/lib/workspace/assistant';
+import type {
+  AskResult,
+  Citation,
+  InlineActionProposal,
+  PracticeDrillQuestion,
+  SuggestedMemoryChip,
+  WorkspaceSnapshotItem,
+} from '@/lib/workspace/assistant';
 import type { AskGenerationResult } from '@/lib/ai/tutor-types';
 
+export type { InlineActionProposal, PracticeDrillQuestion };
+
 export type Source = { id: string; name: string; kind: 'chapter' | 'document' };
+
+export type InlineWorkspaceSnapshot = {
+  kind: 'schedule' | 'tasks' | 'mixed';
+  title: string;
+  summary: string;
+  items: WorkspaceSnapshotItem[];
+};
+
+export type InlinePracticeDrillData = {
+  focusTopic: string;
+  questions: PracticeDrillQuestion[];
+};
+
+export type ProposalOutcome = 'confirmed' | 'cancelled' | 'expired';
+
 export type Message = {
   id: string;
   sender: 'user' | 'assistant';
@@ -14,6 +38,16 @@ export type Message = {
   citations?: Citation[];
   generation?: AskGenerationResult;
   choices?: Extract<AskResult, { status: 'choose_document' }>['documents'];
+  workspaceSnapshot?: InlineWorkspaceSnapshot;
+  actionProposal?: InlineActionProposal;
+  actionProposals?: InlineActionProposal[];
+  proposalWarnings?: string[];
+  followUpPrompt?: string;
+  practiceDrill?: InlinePracticeDrillData;
+  activeSkill?: string;
+  detectedLanguage?: 'fr' | 'en' | 'ar';
+  suggestedMemory?: SuggestedMemoryChip | null;
+  autoSavedMemory?: SuggestedMemoryChip | null;
   question?: string;
   retry?: boolean;
   requestIdempotencyKey?: string;
@@ -25,9 +59,17 @@ export type Chat = { id: string; title: string; timestamp: string; messages: Mes
 function useChatState() {
   const [conversations, setConversations] = useState<Chat[]>([]);
   const [activeConvId, setActiveConvId] = useState('');
+  const [proposalOutcomeById, setProposalOutcomeById] = useState<Readonly<Record<string, ProposalOutcome>>>({});
   return useMemo(
-    () => ({ conversations, setConversations, activeConvId, setActiveConvId }),
-    [conversations, activeConvId],
+    () => ({
+      conversations,
+      setConversations,
+      activeConvId,
+      setActiveConvId,
+      proposalOutcomeById,
+      setProposalOutcomeById,
+    }),
+    [conversations, activeConvId, proposalOutcomeById],
   );
 }
 

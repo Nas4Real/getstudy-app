@@ -36,7 +36,7 @@ function strictlyPrecedes(before: Node, after: Node): boolean {
 export function Dialog({ label, onClose, children, modal = true }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const composingRef = useRef(false);
-  const toastMessage = useContext(ToastContext);
+  const toast = useContext(ToastContext);
 
   useLayoutEffect(() => {
     if (!modal) return;
@@ -67,6 +67,8 @@ export function Dialog({ label, onClose, children, modal = true }: DialogProps) 
   }, [modal]);
 
   if (!modal) return children;
+
+  if (typeof document === 'undefined') return null;
 
   return createPortal(
     <dialog
@@ -133,7 +135,7 @@ export function Dialog({ label, onClose, children, modal = true }: DialogProps) 
       }}
     >
       {children}
-      <Toast message={toastMessage} />
+      <Toast message={toast?.message ?? null} tone={toast?.tone} />
     </dialog>,
     document.body,
   );

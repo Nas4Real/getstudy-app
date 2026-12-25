@@ -2,6 +2,7 @@ import React, { type FormEvent } from 'react';
 import { Check, ChevronDown, Folder, HardDrive, Plus, Search, Trash2, X } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
 import { ModalShell } from '../common/ModalShell';
+import { AiAssistantInlineHint } from '../modals/AiAssistantInlineHint';
 import { DESTRUCTIVE_PILL, FOCUS_RING, NUMERAL_STYLE, PRIMARY_PILL, SANS_STYLE, SECONDARY_PILL } from '../common/uiTokens';
 import type { DocumentFolder, DocumentFolderPathOption, FolderPathCursor } from '@/lib/workspace/documents';
 
@@ -254,6 +255,11 @@ export const CreateFolderModal: React.FC<CreateFolderModalProps> = ({
                 )}
               </div>
             </div>
+
+            <AiAssistantInlineHint
+              prefix="You can also organize folders by talking to the"
+              onNavigate={closeCreate}
+            />
 
             <div className="px-5 sm:px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] rounded-b-2xl flex items-center justify-between gap-2">
               <div className="flex items-center gap-1 -ml-2">

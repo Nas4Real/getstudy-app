@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import { ModalShell } from '../common/ModalShell';
-import { DESTRUCTIVE_PILL, SECONDARY_PILL } from '../common/uiTokens';
+import { CLOSE_ICON_BUTTON, DESTRUCTIVE_PILL, SECONDARY_PILL } from '../common/uiTokens';
 import type { TaskData } from '../../types';
 
 interface DeleteTaskModalProps {
@@ -43,19 +43,19 @@ export const DeleteTaskModal: React.FC<DeleteTaskModalProps> = ({
   return (
     <ModalShell
       label="Delete Task"
-      title="Delete Task"
       titleId="delete-task-heading"
       onClose={close}
       closeDisabled={deleting}
-      maxWidthClass="max-w-[460px]"
-      bodyClassName="px-6 py-5"
+      autofocusSurface
+      maxWidthClass="max-w-[500px]"
+      bodyClassName="px-6 sm:px-7 pt-6 pb-6 flex flex-col gap-3"
       footer={
-        <div className="flex items-center justify-end gap-2.5">
+        <div className="flex items-center justify-end gap-3">
           <button
             type="button"
             disabled={deleting}
             onClick={close}
-            className={`${SECONDARY_PILL} px-4 py-2`}
+            className={`${SECONDARY_PILL} px-5 py-2.5 text-[14.5px]`}
           >
             Cancel
           </button>
@@ -63,19 +63,39 @@ export const DeleteTaskModal: React.FC<DeleteTaskModalProps> = ({
             type="button"
             disabled={deleting}
             onClick={() => void confirm(task)}
-            className={`${DESTRUCTIVE_PILL} px-5 py-2`}
+            className={`${DESTRUCTIVE_PILL} px-5 py-2.5 text-[14.5px]`}
           >
-            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{deleting ? 'Deleting…' : 'Delete Task'}</span>
           </button>
         </div>
       }
     >
-      <p className="text-[14px] text-white/70 leading-relaxed">
-        Remove <strong className="text-white font-semibold">&ldquo;{task.title}&rdquo;</strong>? This action cannot be undone.
+      <div className="flex items-start justify-between gap-4">
+        <h2
+          id="delete-task-heading"
+          className="text-[22px] sm:text-[24px] font-extrabold text-white tracking-[-0.025em] leading-[1.2]"
+        >
+          Delete Task
+        </h2>
+        <button
+          type="button"
+          disabled={deleting}
+          onClick={close}
+          aria-label="Close delete task"
+          title="Close (Esc)"
+          className={`${CLOSE_ICON_BUTTON} -mr-1.5 -mt-0.5`}
+        >
+          <X className="w-[18px] h-[18px]" aria-hidden="true" />
+        </button>
+      </div>
+
+      <p className="text-[15.5px] sm:text-[16px] text-zinc-200 leading-relaxed">
+        Remove <strong className="text-white font-bold">&ldquo;{task.title}&rdquo;</strong>? This action cannot be undone.
       </p>
+
       {error && (
-        <p role="alert" className="mt-3 text-[13px] font-medium text-red-400">
+        <p role="alert" className="text-[14px] font-medium text-red-400">
           {error}
         </p>
       )}

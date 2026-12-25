@@ -43,16 +43,34 @@ export function useSetupFiles(ownerId: string) {
     setError('');
     try {
       const client = browserSupabase();
-      for (const item of [...timetableFiles,...courseFiles]) {
+      const uploads: Array<{ item: Selection; category: 'schedule' | 'course_notes' }> = [
+        ...timetableFiles.map((item) => ({ item, category: 'schedule' as const })),
+        ...courseFiles.map((item) => ({ item, category: 'course_notes' as const })),
+      ];
+      let uploadedSchedule = false;
+      for (const { item, category } of uploads) {
         if (completed.current.has(item.id)) continue;
         const {data,error} = await client.auth.getUser();
         if (error || data.user?.id !== ownerId) throw new Error('session changed');
         await uploadDocument(client,null,{
-          title:item.name.slice(0,100), category:'course_notes', subjectId:null, file:item.file,
+          title:item.name.slice(0,100), category, subjectId:null, file:item.file,
         },reservations.current.get(item.id), reservation => reservations.current.set(item.id,reservation));
         completed.current.add(item.id);
+        if (category === 'schedule') uploadedSchedule = true;
         setTimetableFiles(prev => prev.filter(f => f.id !== item.id));
         setCourseFiles(prev => prev.filter(f => f.id !== item.id));
+      }
+      if (uploadedSchedule) {
+        // Non-blocking timetable auto-detection trigger (never fails or blocks onboarding)
+        try {
+          await fetch('/api/assistant/preferences', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'detect_context' }),
+          });
+        } catch {
+          // Ignore AI pause or transient network errors during onboarding
+        }
       }
       return true;
     } catch {

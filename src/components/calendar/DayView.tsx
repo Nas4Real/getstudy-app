@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bell, Plus, X } from 'lucide-react';
+import { Bell, Calendar, Plus, X } from 'lucide-react';
 import type { SessionData } from '../../types';
 import { RichMathText } from '../common/LatexMath';
 import { formatClockHHMM, printDate } from '@/lib/workspace/dates';
@@ -89,15 +89,23 @@ export const DayView: React.FC<DayViewProps> = ({ date, sessions, nextExam, onSe
         {/* Left Attached Session Timetable */}
         <div className="flex-1 min-w-0 flex flex-col bg-[#000000]">
           {isEmpty ? (
-            <div className="flex-1 py-20 px-6 text-center flex flex-col items-center justify-center">
-              <h3 className="text-[18px] font-bold text-white">No sessions scheduled</h3>
-              <p className="text-[14px] text-zinc-400 mt-1 mb-5">Your day is completely clear.</p>
+            <div className="flex-1 py-16 sm:py-20 px-6 text-center flex flex-col items-center justify-center">
+              <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+                <Calendar className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <h3 className="text-xl sm:text-2xl font-bold text-white mb-2.5 tracking-tight">
+                No sessions scheduled
+              </h3>
+              <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md mb-7 leading-relaxed">
+                Your day is completely clear. Plan a study block or schedule a class.
+              </p>
               <button
                 type="button"
                 onClick={onOpenNewSession}
-                className="px-5 py-2.5 rounded-full bg-white text-black hover:bg-zinc-200 text-[14px] font-bold transition-colors cursor-pointer"
+                className="px-7 py-3 rounded-full bg-white text-black hover:bg-zinc-200 text-[15px] sm:text-base font-bold transition-all shadow-md cursor-pointer inline-flex items-center gap-2 active:scale-95"
               >
-                + New Session
+                <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                <span>New Session</span>
               </button>
             </div>
           ) : (

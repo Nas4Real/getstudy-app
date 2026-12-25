@@ -25,8 +25,32 @@ export interface AllowedEvidenceScope {
 
 export interface PackEvidenceOptions {
   readonly maxChars: number;
+  /** Optional independent serialized JSON ceiling inside `<untrusted_evidence>` (P1-02). */
+  readonly maxSerializedChars?: number;
   readonly maxSpans?: number;
   readonly allowedScope?: AllowedEvidenceScope;
+  /**
+   * 'quote_chars' (default): `maxChars` bounds sum of raw span.quote.length.
+   * 'serialized_json_chars': `maxChars` bounds exact JSON-escaped serialized span cost.
+   */
+  readonly sizeMode?: 'quote_chars' | 'serialized_json_chars';
+}
+
+/**
+ * Computes exact UTF-16 serialized cost of a canonical evidence span as emitted by compileTutorPrompt()
+ * inside `<untrusted_evidence>` JSON (including JSON escaping, < / > unicode escapes, and array comma).
+ */
+export function measureSerializedEvidenceSpanChars(span: CanonicalEvidenceSpan): number {
+  const json = JSON.stringify({
+    spanId: span.id,
+    documentId: span.documentId,
+    sourceVersion: span.sourceVersion,
+    page: span.page,
+    quote: span.quote,
+  })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e');
+  return json.length + 1;
 }
 
 export interface PackedEvidenceResult {
@@ -201,21 +225,35 @@ export function packEvidence(
     }
   }
 
+  const maxSerializedChars = options.maxSerializedChars;
+  if (
+    maxSerializedChars !== undefined &&
+    (!Number.isSafeInteger(maxSerializedChars) || maxSerializedChars < 1)
+  ) {
+    throw new EvidenceContractError('maxSerializedChars must be a positive integer when provided');
+  }
+  const measureSpanCost =
+    options.sizeMode === 'serialized_json_chars'
+      ? measureSerializedEvidenceSpanChars
+      : (span: CanonicalEvidenceSpan) => span.quote.length;
+
   // Deduplicate within each required group before ordering smallest-first so redundant spans don't skew group sizing.
   const preparedGroups = Array.from(requiredGroups.entries()).map(([groupId, rawSpans]) => {
     const { kept, deduped } = dedupSpanList(rawSpans);
-    const size = kept.reduce((acc, s) => acc + s.quote.length, 0);
+    const size = kept.reduce((acc, s) => acc + measureSpanCost(s), 0);
     return { groupId, spans: kept, internalDeduped: deduped, size };
   });
   preparedGroups.sort((a, b) => a.size - b.size);
 
   const packed: CanonicalEvidenceSpan[] = [];
   let usedChars = 0;
+  let usedSerializedChars = 0;
   let dedupedCount = 0;
 
   for (const group of preparedGroups) {
     const toAdd: CanonicalEvidenceSpan[] = [];
     let addedChars = 0;
+    let addedSerializedChars = 0;
     let groupDeduped = group.internalDeduped;
 
     for (const span of group.spans) {
@@ -224,24 +262,29 @@ export function packEvidence(
         continue;
       }
       toAdd.push(span);
-      addedChars += span.quote.length;
+      addedChars += measureSpanCost(span);
+      addedSerializedChars += measureSerializedEvidenceSpanChars(span);
     }
 
     // Identify any already-packed inner spans superseded by wider spans in this required group.
     const evictedIndices = new Set<number>();
     let evictedChars = 0;
+    let evictedSerializedChars = 0;
     for (let i = 0; i < packed.length; i += 1) {
       if (isContainedIn(packed[i], toAdd)) {
         evictedIndices.add(i);
-        evictedChars += packed[i].quote.length;
+        evictedChars += measureSpanCost(packed[i]);
+        evictedSerializedChars += measureSerializedEvidenceSpanChars(packed[i]);
       }
     }
 
     const netChars = usedChars - evictedChars + addedChars;
+    const netSerializedChars = usedSerializedChars - evictedSerializedChars + addedSerializedChars;
     const netSpanCount = packed.length - evictedIndices.size + toAdd.length;
+    const fitsSerialized = maxSerializedChars === undefined || netSerializedChars <= maxSerializedChars;
 
     // Atomic required-group packing: never truncate quotes or partially pack an incomplete required group.
-    if (netChars <= options.maxChars && netSpanCount <= maxSpans) {
+    if (netChars <= options.maxChars && fitsSerialized && netSpanCount <= maxSpans) {
       if (evictedIndices.size > 0) {
         const remaining = packed.filter((_, idx) => !evictedIndices.has(idx));
         packed.length = 0;
@@ -249,6 +292,7 @@ export function packEvidence(
       }
       packed.push(...toAdd);
       usedChars = netChars;
+      usedSerializedChars = netSerializedChars;
       dedupedCount += groupDeduped + evictedIndices.size;
     }
   }
@@ -260,15 +304,19 @@ export function packEvidence(
     }
     const evictedIndices = new Set<number>();
     let evictedChars = 0;
+    let evictedSerializedChars = 0;
     for (let i = 0; i < packed.length; i += 1) {
       if (spanContains(span, packed[i])) {
         evictedIndices.add(i);
-        evictedChars += packed[i].quote.length;
+        evictedChars += measureSpanCost(packed[i]);
+        evictedSerializedChars += measureSerializedEvidenceSpanChars(packed[i]);
       }
     }
-    const netChars = usedChars - evictedChars + span.quote.length;
+    const netChars = usedChars - evictedChars + measureSpanCost(span);
+    const netSerializedChars = usedSerializedChars - evictedSerializedChars + measureSerializedEvidenceSpanChars(span);
     const netSpanCount = packed.length - evictedIndices.size + 1;
-    if (netChars <= options.maxChars && netSpanCount <= maxSpans) {
+    const fitsSerialized = maxSerializedChars === undefined || netSerializedChars <= maxSerializedChars;
+    if (netChars <= options.maxChars && fitsSerialized && netSpanCount <= maxSpans) {
       if (evictedIndices.size > 0) {
         const remaining = packed.filter((_, idx) => !evictedIndices.has(idx));
         packed.length = 0;
@@ -276,6 +324,7 @@ export function packEvidence(
       }
       packed.push(span);
       usedChars = netChars;
+      usedSerializedChars = netSerializedChars;
       dedupedCount += evictedIndices.size;
     }
   }

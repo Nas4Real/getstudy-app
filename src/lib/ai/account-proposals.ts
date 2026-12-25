@@ -1,8 +1,11 @@
 import {
+  ALLOWED_CHAPTER_DIFFICULTIES,
+  ALLOWED_CHAPTER_LEVELS,
   ALLOWED_KINDS,
   ALLOWED_PRIORITIES,
   ALLOWED_SESSION_KINDS,
   AccountProposalError,
+  HEX_COLOR_RE,
   REQ_ID_RE,
   UNSUPPORTED_WORKSPACE_OPERATIONS,
   canonicalProposalPayloadJson,
@@ -20,6 +23,7 @@ import {
   type ActionProposalKind,
   type ActionProposalStatus,
   type CanonicalProposalPayload,
+  type ChapterProposalPayload,
   type DecomposeTaskProposalPayload,
   type DraftPromptContext,
   type DraftProposalSuggestion,
@@ -29,6 +33,7 @@ import {
   type ProposalConfirmPolicyInput,
   type RefineTaskProposalPayload,
   type SessionProposalPayload,
+  type SubjectProposalPayload,
   type TaskProposalPayload,
   type ValidatedProposalInput,
 } from './proposals/core.ts';
@@ -44,6 +49,7 @@ export {
   type ActionProposalKind,
   type ActionProposalStatus,
   type CanonicalProposalPayload,
+  type ChapterProposalPayload,
   type DecomposeTaskProposalPayload,
   type DraftPromptContext,
   type DraftProposalSuggestion,
@@ -53,12 +59,14 @@ export {
   type ProposalConfirmPolicyInput,
   type RefineTaskProposalPayload,
   type SessionProposalPayload,
+  type SubjectProposalPayload,
   type TaskProposalPayload,
   type ValidatedProposalInput,
 };
 export {
   buildDraftActionProposalFromPrompt,
   evaluateWorkspaceFastPathGate,
+  extractExplicitMentionedSubjectName,
   parseWorkspaceQuickDraftV83,
   type WorkspaceNarrowParseResult,
 } from './proposals/prompt-draft.ts';
@@ -326,6 +334,123 @@ export function validateFlashcardProposalPayload(p: Record<string, unknown>): Va
   };
 }
 
+export function validateCreateSubjectProposalPayload(p: Record<string, unknown>): ValidatedActionPayload {
+  const name = validateRequiredText(p.name, {
+    errorCode: 'invalid_subject_name',
+    message: 'Subject name must be 1..120 characters',
+    maxCodepoints: 120,
+    allowNewlines: false,
+  });
+
+  let coefficient = 3;
+  if (p.coefficient !== undefined && p.coefficient !== null) {
+    if (typeof p.coefficient !== 'number' || !Number.isFinite(p.coefficient)) {
+      throw new AccountProposalError('invalid_subject_coefficient', 'Coefficient must be a finite number between 0.5 and 20');
+    }
+    if (p.coefficient < 0.5 || p.coefficient > 20) {
+      throw new AccountProposalError('invalid_subject_coefficient', 'Coefficient must be between 0.5 and 20');
+    }
+    coefficient = Math.round(p.coefficient * 2) / 2;
+  }
+
+  let color = '#3B82F6';
+  if (p.color !== undefined && p.color !== null) {
+    if (typeof p.color !== 'string') {
+      throw new AccountProposalError('invalid_subject_color', 'Color must be a #RRGGBB hex string');
+    }
+    const trimmedColor = p.color.trim().toUpperCase();
+    if (!HEX_COLOR_RE.test(trimmedColor)) {
+      throw new AccountProposalError('invalid_subject_color', 'Color must be a #RRGGBB hex string');
+    }
+    color = trimmedColor;
+  }
+
+  const professor = validateOptionalNullableText(p.professor, {
+    errorCode: 'invalid_subject_professor',
+    typeMessage: 'Professor must be a string',
+    lengthMessage: 'Professor exceeds 240 characters',
+    maxCodepoints: 240,
+    allowNewlines: false,
+  });
+
+  const payload: SubjectProposalPayload = {
+    coefficient,
+    color,
+    name,
+    professor,
+  };
+  return {
+    payload,
+    defaultSummary: deriveSingleLineSummary('Create subject: ', name, 120),
+  };
+}
+
+export function validateCreateChapterProposalPayload(p: Record<string, unknown>): ValidatedActionPayload {
+  if (typeof p.subjectId !== 'string' || p.subjectId.trim().length === 0) {
+    throw new AccountProposalError('subject_required_for_chapter', 'A subject is required to create a chapter');
+  }
+  const subjectId = validateOptionalUuid(p.subjectId, 'invalid_subject_id');
+  if (!subjectId) {
+    throw new AccountProposalError('subject_required_for_chapter', 'A subject is required to create a chapter');
+  }
+
+  const title = validateRequiredText(p.title, {
+    errorCode: 'invalid_chapter_title',
+    message: 'Chapter title must be 1..240 characters',
+    maxCodepoints: 240,
+    allowNewlines: false,
+  });
+
+  let number: number | null = null;
+  if (p.number !== undefined && p.number !== null) {
+    if (typeof p.number !== 'number' || !Number.isSafeInteger(p.number) || p.number < 1 || p.number > 999) {
+      throw new AccountProposalError('invalid_chapter_number', 'Chapter number must be an integer between 1 and 999');
+    }
+    number = p.number;
+  }
+
+  let level: ChapterProposalPayload['level'] = 'not_started';
+  if (p.level !== undefined && p.level !== null) {
+    if (typeof p.level !== 'string' || !ALLOWED_CHAPTER_LEVELS.has(p.level.trim())) {
+      throw new AccountProposalError('invalid_chapter_level', 'Invalid chapter mastery level');
+    }
+    level = p.level.trim() as ChapterProposalPayload['level'];
+  }
+
+  let difficulty: ChapterProposalPayload['difficulty'] = null;
+  if (p.difficulty !== undefined && p.difficulty !== null) {
+    if (typeof p.difficulty !== 'string' || !ALLOWED_CHAPTER_DIFFICULTIES.has(p.difficulty.trim())) {
+      throw new AccountProposalError('invalid_chapter_difficulty', 'Difficulty must be easy, medium, or hard');
+    }
+    difficulty = p.difficulty.trim() as 'easy' | 'medium' | 'hard';
+  }
+
+  let description: string | null = null;
+  if (p.description !== undefined && p.description !== null) {
+    if (typeof p.description !== 'string') {
+      throw new AccountProposalError('invalid_description', 'Description must be a string');
+    }
+    const normalized = p.description.replace(/\r\n?/g, '\n').trim();
+    if ([...normalized].length > 2000 || hasNullOrBadControl(normalized, true)) {
+      throw new AccountProposalError('invalid_description', 'Description exceeds 2000 characters or contains invalid characters');
+    }
+    description = normalized.length > 0 ? normalized : null;
+  }
+
+  const payload: ChapterProposalPayload = {
+    description,
+    difficulty,
+    level,
+    number,
+    subjectId,
+    title,
+  };
+  return {
+    payload,
+    defaultSummary: deriveSingleLineSummary('Create chapter: ', number !== null ? `Ch. ${number} — ${title}` : title, 160),
+  };
+}
+
 const PROPOSAL_ACTION_VALIDATORS: Readonly<Record<ActionProposalKind, ActionPayloadValidator>> = {
   create_task: validateCreateTaskProposalPayload,
   refine_task: validateRefineTaskProposalPayload,
@@ -333,6 +458,8 @@ const PROPOSAL_ACTION_VALIDATORS: Readonly<Record<ActionProposalKind, ActionPayl
   create_session: (p) => validateSessionOrExamProposalPayload(p, 'create_session'),
   create_exam: (p) => validateSessionOrExamProposalPayload(p, 'create_exam'),
   create_flashcard: validateFlashcardProposalPayload,
+  create_subject: validateCreateSubjectProposalPayload,
+  create_chapter: validateCreateChapterProposalPayload,
 };
 
 /**
@@ -351,7 +478,7 @@ export function validateProposalInput(raw: unknown): ValidatedProposalInput {
   if (typeof obj.actionKind !== 'string' || !ALLOWED_KINDS.has(obj.actionKind)) {
     throw new AccountProposalError(
       'invalid_action_kind',
-      'actionKind must be create_task, refine_task, decompose_task, create_session, create_exam, or create_flashcard',
+      'actionKind must be create_task, refine_task, decompose_task, create_session, create_exam, create_flashcard, create_subject, or create_chapter',
     );
   }
   const actionKind = obj.actionKind as ActionProposalKind;

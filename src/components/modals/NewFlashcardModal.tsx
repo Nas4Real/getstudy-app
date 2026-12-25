@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Plus, X } from 'lucide-react';
 import { ModalShell } from '../common/ModalShell';
+import { AiAssistantInlineHint } from './AiAssistantInlineHint';
 import { CLOSE_ICON_BUTTON, FOCUS_RING, PRIMARY_PILL, SECONDARY_PILL } from '../common/uiTokens';
 import type { FlashcardItem } from '../../types';
 import {
@@ -140,6 +141,14 @@ export const NewFlashcardModal: React.FC<NewFlashcardModalProps> = ({
           </div>
         </div>
       }
+      beforeFooter={
+        !isEditing ? (
+          <AiAssistantInlineHint
+            prefix="You can also create flashcards by talking to the"
+            onNavigate={handleRequestClose}
+          />
+        ) : undefined
+      }
       footer={
         <div className="flex items-center justify-between gap-3">
           <button
@@ -206,7 +215,7 @@ export const NewFlashcardModal: React.FC<NewFlashcardModalProps> = ({
             disabled={isSaving}
             value={front}
             onChange={(e) => setFront(e.target.value)}
-            placeholder="e.g. Critère de convergence de Riemann pour les intégrales impropres"
+            placeholder="e.g. Riemann convergence test for improper integrals"
             className="w-full rounded-xl bg-[#000000] border border-white/[0.14] focus:border-white/35 p-3 text-[13.5px] text-white placeholder:text-white/40 transition-colors resize-none disabled:opacity-60"
           />
         </div>
@@ -223,7 +232,7 @@ export const NewFlashcardModal: React.FC<NewFlashcardModalProps> = ({
             disabled={isSaving}
             value={back}
             onChange={(e) => setBack(e.target.value)}
-            placeholder="e.g. L'intégrale ∫[1, +∞] 1/x^α dx converge si et seulement si α > 1."
+            placeholder="e.g. The integral ∫[1, +∞] 1/x^α dx converges if and only if α > 1."
             className="w-full rounded-xl bg-[#000000] border border-white/[0.14] focus:border-white/35 p-3 text-[13.5px] text-white placeholder:text-white/40 transition-colors resize-none disabled:opacity-60"
           />
         </div>
@@ -254,7 +263,7 @@ export const NewFlashcardModal: React.FC<NewFlashcardModalProps> = ({
             disabled={isSaving}
             value={tag}
             onChange={(e) => setTag(e.target.value)}
-            placeholder="e.g. Intégration, Concours, Formule"
+            placeholder="e.g. Integration, Exam, Formula"
             className="w-full rounded-xl bg-[#000000] border border-white/[0.14] focus:border-white/35 px-3.5 py-2.5 text-[13px] text-white placeholder:text-white/40 transition-colors disabled:opacity-60"
           />
         </div>

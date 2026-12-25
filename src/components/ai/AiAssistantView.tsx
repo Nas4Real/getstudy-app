@@ -7,13 +7,13 @@ import {
   ArrowUp,
   ArrowUpRight,
   Check,
-  CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Copy,
   FileText,
   Flag,
   GraduationCap,
   History,
-  MicOff,
   Paperclip,
   Plus,
   Search,
@@ -24,34 +24,172 @@ import {
   X,
 } from 'lucide-react';
 import { formatScopedVerificationLabel } from '@/lib/ai/tutor-types';
+import type {
+  AskHistoryTurn,
+  AskSkillOverride,
+  InlineActionProposal,
+  SuggestedMemoryChip,
+} from '@/lib/workspace/assistant';
+import { shiftDate, workspaceToday, zonedDateTimeToIso } from '@/lib/workspace/dates';
 import { Dialog } from '../common/Dialog';
+import { ObsidianSelect } from '../common/ObsidianSelect';
 import { FOCUS_RING } from '../common/uiTokens';
+import { NotificationBell } from '../notifications/NotificationBell';
 import { LatexMath, RichMathText } from '../common/LatexMath';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { useChats, type Message, type Source } from './ChatProvider';
 import { ask, openCitation } from './ask';
+import { InlineProposalGroup, type ProposalOutcome } from './InlineProposalGroup';
+import { InlinePracticeDrill } from './InlinePracticeDrill';
+import {
+  formatDueDateShort,
+  formatProposalConfirmError,
+  resolveSafeHexColor,
+  type ProposalSubjectRef,
+} from './proposalDisplay';
 
 const SourcePicker = lazy(() => import('./SourcePicker').then(m => ({ default: m.SourcePicker })));
 const TutorMemoryDrawer = lazy(() => import('./TutorMemoryDrawer').then(m => ({ default: m.TutorMemoryDrawer })));
-const ActionProposalDrawer = lazy(() => import('./ActionProposalDrawer').then(m => ({ default: m.ActionProposalDrawer })));
 
 const quickActions = [
-  { title: 'Search Documents', Icon: FileText, kind: 'document' },
-  { title: 'Browse Chapters', Icon: GraduationCap, kind: 'chapter' },
-  { title: 'Upload to Documents', Icon: Upload, kind: 'upload' },
+  {
+    title: 'Search Documents',
+    description: 'Query your indexed PDFs and lecture notes',
+    Icon: FileText,
+    kind: 'document',
+  },
+  {
+    title: 'Browse Chapters',
+    description: 'Scope answers directly to a course chapter',
+    Icon: GraduationCap,
+    kind: 'chapter',
+  },
+  {
+    title: 'Upload PDF',
+    description: 'Index a new course file into your library',
+    Icon: Upload,
+    kind: 'upload',
+  },
 ] as const;
+
+const STARTER_PROMPTS = [
+  "What's on my schedule this week?",
+  'Summarize the key formulas from my latest chapter',
+  'Schedule a 90-minute revision session tonight',
+] as const;
+
+const SKILL_OPTIONS: readonly { value: AskSkillOverride; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'exam_rigor_v1', label: 'Exam Rigor' },
+  { value: 'guided_hints_v1', label: 'Hints' },
+  { value: 'check_work_v1', label: 'Check Work' },
+  { value: 'concept_intuition_v1', label: 'Intuition' },
+  { value: 'direct_v1', label: 'Direct' },
+];
 
 function time() {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+function parseSnapshotRailMeta(meta?: string | null): {
+  readonly top: string;
+  readonly bottom: string;
+  readonly urgent: boolean;
+} {
+  const raw = (meta ?? '').trim();
+  if (!raw) return { top: 'ITEM', bottom: '—', urgent: false };
+
+  const overdueMatch = /^Overdue\s*·\s*(.+)$/i.exec(raw);
+  if (overdueMatch) {
+    return {
+      top: 'OVERDUE',
+      bottom: formatDueDateShort(overdueMatch[1]) ?? overdueMatch[1]!.trim(),
+      urgent: true,
+    };
+  }
+
+  const dueMatch = /^Due\s+(.+)$/i.exec(raw);
+  if (dueMatch) {
+    return {
+      top: 'DUE',
+      bottom: formatDueDateShort(dueMatch[1]) ?? dueMatch[1]!.trim(),
+      urgent: false,
+    };
+  }
+
+  if (/no due date/i.test(raw)) {
+    return { top: 'TASK', bottom: 'Anytime', urgent: false };
+  }
+
+  const timeMatch = /(\d{1,2}:\d{2}(?:\s*[AP]M)?)/i.exec(raw);
+  if (timeMatch) {
+    const timeStr = timeMatch[1]!.trim();
+    const datePart = raw
+      .replace(timeMatch[0], '')
+      .replace(/^[A-Za-zÀ-ÿ]{2,4}\.?,?\s+/, '')
+      .replace(/[·,]+$/g, '')
+      .replace(/^\s*[·,]+\s*/, '')
+      .trim();
+    return {
+      top: (datePart || 'TODAY').toUpperCase(),
+      bottom: timeStr,
+      urgent: false,
+    };
+  }
+
+  return { top: 'SCHEDULE', bottom: raw, urgent: false };
+}
+
+function splitSnapshotSubtitle(
+  subtitle: string | null | undefined,
+  subjects: readonly ProposalSubjectRef[],
+): {
+  readonly lead: string | null;
+  readonly leadColor: string | null;
+  readonly tail: string | null;
+} {
+  const raw = (subtitle ?? '').trim();
+  if (!raw) return { lead: null, leadColor: null, tail: null };
+  const parts = raw.split('·').map((p) => p.trim()).filter(Boolean);
+  const first = parts[0] ?? '';
+  const tail = parts.length > 1 ? parts.slice(1).join(' · ') : null;
+  const matched = subjects.find((s) => s.name.toLowerCase() === first.toLowerCase());
+  return {
+    lead: first || null,
+    leadColor: resolveSafeHexColor(matched?.color),
+    tail,
+  };
+}
+
+function snapshotBadgeClass(badge?: string | null): string {
+  const b = (badge ?? '').trim().toLowerCase();
+  if (b === 'exam' || b === 'high') return 'text-rose-400';
+  if (b === 'revision') return 'text-sky-400';
+  if (b === 'class' || b === 'task') return 'text-emerald-400';
+  return 'text-zinc-400';
+}
+
 export function AiAssistantView() {
-  const { notify } = useWorkspace();
-  const { conversations, setConversations, activeConvId, setActiveConvId } = useChats();
+  const { notify, subjects, zone, invalidateCache, refreshReminders, refreshSubjects } = useWorkspace();
+  const {
+    conversations,
+    setConversations,
+    activeConvId,
+    setActiveConvId,
+    proposalOutcomeById,
+    setProposalOutcomeById,
+  } = useChats();
   const [isHistorySidebarOpen, setIsHistorySidebarOpen] = useState(false);
   const [isMemoryDrawerOpen, setIsMemoryDrawerOpen] = useState(false);
-  const [isActionDrawerOpen, setIsActionDrawerOpen] = useState(false);
-  const [generateAnswers, setGenerateAnswers] = useState(false);
+  const [skillOverride, setSkillOverride] = useState<AskSkillOverride>('auto');
+  const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
+  const [busyBatchKey, setBusyBatchKey] = useState<string | null>(null);
+  const [busyDecision, setBusyDecision] = useState<'confirm' | 'cancel' | null>(null);
+  const [draftingForMsgId, setDraftingForMsgId] = useState<string | null>(null);
+  const [proposalErrorById, setProposalErrorById] = useState<Readonly<Record<string, string>>>({});
+  const [pendingRestoredProposals, setPendingRestoredProposals] = useState<InlineActionProposal[]>([]);
+  const [pendingStripExpanded, setPendingStripExpanded] = useState(false);
+  const [memoryChipStateById, setMemoryChipStateById] = useState<Readonly<Record<string, 'saved' | 'dismissed' | 'undone'>>>({});
   const [searchHistory, setSearchHistory] = useState('');
   const [inputText, setInputText] = useState('');
   const [picker, setPicker] = useState<Source['kind'] | 'upload'>();
@@ -62,6 +200,8 @@ export function AiAssistantView() {
   const [reportedIds, setReportedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [submittingReport, setSubmittingReport] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
+  const proposalActionInFlightRef = useRef(false);
+  const postAnswerDraftInFlightRef = useRef(false);
   const request = useRef<AbortController | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -74,7 +214,34 @@ export function AiAssistantView() {
   const filteredConversations = !filter ? conversations : conversations.filter(chat =>
     chat.messages.some(m => m.text.toLowerCase().includes(filter)));
 
+  const visibleThreadProposalIds = new Set<string>();
+  for (const m of visibleMessages) {
+    if (m.actionProposal?.proposalId) visibleThreadProposalIds.add(m.actionProposal.proposalId);
+    if (m.actionProposals) {
+      for (const p of m.actionProposals) visibleThreadProposalIds.add(p.proposalId);
+    }
+  }
+
+  const unshownPendingProposals = pendingRestoredProposals.filter(
+    (p) =>
+      p.status === 'pending' &&
+      !proposalOutcomeById[p.proposalId] &&
+      !visibleThreadProposalIds.has(p.proposalId),
+  );
+
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/assistant/proposals?limit=10', { method: 'GET', cache: 'no-store', signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const json = (await res.json()) as { items?: InlineActionProposal[]; proposals?: InlineActionProposal[] };
+        const rows = Array.isArray(json.items) ? json.items : Array.isArray(json.proposals) ? json.proposals : [];
+        setPendingRestoredProposals(rows.filter((p) => p.status === 'pending'));
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ block: 'nearest' });
   }, [activeConvId, visibleMessages.length, isThinking]);
@@ -123,10 +290,10 @@ export function AiAssistantView() {
         setReportText('');
         notify('Feedback sent to review queue.');
       } else {
-        notify('Could not send feedback right now.');
+        notify('Could not send feedback right now.', 'error');
       }
     } catch {
-      notify('Could not send feedback right now.');
+      notify('Could not send feedback right now.', 'error');
     } finally {
       setSubmittingReport(false);
     }
@@ -154,13 +321,477 @@ export function AiAssistantView() {
       await navigator.clipboard.writeText([msg.text, ...generatedLines, ...excerpts].filter(Boolean).join('\n\n'));
       setCopiedMessageId(msg.id);
       window.setTimeout(() => setCopiedMessageId(id => id === msg.id ? '' : id), 2000);
-    } catch { notify('Copy unavailable. Select the passage to copy it manually.'); }
+    } catch { notify('Copy unavailable. Select the passage to copy it manually.', 'error'); }
+  }
+
+  function buildCompactHistory(messages: readonly Message[], currentQuestion: string): AskHistoryTurn[] {
+    const encoder = new TextEncoder();
+    const questionBytes = encoder.encode(currentQuestion).length;
+    // Keep total JSON body safely under /api/assistant/ask's 4096-byte cap even for multi-byte Arabic/French text.
+    let byteBudget = Math.max(0, 3200 - questionBytes);
+    let charBudget = 1400;
+    const turns: AskHistoryTurn[] = [];
+    for (let i = messages.length - 1; i >= 0 && turns.length < 4 && byteBudget > 60; i -= 1) {
+      const m = messages[i]!;
+      const body =
+        m.sender === 'assistant' && m.generation?.mode === 'generated' && m.generation.blocks.length > 0
+          ? m.generation.blocks
+              .map((b) =>
+                b.type === 'text_block'
+                  ? b.text
+                  : b.type === 'formula_block'
+                    ? b.latex
+                    : b.type === 'steps_block'
+                      ? b.steps.join(' ')
+                      : `${b.title}: ${b.text}`,
+              )
+              .join(' ')
+          : m.text;
+      const trimmed = body.replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (!trimmed || trimmed.length > charBudget) continue;
+      const turnBytes = encoder.encode(trimmed).length + 40;
+      if (turnBytes > byteBudget) continue;
+      byteBudget -= turnBytes;
+      charBudget -= trimmed.length;
+      turns.unshift({ role: m.sender === 'user' ? 'user' : 'assistant', content: trimmed });
+    }
+    return turns;
+  }
+
+  function markProposalState(proposalId: string, nextState: ProposalOutcome) {
+    setProposalOutcomeById((prev) => ({ ...prev, [proposalId]: nextState }));
+    setPendingRestoredProposals((prev) => prev.filter((p) => p.proposalId !== proposalId));
+    setConversations((list) =>
+      list.map((c) => ({
+        ...c,
+        messages: c.messages.map((m) => {
+          let changed = false;
+          let nextSingle = m.actionProposal;
+          if (nextSingle && nextSingle.proposalId === proposalId && nextSingle.status !== nextState) {
+            nextSingle = { ...nextSingle, status: nextState };
+            changed = true;
+          }
+          let nextBatch = m.actionProposals;
+          if (nextBatch && nextBatch.some((p) => p.proposalId === proposalId && p.status !== nextState)) {
+            nextBatch = nextBatch.map((p) =>
+              p.proposalId === proposalId ? { ...p, status: nextState } : p,
+            );
+            changed = true;
+          }
+          return changed
+            ? {
+                ...m,
+                actionProposal: nextSingle,
+                actionProposals: nextBatch,
+                ...(nextState !== 'confirmed' ? { followUpPrompt: undefined } : {}),
+              }
+            : m;
+        }),
+      })),
+    );
+  }
+
+  async function flushCachesForActionKinds(appliedKinds: ReadonlySet<string>) {
+    if (appliedKinds.size === 0) return;
+    const prefixes = new Set<string>();
+    let needReminders = false;
+    let needSubjects = false;
+    for (const kind of appliedKinds) {
+      if (kind === 'create_subject') {
+        needSubjects = true;
+        prefixes.add('dashboard:');
+      } else if (kind === 'create_chapter') {
+        prefixes.add('curriculum:');
+        prefixes.add('dashboard:');
+      } else if (kind === 'create_task' || kind === 'refine_task' || kind === 'decompose_task') {
+        prefixes.add('tasks:');
+        prefixes.add('dashboard:');
+        needReminders = true;
+      } else if (kind === 'create_session' || kind === 'create_exam') {
+        prefixes.add('calendar:');
+        prefixes.add('dashboard:');
+        needReminders = true;
+      } else {
+        prefixes.add('flashcards:');
+        prefixes.add('dashboard:');
+      }
+    }
+    if (prefixes.size > 0) invalidateCache([...prefixes]);
+    if (needSubjects) await refreshSubjects();
+    if (needReminders) refreshReminders();
+  }
+
+  async function executeSingleProposalDecision(
+    prop: InlineActionProposal,
+    decision: 'confirm' | 'cancel',
+  ): Promise<{
+    readonly outcome: 'applied' | 'reconciled' | 'failed' | 'abort_batch';
+    readonly code?: string;
+  }> {
+    try {
+      const endpoint =
+        decision === 'confirm'
+          ? `/api/assistant/proposals/${encodeURIComponent(prop.proposalId)}/confirm`
+          : `/api/assistant/proposals/${encodeURIComponent(prop.proposalId)}/cancel`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify(decision === 'confirm' ? { confirm: true, payloadSha256: prop.payloadSha256 } : {}),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: { code?: string } };
+      if (res.ok) {
+        const nextState: ProposalOutcome = decision === 'confirm' ? 'confirmed' : 'cancelled';
+        markProposalState(prop.proposalId, nextState);
+        setProposalErrorById((prev) => {
+          if (!(prop.proposalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[prop.proposalId];
+          return next;
+        });
+        return { outcome: 'applied' };
+      }
+
+      const code = json.error?.code ?? '';
+      // Reconcile terminal states so stale buttons clear cleanly
+      if (res.status === 409 && (code === 'proposal_already_confirmed' || code === 'proposal_cancelled' || code === 'proposal_expired')) {
+        const terminal: ProposalOutcome =
+          code === 'proposal_already_confirmed'
+            ? 'confirmed'
+            : code === 'proposal_expired'
+              ? 'expired'
+              : 'cancelled';
+        markProposalState(prop.proposalId, terminal);
+        setProposalErrorById((prev) => ({ ...prev, [prop.proposalId]: formatProposalConfirmError(code) }));
+        return { outcome: 'reconciled', code };
+      }
+
+      const message = formatProposalConfirmError(code);
+      setProposalErrorById((prev) => ({ ...prev, [prop.proposalId]: message }));
+
+      // Fatal auth/kill-switch errors must abort any remaining batch immediately
+      if (
+        res.status === 401 ||
+        (res.status === 403 && code === 'account_ai_paused') ||
+        (res.status === 503 && code === 'global_ai_disabled')
+      ) {
+        return { outcome: 'abort_batch', code };
+      }
+      return { outcome: 'failed', code };
+    } catch {
+      setProposalErrorById((prev) => ({ ...prev, [prop.proposalId]: 'Could not reach workspace right now.' }));
+      return { outcome: 'abort_batch', code: 'network_error' };
+    }
+  }
+
+  async function runChainedFollowUpPrompt(convId: string, followUpPrompt: string) {
+    setIsThinking(true);
+    try {
+      const controller = new AbortController();
+      const result = await ask(
+        followUpPrompt,
+        undefined,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+        { skillOverride, idempotencyKey: `chain-${crypto.randomUUID()}`, timeZone: zone },
+      );
+      const reply: Message = {
+        id: crypto.randomUUID(),
+        sender: 'assistant',
+        timestamp: time(),
+        question: followUpPrompt,
+        ...result,
+      };
+      setConversations((list) =>
+        list.map((c) => (c.id === convId ? { ...c, messages: [...c.messages, reply] } : c)),
+      );
+    } catch {
+      // Non-fatal: subject was already created cleanly
+    } finally {
+      setIsThinking(false);
+    }
+  }
+
+  async function handleInlineProposalDecision(
+    prop: InlineActionProposal,
+    decision: 'confirm' | 'cancel',
+  ) {
+    if (proposalActionInFlightRef.current) return;
+    proposalActionInFlightRef.current = true;
+    setBusyProposalId(prop.proposalId);
+    setBusyDecision(decision);
+    const appliedKinds = new Set<string>();
+    const activeConv = conversations.find((c) => c.id === activeConvId);
+    const sourceMsg = activeConv?.messages.find(
+      (m) =>
+        m.actionProposal?.proposalId === prop.proposalId ||
+        m.actionProposals?.some((p) => p.proposalId === prop.proposalId),
+    );
+    const pendingFollowUp =
+      decision === 'confirm' && sourceMsg?.followUpPrompt ? sourceMsg.followUpPrompt : null;
+
+    let shouldRunFollowUp = false;
+    try {
+      const result = await executeSingleProposalDecision(prop, decision);
+      if (result.outcome === 'applied') {
+        if (decision === 'confirm') {
+          appliedKinds.add(prop.actionKind);
+          if (pendingFollowUp && activeConv) {
+            shouldRunFollowUp = true;
+            setConversations((list) =>
+              list.map((c) =>
+                c.id === activeConv.id
+                  ? {
+                      ...c,
+                      messages: c.messages.map((m) =>
+                        m.id === sourceMsg?.id ? { ...m, followUpPrompt: undefined } : m,
+                      ),
+                    }
+                  : c,
+              ),
+            );
+          }
+        }
+        notify(decision === 'confirm' ? 'Action applied to your workspace.' : 'Action draft cancelled.');
+      } else if (result.outcome !== 'reconciled') {
+        notify(formatProposalConfirmError(result.code ?? ''), 'error');
+      }
+    } finally {
+      await flushCachesForActionKinds(appliedKinds);
+      setBusyProposalId(null);
+      setBusyDecision(null);
+      proposalActionInFlightRef.current = false;
+    }
+
+    if (shouldRunFollowUp && pendingFollowUp && activeConv) {
+      await runChainedFollowUpPrompt(activeConv.id, pendingFollowUp);
+    }
+  }
+
+  async function handleBatchProposalDecision(
+    groupKey: string,
+    proposals: readonly InlineActionProposal[],
+    decision: 'confirm' | 'cancel',
+  ) {
+    if (proposalActionInFlightRef.current || proposals.length === 0) return;
+    proposalActionInFlightRef.current = true;
+    setBusyBatchKey(groupKey);
+    setBusyDecision(decision);
+    const appliedKinds = new Set<string>();
+    let appliedCount = 0;
+    let failedCount = 0;
+    let aborted = false;
+
+    try {
+      for (const prop of proposals) {
+        const result = await executeSingleProposalDecision(prop, decision);
+        if (result.outcome === 'applied') {
+          appliedCount += 1;
+          if (decision === 'confirm') appliedKinds.add(prop.actionKind);
+        } else if (result.outcome === 'abort_batch') {
+          aborted = true;
+          failedCount += 1;
+          break;
+        } else if (result.outcome === 'failed') {
+          failedCount += 1;
+        }
+      }
+      const total = proposals.length;
+      if (decision === 'confirm') {
+        if (aborted) {
+          notify(`Applied ${appliedCount} of ${total} before stopping.`, 'error');
+        } else if (failedCount > 0) {
+          notify(`${appliedCount} of ${total} applied, ${failedCount} need attention.`, 'error');
+        } else if (appliedCount === 0) {
+          notify('No pending actions remained to apply.');
+        } else {
+          notify(`${appliedCount} action${appliedCount === 1 ? '' : 's'} applied to your workspace.`);
+        }
+      } else {
+        if (failedCount > 0) {
+          notify(`Cancelled ${appliedCount} of ${total}.`, 'error');
+        } else if (appliedCount === 0) {
+          notify('No pending drafts remained to cancel.');
+        } else {
+          notify(`Cancelled ${appliedCount} pending draft${appliedCount === 1 ? '' : 's'}.`);
+        }
+      }
+    } finally {
+      await flushCachesForActionKinds(appliedKinds);
+      setBusyBatchKey(null);
+      setBusyDecision(null);
+      proposalActionInFlightRef.current = false;
+    }
+  }
+
+  async function handlePostAnswerAction(
+    msg: Message,
+    action: 'flashcard' | 'task' | 'revision',
+  ) {
+    if (postAnswerDraftInFlightRef.current || draftingForMsgId || !active) return;
+    postAnswerDraftInFlightRef.current = true;
+    setDraftingForMsgId(`${msg.id}:${action}`);
+    try {
+      const topic = (msg.question || msg.citations?.[0]?.title || 'Course review').trim().slice(0, 140);
+      const summaryExcerpt =
+        msg.generation?.mode === 'generated' && msg.generation.blocks.length > 0
+          ? msg.generation.blocks
+              .map((b) =>
+                b.type === 'text_block'
+                  ? b.text
+                  : b.type === 'formula_block'
+                    ? b.latex
+                    : b.type === 'steps_block'
+                      ? b.steps.join(' ')
+                      : b.text,
+              )
+              .join(' ')
+              .slice(0, 500)
+          : (msg.citations?.[0]?.excerpt ?? msg.text).slice(0, 500);
+      const formulaBlock =
+        msg.generation?.mode === 'generated'
+          ? msg.generation.blocks.find((b) => b.type === 'formula_block')
+          : undefined;
+      const tz = zone || 'UTC';
+      const tomorrow = shiftDate(workspaceToday(tz), 'day', 1);
+      const firstSubjectId = subjects[0]?.id ?? null;
+
+      let body: Record<string, unknown>;
+      if (action === 'flashcard') {
+        body = {
+          actionKind: 'create_flashcard',
+          clientRequestId: `post-fc-${crypto.randomUUID()}`,
+          payload: {
+            front: topic,
+            back: summaryExcerpt || 'Review cited course passage.',
+            formula: formulaBlock && formulaBlock.type === 'formula_block' ? formulaBlock.latex : null,
+            subjectId: firstSubjectId,
+            tags: ['Active Recall'],
+            note: msg.citations?.[0] ? `${msg.citations[0].title} · p. ${msg.citations[0].page}` : '',
+          },
+        };
+      } else if (action === 'task') {
+        body = {
+          actionKind: 'create_task',
+          clientRequestId: `post-task-${crypto.randomUUID()}`,
+          payload: {
+            title: `Practice: ${topic}`.slice(0, 200),
+            dueDate: tomorrow,
+            priority: 'medium',
+            subjectId: firstSubjectId,
+            description: msg.citations?.[0] ? `Source: ${msg.citations[0].title} · p. ${msg.citations[0].page}` : null,
+          },
+        };
+      } else {
+        if (!firstSubjectId) {
+          notify('Add a subject first to schedule a revision session.');
+          return;
+        }
+        const startIso = zonedDateTimeToIso(tomorrow, '15:00:00', tz);
+        const endIso = zonedDateTimeToIso(tomorrow, '16:00:00', tz);
+        body = {
+          actionKind: 'create_session',
+          clientRequestId: `post-rev-${crypto.randomUUID()}`,
+          payload: {
+            title: `Revision: ${topic}`.slice(0, 200),
+            kind: 'revision',
+            subjectId: firstSubjectId,
+            startsAt: startIso,
+            endsAt: endIso,
+            timeZone: tz,
+            room: null,
+            description: msg.citations?.[0] ? `Review ${msg.citations[0].title} · p. ${msg.citations[0].page}` : null,
+          },
+        };
+      }
+
+      const res = await fetch('/api/assistant/proposals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        proposal?: Message['actionProposal'];
+      };
+      if (!res.ok || !data.proposal) {
+        notify('Could not draft action preview right now.', 'error');
+        return;
+      }
+      setConversations((list) =>
+        list.map((c) =>
+          c.id === active.id
+            ? {
+                ...c,
+                messages: c.messages.map((m) => {
+                  if (m.id !== msg.id) return m;
+                  const existing = [
+                    ...(m.actionProposals ?? []),
+                    ...(m.actionProposal ? [m.actionProposal] : []),
+                  ];
+                  const nextList = [
+                    ...existing.filter((p) => p.proposalId !== data.proposal!.proposalId),
+                    data.proposal!,
+                  ];
+                  return { ...m, actionProposal: undefined, actionProposals: nextList };
+                }),
+              }
+            : c,
+        ),
+      );
+    } catch {
+      notify('Could not draft action preview right now.', 'error');
+    } finally {
+      setDraftingForMsgId(null);
+      postAnswerDraftInFlightRef.current = false;
+    }
+  }
+
+  async function handleSaveSuggestedMemory(msgId: string, chip: SuggestedMemoryChip) {
+    try {
+      const res = await fetch('/api/assistant/memory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          prefKey: chip.preferenceKey,
+          summary: chip.summary,
+          subjectId: null,
+          subjectLabel: chip.scopeLabel === 'General' ? null : chip.scopeLabel,
+        }),
+      });
+      if (!res.ok) {
+        notify('Could not save learning note right now.', 'error');
+        return;
+      }
+      setMemoryChipStateById((prev) => ({ ...prev, [msgId]: 'saved' }));
+      notify(`Saved to ${chip.scopeLabel} memory.`);
+    } catch {
+      notify('Could not save learning note right now.', 'error');
+    }
+  }
+
+  async function handleUndoAutoSavedMemory(msgId: string, chip: SuggestedMemoryChip) {
+    try {
+      const res = await fetch(`/api/assistant/memory?prefKey=${encodeURIComponent(chip.preferenceKey)}`, {
+        method: 'DELETE',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        notify('Could not undo right now.', 'error');
+        return;
+      }
+      setMemoryChipStateById((prev) => ({ ...prev, [msgId]: 'undone' }));
+      notify('Removed saved learning note.');
+    } catch {
+      notify('Could not undo right now.', 'error');
+    }
   }
 
   async function handleSend(previous?: string, scope = source, retryIdempotencyKey?: string) {
     const question = (previous ?? inputText).trim();
     if (!question || request.current) return;
     const attemptIdempotencyKey = retryIdempotencyKey ?? crypto.randomUUID();
+    const history = buildCompactHistory(visibleMessages, question);
     const controller = new AbortController();
     request.current = controller;
     const id = active?.id ?? crypto.randomUUID();
@@ -176,19 +807,17 @@ export function AiAssistantView() {
 
     let result: Awaited<ReturnType<typeof ask>>;
     try {
-      const timeoutMs = generateAnswers ? 16000 : 12000;
       result = await ask(
         question,
         scope,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
-        generateAnswers,
-        attemptIdempotencyKey,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(16500)]),
+        { history, skillOverride, idempotencyKey: attemptIdempotencyKey, timeZone: zone },
       );
     } catch {
-      result = { text: 'Search unavailable. Please try again.', retry: true };
+      result = { text: 'Assistant unavailable. Please try again.', retry: true };
     }
     if (controller.signal.aborted) {
-      result = { text: 'Search stopped.', retry: true };
+      result = { text: 'Request stopped.', retry: true };
     } else {
       request.current = null;
       setIsThinking(false);
@@ -205,22 +834,66 @@ export function AiAssistantView() {
     composerInputRef.current?.focus();
   }
 
+  const renderPendingStrip = (maxWidthClass: string) => {
+    if (unshownPendingProposals.length === 0) return null;
+    return (
+      <div className={`w-full ${maxWidthClass} mx-auto mb-4`}>
+        <div className="rounded-2xl border border-amber-400/30 bg-[#050507] overflow-hidden">
+          <button
+            type="button"
+            aria-expanded={pendingStripExpanded}
+            onClick={() => setPendingStripExpanded((prev) => !prev)}
+            className={`w-full px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] transition-colors cursor-pointer ${FOCUS_RING}`}
+          >
+            <span className="text-[14.5px] font-bold text-amber-300 font-space tabular-nums">
+              {unshownPendingProposals.length} pending action{unshownPendingProposals.length > 1 ? 's' : ''} awaiting approval
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-zinc-200">
+              <span>{pendingStripExpanded ? 'Hide' : 'Review'}</span>
+              {pendingStripExpanded ? (
+                <ChevronUp className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-4 h-4" aria-hidden="true" />
+              )}
+            </span>
+          </button>
+          {pendingStripExpanded && (
+            <div className="px-5 pb-5 border-t border-white/[0.08]">
+              <InlineProposalGroup
+                groupKey="restored-pending"
+                proposals={unshownPendingProposals}
+                subjects={subjects}
+                busyProposalId={busyProposalId}
+                busyBatchKey={busyBatchKey}
+                busyDecision={busyDecision}
+                proposalOutcomeById={proposalOutcomeById}
+                proposalErrorById={proposalErrorById}
+                onDecision={(prop, decision) => void handleInlineProposalDecision(prop, decision)}
+                onBatchDecision={(key, list, decision) => void handleBatchProposalDecision(key, list, decision)}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const renderComposer = (maxWidthClass: string, placeholderText: string) => {
     const canSend = !!inputText.trim() && !isThinking;
 
     return (
       <div className={`w-full ${maxWidthClass} mx-auto`}>
-        <div className="bg-[#050507] border border-white/[0.12] focus-within:border-white/35 rounded-2xl p-3.5 sm:p-4 transition-colors">
+        <div className="bg-[#08080B] border border-white/[0.13] hover:border-white/[0.20] focus-within:border-white/[0.32] focus-within:bg-[#0A0A0E] rounded-[24px] p-4 sm:p-5 transition-colors shadow-[0_24px_70px_-28px_rgba(0,0,0,0.95),inset_0_1px_0_0_rgba(255,255,255,0.08)]">
           {attachedFiles.length > 0 && (
             <div className="flex flex-wrap gap-2 px-1 pb-3">
               {attachedFiles.map((file) => (
                 <div
                   key={file.id}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black border border-white/[0.12] text-[13px] text-zinc-100"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black border border-white/[0.12] text-[13.5px] text-zinc-100"
                 >
-                  <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
-                  <span className="font-semibold max-w-[200px] truncate">{file.name}</span>
-                  <span className="text-zinc-500 text-xs capitalize">{file.kind}</span>
+                  <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                  <span className="font-semibold max-w-[220px] truncate">{file.name}</span>
+                  <span className="text-zinc-500 text-[12.5px] capitalize">{file.kind}</span>
                   <button
                     type="button"
                     onClick={() => selectSource()}
@@ -237,8 +910,8 @@ export function AiAssistantView() {
           <textarea
             ref={composerInputRef}
             aria-label="Ask about your course"
-            maxLength={300}
-            rows={inputText.length > 110 ? 3 : 2}
+            maxLength={1500}
+            rows={inputText.length > 180 ? 4 : inputText.length > 90 ? 3 : 2}
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             onKeyDown={(e) => {
@@ -248,61 +921,45 @@ export function AiAssistantView() {
               }
             }}
             placeholder={placeholderText}
-            className="w-full bg-transparent text-white text-[15px] sm:text-[15.5px] placeholder:text-zinc-500 focus:outline-none resize-none px-1.5 py-1 leading-relaxed caret-white"
+            className="w-full min-h-[60px] bg-transparent text-white text-[16.5px] sm:text-[17px] placeholder:text-zinc-500 focus:outline-none resize-none px-1.5 py-1 leading-relaxed caret-white"
           />
 
-          <div className="flex items-center justify-between pt-3 mt-1.5 border-t border-white/[0.08] px-0.5 gap-2">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled
-                className="w-10 h-10 rounded-full bg-black border border-white/[0.10] text-zinc-500 flex items-center justify-center cursor-not-allowed opacity-50"
-                aria-label="Voice input"
-                title="Voice input is unavailable"
-              >
-                <MicOff className="w-4 h-4" aria-hidden="true" />
-              </button>
+          <div className="flex flex-wrap items-center justify-between pt-3 mt-2 border-t border-white/[0.07] gap-2.5">
+            <button
+              type="button"
+              onClick={() => setPicker('document')}
+              className={`h-10 shrink-0 inline-flex items-center gap-2 px-3.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.10] hover:border-white/[0.22] text-zinc-200 hover:text-white text-[14px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${FOCUS_RING}`}
+              title="Attach document or chapter"
+              aria-label="Attach file"
+            >
+              <Paperclip className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
+              <span>Attach</span>
+              {attachedFiles.length > 0 && (
+                <span className="text-[12.5px] font-space font-bold text-white tabular-nums">({attachedFiles.length})</span>
+              )}
+            </button>
 
-              <button
-                type="button"
-                onClick={() => setPicker('document')}
-                className={`h-10 inline-flex items-center gap-2 px-4 rounded-full bg-black hover:bg-white/[0.06] border border-white/[0.12] hover:border-white/25 text-zinc-200 hover:text-white text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
-                title="Attach file"
-                aria-label="Attach file"
-              >
-                <Paperclip className="w-[15px] h-[15px]" aria-hidden="true" />
-                <span>Attach</span>
-                {attachedFiles.length > 0 && (
-                  <span className="text-xs font-space font-bold text-white tabular-nums">({attachedFiles.length})</span>
-                )}
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setGenerateAnswers((prev) => !prev)}
-                aria-pressed={generateAnswers}
-                className={`h-10 inline-flex items-center gap-2 px-3.5 rounded-full border text-xs font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
-                  generateAnswers
-                    ? 'bg-emerald-500/[0.10] border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/[0.16]'
-                    : 'bg-black border-white/[0.12] text-zinc-300 hover:border-white/25 hover:text-white'
-                }`}
-                title={
-                  generateAnswers
-                    ? 'AI Tutor draft mode: generates course-cited drafts from your passages when enabled in AI Studio.'
-                    : 'Search only mode: returns verbatim course passages without calling any AI model.'
-                }
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${generateAnswers ? 'bg-emerald-400' : 'bg-zinc-500'}`} />
-                <span>{generateAnswers ? 'AI Tutor' : 'Search only'}</span>
-              </button>
+            <div className="flex items-center gap-2.5 ml-auto">
+              <ObsidianSelect
+                ariaLabel="Response style"
+                value={skillOverride}
+                options={SKILL_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.value === 'auto' ? 'Style: Auto' : opt.label,
+                }))}
+                onChange={(next) => setSkillOverride(next)}
+                placement="top"
+                align="right"
+                title="Optional style override for this turn"
+                triggerClassName="h-10 rounded-xl px-3.5 text-[13.5px] font-semibold border-white/[0.10] bg-white/[0.03] hover:bg-white/[0.08]"
+                menuClassName="min-w-[184px]"
+              />
               {isThinking ? (
                 <button
                   type="button"
                   onClick={stopSearch}
-                  aria-label="Stop search"
-                  className={`w-10 h-10 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
+                  aria-label="Stop response"
+                  className={`w-10 h-10 shrink-0 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
                 >
                   <Square className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -311,15 +968,15 @@ export function AiAssistantView() {
                   type="button"
                   onClick={() => handleSend()}
                   disabled={!canSend}
-                  className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${FOCUS_RING} ${
+                  className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-all ${FOCUS_RING} ${
                     canSend
-                      ? 'bg-white hover:bg-zinc-200 text-black active:scale-95 cursor-pointer'
-                      : 'bg-black border border-white/[0.10] text-zinc-600 cursor-not-allowed'
+                      ? 'bg-white hover:bg-zinc-200 text-black active:scale-95 shadow-[0_0_20px_rgba(255,255,255,0.16)] cursor-pointer'
+                      : 'bg-white/[0.05] border border-white/[0.10] text-zinc-500 cursor-not-allowed'
                   }`}
                   aria-label="Send message"
                   title="Send message"
                 >
-                  <ArrowUp className="w-[18px] h-[18px]" aria-hidden="true" />
+                  <ArrowUp className="w-[18px] h-[18px] stroke-[2.25]" aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -334,51 +991,42 @@ export function AiAssistantView() {
       className="flex h-full w-full overflow-hidden relative bg-black text-white font-jakarta"
     >
       <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
-        <header className="px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-10">
-          <div>
-            <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
+        <header className="px-5 sm:px-8 py-4 sm:py-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.07] bg-black/95 sticky top-0 z-30">
+          <div className="min-w-0">
+            <h1 className="text-[26px] sm:text-[28px] font-extrabold tracking-[-0.03em] text-white leading-tight">
               AI Assistant
             </h1>
-            <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">
-              Search your uploaded courses, chapters, and study drafts.
+            <p className="text-[14.5px] font-medium text-zinc-400 leading-snug mt-0.5">
+              Course tutor, workspace lookup, and study actions.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <NotificationBell />
             <button
               type="button"
               onClick={() => setIsMemoryDrawerOpen(true)}
-              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/25 text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
+              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border bg-[#07070A] hover:bg-white/[0.07] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/[0.24] text-[14px] font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
               aria-label="Open tutor memory and preferences"
             >
-              <SlidersHorizontal className="w-[15px] h-[15px]" aria-hidden="true" />
+              <SlidersHorizontal className="w-4 h-4 text-zinc-400" aria-hidden="true" />
               <span>Memory</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setIsActionDrawerOpen(true)}
-              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/25 text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
-              aria-label="Draft account action"
-            >
-              <CheckSquare className="w-[15px] h-[15px]" aria-hidden="true" />
-              <span>Actions</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setIsHistorySidebarOpen((prev) => !prev)}
-              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border text-sm font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border text-[14px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
                 isHistorySidebarOpen
-                  ? 'bg-white/[0.08] text-white border-white/25'
-                  : 'bg-[#050507] hover:bg-white/[0.06] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/25'
+                  ? 'bg-white/[0.10] text-white border-white/30'
+                  : 'bg-[#07070A] hover:bg-white/[0.07] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/[0.24]'
               }`}
               aria-label={isHistorySidebarOpen ? 'Hide conversation history' : 'Open conversation history'}
               aria-expanded={isHistorySidebarOpen}
             >
-              <History className="w-[15px] h-[15px]" aria-hidden="true" />
+              <History className="w-4 h-4 text-zinc-400" aria-hidden="true" />
               <span>History</span>
-              <span className="text-xs font-space font-bold text-zinc-300 bg-white/[0.06] px-2 py-0.5 rounded-full tabular-nums">
+              <span className="text-[13px] font-space font-bold text-zinc-400 tabular-nums">
                 {conversations.length}
               </span>
             </button>
@@ -386,33 +1034,66 @@ export function AiAssistantView() {
             <button
               type="button"
               onClick={handleCreateNewChat}
-              className={`h-10 bg-white hover:bg-zinc-200 text-black px-5 rounded-full text-sm font-bold inline-flex items-center gap-2 transition-colors active:scale-95 cursor-pointer ${FOCUS_RING}`}
+              className={`h-10 bg-white hover:bg-zinc-200 text-black px-5 rounded-full text-[14px] font-bold inline-flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer ${FOCUS_RING}`}
             >
-              <Plus className="w-4 h-4" aria-hidden="true" />
+              <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
               <span>New Chat</span>
             </button>
           </div>
         </header>
 
         {isStarterState ? (
-          <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-8 pb-12">
-            <div className="w-full max-w-[760px] flex flex-col items-center">
-              <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight text-center mb-6 leading-tight">
-                Ask about your courses
-              </h2>
+          <div className="flex-1 flex flex-col items-center justify-center px-5 sm:px-8 pb-10 bg-[radial-gradient(ellipse_65%_40%_at_50%_0%,rgba(255,255,255,0.045),transparent_72%)] overflow-y-auto">
+            <div className="w-full max-w-[780px] flex flex-col items-center">
+              <div className="text-center mb-8 space-y-2.5">
+                <h2 className="text-[36px] sm:text-[46px] font-extrabold text-white tracking-[-0.035em] leading-[1.08]">
+                  Ask about your{' '}
+                  <span className="font-serif italic font-normal text-zinc-200 tracking-[-0.01em]">
+                    courses
+                  </span>
+                </h2>
+                <p className="text-[15.5px] sm:text-[16px] text-zinc-400 font-medium">
+                  Grounded in your uploaded PDFs, synced with your calendar and tasks.
+                </p>
+              </div>
 
-              {renderComposer('max-w-[760px]', 'Ask about your course, e.g. Trouve l’exercice 3 dans «Algèbre»…')}
+              {renderPendingStrip('max-w-[780px]')}
+              {renderComposer('max-w-[780px]', 'Ask a course question, add an exam or task, or plan your revision…')}
 
-              <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full mt-5">
                 {quickActions.map((qa) => (
                   <button
                     key={qa.kind}
                     type="button"
                     onClick={() => setPicker(qa.kind)}
-                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#050507] hover:bg-white/[0.06] border border-white/[0.12] hover:border-white/25 text-sm font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                    className={`group rounded-2xl border border-white/[0.10] bg-[#060609] hover:bg-[#0B0B10] hover:border-white/[0.22] p-4 text-left transition-all shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] cursor-pointer ${FOCUS_RING}`}
                   >
-                    <qa.Icon className="w-[15px] h-[15px] text-white/60 shrink-0" aria-hidden="true" />
-                    <span>{qa.title}</span>
+                    <div className="flex items-center justify-between mb-2.5">
+                      <qa.Icon className="w-[18px] h-[18px] text-zinc-300 group-hover:text-white transition-colors" aria-hidden="true" />
+                      <ArrowUpRight className="w-4 h-4 text-zinc-600 group-hover:text-zinc-300 transition-colors" aria-hidden="true" />
+                    </div>
+                    <div className="text-[15px] font-bold text-white leading-snug">
+                      {qa.title}
+                    </div>
+                    <div className="text-[13.5px] text-zinc-400 mt-1 leading-snug">
+                      {qa.description}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-2 mt-6">
+                {STARTER_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => {
+                      setInputText(prompt);
+                      composerInputRef.current?.focus();
+                    }}
+                    className={`h-9 px-3.5 rounded-full border border-white/[0.09] hover:border-white/[0.20] bg-transparent hover:bg-white/[0.04] text-[13.5px] font-medium text-zinc-400 hover:text-zinc-100 transition-colors cursor-pointer ${FOCUS_RING}`}
+                  >
+                    {prompt}
                   </button>
                 ))}
               </div>
@@ -420,56 +1101,443 @@ export function AiAssistantView() {
           </div>
         ) : (
           <>
-            <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 sm:py-8 scrollbar-hide">
-              <div className="w-full max-w-[800px] mx-auto flex flex-col gap-7">
-                {visibleMessages.map((msg) => (
+            <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-8 sm:py-10 scrollbar-hide">
+              <div className="w-full max-w-[840px] mx-auto flex flex-col gap-7">
+                {visibleMessages.map((msg, msgIdx) => {
+                  const inlineProposals = [
+                    ...(msg.actionProposals ?? []),
+                    ...(msg.actionProposal ? [msg.actionProposal] : []),
+                  ];
+                  const hasFollowUpActions =
+                    (msg.citations && msg.citations.length > 0) ||
+                    (msg.generation?.mode === 'generated' && msg.generation.blocks.length > 0);
+
+                  return (
                   <div
                     key={msg.id}
-                    className={`flex flex-col w-full ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
+                    className={`flex flex-col w-full ${
+                      msg.sender === 'user' ? 'items-end' : 'items-start'
+                    } ${
+                      msg.sender === 'user' && msgIdx > 0 ? 'pt-6 border-t border-white/[0.08]' : ''
+                    }`}
                   >
                     {msg.sender === 'user' ? (
-                      <div className="max-w-[84%] bg-[#050507] border border-white/[0.12] text-white rounded-2xl px-5 py-3.5">
-                        {msg.attachments && msg.attachments.length > 0 && (
-                          <div className="flex flex-wrap gap-2 mb-2.5">
-                            {msg.attachments.map((f) => (
-                              <span
-                                key={f.id}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black border border-white/[0.10] text-xs font-medium text-zinc-200"
-                              >
-                                <FileText className="w-[13px] h-[13px] text-zinc-400 shrink-0" aria-hidden="true" />
-                                {f.name}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        <p className="text-[15px] sm:text-[15.5px] leading-relaxed font-normal text-white/95 whitespace-pre-wrap break-words">{msg.text}</p>
+                      <div className="flex flex-col items-end w-full space-y-1.5">
+                        <div className="max-w-[78%] rounded-2xl rounded-tr-sm bg-white/[0.08] px-5 sm:px-6 py-3.5 sm:py-4">
+                          <p
+                            dir="auto"
+                            className="text-[17.5px] sm:text-[18px] leading-[1.6] font-medium text-white whitespace-pre-wrap break-words"
+                          >
+                            {msg.text}
+                          </p>
+                          {msg.attachments && msg.attachments.length > 0 && (
+                            <div className="mt-2 pt-1.5 border-t border-white/[0.08] flex flex-wrap items-center gap-x-3 gap-y-1">
+                              {msg.attachments.map((f) => (
+                                <span
+                                  key={f.id}
+                                  className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-sky-400"
+                                >
+                                  <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="truncate max-w-[260px]">{f.name}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <span className="text-[13px] text-zinc-500 font-space tabular-nums pr-1">
+                          {msg.timestamp}
+                        </span>
                       </div>
                     ) : (
-                      <div className="w-full group" aria-live="polite">
-                        <div className="flex items-center justify-between mb-2">
-                          <div className="flex items-center gap-2.5">
-                            <span className="text-sm font-bold text-white tracking-tight">
-                              GetStudy AI
-                            </span>
-                            <span className="text-xs text-zinc-500 font-space font-semibold tabular-nums">
+                      <div
+                        className="w-full rounded-2xl border border-white/[0.14] bg-[#060609] overflow-hidden shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)]"
+                        aria-live="polite"
+                      >
+                        <div className="p-6 sm:p-7 space-y-5">
+                          {msg.text && (
+                            <div
+                              dir="auto"
+                              className="text-[17.5px] leading-[1.72] text-zinc-100 whitespace-pre-line"
+                            >
+                              <RichMathText text={msg.text} />
+                            </div>
+                          )}
+
+                          {msg.workspaceSnapshot && (
+                            <div className="space-y-2.5">
+                              {msg.workspaceSnapshot.items.length > 0 ? (
+                                <div className="rounded-2xl border border-white/[0.14] bg-black overflow-hidden divide-y divide-white/[0.08]">
+                                  {msg.workspaceSnapshot.items.map((item) => {
+                                    const rail = parseSnapshotRailMeta(item.meta);
+                                    const sub = splitSnapshotSubtitle(item.subtitle, subjects);
+                                    const isExam = (item.badge ?? '').toLowerCase() === 'exam';
+                                    const badgeCls = snapshotBadgeClass(item.badge);
+                                    return (
+                                      <div key={item.id} className="flex items-stretch">
+                                        <div className="w-[104px] bg-[#050507] border-r border-white/[0.08] py-4 px-3 flex flex-col items-center justify-center shrink-0 text-center">
+                                          <span
+                                            className={`text-[12px] font-bold uppercase tracking-[0.09em] ${
+                                              isExam || rail.urgent ? 'text-rose-400' : 'text-zinc-400'
+                                            }`}
+                                          >
+                                            {rail.top}
+                                          </span>
+                                          <span className="text-[17.5px] font-space font-extrabold text-white tabular-nums leading-tight mt-0.5">
+                                            {rail.bottom}
+                                          </span>
+                                        </div>
+                                        <div className="flex-1 px-5 py-4 flex items-center justify-between gap-4 min-w-0">
+                                          <div className="min-w-0">
+                                            <div className="text-[17.5px] font-bold text-white truncate">
+                                              {item.title}
+                                            </div>
+                                            {(sub.lead || sub.tail) && (
+                                              <div className="text-[14.5px] font-medium mt-0.5 truncate">
+                                                {sub.lead && (
+                                                  <span
+                                                    className={sub.leadColor ? 'font-semibold' : 'text-zinc-300 font-semibold'}
+                                                    style={sub.leadColor ? { color: sub.leadColor } : undefined}
+                                                  >
+                                                    {sub.lead}
+                                                  </span>
+                                                )}
+                                                {sub.lead && sub.tail && (
+                                                  <span className="text-zinc-600 mx-2">·</span>
+                                                )}
+                                                {sub.tail && <span className="text-zinc-400">{sub.tail}</span>}
+                                              </div>
+                                            )}
+                                          </div>
+                                          {item.badge && (
+                                            <span
+                                              className={`text-[13px] font-bold uppercase tracking-[0.07em] shrink-0 ${badgeCls}`}
+                                            >
+                                              {item.badge}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <div className="rounded-xl border border-white/[0.12] bg-black px-5 py-4 text-[15.5px] text-zinc-300">
+                                  {msg.workspaceSnapshot.title} · Nothing scheduled.
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {inlineProposals.length > 0 && (
+                            <InlineProposalGroup
+                              groupKey={`msg-${msg.id}`}
+                              proposals={inlineProposals}
+                              warnings={msg.proposalWarnings}
+                              subjects={subjects}
+                              busyProposalId={busyProposalId}
+                              busyBatchKey={busyBatchKey}
+                              busyDecision={busyDecision}
+                              proposalOutcomeById={proposalOutcomeById}
+                              proposalErrorById={proposalErrorById}
+                              onDecision={(prop, decision) => void handleInlineProposalDecision(prop, decision)}
+                              onBatchDecision={(key, list, decision) => void handleBatchProposalDecision(key, list, decision)}
+                            />
+                          )}
+
+                          {msg.practiceDrill && (
+                            <InlinePracticeDrill
+                              focusTopic={msg.practiceDrill.focusTopic}
+                              questions={msg.practiceDrill.questions}
+                            />
+                          )}
+
+                          {msg.generation?.mode === 'generated' && (
+                            (msg.generation.status === 'no_evidence' ||
+                              msg.generation.status === 'insufficient_evidence' ||
+                              msg.generation.blocks.length === 0) ? (
+                              <div className="border-l-2 border-amber-400/75 pl-4 py-1 space-y-1">
+                                <div className="text-[15px] font-bold text-amber-300">
+                                  Insufficient course evidence
+                                </div>
+                                <p className="text-[16px] text-zinc-200 leading-relaxed">
+                                  {msg.generation.abstentionReason ||
+                                    'The matched course passages do not contain enough information to answer completely. Review the original excerpts below.'}
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="space-y-5">
+                                {msg.generation.blocks.map((block, idx) => {
+                                  if (block.type === 'text_block') {
+                                    return (
+                                      <div key={idx} dir="auto" className="text-[17.5px] leading-[1.72] text-zinc-100 whitespace-pre-line">
+                                        <RichMathText text={block.text} />
+                                      </div>
+                                    );
+                                  }
+                                  if (block.type === 'formula_block') {
+                                    return (
+                                      <div
+                                        key={idx}
+                                        className="rounded-xl border border-white/[0.12] bg-black px-6 py-5 overflow-x-auto text-[18px]"
+                                      >
+                                        <LatexMath math={block.latex} displayMode />
+                                        {block.units && (
+                                          <p className="mt-2.5 text-[14.5px] text-zinc-300 font-mono">
+                                            <RichMathText text={`$${block.units}$`} />
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  }
+                                  if (block.type === 'steps_block') {
+                                    return (
+                                      <ol key={idx} className="space-y-3 text-[17px] text-zinc-100">
+                                        {block.steps.map((step, sIdx) => (
+                                          <li key={sIdx} className="flex items-start gap-3.5 leading-[1.68]">
+                                            <span className="font-space text-[14px] font-bold text-zinc-400 tabular-nums pt-1 shrink-0">
+                                              {String(sIdx + 1).padStart(2, '0')}
+                                            </span>
+                                            <span className="min-w-0">
+                                              <RichMathText text={step} />
+                                            </span>
+                                          </li>
+                                        ))}
+                                      </ol>
+                                    );
+                                  }
+                                  return (
+                                    <div
+                                      key={idx}
+                                      className={`border-l-2 pl-4 py-1 text-[16px] leading-relaxed ${
+                                        block.variant === 'warning'
+                                          ? 'border-amber-400/75 text-amber-100'
+                                          : 'border-white/30 text-zinc-200'
+                                      }`}
+                                    >
+                                      <strong
+                                        className={`block text-[15px] font-bold mb-1 ${
+                                          block.variant === 'warning' ? 'text-amber-300' : 'text-white'
+                                        }`}
+                                      >
+                                        {block.title}
+                                      </strong>
+                                      <RichMathText text={block.text} />
+                                    </div>
+                                  );
+                                })}
+                                {formatScopedVerificationLabel(msg.generation.verification) && (
+                                  <div className="inline-flex items-center gap-2 text-[14px] font-semibold text-emerald-400">
+                                    <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                                    <span>{formatScopedVerificationLabel(msg.generation.verification)}</span>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          )}
+
+                          {msg.generation?.mode === 'fallback_excerpts_only' && (
+                            <p className="text-[15px] text-zinc-300">
+                              {msg.generation.reason === 'ai_disabled'
+                                ? 'Excerpts only · Live AI answers are currently disabled.'
+                                : msg.generation.reason === 'budget_limit'
+                                  ? 'Excerpts only · AI usage limit reached for this period.'
+                                  : msg.generation.reason === 'verification_fallback'
+                                    ? 'Excerpts only · Showing verified course passages.'
+                                    : msg.generation.reason === 'no_evidence'
+                                      ? 'Excerpts only · Not enough course evidence for a generated answer.'
+                                      : 'Excerpts only · Live AI answers are temporarily unavailable.'}
+                            </p>
+                          )}
+
+                          {msg.citations?.map(citation => (
+                            <article
+                              className="rounded-xl border border-white/[0.12] bg-black px-5 py-4"
+                              key={citation.documentId + ':' + citation.page + ':' + citation.passageNumber}
+                            >
+                              <button
+                                type="button"
+                                className={`inline-flex items-center gap-2 text-[15px] font-bold text-white hover:text-zinc-200 text-left transition-colors break-words cursor-pointer ${FOCUS_RING}`}
+                                onClick={() => {
+                                  void openCitation(citation).catch(() => notify('Could not open this source. Check Documents.', 'error'));
+                                }}
+                              >
+                                <FileText className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                                <span>{citation.title} · p. {citation.page}</span>
+                                <ArrowUpRight className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
+                              </button>
+                              {citation.continuations?.filter(c => c.position === 'before').map(cont => (
+                                <p key={`before:${cont.page}:${cont.passageNumber}`} className="mt-2 text-[14.5px] text-zinc-400 whitespace-pre-wrap break-words">
+                                  {cont.excerpt}
+                                </p>
+                              ))}
+                              <blockquote className="mt-2 text-[15.5px] leading-[1.68] text-zinc-300 whitespace-pre-wrap break-words">
+                                {citation.excerpt}
+                              </blockquote>
+                              {citation.continuations?.filter(c => c.position === 'after').map(cont => (
+                                <p key={`after:${cont.page}:${cont.passageNumber}`} className="mt-2 text-[15px] text-zinc-300 whitespace-pre-wrap break-words">
+                                  <span className="block text-[12px] font-bold uppercase tracking-wider text-zinc-400 mb-0.5">
+                                    Continued · p. {cont.page}
+                                  </span>
+                                  {cont.excerpt}
+                                </p>
+                              ))}
+                            </article>
+                          ))}
+
+                          {msg.choices?.map(doc => (
+                            <button
+                              key={doc.documentId}
+                              type="button"
+                              className={`w-full rounded-xl border border-white/[0.14] bg-black hover:bg-white/[0.04] hover:border-white/30 px-5 py-4 text-left text-[16px] text-zinc-100 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                              disabled={isThinking}
+                              onClick={() => handleSend(msg.question, { id: doc.documentId, kind: 'document', name: doc.title })}
+                            >
+                              <span className="font-bold text-white">{doc.title}</span>
+                              <span className="text-zinc-300"> · {doc.fileName}{doc.subjectName ? ` · ${doc.subjectName}` : ''}</span>
+                            </button>
+                          ))}
+
+                          {msg.suggestedMemory && memoryChipStateById[msg.id] !== 'dismissed' && (
+                            <div className="rounded-xl border border-white/[0.12] bg-black px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-[14.5px]">
+                              <span className="text-zinc-200">
+                                <strong className="text-white font-bold">Remember ({msg.suggestedMemory.scopeLabel})?</strong>{' '}
+                                {msg.suggestedMemory.summary}
+                              </span>
+                              {memoryChipStateById[msg.id] === 'saved' ? (
+                                <span className="text-emerald-400 font-bold">Saved</span>
+                              ) : (
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleSaveSuggestedMemory(msg.id, msg.suggestedMemory!)}
+                                    className="h-9 px-4 rounded-full bg-white hover:bg-zinc-200 text-black font-bold text-[13.5px] cursor-pointer"
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setMemoryChipStateById((prev) => ({ ...prev, [msg.id]: 'dismissed' }))}
+                                    className="h-9 px-3 rounded-full text-zinc-400 hover:text-white font-semibold text-[13.5px] cursor-pointer"
+                                  >
+                                    Dismiss
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {msg.autoSavedMemory && memoryChipStateById[msg.id] !== 'undone' && (
+                            <div className="rounded-xl border border-emerald-500/35 bg-black px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-[14.5px]">
+                              <span className="text-zinc-200">
+                                <strong className="text-emerald-400 font-bold">Saved ({msg.autoSavedMemory.scopeLabel}):</strong>{' '}
+                                {msg.autoSavedMemory.summary}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleUndoAutoSavedMemory(msg.id, msg.autoSavedMemory!)}
+                                className="h-9 px-3.5 rounded-full border border-white/[0.16] text-zinc-200 hover:text-white text-[13.5px] font-semibold cursor-pointer"
+                              >
+                                Undo
+                              </button>
+                            </div>
+                          )}
+
+                          {msg.retry && (
+                            <button
+                              type="button"
+                              disabled={isThinking}
+                              className={`inline-flex items-center gap-2 rounded-full border border-white/[0.16] bg-black hover:bg-white/[0.06] px-5 py-2.5 text-[14.5px] font-bold text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                              onClick={() => handleSend(msg.question, msg.source ?? source, msg.requestIdempotencyKey)}
+                            >
+                              Retry
+                            </button>
+                          )}
+
+                          {reportingMessageId === msg.id && (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleSubmitFeedback(msg);
+                              }}
+                              className="flex flex-wrap items-center gap-2.5 rounded-xl border border-white/[0.14] bg-black px-4 py-3"
+                            >
+                              <input
+                                type="text"
+                                maxLength={220}
+                                value={reportText}
+                                onChange={(e) => setReportText(e.target.value)}
+                                placeholder="What was wrong or missing? (optional)"
+                                aria-label="Report reason"
+                                className="flex-1 min-w-[200px] bg-transparent text-[15px] text-white placeholder:text-zinc-400 focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                disabled={submittingReport}
+                                className="h-9 px-4 rounded-full bg-white text-black text-[14px] font-bold hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
+                              >
+                                {submittingReport ? 'Sending…' : 'Send'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setReportingMessageId(null)}
+                                className="h-9 px-3 text-[14px] font-semibold text-zinc-300 hover:text-white cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          )}
+                        </div>
+
+                        <div className="px-6 py-3.5 bg-black border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+                          {hasFollowUpActions ? (
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <button
+                                type="button"
+                                disabled={draftingForMsgId !== null}
+                                onClick={() => void handlePostAnswerAction(msg, 'flashcard')}
+                                className={`h-9 px-4 rounded-full border border-white/[0.16] bg-[#050507] hover:bg-white/[0.06] hover:border-white/30 text-[14px] font-semibold text-zinc-100 hover:text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                              >
+                                {draftingForMsgId === `${msg.id}:flashcard` ? 'Drafting…' : '+ Flashcard'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={draftingForMsgId !== null}
+                                onClick={() => void handlePostAnswerAction(msg, 'task')}
+                                className={`h-9 px-4 rounded-full border border-white/[0.16] bg-[#050507] hover:bg-white/[0.06] hover:border-white/30 text-[14px] font-semibold text-zinc-100 hover:text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                              >
+                                {draftingForMsgId === `${msg.id}:task` ? 'Drafting…' : '+ Task'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={draftingForMsgId !== null}
+                                onClick={() => void handlePostAnswerAction(msg, 'revision')}
+                                className={`h-9 px-4 rounded-full border border-white/[0.16] bg-[#050507] hover:bg-white/[0.06] hover:border-white/30 text-[14px] font-semibold text-zinc-100 hover:text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                              >
+                                {draftingForMsgId === `${msg.id}:revision` ? 'Drafting…' : '+ Revision'}
+                              </button>
+                            </div>
+                          ) : (
+                            <span />
+                          )}
+
+                          <div className="flex items-center gap-1.5 ml-auto shrink-0">
+                            <span className="text-[13.5px] text-zinc-500 font-space tabular-nums mr-1.5">
                               {msg.timestamp}
                             </span>
-                          </div>
-                          <div className="flex items-center gap-1">
                             <button
                               type="button"
                               onClick={() => handleCopyMessage(msg)}
-                              className={`opacity-70 group-hover:opacity-100 text-zinc-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
+                              className={`h-9 px-3 rounded-lg hover:bg-white/[0.06] text-zinc-300 hover:text-white text-[14px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS_RING}`}
                             >
                               {copiedMessageId === msg.id ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                                <Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
                               ) : (
-                                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                <Copy className="w-4 h-4" aria-hidden="true" />
                               )}
                               <span>{copiedMessageId === msg.id ? 'Copied' : 'Copy'}</span>
                             </button>
                             {reportedIds.has(msg.id) ? (
-                              <span className="text-xs font-semibold text-emerald-400 px-2 py-1">
+                              <span className="text-[14px] font-semibold text-emerald-400 px-3">
                                 Reported
                               </span>
                             ) : (
@@ -479,202 +1547,33 @@ export function AiAssistantView() {
                                   setReportingMessageId((cur) => (cur === msg.id ? null : msg.id));
                                   setReportText('');
                                 }}
-                                className={`opacity-70 group-hover:opacity-100 text-zinc-400 hover:text-white text-xs font-semibold inline-flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
+                                className={`h-9 px-3 rounded-lg hover:bg-white/[0.06] text-zinc-300 hover:text-white text-[14px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${FOCUS_RING}`}
                                 title="Report an issue with this answer"
                               >
-                                <Flag className="w-[13px] h-[13px]" aria-hidden="true" />
+                                <Flag className="w-4 h-4" aria-hidden="true" />
                                 <span>Report</span>
                               </button>
                             )}
                           </div>
                         </div>
-
-                        {reportingMessageId === msg.id && (
-                          <form
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              void handleSubmitFeedback(msg);
-                            }}
-                            className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.12] bg-[#050507] px-3 py-2"
-                          >
-                            <input
-                              type="text"
-                              maxLength={220}
-                              value={reportText}
-                              onChange={(e) => setReportText(e.target.value)}
-                              placeholder="What was wrong or missing? (optional)"
-                              aria-label="Report reason"
-                              className="flex-1 min-w-[180px] bg-transparent text-xs text-white placeholder:text-zinc-500 focus:outline-none"
-                            />
-                            <button
-                              type="submit"
-                              disabled={submittingReport}
-                              className="px-3 py-1 rounded-lg bg-white text-black text-xs font-bold hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
-                            >
-                              {submittingReport ? 'Sending…' : 'Send'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setReportingMessageId(null)}
-                              className="px-2 py-1 text-xs font-semibold text-zinc-400 hover:text-white cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </form>
-                        )}
-
-                        <p className="text-[15px] sm:text-[15.5px] font-normal leading-[1.7] text-zinc-200 whitespace-pre-line">
-                          {msg.text}
-                        </p>
-                        {msg.generation?.mode === 'generated' && (
-                          (msg.generation.status === 'no_evidence' ||
-                            msg.generation.status === 'insufficient_evidence' ||
-                            msg.generation.blocks.length === 0) ? (
-                            <div className="mt-3.5 rounded-2xl border border-amber-400/30 bg-[#050507] p-4 space-y-1.5">
-                              <div className="text-xs font-semibold text-amber-300">
-                                {msg.generation.modelRevision} · Insufficient course evidence
-                              </div>
-                              <p className="text-sm text-zinc-200 leading-relaxed">
-                                {msg.generation.abstentionReason ||
-                                  'The matched course passages do not contain enough information to answer completely. Review the original excerpts below.'}
-                              </p>
-                            </div>
-                          ) : (
-                            <div className="mt-3.5 space-y-3.5 rounded-2xl border border-white/[0.12] bg-[#050507] p-5">
-                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/[0.08] text-xs text-zinc-400">
-                                <span className="font-mono text-zinc-300">
-                                  {msg.generation.modelRevision}
-                                  {msg.generation.usedBackup ? ' (backup)' : ''}
-                                </span>
-                                <span>
-                                  {formatScopedVerificationLabel(msg.generation.verification)}
-                                </span>
-                              </div>
-                              {msg.generation.blocks.map((block, idx) => {
-                                if (block.type === 'text_block') {
-                                  return (
-                                    <div key={idx} dir="auto" className="text-[15px] leading-[1.7] text-zinc-100 whitespace-pre-line">
-                                      <RichMathText text={block.text} />
-                                    </div>
-                                  );
-                                }
-                                if (block.type === 'formula_block') {
-                                  return (
-                                    <div key={idx} className="rounded-xl border border-white/[0.10] bg-black px-4 py-3 overflow-x-auto">
-                                      <LatexMath math={block.latex} displayMode />
-                                      {block.units && (
-                                        <p className="mt-1.5 text-xs text-zinc-400 font-mono">Units: {block.units}</p>
-                                      )}
-                                    </div>
-                                  );
-                                }
-                                if (block.type === 'steps_block') {
-                                  return (
-                                    <ol key={idx} className="list-decimal list-inside space-y-1.5 text-[15px] text-zinc-100">
-                                      {block.steps.map((step, sIdx) => (
-                                        <li key={sIdx} className="leading-relaxed">
-                                          <RichMathText text={step} />
-                                        </li>
-                                      ))}
-                                    </ol>
-                                  );
-                                }
-                                return (
-                                  <div
-                                    key={idx}
-                                    className={`rounded-xl border px-3.5 py-2.5 text-sm ${
-                                      block.variant === 'warning'
-                                        ? 'border-amber-400/30 bg-black text-amber-200'
-                                        : block.variant === 'tip'
-                                          ? 'border-emerald-500/30 bg-black text-emerald-200'
-                                          : 'border-white/[0.10] bg-black text-zinc-200'
-                                    }`}
-                                  >
-                                    <strong className="block font-semibold text-white mb-0.5">{block.title}</strong>
-                                    <RichMathText text={block.text} />
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )
-                        )}
-                        {msg.generation?.mode === 'fallback_excerpts_only' && (
-                          <p className="mt-2.5 text-xs text-zinc-400">
-                            {msg.generation.reason === 'ai_disabled'
-                              ? 'Excerpts only · Live AI answers are currently disabled.'
-                              : msg.generation.reason === 'budget_limit'
-                                ? 'Excerpts only · AI usage limit reached for this period.'
-                                : msg.generation.reason === 'verification_fallback'
-                                  ? 'Excerpts only · Showing verified course passages.'
-                                  : msg.generation.reason === 'no_evidence'
-                                    ? 'Excerpts only · Not enough course evidence for a generated answer.'
-                                    : 'Excerpts only · Live AI answers are temporarily unavailable.'}
-                          </p>
-                        )}
-                        {msg.citations?.map(citation => (
-                          <article className="mt-3.5 rounded-2xl border border-white/[0.12] bg-[#050507] p-4" key={citation.documentId + ':' + citation.page + ':' + citation.passageNumber}>
-                            <button
-                              type="button"
-                              className={`inline-flex items-center gap-1.5 text-sm font-semibold text-white hover:text-zinc-300 text-left transition-colors break-words cursor-pointer ${FOCUS_RING}`}
-                              onClick={() => void openCitation(citation).catch(() => notify('Could not open this source. Check Documents.'))}
-                            >
-                              <span>{citation.title} · p. {citation.page}</span>
-                              <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
-                            </button>
-                            {citation.continuations?.filter(c => c.position === 'before').map(cont => (
-                              <p key={`before:${cont.page}:${cont.passageNumber}`} className="mt-2 text-xs text-zinc-400 border-l border-white/[0.12] pl-3 whitespace-pre-wrap break-words">
-                                {cont.excerpt}
-                              </p>
-                            ))}
-                            <blockquote className="mt-2 text-sm leading-relaxed text-zinc-200 whitespace-pre-wrap break-words">{citation.excerpt}</blockquote>
-                            {citation.continuations?.filter(c => c.position === 'after').map(cont => (
-                              <p key={`after:${cont.page}:${cont.passageNumber}`} className="mt-2 text-sm text-zinc-300 border-l border-white/[0.16] pl-3 whitespace-pre-wrap break-words">
-                                <span className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-500 mb-0.5">
-                                  Continued · p. {cont.page}
-                                </span>
-                                {cont.excerpt}
-                              </p>
-                            ))}
-                          </article>
-                        ))}
-                        {msg.choices?.map(doc => (
-                          <button
-                            key={doc.documentId}
-                            type="button"
-                            className={`mt-2 w-full rounded-xl border border-white/[0.12] bg-[#050507] hover:bg-white/[0.04] hover:border-white/25 px-4 py-3 text-left text-sm text-zinc-100 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                            disabled={isThinking}
-                            onClick={() => handleSend(msg.question, { id: doc.documentId, kind: 'document', name: doc.title })}
-                          >
-                            <span className="font-semibold text-white">{doc.title}</span>
-                            <span className="text-zinc-400"> · {doc.fileName}{doc.subjectName ? ` · ${doc.subjectName}` : ''}</span>
-                          </button>
-                        ))}
-                        {msg.retry && (
-                          <button
-                            type="button"
-                            disabled={isThinking}
-                            className={`mt-3 inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#050507] hover:bg-white/[0.06] px-4 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                            onClick={() => handleSend(msg.question, msg.source ?? source, msg.requestIdempotencyKey)}
-                          >
-                            Retry
-                          </button>
-                        )}
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
 
                 {isThinking && (
-                  <p role="status" className="text-sm font-medium text-zinc-400">
-                    Searching course material…
+                  <p role="status" className="text-[15.5px] font-semibold text-zinc-300">
+                    Thinking…
                   </p>
                 )}
                 <div ref={messagesEndRef} />
               </div>
             </div>
 
-            <div className="px-4 sm:px-8 pb-6 pt-3 shrink-0 border-t border-white/[0.06] bg-black">
-              {renderComposer('max-w-[800px]', 'Search for another passage…')}
+            <div className="px-4 sm:px-8 pb-6 pt-3.5 shrink-0 border-t border-white/[0.08] bg-black">
+              {renderPendingStrip('max-w-[840px]')}
+              {renderComposer('max-w-[840px]', 'Ask a follow-up, check your work, or plan your study…')}
             </div>
           </>
         )}
@@ -685,9 +1584,6 @@ export function AiAssistantView() {
       {isMemoryDrawerOpen && <Suspense fallback={<p role="status" className="sr-only">Loading preferences…</p>}>
         <TutorMemoryDrawer onClose={() => setIsMemoryDrawerOpen(false)} />
       </Suspense>}
-      {isActionDrawerOpen && <Suspense fallback={<p role="status" className="sr-only">Loading actions…</p>}>
-        <ActionProposalDrawer onClose={() => setIsActionDrawerOpen(false)} />
-      </Suspense>}
       {isHistorySidebarOpen && (
         <Dialog modal label="Conversation history" onClose={() => setIsHistorySidebarOpen(false)}>
           <div
@@ -697,12 +1593,12 @@ export function AiAssistantView() {
             <aside
               aria-label="Conversation history"
               onClick={(e) => e.stopPropagation()}
-              className="w-[88vw] max-w-[380px] h-[calc(100vh-24px)] m-3 rounded-2xl border border-white/[0.14] bg-[#050507] flex flex-col overflow-hidden"
+              className="w-[90vw] max-w-[420px] h-[calc(100vh-24px)] m-3 rounded-2xl border border-white/[0.14] bg-[#050507] flex flex-col overflow-hidden"
             >
               <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.10] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <h2 className="text-base font-bold text-white tracking-tight">History</h2>
-                  <span className="text-xs font-space font-bold text-zinc-400 tabular-nums">{conversations.length}</span>
+                  <h2 className="text-[20px] font-extrabold text-white tracking-[-0.02em]">History</h2>
+                  <span className="text-[13.5px] font-space font-bold text-zinc-300 tabular-nums">{conversations.length}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -711,7 +1607,7 @@ export function AiAssistantView() {
                       handleCreateNewChat();
                       setIsHistorySidebarOpen(false);
                     }}
-                    className={`px-3.5 py-1.5 rounded-full bg-white hover:bg-zinc-200 text-black text-xs font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
+                    className={`h-9 px-4 rounded-full bg-white hover:bg-zinc-200 text-black text-[13.5px] font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
                   >
                     + New
                   </button>
@@ -727,15 +1623,15 @@ export function AiAssistantView() {
               </div>
 
               <div className="p-4 border-b border-white/[0.08]">
-                <div className="flex items-center bg-black border border-white/[0.12] focus-within:border-white/35 rounded-xl px-3.5 h-11 transition-colors">
-                  <Search className="w-[15px] h-[15px] text-zinc-500 mr-2.5 shrink-0" aria-hidden="true" />
+                <div className="flex items-center bg-black border border-white/[0.14] focus-within:border-white/35 rounded-xl px-4 h-12 transition-colors">
+                  <Search className="w-4 h-4 text-zinc-400 mr-2.5 shrink-0" aria-hidden="true" />
                   <input
                     type="text"
                     aria-label="Search conversations"
                     placeholder="Search history..."
                     value={searchHistory}
                     onChange={(e) => setSearchHistory(e.target.value)}
-                    className="w-full bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none caret-white"
+                    className="w-full bg-transparent text-[15px] text-white placeholder:text-zinc-400 focus:outline-none caret-white"
                   />
                   {searchHistory && (
                     <button
@@ -744,29 +1640,29 @@ export function AiAssistantView() {
                       aria-label="Clear search"
                       className={`text-zinc-400 hover:text-white ml-1 cursor-pointer rounded ${FOCUS_RING}`}
                     >
-                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      <X className="w-4 h-4" aria-hidden="true" />
                     </button>
                   )}
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-3.5 scrollbar-hide">
+              <div className="flex-1 overflow-y-auto p-4 scrollbar-hide">
                 {filteredConversations.length === 0 ? (
-                  <div className="py-14 text-center text-sm text-zinc-400">
+                  <div className="py-16 text-center text-[15px] text-zinc-300">
                     {conversations.length === 0 ? 'No conversations yet.' : `No matches for "${searchHistory}".`}
                   </div>
                 ) : (
-                  <div className="space-y-1.5">
-                    <p className="px-3 pb-2 text-xs text-zinc-500">Session history only. Reloading clears it.</p>
+                  <div className="space-y-2">
+                    <p className="px-3 pb-2 text-[13px] text-zinc-400">Session history clears on reload.</p>
                     {filteredConversations.map((conv) => {
                       const isActive = conv.id === activeConvId;
                       return (
                         <div
                           key={conv.id}
-                          className={`px-3.5 py-3 rounded-xl border transition-colors group flex items-start justify-between gap-2 ${
+                          className={`px-4 py-3.5 rounded-xl border transition-colors group flex items-start justify-between gap-2.5 ${
                             isActive
-                              ? 'bg-white/[0.06] border-white/[0.14]'
-                              : 'border-transparent hover:bg-white/[0.03]'
+                              ? 'bg-white/[0.07] border-white/[0.16]'
+                              : 'border-transparent hover:bg-white/[0.04]'
                           }`}
                         >
                           <button
@@ -774,12 +1670,16 @@ export function AiAssistantView() {
                             className={`min-w-0 flex-1 text-left cursor-pointer rounded ${FOCUS_RING}`}
                             onClick={() => selectChat(conv.id)}
                           >
-                            <div className={`text-sm font-semibold truncate ${isActive ? 'text-white' : 'text-zinc-200 group-hover:text-white'}`}>
+                            <div className={`text-[15px] font-bold truncate ${isActive ? 'text-white' : 'text-zinc-100 group-hover:text-white'}`}>
                               {conv.title}
                             </div>
-                            <div className="flex items-center gap-2 mt-1 text-xs text-zinc-400">
-                              <span className="truncate">{conv.source?.name ?? 'Document search'}</span>
-                              <span>·</span>
+                            <div className="flex items-center gap-2 mt-1 text-[13px] text-zinc-400">
+                              {conv.source?.name && (
+                                <>
+                                  <span className="truncate">{conv.source.name}</span>
+                                  <span>·</span>
+                                </>
+                              )}
                               <span className="font-space font-medium tabular-nums shrink-0">{conv.timestamp}</span>
                             </div>
                           </button>
@@ -787,9 +1687,9 @@ export function AiAssistantView() {
                             type="button"
                             onClick={() => handleDeleteConversation(conv.id)}
                             aria-label={`Delete ${conv.title}`}
-                            className={`opacity-60 group-hover:opacity-100 focus:opacity-100 w-7 h-7 rounded-lg hover:bg-red-500/10 text-zinc-400 hover:text-red-400 flex items-center justify-center transition-colors shrink-0 cursor-pointer ${FOCUS_RING}`}
+                            className={`opacity-70 group-hover:opacity-100 focus:opacity-100 w-8 h-8 rounded-lg hover:bg-red-500/15 text-zinc-400 hover:text-red-400 flex items-center justify-center transition-colors shrink-0 cursor-pointer ${FOCUS_RING}`}
                           >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
                           </button>
                         </div>
                       );

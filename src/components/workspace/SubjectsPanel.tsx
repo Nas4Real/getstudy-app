@@ -24,7 +24,7 @@ export function SubjectsPanel({
         initialOverview={initialOverview}
         onAddSubject={async (subject) => {
           check(await browserSupabase().from('subjects').insert({
-            name: subject.name, color: subject.color, code: subject.code, professor: subject.professor, coefficient: subject.coefficient,
+            name: subject.name, color: subject.color, professor: subject.professor, coefficient: subject.coefficient,
           }));
           if (startNewSubject) router.replace('/subjects');
           refreshSubjects(); notify('Subject added.');
@@ -43,6 +43,12 @@ export function SubjectsPanel({
           if (!row) throw new Error('That chapter is no longer available.');
           invalidateCache(['curriculum:']);
           notify('Chapter mastery saved.');
+        }}
+        onDeleteChapter={async (chapterId) => {
+          const row = check(await browserSupabase().from('chapters').delete().eq('id', chapterId).select('id').maybeSingle());
+          invalidateCache(['curriculum:', 'dashboard:', 'calendar:']);
+          if (!row) throw new Error('That chapter is no longer available.');
+          notify('Chapter deleted.');
         }}
         onOpenNewSession={({ title, subjectId }) => {
           router.push('/calendar?' + new URLSearchParams({ new: '1', title, subject: subjectId }));

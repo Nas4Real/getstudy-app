@@ -10,6 +10,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { AiAssistantInlineHint } from './AiAssistantInlineHint';
 import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
 import { documentCategories, fileSizeLabel, type DocumentCategory, type DocumentReservation,
   type DocumentUploadData } from '@/lib/workspace/documents';
@@ -43,6 +44,9 @@ const formatDefaultTitleFromFileName = (fileName: string): string => {
 
 const guessCategory = (fileName: string): DocumentUploadData['category'] => {
   const lower = fileName.toLowerCase();
+  if (/emploi[\s_-]*du[\s_-]*temps|timetable|schedule|planning|horaire|calendrier|edt\b/.test(lower)) {
+    return 'schedule';
+  }
   if (
     /summary|summar|resum|résum|fiche|synthese|synthèse|recap|cheat|formul/.test(lower)
   ) {
@@ -408,7 +412,7 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
                                           : 'text-white/60 hover:text-white'
                                       }`}
                                     >
-                                      {cat}
+                                      {documentCategories[cat]}
                                     </button>
                                   );
                                 })}
@@ -442,6 +446,11 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
                 </p>
               )}
             </div>
+
+            <AiAssistantInlineHint
+              prefix="Once uploaded, you can ask questions and study your files with the"
+              onNavigate={handleClose}
+            />
 
             {/* 3. Framed #000000 Footer: Optional Quiet Triggers + Primary CTA */}
             <div className="px-5 sm:px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] rounded-b-2xl flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">

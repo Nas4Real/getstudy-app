@@ -23,12 +23,29 @@ import type { AskGenerationResult } from '../ai/tutor-types.ts';
 type Client = SupabaseClient<Database>;
 type Passage = Database['public']['Functions']['search_chapter_document_passages']['Returns'][number];
 
+export type AskHistoryTurn = {
+  role: 'user' | 'assistant';
+  content: string;
+};
+
+export type AskSkillOverride =
+  | 'auto'
+  | 'exam_rigor_v1'
+  | 'guided_hints_v1'
+  | 'check_work_v1'
+  | 'concept_intuition_v1'
+  | 'direct_v1';
+
 export type AskInput = {
   question: string;
   chapterId?: string;
   documentId?: string;
   documentName?: string;
   generate?: boolean;
+  mode?: 'auto';
+  skillOverride?: AskSkillOverride;
+  history?: AskHistoryTurn[];
+  timeZone?: string;
   clientRequestId?: string;
 };
 
@@ -49,10 +66,92 @@ export type Citation = {
   continuations?: PassageContinuation[];
 };
 
+export type WorkspaceSnapshotItem = {
+  id: string;
+  title: string;
+  subtitle?: string | null;
+  meta?: string | null;
+  badge?: string | null;
+};
+
+export type SuggestedMemoryChip = {
+  scopeKey: string;
+  scopeLabel: string;
+  preferenceKey: string;
+  value: string;
+  summary: string;
+};
+
+export type InlineActionProposal = {
+  proposalId: string;
+  actionKind: string;
+  status: string;
+  summary?: string;
+  payload: Record<string, unknown>;
+  payloadSha256: string;
+  expiresAt: string;
+  createdAt: string;
+};
+
+export type PracticeDrillQuestion = {
+  id: string;
+  prompt: string;
+  answerGuide: string;
+  difficulty: 'core' | 'exam' | 'challenge';
+};
+
 export type AskResult =
-  | { status: 'needs_scope' | 'not_found' | 'not_indexed' | 'indexing' | 'index_failed' | 'no_evidence' }
-  | { status: 'chat'; reply: string }
-  | { status: 'choose_document'; documents: DocumentChoice[] }
+  | {
+      status: 'needs_scope' | 'not_found' | 'not_indexed' | 'indexing' | 'index_failed' | 'no_evidence';
+      detectedLanguage?: 'fr' | 'en' | 'ar';
+      suggestedMemory?: SuggestedMemoryChip | null;
+      autoSavedMemory?: SuggestedMemoryChip | null;
+    }
+  | {
+      status: 'chat';
+      reply: string;
+      detectedLanguage?: 'fr' | 'en' | 'ar';
+      suggestedMemory?: SuggestedMemoryChip | null;
+      autoSavedMemory?: SuggestedMemoryChip | null;
+    }
+  | { status: 'choose_document'; documents: DocumentChoice[]; detectedLanguage?: 'fr' | 'en' | 'ar' }
+  | {
+      status: 'workspace_snapshot';
+      kind: 'schedule' | 'tasks' | 'mixed';
+      title: string;
+      summary: string;
+      items: WorkspaceSnapshotItem[];
+      detectedLanguage?: 'fr' | 'en' | 'ar';
+      suggestedMemory?: SuggestedMemoryChip | null;
+      autoSavedMemory?: SuggestedMemoryChip | null;
+    }
+  | {
+      status: 'action_proposal';
+      summary: string;
+      proposal: InlineActionProposal;
+      followUpPrompt?: string;
+      detectedLanguage?: 'fr' | 'en' | 'ar';
+      suggestedMemory?: SuggestedMemoryChip | null;
+      autoSavedMemory?: SuggestedMemoryChip | null;
+    }
+  | {
+      status: 'action_proposals_batch';
+      summary: string;
+      workflow: string;
+      proposals: InlineActionProposal[];
+      warnings?: string[];
+      detectedLanguage?: 'fr' | 'en' | 'ar';
+      suggestedMemory?: SuggestedMemoryChip | null;
+      autoSavedMemory?: SuggestedMemoryChip | null;
+    }
+  | {
+      status: 'practice_drill';
+      focusTopic: string;
+      questions: PracticeDrillQuestion[];
+      detectedLanguage?: 'fr' | 'en' | 'ar';
+      suggestedMemory?: SuggestedMemoryChip | null;
+      autoSavedMemory?: SuggestedMemoryChip | null;
+    }
   | {
       status: 'evidence';
       citations: Citation[];
@@ -61,42 +160,98 @@ export type AskResult =
       retrievalMode?: 'hybrid' | 'lexical';
       correctiveApplied?: boolean;
       generation?: AskGenerationResult;
+      detectedLanguage?: 'fr' | 'en' | 'ar';
+      activeSkill?: string;
+      suggestedMemory?: SuggestedMemoryChip | null;
+      autoSavedMemory?: SuggestedMemoryChip | null;
     };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const clientRequestIdRe = /^[A-Za-z0-9._:-]{8,128}$/;
+const ALLOWED_SKILL_OVERRIDES = new Set<string>([
+  'auto',
+  'exam_rigor_v1',
+  'guided_hints_v1',
+  'check_work_v1',
+  'concept_intuition_v1',
+  'direct_v1',
+]);
+const MAX_QUESTION_CHARS = 1500;
+const MAX_HISTORY_TURNS = 4;
+const MAX_HISTORY_TOTAL_CHARS = 1600;
 const namedReference = /\b(?:document|fichier|pdf|file|dans|in)\s+(?:(?:intitulée?|nommée?|called|named)\s+)?(?:«([^«»]+)»|“([^“”]+)”|"([^"]+)")/iu;
-const exerciseReference = /\b(exercice|exercise)\s+(?:(?:n[°ºo]\.?|numéro|number)\s*|#\s*)?(\d{1,8}(?:\.\d{1,8}){0,2}\p{L}{0,3})(?![\p{L}\p{M}\p{N}]|\.\d)/iu;
-const stopWords = new Set(('a à ai au aux avec ce ces cet cette comment dans de des du d elle est et il ils je l la le les leur lui ' +
+const exerciseReference = /(?:^|[^\p{L}\p{N}])(exercice|exercise|exo|ex\.?|تمرين)\s+(?:(?:n[°ºo]\.?|numéro|number)\s*|#\s*)?(\d{1,8}(?:\.\d{1,8}){0,2}\p{L}{0,3})(?![\p{L}\p{M}\p{N}]|\.\d)/iu;
+const stopWords = new Set((
+  'a à ai au aux avec ce ces cet cette comment dans de des du d elle est et il ils je l la le les leur lui ' +
   'me nous on où ou par pour qu que quel quelle quelles quels qui quoi s sa se ses son sur tu un une vos votre y ' +
-  'about an and are as by can do does for from how in is it of on or that the this to was what when where which who with you').split(' '));
+  'explique expliquer expliquez moi stp svp sil plait donne donner fais faire resume resumer cours chapitre partie page ' +
+  'about an and are as by can do does for from how in is it of on or that the this to was what when where which who with you ' +
+  'please explain tell give show help understand summary summarize ' +
+  'ما هو هي في من على إلى الى عن مع هذا هذه التي الذي كيف لماذا هل أشرح اشرح لي شرح درس'
+).split(' '));
 
 export function parseAskInput(value: unknown): AskInput | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const body = value as Record<string, unknown>;
   if (typeof body.question !== 'string') return null;
   const question = body.question.trim().normalize('NFC');
-  if (!question || [...question].length > 300 || question.includes('\0')) return null;
-  const { chapterId, documentId, documentName, generate, clientRequestId } = body;
+  if (!question || [...question].length > MAX_QUESTION_CHARS || question.includes('\0')) return null;
+  const { chapterId, documentId, documentName, generate, mode, skillOverride, history, timeZone, clientRequestId } = body;
   if (chapterId !== undefined && (typeof chapterId !== 'string' || !uuid.test(chapterId))) return null;
   if (documentId !== undefined && (typeof documentId !== 'string' || !uuid.test(documentId))) return null;
   if (documentName !== undefined && typeof documentName !== 'string') return null;
   if (generate !== undefined && typeof generate !== 'boolean') return null;
+  if (mode !== undefined && mode !== 'auto') return null;
+  if (skillOverride !== undefined && (typeof skillOverride !== 'string' || !ALLOWED_SKILL_OVERRIDES.has(skillOverride))) {
+    return null;
+  }
+  if (
+    timeZone !== undefined &&
+    (typeof timeZone !== 'string' || timeZone.trim().length === 0 || timeZone.length > 64 || timeZone.includes('\0'))
+  ) {
+    return null;
+  }
   if (
     clientRequestId !== undefined &&
     (typeof clientRequestId !== 'string' || !clientRequestIdRe.test(clientRequestId.trim()))
   ) {
     return null;
   }
+
+  let parsedHistory: AskHistoryTurn[] | undefined;
+  if (history !== undefined) {
+    if (!Array.isArray(history) || history.length > MAX_HISTORY_TURNS) return null;
+    let totalChars = 0;
+    parsedHistory = [];
+    for (const item of history) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+      const role = (item as { role?: unknown }).role;
+      const content = (item as { content?: unknown }).content;
+      if ((role !== 'user' && role !== 'assistant') || typeof content !== 'string' || content.includes('\0')) {
+        return null;
+      }
+      const trimmed = content.trim().normalize('NFC');
+      if (!trimmed) continue;
+      totalChars += [...trimmed].length;
+      if (totalChars > MAX_HISTORY_TOTAL_CHARS) return null;
+      parsedHistory.push({ role, content: trimmed });
+    }
+  }
+
   const name = documentName?.trim().normalize('NFC');
   if (name !== undefined && (!name || [...name].length > 255 || name.includes('\0'))) return null;
   const trimmedReqId = clientRequestId?.trim();
+  const trimmedTz = timeZone?.trim();
   return {
     question,
     chapterId,
     documentId,
     documentName: name,
     generate,
+    ...(mode ? { mode } : {}),
+    ...(skillOverride ? { skillOverride: skillOverride as AskSkillOverride } : {}),
+    ...(parsedHistory && parsedHistory.length > 0 ? { history: parsedHistory } : {}),
+    ...(trimmedTz ? { timeZone: trimmedTz } : {}),
     ...(trimmedReqId ? { clientRequestId: trimmedReqId } : {}),
   };
 }
@@ -108,9 +263,20 @@ function extractWords(text: string): string[] {
 
 function searchTerms(question: string, exercise: RegExpExecArray | null) {
   if (exercise) {
-    const [, word, label] = exercise;
+    const [, rawWord, label] = exercise;
+    const normalizedWord = rawWord.replace(/\.$/, '').toLowerCase();
+    const prefixes =
+      normalizedWord === 'exo' || normalizedWord === 'ex'
+        ? ['exercice', 'exercise', 'exo', 'ex']
+        : [normalizedWord];
     const markers = ['', ' n', ' no', ' numéro', ' number'];
-    return markers.map((marker) => `"${word}${marker} ${label}"`).join(' OR ');
+    const clauses: string[] = [];
+    for (const prefix of prefixes) {
+      for (const marker of markers) {
+        clauses.push(`"${prefix}${marker} ${label}"`);
+      }
+    }
+    return clauses.slice(0, 10).join(' OR ');
   }
   return extractWords(question).map((term) => `"${term}"`).join(' OR ');
 }
@@ -266,14 +432,22 @@ async function searchScoredPassages(
     policy: { limit: params.exercise ? 20 : 10 },
   });
   const passages = filterExactExercise(ranked.passages, params.exercise, 10);
-  if (passages.length > 0 || params.exercise) {
+  const maxLexicalScore = passages.reduce((best, p) => Math.max(best, p.lexical_score ?? 0), 0);
+  const needsLowConfidenceCorrective =
+    !params.exercise &&
+    ranked.retrievalMode === 'lexical' &&
+    passages.length > 0 &&
+    passages.length < 3 &&
+    maxLexicalScore < 0.08;
+
+  if ((passages.length > 0 && !needsLowConfidenceCorrective) || params.exercise) {
     return { passages, retrievalMode: ranked.retrievalMode, correctiveApplied: false };
   }
 
-  // Bounded corrective lexical pass (accent-folded French stems) only when primary search yields 0 passages.
+  // Bounded corrective lexical pass (accent-folded French stems) on 0 hits or low-confidence lexical hits.
   const foldedTerms = buildCorrectiveFoldedTerms(params.question);
   if (foldedTerms.length === 0) {
-    return { passages: [], retrievalMode: ranked.retrievalMode, correctiveApplied: false };
+    return { passages, retrievalMode: ranked.retrievalMode, correctiveApplied: false };
   }
   const { data: correctiveRows } = await client.rpc('search_assistant_passages_corrective', {
     p_folded_terms: foldedTerms,
@@ -282,10 +456,29 @@ async function searchScoredPassages(
     p_limit: 20,
   }).throwOnError();
   const correctivePassages = filterCorrectivePassages(params.question, correctiveRows, { limit: 10 });
+  if (passages.length === 0) {
+    return {
+      passages: correctivePassages,
+      retrievalMode: 'lexical',
+      correctiveApplied: correctivePassages.length > 0,
+    };
+  }
+  // Merge unique corrective hits behind primary passages when primary confidence was low.
+  const seen = new Set(passages.map((p) => `${p.document_id}:${p.page_number}:${p.passage_number}`));
+  const merged = [...passages];
+  let added = 0;
+  for (const row of correctivePassages) {
+    const key = `${row.document_id}:${row.page_number}:${row.passage_number}`;
+    if (!seen.has(key) && merged.length < 10) {
+      seen.add(key);
+      merged.push(row);
+      added += 1;
+    }
+  }
   return {
-    passages: correctivePassages,
-    retrievalMode: 'lexical',
-    correctiveApplied: correctivePassages.length > 0,
+    passages: merged,
+    retrievalMode: ranked.retrievalMode,
+    correctiveApplied: added > 0,
   };
 }
 
@@ -425,8 +618,9 @@ export async function retrieveAssistantEvidence(
   const namedInQuestion = (reference?.[1] ?? reference?.[2] ?? reference?.[3])?.trim();
   const explicitName = input.documentName ?? namedInQuestion;
 
+  const wantsProvenance = input.generate === true || input.mode === 'auto';
   if (!input.documentId && !input.chapterId && !explicitName) {
-    return discoverAndRetrieve(client, input.question, embed, input.generate === true);
+    return discoverAndRetrieve(client, input.question, embed, wantsProvenance);
   }
 
   const scope = await resolveScope(client, input, explicitName);
@@ -453,7 +647,7 @@ export async function retrieveAssistantEvidence(
       {
         isExerciseQuery: Boolean(exercise),
         chapterId: 'chapterId' in scope ? scope.chapterId : undefined,
-        includeProvenance: input.generate === true,
+        includeProvenance: wantsProvenance,
       },
     );
     return {

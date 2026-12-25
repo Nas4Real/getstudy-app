@@ -32,6 +32,7 @@ const NewFlashcardModal = lazy(() =>
   import('../modals/NewFlashcardModal').then((m) => ({ default: m.NewFlashcardModal }))
 );
 import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
+import { NotificationBell } from '../notifications/NotificationBell';
 
 const EMPTY_SUMMARY: FlashcardDeckSummaryResult = {
   totalCards: 0,
@@ -434,7 +435,7 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
       className="flex flex-col h-full w-full bg-black text-white relative overflow-hidden antialiased"
     >
       {/* 1. Master Header */}
-      <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20">
+      <header className="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-30">
         <div className="min-w-0">
           <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
             Flashcards
@@ -445,6 +446,7 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
         </div>
 
         <div className="flex items-center gap-2.5 sm:gap-3 w-full sm:w-auto justify-end shrink-0">
+          <NotificationBell />
           <button
             type="button"
             onClick={() => openCreateModal()}

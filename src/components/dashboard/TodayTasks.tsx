@@ -24,22 +24,22 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
       className="w-full flex flex-col gap-4 font-jakarta"
     >
       {/* Section Title Outside Box (Matching Today's Focus & Today's Schedule) */}
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <div className="flex items-center gap-3 min-w-0">
-          <h2 className="text-2xl sm:text-[26px] font-extrabold text-white tracking-[-0.025em] leading-tight whitespace-nowrap">
+      <div className="flex items-center justify-between gap-3 px-0.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h2 className="text-xl 2xl:text-[26px] font-extrabold text-white tracking-[-0.025em] leading-tight whitespace-nowrap">
             Today&apos;s Tasks
           </h2>
           {isAllTasksDone ? (
-            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 inline-flex items-center gap-1 whitespace-nowrap shrink-0">
-              <Check className="w-[13px] h-[13px]" aria-hidden="true" />
+            <span className="text-xs 2xl:text-sm font-bold px-2.5 2xl:px-3.5 py-0.5 2xl:py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+              <Check className="w-3.5 h-3.5" aria-hidden="true" />
               <span>All Done</span>
             </span>
           ) : tasks.length === 0 ? (
-            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-white/[0.04] text-zinc-400 border border-white/[0.08] inline-flex items-center whitespace-nowrap shrink-0">
+            <span className="text-xs 2xl:text-sm font-bold px-2.5 2xl:px-3.5 py-0.5 2xl:py-1 rounded-full bg-white/[0.06] text-zinc-200 border border-white/[0.12] inline-flex items-center whitespace-nowrap shrink-0">
               0 Tasks
             </span>
           ) : (
-            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-white/[0.04] text-zinc-300 border border-white/[0.08] inline-flex items-center whitespace-nowrap shrink-0">
+            <span className="text-xs 2xl:text-sm font-bold px-2.5 2xl:px-3.5 py-0.5 2xl:py-1 rounded-full bg-white/[0.06] text-zinc-100 border border-white/[0.12] inline-flex items-center whitespace-nowrap shrink-0">
               {completedCount}/{tasks.length} Done
             </span>
           )}
@@ -47,7 +47,7 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
         <button
           type="button"
           onClick={onViewAllTasks}
-          className="text-[13px] font-bold text-zinc-400 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="text-[13px] 2xl:text-sm font-bold text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           View All
         </button>
@@ -57,8 +57,8 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
 
       {/* Celebratory Status Bar when all tasks are complete */}
       {isAllTasksDone && (
-        <div className="px-6 py-3 bg-emerald-500/[0.08] border-b border-emerald-500/20 flex items-center justify-between text-xs text-emerald-300">
-          <div className="flex items-center gap-2 font-medium">
+        <div className="px-6 py-3.5 bg-emerald-500/[0.08] border-b border-emerald-500/20 flex items-center justify-between text-sm text-emerald-200">
+          <div className="flex items-center gap-2 font-semibold">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
             <span>All tasks completed for today</span>
           </div>
@@ -66,9 +66,9 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
             <button
               type="button"
               onClick={onOpenNewTask}
-              className="font-bold text-emerald-300 hover:text-white transition-colors cursor-pointer flex items-center gap-1"
+              className="font-bold text-emerald-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1"
             >
-              <Plus className="w-[13px] h-[13px]" aria-hidden="true" />
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Add New</span>
             </button>
           )}
@@ -80,14 +80,14 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
           <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
             <CheckCircle2 className="w-[26px] h-[26px]" aria-hidden="true" />
           </div>
-          <h3 className="text-lg sm:text-xl font-bold text-white mb-2 tracking-tight">No tasks for today</h3>
-          <p className="text-sm text-zinc-400 max-w-sm mb-6 leading-relaxed">
+          <h3 className="text-xl sm:text-2xl font-bold text-white mb-2.5 tracking-tight">No tasks for today</h3>
+          <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md mb-7 leading-relaxed">
             You have no deadlines due today. Plan ahead or take time to review past material.
           </p>
           <button
             type="button"
             onClick={onOpenNewTask || onViewAllTasks}
-            className="px-6 py-2.5 rounded-full bg-white text-black text-sm font-bold hover:bg-zinc-200 transition-all shadow-md cursor-pointer flex items-center gap-2 active:scale-95"
+            className="px-7 py-3 rounded-full bg-white text-black text-[15px] sm:text-base font-bold hover:bg-zinc-200 transition-all shadow-md cursor-pointer flex items-center gap-2 active:scale-95"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
             <span>Add Task</span>
@@ -149,7 +149,7 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
                 >
                   <div className="flex flex-col gap-1 min-w-0 flex-1 mr-2">
                     <h3
-                      className={`text-lg sm:text-[19px] font-bold transition-all duration-200 leading-snug tracking-tight truncate ${
+                      className={`text-xl sm:text-[21px] font-bold transition-all duration-200 leading-snug tracking-tight truncate ${
                         isCompleted
                           ? 'text-zinc-500 line-through decoration-zinc-500'
                           : 'text-white group-hover:text-zinc-200'
@@ -159,7 +159,7 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
                     </h3>
                     <div className="flex items-center overflow-hidden text-ellipsis whitespace-nowrap">
                       <span
-                        className={`text-xs sm:text-[13.5px] font-extrabold uppercase tracking-wider tabular-nums shrink-0 ${dueTone}`}
+                        className={`text-[13.5px] sm:text-sm font-extrabold uppercase tracking-wider tabular-nums shrink-0 ${dueTone}`}
                       >
                         {dueLabel}
                       </span>
@@ -170,7 +170,7 @@ export const TodayTasks: React.FC<TodayTasksProps> = ({
                     {/* Render bigger refined pill priority badge when active */}
                     {!isCompleted && (
                       <span
-                        className={`px-4 py-1.5 rounded-full text-[14px] sm:text-[15px] font-extrabold tracking-tight whitespace-nowrap ${
+                        className={`px-4 py-1.5 rounded-full text-[15px] sm:text-base font-extrabold tracking-tight whitespace-nowrap ${
                           task.priority === 'High'
                             ? 'bg-red-500/15 text-red-400 border border-red-500/35'
                             : task.priority === 'Medium'

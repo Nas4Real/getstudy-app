@@ -5,11 +5,17 @@ import {
   buildCanonicalEvidenceSpans,
   citationsToCanonicalSpans,
   createPublicServiceRoleRpcAdapter,
+  formatConversationalGreeting,
   matchConversationalGreeting,
   resolveLiveTutorRuntimeConfig,
   runLiveRoutedTutorForAsk,
   sanitizePublicFallbackReason,
 } from '../src/lib/ai/live-tutor.ts';
+import {
+  detectPromptLanguage,
+  routeStudentChatIntent,
+} from '../src/lib/ai/chat-intent-router.ts';
+import { parseAskInput } from '../src/lib/workspace/assistant.ts';
 
 const VALID_SOURCE_VERSION = '33333333-3333-4333-8333-333333333333';
 const VALID_SOURCE_SHA256 = 'a'.repeat(64);
@@ -647,4 +653,125 @@ test('runLiveRoutedTutorForAsk binds deterministic client idempotency key with s
   assert.equal(truncRes.evidenceTruncated, true);
   assert.ok((truncRes.droppedCitationCount ?? 0) > 0);
   assert.equal(reserveCalls.length, beforeCount);
+});
+
+test('Phase 1 Seam 1 & 4: zero-mode intent router, language detection, 1500-char ask input + bounded history, and 10-citation slice', () => {
+  // Language detection across FR / EN / AR / Darija
+  assert.equal(detectPromptLanguage('Explique-moi le théorème de Gauss'), 'fr');
+  assert.equal(detectPromptLanguage('Explain eigenvalues and eigenvectors step by step'), 'en');
+  assert.equal(detectPromptLanguage('اشرح لي قانون أوم بالتفصيل'), 'ar');
+  assert.equal(detectPromptLanguage('fasserli chnowa el intégrale impropre'), 'ar');
+
+  // Auto-routing across all 5 intents with pedagogical false-action guards
+  assert.equal(routeStudentChatIntent('Bonjour !').intent, 'greeting');
+  assert.equal(routeStudentChatIntent('What exams do I have this week?').intent, 'workspace_read');
+  assert.equal(routeStudentChatIntent('Quelles sont mes tâches à faire demain ?').intent, 'workspace_read');
+  assert.equal(routeStudentChatIntent('Ajoute une tâche : finir TD3 Algèbre pour demain').intent, 'workspace_action');
+  assert.equal(routeStudentChatIntent('Create a flashcard for Gauss theorem').intent, 'workspace_action');
+  assert.equal(routeStudentChatIntent('Explique comment résoudre l’exercice 3 sur les matrices').intent, 'course_tutor');
+  assert.equal(routeStudentChatIntent('Explain how to schedule a task in operating systems').intent, 'course_tutor');
+  assert.equal(routeStudentChatIntent('Trouve le passage exact sur la page 4').intent, 'passage_lookup');
+  assert.equal(routeStudentChatIntent('Find the exact quote about Maxwell equations').intent, 'passage_lookup');
+
+  // Suggested STEM skills
+  assert.equal(routeStudentChatIntent('Check my work: x^2 + 2x = 0 => x = 2').suggestedSkill, 'check_work_v1');
+  assert.equal(routeStudentChatIntent("Donne-moi un indice sans la réponse").suggestedSkill, 'guided_hints_v1');
+  assert.equal(routeStudentChatIntent('Just give me the formula for integration by parts').suggestedSkill, 'direct_v1');
+  assert.equal(routeStudentChatIntent('Montre la démonstration complète rigoureuse').suggestedSkill, 'exam_rigor_v1');
+
+  // parseAskInput supports 1,500 chars + bounded 4-turn history + auto mode
+  const longMath = 'Soit f(x) = x^2 + 1. '.repeat(55); // ~1,155 chars
+  const parsed = parseAskInput({
+    question: longMath,
+    mode: 'auto',
+    skillOverride: 'exam_rigor_v1',
+    history: [
+      { role: 'user', content: 'Explique la dérivée' },
+      { role: 'assistant', content: 'La dérivée mesure le taux de variation.' },
+    ],
+  });
+  assert.ok(parsed && parsed.mode === 'auto' && parsed.skillOverride === 'exam_rigor_v1');
+  assert.equal(parsed.history?.length, 2);
+
+  // Rejects > 1500 chars, > 4 history turns, > 1600 history chars, and invalid mode
+  assert.equal(parseAskInput({ question: 'a'.repeat(1501) }), null);
+  assert.equal(parseAskInput({ question: 'ok', mode: 'manual' }), null);
+  assert.equal(
+    parseAskInput({
+      question: 'ok',
+      history: Array.from({ length: 5 }, () => ({ role: 'user', content: 'hi' })),
+    }),
+    null,
+  );
+  assert.equal(
+    parseAskInput({
+      question: 'ok',
+      history: [{ role: 'user', content: 'x'.repeat(1601) }],
+    }),
+    null,
+  );
+
+  // Greeting with language='auto' resolves cleanly to prompt language, including Arabic & Darija
+  assert.match(matchConversationalGreeting('hello', 'auto') ?? '', /GetStudy AI/i);
+  assert.match(matchConversationalGreeting('Bonjour', 'auto') ?? '', /Bonjour/);
+  assert.match(matchConversationalGreeting('مرحبا', 'auto') ?? '', /مرحباً/);
+  assert.match(matchConversationalGreeting('aslema', 'auto') ?? '', /مرحباً/);
+  assert.match(matchConversationalGreeting('que peux-tu faire ?', 'auto') ?? '', /Bonjour/);
+  assert.match(formatConversationalGreeting('ar'), /مرحباً/);
+});
+
+test('Autonomous workflows, curriculum actions, and adversarial pedagogical guards never collide', () => {
+  // Workflows (FR / EN / AR)
+  const revPlanFr = routeStudentChatIntent("Fais-moi un planning de révision pour l'examen d'algèbre");
+  assert.equal(revPlanFr.intent, 'workspace_workflow');
+  assert.equal(revPlanFr.workflowKind, 'exam_revision_plan');
+
+  const decompFr = routeStudentChatIntent('Découpe ma tâche de physique');
+  assert.equal(decompFr.intent, 'workspace_workflow');
+  assert.equal(decompFr.workflowKind, 'decompose_task');
+
+  const fcBatchFr = routeStudentChatIntent('Crée 3 flashcards sur les séries de Fourier');
+  assert.equal(fcBatchFr.intent, 'workspace_workflow');
+  assert.equal(fcBatchFr.workflowKind, 'chapter_flashcards');
+
+  const quizEn = routeStudentChatIntent('Quiz me on my weak spots');
+  assert.equal(quizEn.intent, 'workspace_workflow');
+  assert.equal(quizEn.workflowKind, 'weak_chapter_quiz');
+
+  const ttImport = routeStudentChatIntent('Import subjects from my timetable');
+  assert.equal(ttImport.intent, 'workspace_workflow');
+  assert.equal(ttImport.workflowKind, 'import_timetable_subjects');
+
+  // Curriculum actions (subject & chapter)
+  assert.equal(routeStudentChatIntent('Add subject Quantum Mechanics coeff 4').intent, 'workspace_action');
+  assert.equal(routeStudentChatIntent('Ajoute le chapitre 3 Séries dans Analyse').intent, 'workspace_action');
+  assert.equal(routeStudentChatIntent('أضف مادة التحليل الرياضي').intent, 'workspace_action');
+  assert.equal(routeStudentChatIntent('أضف فصل الحلقات').intent, 'workspace_action');
+
+  // Non-collision & pedagogical false-action guards
+  assert.equal(routeStudentChatIntent('Should I use flashcards for physics?').intent, 'course_tutor');
+  assert.equal(routeStudentChatIntent('Review my flashcards on Algebra').intent, 'course_tutor');
+  assert.equal(routeStudentChatIntent('Explain how a revision plan works').intent, 'course_tutor');
+  assert.equal(routeStudentChatIntent('Make x the subject of y = 2x + 3').intent, 'course_tutor');
+  assert.equal(routeStudentChatIntent("Create a flashcard: Ohm's law | U = RI").intent, 'workspace_action');
+  assert.equal(routeStudentChatIntent('Schedule a revision session for Math at 15:00').intent, 'workspace_action');
+  assert.equal(routeStudentChatIntent('Add a task: write a summary of chapter 2').intent, 'workspace_action');
+  assert.equal(routeStudentChatIntent('Quiz on chapter 3', { hasExplicitScope: true }).intent, 'course_tutor');
+
+  // Natural declarative scheduling statements (EN / FR / AR) route to workspace_action without breaking read queries
+  assert.equal(
+    routeStudentChatIntent('i have an exam tomorrow at 8am of maths subject about "Fourrier", duration 2h').intent,
+    'workspace_action',
+  );
+  assert.equal(
+    routeStudentChatIntent("J'ai un examen de physique demain à 9h pendant 2h").intent,
+    'workspace_action',
+  );
+  assert.equal(
+    routeStudentChatIntent('عندي امتحان رياضيات غداً الساعة 8').intent,
+    'workspace_action',
+  );
+  // Questions & non-dated mentions still stay workspace_read or course_tutor
+  assert.equal(routeStudentChatIntent('What exams do I have tomorrow?').intent, 'workspace_read');
+  assert.equal(routeStudentChatIntent('I have an exam question about Fourier series').intent, 'course_tutor');
 });

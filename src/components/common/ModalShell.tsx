@@ -25,6 +25,8 @@ export interface ModalShellProps {
   showCloseButton?: boolean;
   /** Disable close button during async submission. */
   closeDisabled?: boolean;
+  /** Optional band rendered directly above the solid #000000 footer (stays pinned outside body scroll). */
+  beforeFooter?: ReactNode;
   /** Optional solid #000000 bottom footer band. */
   footer?: ReactNode;
   /** Extra classes for the modal surface <section>. */
@@ -52,6 +54,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   titleId,
   showCloseButton = true,
   closeDisabled = false,
+  beforeFooter,
   footer,
   surfaceClassName = '',
   bodyClassName = '',
@@ -110,6 +113,8 @@ export const ModalShell: React.FC<ModalShellProps> = ({
           )}
 
           <div className={bodyClassName}>{children}</div>
+
+          {beforeFooter}
 
           {footer !== undefined && (
             <div className="px-5 sm:px-6 py-3.5 border-t border-white/[0.1] bg-[#000000] shrink-0">

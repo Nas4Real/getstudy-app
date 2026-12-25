@@ -8,6 +8,7 @@ import {
   AlignLeft,
 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { AiAssistantInlineHint } from './AiAssistantInlineHint';
 import { DatePickerPopover } from './DatePickerPopover';
 import { SubjectPickerPopover } from './SubjectPickerPopover';
 import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
@@ -384,6 +385,13 @@ const NewTaskModalComponent: React.FC<NewTaskModalProps> = ({
                   ))}
                 </div>
               </div>
+            )}
+
+            {!task && (
+              <AiAssistantInlineHint
+                prefix="You can also create tasks by talking to the"
+                onNavigate={handleClose}
+              />
             )}
 
             {/* 4. Framed #000000 Footer: Optional Quiet Triggers (Subject · Note · Checklist · More) + Primary CTA */}

@@ -66,6 +66,54 @@ select jsonb_build_object(
         and c.conname = 'ai_action_proposals_kind_valid'
         and pg_get_constraintdef(c.oid) like '%decompose_task%'
         and pg_get_constraintdef(c.oid) like '%create_exam%'
+        and pg_get_constraintdef(c.oid) like '%create_subject%'
+        and pg_get_constraintdef(c.oid) like '%create_chapter%'
+    ),
+    'curriculum_proposal_results', exists(
+      select 1
+      from pg_constraint c
+      join pg_class t on t.oid = c.conrelid
+      join pg_namespace n on n.oid = t.relnamespace
+      where n.nspname = 'public'
+        and t.relname = 'ai_action_proposals'
+        and c.conname = 'ai_action_proposals_result_valid'
+        and pg_get_constraintdef(c.oid) like '%subject%'
+        and pg_get_constraintdef(c.oid) like '%chapter%'
+    ),
+    'documents_schedule_category', exists(
+      select 1
+      from pg_constraint c
+      join pg_class t on t.oid = c.conrelid
+      join pg_namespace n on n.oid = t.relnamespace
+      where n.nspname = 'public'
+        and t.relname = 'documents'
+        and c.conname = 'documents_category_valid'
+        and pg_get_constraintdef(c.oid) like '%schedule%'
+    ),
+    'live_owner_privacy_epoch_helper', exists(
+      select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'course_ai' and p.proname = 'get_live_owner_privacy_epoch' and p.pronargs = 0
+    ),
+    'is_ai_memory_source_revoked_rpc', exists(
+      select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname = 'is_ai_memory_source_revoked' and p.pronargs = 1
+    ),
+    'apply_detected_student_context_rpc', exists(
+      select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname = 'apply_detected_student_context' and p.pronargs = 6
+    ),
+    'save_auto_detected_scoped_memory_rpc', exists(
+      select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname = 'save_auto_detected_scoped_memory' and p.pronargs = 6
+    ),
+    'save_ai_tutor_profile_v2_single_5arg', (
+      select count(*) = 1
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname = 'save_ai_tutor_profile_v2' and p.pronargs = 5
+    ) and (
+      select count(*) = 1
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'public' and p.proname = 'save_ai_tutor_profile_v2'
     ),
     'privacy_revocation_state', to_regclass('course_ai.owner_privacy_state') is not null,
     'session_notes_rpc', exists(select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'save_session_notes'),

@@ -1,9 +1,18 @@
-import type { AskInput, AskResult, Citation } from '@/lib/workspace/assistant';
+import type {
+  AskHistoryTurn,
+  AskInput,
+  AskResult,
+  AskSkillOverride,
+  Citation,
+} from '@/lib/workspace/assistant';
 import { browserSupabase } from '@/lib/supabase/client';
 import { downloadDocument } from '@/lib/workspace/documents';
 import type { Message, Source } from './ChatProvider';
 
-const statusText = {
+const statusText: Record<
+  'needs_scope' | 'not_found' | 'not_indexed' | 'indexing' | 'index_failed' | 'no_evidence',
+  string
+> = {
   needs_scope: 'I couldn’t match an indexed document automatically. Choose a document or chapter with the paperclip, or name one in quotes, e.g. dans «Algèbre».',
   not_found: 'I couldn’t find that source. Check the title or choose another document.',
   not_indexed: 'This document has not been indexed yet. Choose an indexed course document.',
@@ -12,21 +21,62 @@ const statusText = {
   no_evidence: 'No matching passages found. Try a keyword from your course or an exercise number.',
 };
 
+export interface AskOptions {
+  readonly skillOverride?: AskSkillOverride;
+  readonly history?: readonly AskHistoryTurn[];
+  readonly idempotencyKey?: string;
+  readonly timeZone?: string;
+}
+
 export async function ask(
   question: string,
   source: Source | undefined,
   signal: AbortSignal,
-  generate = false,
-  idempotencyKey?: string,
-): Promise<Pick<Message, 'text' | 'citations' | 'generation' | 'choices' | 'retry'>> {
+  options: AskOptions = {},
+): Promise<
+  Pick<
+    Message,
+    | 'text'
+    | 'citations'
+    | 'generation'
+    | 'choices'
+    | 'workspaceSnapshot'
+    | 'actionProposal'
+    | 'actionProposals'
+    | 'proposalWarnings'
+    | 'followUpPrompt'
+    | 'practiceDrill'
+    | 'activeSkill'
+    | 'detectedLanguage'
+    | 'suggestedMemory'
+    | 'autoSavedMemory'
+    | 'retry'
+  >
+> {
   const reqId =
-    idempotencyKey ??
+    options.idempotencyKey ??
     (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : undefined);
-  const input: AskInput = { question, generate, ...(reqId ? { clientRequestId: reqId } : {}) };
+  const timeZone =
+    options.timeZone?.trim() ||
+    (typeof Intl !== 'undefined'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone
+      : undefined);
+
+  const input: AskInput = {
+    question,
+    mode: 'auto',
+    ...(options.skillOverride && options.skillOverride !== 'auto'
+      ? { skillOverride: options.skillOverride }
+      : {}),
+    ...(options.history && options.history.length > 0 ? { history: [...options.history] } : {}),
+    ...(timeZone ? { timeZone } : {}),
+    ...(reqId ? { clientRequestId: reqId } : {}),
+  };
   if (source?.kind === 'chapter') input.chapterId = source.id;
   if (source?.kind === 'document') input.documentId = source.id;
+
   const response = await fetch('/api/assistant/ask', {
     method: 'POST',
     headers: {
@@ -39,10 +89,62 @@ export async function ask(
   });
   if (response.status === 401) return { text: 'Your session expired. Sign in again.' };
   if (response.status === 429) return { text: 'Too many questions. Wait a moment and try again.', retry: true };
-  if (!response.ok) throw new Error('Search unavailable');
+  if (!response.ok) throw new Error('Assistant unavailable');
   const result: AskResult = await response.json();
+
   if (result.status === 'chat') {
-    return { text: result.reply };
+    return {
+      text: result.reply,
+      detectedLanguage: result.detectedLanguage,
+      suggestedMemory: result.suggestedMemory,
+      autoSavedMemory: result.autoSavedMemory,
+    };
+  }
+  if (result.status === 'workspace_snapshot') {
+    return {
+      text: result.summary,
+      workspaceSnapshot: {
+        kind: result.kind,
+        title: result.title,
+        summary: result.summary,
+        items: result.items,
+      },
+      detectedLanguage: result.detectedLanguage,
+      suggestedMemory: result.suggestedMemory,
+      autoSavedMemory: result.autoSavedMemory,
+    };
+  }
+  if (result.status === 'action_proposal') {
+    return {
+      text: result.summary,
+      actionProposal: result.proposal,
+      followUpPrompt: result.followUpPrompt,
+      detectedLanguage: result.detectedLanguage,
+      suggestedMemory: result.suggestedMemory,
+      autoSavedMemory: result.autoSavedMemory,
+    };
+  }
+  if (result.status === 'action_proposals_batch') {
+    return {
+      text: result.summary,
+      actionProposals: result.proposals,
+      proposalWarnings: result.warnings,
+      detectedLanguage: result.detectedLanguage,
+      suggestedMemory: result.suggestedMemory,
+      autoSavedMemory: result.autoSavedMemory,
+    };
+  }
+  if (result.status === 'practice_drill') {
+    return {
+      text: `Practice drill ready for ${result.focusTopic}. Try answering before revealing the guides.`,
+      practiceDrill: {
+        focusTopic: result.focusTopic,
+        questions: result.questions,
+      },
+      detectedLanguage: result.detectedLanguage,
+      suggestedMemory: result.suggestedMemory,
+      autoSavedMemory: result.autoSavedMemory,
+    };
   }
   if (result.status === 'evidence') {
     const discovered = result.autoDiscovered && result.discoveredDocuments?.length === 1
@@ -52,11 +154,27 @@ export async function ask(
       text: discovered ? `Found matching passages in «${discovered}»` : 'Matching passages from your course',
       citations: result.citations,
       generation: result.generation,
+      activeSkill: result.activeSkill,
+      detectedLanguage: result.detectedLanguage,
+      suggestedMemory: result.suggestedMemory,
+      autoSavedMemory: result.autoSavedMemory,
     };
   }
-  if (result.status === 'choose_document') return { text: 'Multiple documents matched — which one did you mean?', choices: result.documents };
-  if (!Object.hasOwn(statusText, result.status)) throw new Error('Unknown search response');
-  return { text: statusText[result.status], retry: result.status === 'indexing' || result.status === 'needs_scope' || result.status === 'not_indexed' };
+  if (result.status === 'choose_document') {
+    return {
+      text: 'Multiple documents matched — which one did you mean?',
+      choices: result.documents,
+      detectedLanguage: result.detectedLanguage,
+    };
+  }
+  if (!Object.hasOwn(statusText, result.status)) throw new Error('Unknown assistant response');
+  return {
+    text: statusText[result.status],
+    detectedLanguage: result.detectedLanguage,
+    suggestedMemory: result.suggestedMemory,
+    autoSavedMemory: result.autoSavedMemory,
+    retry: result.status === 'indexing' || result.status === 'needs_scope' || result.status === 'not_indexed',
+  };
 }
 
 export async function openCitation(citation: Citation) {

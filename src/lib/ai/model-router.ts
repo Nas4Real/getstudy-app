@@ -4,7 +4,9 @@ import {
 } from './openrouter-gateway.ts';
 import type { CanonicalEvidenceSpan } from './packing.ts';
 import {
+  BUILTIN_SKILLS,
   compileTutorPrompt,
+  estimateTutorPromptFixedChars,
   resolveTutorPreferences,
   type TutorPreferences,
 } from './tutor-context.ts';
@@ -14,6 +16,7 @@ import {
   estimatePromptTokens,
   finalizeAcademicVerification,
   formatDispatchFailureReason,
+  reconcilePromptTokenBudget,
   resolveCanonicalSpans,
   toTelemetry,
   type AttemptTelemetry,
@@ -83,12 +86,38 @@ export async function executeRoutedTutorTurn(
   const state = input.routingState;
   const publishedConfig = parsePublishedStudioConfig(state);
   const maxSpans = publishedConfig?.retrieval.maxEvidenceSpans ?? 6;
+  const maxPromptChars = input.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS;
+  const requestedSkillId =
+    typeof input.skillId === 'string' && Object.hasOwn(BUILTIN_SKILLS, input.skillId)
+      ? input.skillId
+      : null;
+  const skillId = requestedSkillId ?? publishedConfig?.skills.enabledBuiltins[0] ?? 'course_explainer_v1';
+
+  // P1-02: Compute exact remaining serialized JSON budget before packing so dense LaTeX/JSON escaping
+  // can never overflow compileTutorPrompt() and canonical quotes are never truncated.
+  let maxSerializedEvidenceChars: number | undefined;
+  if (input.packInput) {
+    try {
+      const prelimPrefs = resolveTutorPreferences(input.preferences ?? DEFAULT_PREFERENCES, input.turnOverrides);
+      const fixedChars = estimateTutorPromptFixedChars({
+        question: input.question,
+        skillId,
+        preferences: prelimPrefs,
+        accountContextJson: input.accountContextJson ?? null,
+        recentTurns: input.recentTurns,
+        scopedMemoryNotes: input.scopedMemoryNotes,
+      });
+      maxSerializedEvidenceChars = Math.max(1, maxPromptChars - fixedChars);
+    } catch {
+      maxSerializedEvidenceChars = undefined;
+    }
+  }
 
   // 2. Pack / validate canonical evidence spans (fail closed on corrupted or incomplete required spans).
   let canonicalSpans: readonly CanonicalEvidenceSpan[];
   let requiredEvidenceComplete = true;
   try {
-    const resolved = resolveCanonicalSpans(input, maxSpans);
+    const resolved = resolveCanonicalSpans(input, maxSpans, maxSerializedEvidenceChars);
     canonicalSpans = resolved.spans;
     requiredEvidenceComplete = resolved.complete;
   } catch {
@@ -135,7 +164,6 @@ export async function executeRoutedTutorTurn(
     eligibility;
 
   // 4. Compile 5-layer prompt strictly with approved built-in skill & preferences.
-  const skillId = publishedConfig!.skills.enabledBuiltins[0] ?? 'course_explainer_v1';
   let compiledPrompt;
   let resolvedPrefs: TutorPreferences;
   try {
@@ -146,14 +174,31 @@ export async function executeRoutedTutorTurn(
       preferences: resolvedPrefs,
       evidence: canonicalSpans,
       accountContextJson: input.accountContextJson ?? null,
-      maxTotalChars: input.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS,
+      recentTurns: input.recentTurns,
+      scopedMemoryNotes: input.scopedMemoryNotes,
+      maxTotalChars: maxPromptChars,
     });
   } catch {
     return makeFallbackResult(mvpRoute, 'prompt_compilation_failed', canonicalSpans, []);
   }
 
-  // 5. Evaluate primary route envelope & budget before dispatching.
-  const estInputTokens = estimatePromptTokens(compiledPrompt.totalChars);
+  // 5. Reconcile compiled characters with operation/model token budgets and evaluate route envelope before egress.
+  const compiledText = compiledPrompt.sections.map((s) => s.content).join('\n');
+  const tokenCheck = reconcilePromptTokenBudget({
+    promptText: compiledText,
+    operationId: input.operationId,
+    maxOutputTokens,
+    modelContextWindowTokens: input.modelContextWindowTokens,
+    toolSchemaTokens: input.toolSchemaTokens,
+    structuredSchemaTokens: input.structuredSchemaTokens,
+  });
+  if (!tokenCheck.allowed) {
+    return makeFallbackResult(mvpRoute, tokenCheck.reason, canonicalSpans, []);
+  }
+  const estInputTokens = Math.max(
+    estimatePromptTokens(compiledPrompt.totalChars),
+    tokenCheck.totalInputTokens,
+  );
   const primaryBudget = evaluatePrimaryBudgetAndEnvelope({
     mvpRoute,
     primaryEndpoint,

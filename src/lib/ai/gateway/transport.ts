@@ -17,6 +17,12 @@ import {
   readBoundedResponseText,
 } from './protocol.ts';
 
+export function stripMarkdownJsonFence(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
 export const fetchOpenRouterTransport: OpenRouterTransport = {
   async sendChatCompletion(req: OpenRouterTransportRequest): Promise<OpenRouterTransportOutcome> {
     let response: Response;
@@ -262,9 +268,11 @@ export function validateBilledTutorChoice(
     return { ...baseFallback, reason: 'empty_model_content' };
   }
 
+  const jsonText = stripMarkdownJsonFence(content);
+
   let draftJson: unknown;
   try {
-    draftJson = JSON.parse(content);
+    draftJson = JSON.parse(jsonText);
   } catch {
     return { ...baseFallback, reason: 'invalid_model_json' };
   }

@@ -5,6 +5,9 @@ import { API_CONTENT_SECURITY_POLICY } from './src/lib/security/csp';
 
 const config: NextConfig = {
   turbopack: { root: fileURLToPath(new URL('.', import.meta.url)) },
+  ...(process.env.NODE_ENV === 'development'
+    ? { allowedDevOrigins: ['192.168.1.194', '127.0.0.1', 'localhost'] }
+    : {}),
   async headers() {
     return [
       {

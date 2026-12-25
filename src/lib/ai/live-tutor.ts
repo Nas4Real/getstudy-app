@@ -8,6 +8,7 @@ import {
 } from './runtime-ledger.ts';
 import type { CanonicalEvidenceSpan } from './packing.ts';
 import type { TutorLanguage, TutorPreferences } from './tutor-context.ts';
+import { detectPromptLanguage } from './chat-intent-router.ts';
 import type {
   AskGenerationResult,
   PublicFallbackReason,
@@ -70,7 +71,7 @@ export interface CanonicalEvidenceBuildResult {
 }
 
 const GREETING_RE =
-  /^(?:(?:hello|hi|hey|yo|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|marhaba|ahlan|merci|thanks|thank\s+you)(?:\s+(?:getstudy|ai|assistant|bot|tutor|there|ami|tuteur))?[!.?,\s]*|(?:who\s+are\s+you|what\s+can\s+you\s+do|help|aide|tu\s+(?:es\s+qui|peux\s+faire\s+quoi)|comment\s+tu\s+marches?)[?!.\s]*)$/i;
+  /^(?:(?:hello|hi|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhaba|marhba|ahlan|ahla|merci|thanks|thank\s+you|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا)(?:\s+(?:getstudy|ai|assistant|bot|tutor|there|ami|tuteur))?[!.?,\s،؟]*|(?:who\s+are\s+you|what\s+can\s+you\s+do|help|aide|tu\s+(?:es\s+qui|peux\s+faire\s+quoi)|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches?|[cç]a\s+marche)|ماذا\s+يمكنك\s+(?:ان|أن)\s+تفعل|كيف\s+تساعدني)[?!.\s،؟]*)$/iu;
 
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
@@ -88,40 +89,45 @@ function deriveDeterministicRunUuid(userId: string, idempotencyKey: string): str
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
+export function formatConversationalGreeting(language: TutorLanguage = 'fr'): string {
+  if (language === 'en') {
+    return (
+      "Hello! I'm GetStudy AI, your course-grounded study assistant.\n\n" +
+      '• Ask any question about your uploaded PDFs — I automatically find the right passages and cite exact pages.\n' +
+      '• Manage your workspace right in chat: add subjects, chapters, tasks, exams, revision sessions, flashcards, or ask for a practice drill.\n' +
+      '• Your level and study context are detected automatically — open Memory anytime to review, override, or add notes.'
+    );
+  }
+  if (language === 'ar') {
+    return (
+      'مرحباً! أنا GetStudy AI، مساعدك الدراسي الذكي.\n\n' +
+      '• اسأل عن أي ملف PDF مرفوع وسأستخرج المقاطع والصفحات الدقيقة تلقائياً.\n' +
+      '• أدر دراستك مباشرة من المحادثة: أضف المواد، الفصول، المهام، الامتحانات، حصص المراجعة، البطاقات، أو اطلب اختباراً ذاتياً.\n' +
+      '• يتم التعرّف على مستواك وسياق دراستك تلقائياً — افتح Memory في أي وقت للمراجعة أو التعديل أو إضافة ملاحظات.'
+    );
+  }
+  return (
+    'Bonjour ! Je suis GetStudy AI, ton assistant d’étude basé sur tes cours.\n\n' +
+    '• Pose une question sur n’importe quel PDF importé (je retrouve automatiquement le bon cours et les pages exactes).\n' +
+    '• Gère ton espace directement dans le chat : ajoute des matières, chapitres, tâches, examens, séances de révision, flashcards ou lance un quiz.\n' +
+    '• Ton niveau et ton contexte sont détectés automatiquement — ouvre Memory à tout moment pour vérifier, ajuster ou ajouter des notes.'
+  );
+}
+
 /**
  * Deterministic, zero-spend greeting & capability responder so simple greetings like "hello"
  * or "bonjour" answer immediately without wasting LLM tokens or failing with needs_scope.
  */
 export function matchConversationalGreeting(
   question: string,
-  language: TutorLanguage = 'fr',
+  language: TutorLanguage = 'auto',
 ): string | null {
   const trimmed = question.trim();
   if (!trimmed || trimmed.length > 80) return null;
   if (!GREETING_RE.test(trimmed)) return null;
 
-  if (language === 'en') {
-    return (
-      "Hello! I'm GetStudy AI, your course-grounded study tutor.\n\n" +
-      '• Ask a question about any uploaded PDF (I auto-discover matching course documents and cite exact pages).\n' +
-      '• Open Memory (top right) to set your language, explanation depth, and study goals.\n' +
-      '• Open Actions (top right) to preview and confirm new tasks, revision sessions, or flashcards.'
-    );
-  }
-  if (language === 'ar') {
-    return (
-      'مرحباً! أنا GetStudy AI، مساعدك الدراسي المعتمد على ملفاتك الجامعية.\n\n' +
-      '• اسأل عن أي ملف PDF مرفوع وسأستخرج المقاطع والصفحات الدقيقة تلقائياً.\n' +
-      '• افتح Memory لتخصيص اللغة ومستوى الشرح وأهداف المراجعة.\n' +
-      '• افتح Actions لمعاينة وتأكيد إنشاء المهام أو حصص المراجعة أو البطاقات التعليمية.'
-    );
-  }
-  return (
-    'Bonjour ! Je suis GetStudy AI, ton tuteur basé sur tes cours.\n\n' +
-    '• Pose une question sur n’importe quel PDF importé (je retrouve automatiquement le bon cours et les pages exactes).\n' +
-    '• Ouvre Memory (en haut à droite) pour régler la langue, le niveau de détail et tes objectifs.\n' +
-    '• Ouvre Actions (en haut à droite) pour prévisualiser et confirmer la création d’une tâche, d’une séance ou d’une flashcard.'
-  );
+  const resolvedLanguage = language === 'auto' ? detectPromptLanguage(trimmed) : language;
+  return formatConversationalGreeting(resolvedLanguage);
 }
 
 const DEFAULT_MAX_TOTAL_EVIDENCE_CHARS = 11_000;
@@ -319,6 +325,10 @@ export async function runLiveRoutedTutorForAsk(input: {
   readonly userId: string;
   readonly citations: readonly Citation[];
   readonly preferences: TutorPreferences;
+  readonly skillId?: string;
+  readonly accountContextJson?: string | null;
+  readonly recentTurns?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
+  readonly scopedMemoryNotes?: readonly string[];
   readonly idempotencyKey?: string | null;
   readonly elapsedSecondsBeforeGeneration?: number;
   readonly signal?: AbortSignal;
@@ -347,7 +357,10 @@ export async function runLiveRoutedTutorForAsk(input: {
     return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
   }
 
-  const builtEvidence = buildCanonicalEvidenceSpans(input.citations);
+  // Slice to top 6 highest-ranked citations BEFORE canonical packing so 7–10 normal passages
+  // do not overflow the 11,000-char evidence budget, while preserving fail-closed checks on the top 6.
+  const topCitations = input.citations.slice(0, 6);
+  const builtEvidence = buildCanonicalEvidenceSpans(topCitations);
   if (builtEvidence.incompleteReason) {
     return { mode: 'fallback_excerpts_only', reason: 'no_evidence' };
   }
@@ -410,6 +423,11 @@ export async function runLiveRoutedTutorForAsk(input: {
   }
   const timeoutMs = Math.min(14_000, remainingMs);
 
+  const effectivePreferences: TutorPreferences =
+    input.preferences.language === 'auto'
+      ? { ...input.preferences, language: detectPromptLanguage(input.question) }
+      : input.preferences;
+
   const routed = await executeRoutedTutorTurn({
     question: input.question,
     route: 'standard',
@@ -425,8 +443,12 @@ export async function runLiveRoutedTutorForAsk(input: {
       baseIdempotencyKey: `ask:${cleanIdempotencyKey}`,
     },
     canonicalSpans,
-    preferences: input.preferences,
-    maxOutputTokens: 800,
+    preferences: effectivePreferences,
+    skillId: input.skillId,
+    accountContextJson: input.accountContextJson ?? null,
+    recentTurns: input.recentTurns,
+    scopedMemoryNotes: input.scopedMemoryNotes,
+    maxOutputTokens: 1150,
     timeoutMs,
     elapsedSecondsBeforeGeneration: elapsedSec,
     signal: input.signal,

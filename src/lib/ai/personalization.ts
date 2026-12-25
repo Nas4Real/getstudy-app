@@ -1,4 +1,13 @@
-import type { TutorDepth, TutorLanguage, TutorPreferences } from './tutor-context.ts';
+import type {
+  TutorAcademicLevel,
+  TutorDepth,
+  TutorLanguage,
+  TutorPreferences,
+  TutorRigorHabit,
+  TutorTeachingMode,
+} from './tutor-context.ts';
+
+export type AcademicLevelSource = 'default' | 'auto_detected' | 'user_override';
 
 export interface StudentTutorMemory {
   readonly language: TutorLanguage;
@@ -8,9 +17,26 @@ export interface StudentTutorMemory {
   readonly studyNotes: string;
   readonly hasCustomMemory: boolean;
   readonly updatedAt: string | null;
+  readonly academicLevel?: TutorAcademicLevel;
+  readonly academicLevelSource?: AcademicLevelSource;
+  readonly detectedTrack?: string;
+  readonly detectedSource?: string;
+  readonly detectedConfidence?: number;
+  readonly teachingMode?: TutorTeachingMode;
+  readonly rigorHabits?: readonly TutorRigorHabit[];
+  readonly autoLearn?: boolean;
+  readonly memoryEnabled?: boolean;
   readonly privacyEpoch?: number;
   readonly memoryOptIn?: boolean;
   readonly displayName?: string;
+}
+
+export interface StudentTutorProfileV2Input {
+  readonly academicLevel: TutorAcademicLevel;
+  readonly teachingMode: TutorTeachingMode;
+  readonly rigorHabits: readonly TutorRigorHabit[];
+  readonly autoLearn: boolean;
+  readonly resetLevelToAuto?: boolean;
 }
 
 export interface StudentTutorMemoryInput {
@@ -47,6 +73,53 @@ export const DEFAULT_STUDENT_TUTOR_MEMORY: StudentTutorMemory = Object.freeze({
 
 const ALLOWED_LANGUAGES = new Set<string>(['auto', 'fr', 'en', 'ar']);
 const ALLOWED_DEPTHS = new Set<string>(['auto', 'concise', 'standard', 'detailed']);
+const ALLOWED_ACADEMIC_LEVELS = new Set<string>(['lycee', 'bac', 'prepa', 'licence', 'master', 'ingenieur']);
+const ALLOWED_TEACHING_MODES = new Set<string>(['exam_rigor', 'guided_hints', 'concept_first', 'direct']);
+const ALLOWED_RIGOR_HABITS = new Set<string>([
+  'show_all_steps',
+  'verify_units_and_domain',
+  'flag_common_mistakes',
+  'use_course_notation',
+]);
+
+export const DEFAULT_RIGOR_HABITS: readonly TutorRigorHabit[] = Object.freeze([
+  'show_all_steps',
+  'verify_units_and_domain',
+  'flag_common_mistakes',
+  'use_course_notation',
+]);
+
+export function validateTutorProfileV2Input(raw: unknown): StudentTutorProfileV2Input {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PersonalizationError('invalid_request', 'Teaching profile payload must be a JSON object');
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.academicLevel !== 'string' || !ALLOWED_ACADEMIC_LEVELS.has(obj.academicLevel)) {
+    throw new PersonalizationError('invalid_academic_level', 'Unsupported academic level');
+  }
+  if (typeof obj.teachingMode !== 'string' || !ALLOWED_TEACHING_MODES.has(obj.teachingMode)) {
+    throw new PersonalizationError('invalid_teaching_mode', 'Unsupported teaching mode');
+  }
+  if (!Array.isArray(obj.rigorHabits) || obj.rigorHabits.length > 4) {
+    throw new PersonalizationError('invalid_rigor_habits', 'rigorHabits must be an array of at most 4 habits');
+  }
+  const dedup = new Set<TutorRigorHabit>();
+  for (const h of obj.rigorHabits) {
+    if (typeof h !== 'string' || !ALLOWED_RIGOR_HABITS.has(h)) {
+      throw new PersonalizationError('invalid_rigor_habits', 'Unsupported rigor habit');
+    }
+    dedup.add(h as TutorRigorHabit);
+  }
+  const autoLearn = typeof obj.autoLearn === 'boolean' ? obj.autoLearn : true;
+  const resetLevelToAuto = obj.resetLevelToAuto === true;
+  return {
+    academicLevel: obj.academicLevel as TutorAcademicLevel,
+    teachingMode: obj.teachingMode as TutorTeachingMode,
+    rigorHabits: [...dedup],
+    autoLearn,
+    ...(resetLevelToAuto ? { resetLevelToAuto: true } : {}),
+  };
+}
 
 function rejectControlChars(value: string, allowNewlines: boolean): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -130,12 +203,51 @@ export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
   const courseFirst = typeof obj.courseFirst === 'boolean' ? obj.courseFirst : true;
   const studyGoal = typeof obj.studyGoal === 'string' ? obj.studyGoal.trim() : '';
   const studyNotes = typeof obj.studyNotes === 'string' ? obj.studyNotes.trim() : '';
+  const academicLevel =
+    typeof obj.academicLevel === 'string' && ALLOWED_ACADEMIC_LEVELS.has(obj.academicLevel)
+      ? (obj.academicLevel as TutorAcademicLevel)
+      : undefined;
+  const academicLevelSource: AcademicLevelSource | undefined =
+    obj.academicLevelSource === 'default' ||
+    obj.academicLevelSource === 'auto_detected' ||
+    obj.academicLevelSource === 'user_override'
+      ? obj.academicLevelSource
+      : undefined;
+  const detectedTrack = typeof obj.detectedTrack === 'string' ? obj.detectedTrack.trim().slice(0, 120) : undefined;
+  const detectedSource = typeof obj.detectedSource === 'string' ? obj.detectedSource.trim().slice(0, 64) : undefined;
+  const rawConfidence =
+    typeof obj.detectedConfidence === 'number'
+      ? obj.detectedConfidence
+      : typeof obj.detectedConfidence === 'string' && obj.detectedConfidence.trim().length > 0
+        ? Number(obj.detectedConfidence)
+        : undefined;
+  const detectedConfidence =
+    rawConfidence !== undefined && Number.isFinite(rawConfidence) && rawConfidence >= 0 && rawConfidence <= 1
+      ? Math.round(rawConfidence * 100) / 100
+      : undefined;
+  const teachingMode =
+    typeof obj.teachingMode === 'string' && ALLOWED_TEACHING_MODES.has(obj.teachingMode)
+      ? (obj.teachingMode as TutorTeachingMode)
+      : undefined;
+  const rigorHabits = Array.isArray(obj.rigorHabits)
+    ? (obj.rigorHabits.filter((h): h is TutorRigorHabit => typeof h === 'string' && ALLOWED_RIGOR_HABITS.has(h)) as TutorRigorHabit[])
+    : undefined;
+  const autoLearn = typeof obj.autoLearn === 'boolean' ? obj.autoLearn : undefined;
+  const memoryEnabled = typeof obj.memoryEnabled === 'boolean' ? obj.memoryEnabled : undefined;
+  const privacyEpoch =
+    typeof obj.privacyEpoch === 'number' && Number.isInteger(obj.privacyEpoch) && obj.privacyEpoch >= 0
+      ? obj.privacyEpoch
+      : undefined;
+
   const hasCustomMemory =
     language !== 'fr' ||
     depth !== 'standard' ||
     !courseFirst ||
     studyGoal.length > 0 ||
-    studyNotes.length > 0;
+    studyNotes.length > 0 ||
+    (academicLevel !== undefined && academicLevel !== 'licence') ||
+    academicLevelSource === 'user_override' ||
+    (teachingMode !== undefined && teachingMode !== 'exam_rigor');
   const updatedAt = typeof obj.updatedAt === 'string' && obj.updatedAt.trim().length > 0 ? obj.updatedAt : null;
 
   return {
@@ -146,6 +258,16 @@ export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
     studyNotes,
     hasCustomMemory,
     updatedAt,
+    ...(academicLevel ? { academicLevel } : {}),
+    ...(academicLevelSource ? { academicLevelSource } : {}),
+    ...(detectedTrack !== undefined ? { detectedTrack } : {}),
+    ...(detectedSource !== undefined ? { detectedSource } : {}),
+    ...(detectedConfidence !== undefined ? { detectedConfidence } : {}),
+    ...(teachingMode ? { teachingMode } : {}),
+    ...(rigorHabits ? { rigorHabits } : {}),
+    ...(autoLearn !== undefined ? { autoLearn } : {}),
+    ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
+    ...(privacyEpoch !== undefined ? { privacyEpoch } : {}),
   };
 }
 
@@ -160,6 +282,9 @@ export function toTutorPreferences(memory: StudentTutorMemory): TutorPreferences
     courseFirst: memory.courseFirst,
     ...(memory.studyGoal.trim().length > 0 ? { studyGoal: memory.studyGoal.trim() } : {}),
     ...(memory.studyNotes.trim().length > 0 ? { studyNotes: memory.studyNotes.trim() } : {}),
+    ...(memory.academicLevel ? { academicLevel: memory.academicLevel } : {}),
+    ...(memory.teachingMode ? { teachingMode: memory.teachingMode } : {}),
+    ...(memory.rigorHabits && memory.rigorHabits.length > 0 ? { rigorHabits: memory.rigorHabits } : {}),
   };
   return base;
 }

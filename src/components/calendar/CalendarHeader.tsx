@@ -1,5 +1,6 @@
 import type React from 'react';
 import { Plus } from 'lucide-react';
+import { NotificationBell } from '../notifications/NotificationBell';
 import type { CalendarViewType } from '@/types';
 import { calendarRange } from '@/lib/workspace/dates';
 
@@ -13,8 +14,8 @@ interface CalendarHeaderProps {
 }
 
 const MONTH_NAMES = [
-  'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
-  'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
 export const CalendarHeader: React.FC<CalendarHeaderProps> = ({
@@ -36,7 +37,7 @@ export const CalendarHeader: React.FC<CalendarHeaderProps> = ({
     <>
       <header
         style={{ fontFamily: '"Plus Jakarta Sans", sans-serif' }}
-        className="px-4 sm:px-8 pt-6 sm:pt-7 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 bg-black font-jakarta"
+        className="px-4 sm:px-8 pt-6 sm:pt-7 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0 bg-black font-jakarta relative z-30"
       >
         <div>
           <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
@@ -48,6 +49,7 @@ export const CalendarHeader: React.FC<CalendarHeaderProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 sm:gap-3 w-full sm:w-auto justify-end shrink-0">
+          <NotificationBell />
           {/* New Session Button */}
           <button
             type="button"

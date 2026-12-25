@@ -368,20 +368,19 @@ test('verifyAcademicAnswer handles French decimal commas, nested fractions, comp
   assert.equal(signFlipReport.failureCode, 'formula_contradiction');
 
   // 6. Uncited derived block with fabricated English structural refs ("Exercise 9", "Theorem 4") is rejected
-  const enFabProj = validateTutorDraft(
-    {
-      outcome: 'answer',
-      blocks: [
-        {
-          type: 'text_block',
-          provenance: 'derived',
-          text: 'See Exercise 9 and Theorem 4 for the derivation.',
-          citations: [],
-        },
-      ],
-    },
-    { canonicalSpans: [span] },
-  );
+  // (Construct projection directly since validateTutorDraft now also rejects uncited derived blocks upstream.)
+  const enFabProj = {
+    status: 'completed',
+    rejectedBlockCount: 0,
+    blocks: [
+      {
+        type: 'text_block',
+        provenance: 'derived',
+        text: 'See Exercise 9 and Theorem 4 for the derivation.',
+        citations: [],
+      },
+    ],
+  };
   const enFabReport = verifyAcademicAnswer(enFabProj, [span], { courseFirst: false });
   assert.equal(enFabReport.passed, false);
   assert.equal(enFabReport.failureCode, 'fabricated_identifier_reference');
@@ -703,5 +702,18 @@ test('T2.5 V1 mathematical negative witnesses never receive blanket whole-proof 
     );
     assert.equal(gate.outcome, 'draft_scoped_only');
     assert.ok(gate.reasons.includes(`missing_required_scope:${w.obligationId}:semantic_coverage_v2`));
+  }
+});
+
+test('Phase 1 Seam 3: verifyArithmeticEqualities accepts calibrated STEM rounding and rejects wrong math', () => {
+  for (const okExpr of ['1/3 = 0.333', '1/3 = 0.33', '\\pi = 3.14', '\\sqrt{2} = 1.414', '2/3 = 0.667']) {
+    const checks = verifyArithmeticEqualities(okExpr, true);
+    assert.equal(checks.length, 1, `expected 1 check for ${okExpr}`);
+    assert.equal(checks[0].valid, true, `expected valid STEM rounding for ${okExpr}`);
+  }
+  for (const badExpr of ['1/3 = 0.5', '\\pi = 3.5', '2 + 2 = 4.01', '2 + 2 = 5', '1/3 = 0.3']) {
+    const checks = verifyArithmeticEqualities(badExpr, true);
+    assert.equal(checks.length, 1, `expected 1 check for ${badExpr}`);
+    assert.equal(checks[0].valid, false, `expected invalid math for ${badExpr}`);
   }
 });

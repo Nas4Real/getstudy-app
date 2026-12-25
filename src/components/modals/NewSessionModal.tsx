@@ -14,6 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
+import { AiAssistantInlineHint } from './AiAssistantInlineHint';
 import { DatePickerPopover } from './DatePickerPopover';
 import { SubjectPickerPopover } from './SubjectPickerPopover';
 import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
@@ -631,6 +632,13 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({
               <p role="alert" className="px-6 pb-3 text-[13px] font-medium text-red-400">
                 {error}
               </p>
+            )}
+
+            {mode !== 'edit' && (
+              <AiAssistantInlineHint
+                prefix="You can also schedule sessions and exams by talking to the"
+                onNavigate={close}
+              />
             )}
 
             {/* 4. Framed #000000 Footer (exact 1:1 match with NewTaskModal & NewSubjectModal) */}

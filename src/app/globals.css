@@ -430,17 +430,13 @@ html {
   }
 }
 
-input:focus:not(:focus-visible),
-textarea:focus:not(:focus-visible),
-select:focus:not(:focus-visible) {
-  outline: none;
-}
-
-input:focus-visible,
+input:not([type='checkbox']):not([type='radio']):focus,
+input:not([type='checkbox']):not([type='radio']):focus-visible,
+textarea:focus,
 textarea:focus-visible,
+select:focus,
 select:focus-visible {
-  outline: 2px solid rgba(255, 255, 255, 0.45);
-  outline-offset: 1px;
+  outline: none;
 }
 
 @media (max-width: 1023px) {
@@ -506,9 +502,8 @@ select:focus-visible {
   outline: 2px solid #22d3ee;
   outline-offset: 3px;
 }
-[data-landing="true"] :where(input, textarea, select):focus-visible {
-  outline: 2px solid #22d3ee !important;
-  outline-offset: 2px;
+[data-landing="true"] :where(input:not([type='checkbox']):not([type='radio']), textarea, select):focus-visible {
+  outline: none;
 }
 /* Auth Modal & Dialog Input/Button Focus Overrides - Minimalist & Professional */
 [data-landing="true"] [role="dialog"] :where(input, textarea, select):focus,

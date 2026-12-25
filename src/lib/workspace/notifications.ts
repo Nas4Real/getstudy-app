@@ -3,7 +3,7 @@ import { check, type Client } from './data';
 import { instantDate, shiftDate, workspaceToday } from './dates';
 
 export type NotificationRow = Tables<'notifications'>;
-export type NotificationFilter = 'all' | 'unread' | 'exam' | 'task' | 'session';
+export type NotificationFilter = 'all' | 'unread' | 'announcement' | 'exam' | 'task' | 'session';
 export const notificationPageSize = 25;
 export const notificationGroups = ['Today', 'Yesterday', 'Earlier'] as const;
 
@@ -32,6 +32,7 @@ export async function readUnreadCount(client: Client) {
 export interface NotificationCounts {
   all: number;
   unread: number;
+  announcement: number;
   exam: number;
   task: number;
 }
@@ -43,6 +44,7 @@ export async function readNotificationCounts(client: Client): Promise<Notificati
   return {
     all: toInt(obj.all),
     unread: toInt(obj.unread),
+    announcement: toInt(obj.announcement),
     exam: toInt(obj.exam),
     task: toInt(obj.task),
   };

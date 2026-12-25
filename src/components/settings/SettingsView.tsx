@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Bell, HardDrive, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { NotificationPreferencesModal, type NotificationSettings } from '../modals/NotificationPreferencesModal';
+import { NotificationBell } from '../notifications/NotificationBell';
 import { useResource } from '../workspace/useResource';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { browserSupabase } from '@/lib/supabase/client';
@@ -198,11 +199,12 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
 
   return (
     <div id="page-settings" className="flex flex-col h-full w-full overflow-hidden relative">
-      <header className="flex items-center justify-between border-b border-borderPanel px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 bg-panel/80 backdrop-blur-md">
+      <header className="flex items-center justify-between gap-4 border-b border-borderPanel px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 bg-panel/80 backdrop-blur-md sticky top-0 z-30">
         <div>
           <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">Settings</h1>
           <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">Manage your account preferences, storage, and cloud integrations.</p>
         </div>
+        <NotificationBell />
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-8 pt-6 sm:pt-10 pb-20 md:pb-10">

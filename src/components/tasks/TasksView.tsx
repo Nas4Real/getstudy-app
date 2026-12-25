@@ -21,6 +21,7 @@ import {
 import type { TaskData } from '../../types';
 import { printDate, shiftDate } from '@/lib/workspace/dates';
 import { NUMERAL_STYLE as LANDING_NUMERAL_STYLE } from '../common/uiTokens';
+import { NotificationBell } from '../notifications/NotificationBell';
 
 export type TaskFilter = 'pending' | 'completed' | 'all';
 
@@ -449,30 +450,32 @@ export const TasksView: React.FC<TasksViewProps> = ({
                 ref={menuRef}
                 onClick={(e) => e.stopPropagation()}
                 className={`absolute right-0 ${
-                  menuPlacement === 'top' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-                } w-[150px] bg-[#08080c] border border-white/[0.12] rounded-xl shadow-[0_18px_45px_rgba(0,0,0,0.92),inset_0_1px_0_0_rgba(255,255,255,0.06)] z-50 p-1 flex flex-col gap-0.5 animate-in fade-in zoom-in-95 duration-100`}
+                  menuPlacement === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'
+                } w-[196px] bg-[#08080c] border border-white/[0.14] rounded-xl shadow-[0_20px_50px_rgba(0,0,0,0.92),inset_0_1px_0_0_rgba(255,255,255,0.06)] z-50 p-1.5 flex flex-col gap-1 animate-in fade-in zoom-in-95 duration-100`}
               >
                 <button
+                  type="button"
                   onClick={() => {
                     setActiveMenuTaskId(null);
                     onEditTask(task);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors text-left cursor-pointer"
+                  className="w-full flex items-center gap-3 px-3.5 py-2.5 text-[15px] font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.07] rounded-lg transition-colors text-left cursor-pointer"
                 >
-                  <Pencil className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+                  <Pencil className="w-[17px] h-[17px] text-zinc-300 shrink-0" aria-hidden="true" />
                   Edit Task
                 </button>
 
                 <div className="h-[1px] bg-white/[0.08] my-0.5" />
 
                 <button
+                  type="button"
                   onClick={() => {
                     setActiveMenuTaskId(null);
                     onDeleteTask(task);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-semibold text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-lg transition-colors text-left cursor-pointer"
+                  className="w-full flex items-center gap-3 px-3.5 py-2.5 text-[15px] font-semibold text-red-400 hover:text-red-300 hover:bg-red-500/12 rounded-lg transition-colors text-left cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5 text-red-400" aria-hidden="true" />
+                  <Trash2 className="w-[17px] h-[17px] text-red-400 shrink-0" aria-hidden="true" />
                   Remove
                 </button>
               </div>
@@ -490,12 +493,13 @@ export const TasksView: React.FC<TasksViewProps> = ({
       className="flex flex-col h-full w-full bg-black relative overflow-hidden font-jakarta"
     >
       {/* Header */}
-      <header className="px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] bg-black/95 sticky top-0 z-10">
+      <header className="px-4 sm:px-8 pt-5 sm:pt-8 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] bg-black/95 sticky top-0 z-30">
         <div>
           <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">Tasks</h1>
           <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">Manage your pending assignments and to-dos.</p>
         </div>
         <div className="flex items-center gap-3">
+          <NotificationBell />
           <button
             onClick={onOpenNewTask}
             className="bg-white hover:bg-zinc-200 text-black px-5 sm:px-6 py-2.5 rounded-full text-sm font-bold flex items-center gap-2 transition-all shadow-sm active:scale-95 cursor-pointer"
@@ -586,75 +590,75 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
         {filteredTasks.length === 0 ? (
           totalCount === 0 ? (
-            <div className="py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
-              <div className="w-16 h-16 rounded-3xl bg-[#060609] border border-white/[0.08] flex items-center justify-center text-cyan-400 mb-4 shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)]">
-                <ClipboardCheck className="w-8 h-8" aria-hidden="true" />
+            <div className="py-16 sm:py-20 px-6 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
+              <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+                <ClipboardCheck className="w-6 h-6" aria-hidden="true" />
               </div>
-              <h3 className="text-lg sm:text-xl font-bold text-white tracking-tight mb-2">
+              <h3 className="text-xl sm:text-2xl font-bold text-white mb-2.5 tracking-tight">
                 No tasks on your plate yet
               </h3>
-              <p className="text-[14px] sm:text-[15px] text-zinc-400 leading-relaxed mb-6">
+              <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md mb-7 leading-relaxed">
                 Keep your coursework, problem sets, and revision deadlines organized in one clean schedule.
               </p>
               <button
                 type="button"
                 onClick={onOpenNewTask}
-                className="px-6 py-3 rounded-full bg-white text-black font-bold text-[14px] hover:bg-zinc-200 transition-all shadow-md flex items-center gap-2 cursor-pointer active:scale-95"
+                className="px-7 py-3 rounded-full bg-white text-black text-[15px] sm:text-base font-bold hover:bg-zinc-200 transition-all shadow-md cursor-pointer inline-flex items-center gap-2 active:scale-95"
               >
                 <Plus className="w-4 h-4" aria-hidden="true" />
                 <span>Create Your First Task</span>
               </button>
             </div>
           ) : filter === 'pending' && pendingCount === 0 && completedCount > 0 ? (
-            <div className="py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
-              <div className="w-16 h-16 rounded-3xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-4 shadow-xl shadow-emerald-500/5">
-                <PartyPopper className="w-8 h-8" aria-hidden="true" />
+            <div className="py-16 sm:py-20 px-6 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-4 shadow-inner">
+                <PartyPopper className="w-6 h-6" aria-hidden="true" />
               </div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[12px] font-bold tracking-wide uppercase mb-3">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 <span>All Caught Up</span>
               </div>
-              <h3 className="text-[20px] sm:text-xl font-bold text-white tracking-tight mb-2">
+              <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2.5">
                 Great job! All tasks completed
               </h3>
-              <p className="text-[14px] sm:text-[15px] text-zinc-400 leading-relaxed mb-6">
+              <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md leading-relaxed mb-7">
                 You have finished every pending task for today. Enjoy your free time or review completed items.
               </p>
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => handleFilterChange('completed')}
-                  className="px-5 py-2.5 rounded-full bg-[#060609] border border-white/[0.1] text-zinc-200 hover:text-white hover:bg-white/[0.06] font-bold text-sm transition-all shadow-sm cursor-pointer active:scale-95"
+                  className="px-6 py-3 rounded-full bg-[#060609] border border-white/[0.1] text-zinc-200 hover:text-white hover:bg-white/[0.06] font-bold text-[15px] transition-all shadow-sm cursor-pointer active:scale-95"
                 >
                   View Completed ({completedCount})
                 </button>
                 <button
                   type="button"
                   onClick={onOpenNewTask}
-                  className="px-5 py-2.5 rounded-full bg-white text-black font-bold text-sm hover:bg-zinc-200 transition-all shadow-sm cursor-pointer active:scale-95 flex items-center gap-1.5"
+                  className="px-7 py-3 rounded-full bg-white text-black font-bold text-[15px] sm:text-base hover:bg-zinc-200 transition-all shadow-md cursor-pointer active:scale-95 inline-flex items-center gap-2"
                 >
-                  <Plus className="w-[15px] h-[15px]" aria-hidden="true" />
+                  <Plus className="w-4 h-4" aria-hidden="true" />
                   <span>New Task</span>
                 </button>
               </div>
             </div>
           ) : (
-            <div className="py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
-              <div className="w-16 h-16 rounded-3xl bg-[#060609] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-[0_20px_40px_-15px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.06)]">
-                <FilterX className="w-[30px] h-[30px]" aria-hidden="true" />
+            <div className="py-16 sm:py-20 px-6 text-center flex flex-col items-center justify-center max-w-md mx-auto animate-in fade-in zoom-in-95 duration-200">
+              <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+                <FilterX className="w-6 h-6" aria-hidden="true" />
               </div>
-              <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2">
+              <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2.5">
                 No tasks matching this filter
               </h3>
-              <p className="text-[14px] sm:text-[15px] font-medium text-zinc-400 leading-relaxed mb-6">
+              <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md leading-relaxed mb-7">
                 You have no tasks in this view.
               </p>
               <button
                 type="button"
                 onClick={() => handleFilterChange('all')}
-                className="px-6 py-2.5 sm:py-3 rounded-full bg-[#060609] border border-white/[0.1] hover:border-white/[0.2] hover:bg-white/[0.05] text-white text-sm font-bold transition-all shadow-md active:scale-95 cursor-pointer flex items-center gap-2"
+                className="px-7 py-3 rounded-full bg-white text-black text-[15px] sm:text-base font-bold hover:bg-zinc-200 transition-all shadow-md active:scale-95 cursor-pointer inline-flex items-center gap-2"
               >
-                <Layers className="w-4 h-4 text-cyan-400" aria-hidden="true" />
+                <Layers className="w-4 h-4" aria-hidden="true" />
                 <span>Show All Tasks ({totalCount})</span>
               </button>
             </div>

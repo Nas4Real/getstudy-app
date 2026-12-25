@@ -636,7 +636,7 @@ export const FlashcardStudySession: React.FC<FlashcardStudySessionProps> = ({
             onBlur={() => { void flushPendingNote(); }}
             placeholder="Write a personal note, mnemonic, or trap to remember for this card..."
             rows={9}
-            className={`w-full rounded-xl bg-[#000000] border border-white/[0.12] focus:border-white/35 px-4 py-3.5 text-[15.5px] text-white/95 placeholder:text-white/35 leading-relaxed resize-y min-h-[240px] transition-colors ${FOCUS_RING}`}
+            className="w-full rounded-xl bg-[#000000] border border-white/[0.12] focus:border-white/40 outline-none px-4 py-3.5 text-[15.5px] text-white/95 placeholder:text-white/35 leading-relaxed resize-y min-h-[240px] transition-colors"
           />
           <div className="flex items-center justify-between text-[12.5px] text-white/45">
             <span style={LANDING_NUMERAL_STYLE} className="tabular-nums">

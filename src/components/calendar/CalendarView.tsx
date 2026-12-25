@@ -20,11 +20,11 @@ interface CalendarViewProps {
   onOpenNewSession: (date: string) => void;
   onSelectSession: (session: SessionData) => void;
 }
-const FR_DAYS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
-const FR_SHORT_DAYS = ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'];
-const FR_MONTHS = [
-  'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
-  'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const SHORT_WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
 export const CalendarView: React.FC<CalendarViewProps> = ({
@@ -42,12 +42,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
     return {
       offset,
-      shortDay: FR_SHORT_DAYS[d.getDay()],
+      shortDay: SHORT_WEEKDAY_NAMES[d.getDay()],
       dayNum: d.getDate(),
       isToday,
       isSelected,
       hasExam,
-      ariaLabel: `${FR_DAYS[d.getDay()]} ${d.getDate()} ${FR_MONTHS[d.getMonth()]} ${d.getFullYear()}`,
+      ariaLabel: `${WEEKDAY_NAMES[d.getDay()]}, ${MONTH_NAMES[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`,
     };
   });
   function handleSelectSharedDay(selected: string) {
@@ -73,7 +73,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           {/* SINGLE SHARED UNIFIED OBSIDIAN TABLE (Static Top Days Header across Day & Week Views) */}
           <div
             className={`flex-1 min-h-0 w-full ${
-              currentView === 'week' ? 'min-w-[980px] xl:min-w-0' : ''
+              currentView === 'week' ? 'min-w-[780px] lg:min-w-0' : ''
             } rounded-2xl bg-[#000000] border border-white/[0.15] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] overflow-hidden flex flex-col`}
           >
             {/* STATIC PINNED DAYS HEADER — Identical Geometry in Day & Week Views */}

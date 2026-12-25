@@ -141,7 +141,7 @@ function validateCompiledPromptSections(
     throw new OpenRouterGatewayError('compiledPrompt must follow the 5-layer V3.1.1 hierarchy with non-empty sections');
   }
   if (
-    !/^PREFERENCES: language=(?:fr|en|ar); depth=(?:concise|standard|detailed); course_first=(?:true|false)$/.test(
+    !/^PREFERENCES: language=(?:auto|fr|en|ar); depth=(?:auto|concise|standard|detailed); course_first=(?:true|false)(?:; level=(?:lycee|bac|prepa|licence|master|ingenieur))?(?:; mode=(?:exam_rigor|guided_hints|concept_first|direct))?(?:; habits=(?:show_all_steps|verify_units_and_domain|flag_common_mistakes|use_course_notation)(?:,(?:show_all_steps|verify_units_and_domain|flag_common_mistakes|use_course_notation)){0,3})?$/.test(
       sections[2].content,
     )
   ) {

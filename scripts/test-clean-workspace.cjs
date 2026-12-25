@@ -49,11 +49,16 @@ async function workspace(t, allowSearch = false, allowTools = false) {
   page.on('request', request => {
     const url = new URL(request.url());
     const isAllowedSearch =
-      allowSearch && url.origin === app && url.pathname === '/api/assistant/ask' &&
-      request.method() === 'POST' && typeof request.postDataJSON().generate === 'boolean';
+      allowSearch && url.origin === app && (
+        (url.pathname === '/api/assistant/ask' &&
+          request.method() === 'POST' &&
+          (typeof request.postDataJSON().generate === 'boolean' || request.postDataJSON().mode === 'auto')) ||
+        (url.pathname === '/api/assistant/proposals' && request.method() === 'GET')
+      );
     const isAllowedTools =
       allowTools && url.origin === app && (
         url.pathname === '/api/assistant/preferences' ||
+        url.pathname === '/api/assistant/memory' ||
         url.pathname === '/api/assistant/proposals' ||
         /^\/api\/assistant\/proposals\/[0-9a-f-]+\/(?:confirm|cancel)$/i.test(url.pathname)
       );
@@ -150,8 +155,8 @@ test('desktop calendar retains classes across views, edits, notes and attendance
   await button('Subjects').click();
   await button('New Subject').first().click();
   await page.getByLabel('Subject name', { exact: true }).fill('Analyse');
-  await page.getByRole('dialog').getByRole('button', { name: 'Details', exact: true }).click();
-  await page.getByLabel('Subject color').fill('#2388aa');
+  await page.getByRole('dialog').getByRole('button', { name: /^Subject color:/ }).click();
+  await page.getByRole('dialog', { name: 'Choose subject color' }).getByRole('button', { name: 'Emerald', exact: true }).click();
   await button('Add subject').click();
   await expect(page.getByText('Analyse', { exact: true }).first()).toBeVisible();
   await button('Calendar').click();
@@ -215,7 +220,7 @@ test('desktop calendar retains classes across views, edits, notes and attendance
   // May 2027 spans six rows in a Monday-first calendar.
   await page.goto(app + '/calendar?date=2027-05-01');
   await page.setViewportSize({ width: 1366, height: 650 });
-  await button('New Session').click();
+  await button('New Session').first().click();
   await page.getByLabel('Session title').fill('Dernier jour');
   await button('Pick another date').click();
   await page.getByRole('dialog').getByRole('button', { name: '31', exact: true }).last().click();
@@ -466,12 +471,12 @@ test('assistant searches a private upload and chapter, cites the page, and clear
   await page.waitForURL(app + '/ai-assistant');
   const input = page.getByLabel('Ask about your course');
   await expect(input).toBeVisible();
-  await expect(button('Voice input')).toBeDisabled();
+  await expect(button('Voice input')).toHaveCount(0);
   await input.fill('énergie');
   await input.press('Enter');
   await expect(page.getByText(/Choose a document or chapter/)).toBeVisible({ timeout: 12000 });
   await button('New Chat').click();
-  await button('Upload to Documents').click();
+  await page.getByRole('button', { name: /Upload PDF/ }).click();
   const dialog = page.getByRole('dialog', { name: 'Upload Documents' });
   const sheet = await page.context().browser().newPage();
   const excerpt = 'Le joule mesure une énergie.';
@@ -506,7 +511,7 @@ test('assistant searches a private upload and chapter, cites the page, and clear
   await pdf.waitForURL(/#page=1$/);
   await pdf.close();
   await button('New Chat').click();
-  await button('Browse Chapters').click();
+  await page.getByRole('button', { name: /Browse Chapters/ }).click();
   await page.getByRole('button', { name: /Physique/ }).click();
   await input.fill('joule');
   await input.press('Enter');
@@ -523,7 +528,7 @@ test('assistant searches a private upload and chapter, cites the page, and clear
   await button('Open conversation history').click();
   await expect(page.getByText('No conversations yet.')).toBeVisible();
   await button('Close conversation history').click();
-  await button('Search Documents').click();
+  await page.getByRole('button', { name: /Search Documents/ }).click();
   await page.getByLabel('Search by title').fill('Énerg');
   await button('Search').click();
   await page.getByRole('button', { name: /Énergie.*energie.pdf/ }).click();
@@ -721,52 +726,55 @@ test('documents display live indexing status, support worker completion and manu
   assert.deepEqual(errors, []);
 });
 
-test('assistant supports student-editable memory and confirm-before-write task proposals without silent writes', async (t) => {
+test('assistant supports auto-detected memory override and inline confirm-before-write proposals without Actions popup', async (t) => {
   const { page, admin, user, button, errors } = await workspace(t, true, true);
   await button('AI Assistant').click();
   await page.waitForURL(app + '/ai-assistant');
 
-  // 1. Save, persist across reload, and clear student tutor memory
+  // 0. Actions popup button must not exist
+  await expect(page.getByRole('button', { name: 'Draft account action' })).toHaveCount(0);
+
+  // 1. Override academic level, add a personal note, verify reload persistence, and Clear All Memory
   await button('Open tutor memory and preferences').click();
-  await page.getByLabel('Language').selectOption('en');
-  await page.getByRole('button', { name: 'detailed' }).click();
-  await page.getByLabel('Study Goal').fill('Master Fourier series');
-  await page.getByLabel('Study Notes & Preferences').fill('Always show units and steps.');
-  await button('Save Preferences').click();
-  await expect(page.getByRole('dialog').getByText('Tutor preferences and memory saved.')).toBeVisible();
-  await button('Close memory preferences').click();
+  await page.getByLabel('Academic Level').click();
+  await page.getByRole('option', { name: /Prépa \/ CPGE/i }).click();
+  await expect(page.getByText('Manual override')).toBeVisible();
+  await page.getByLabel('Add memory note').fill('Prefer step-by-step proofs');
+  await page.getByLabel('Save memory note').click();
+  await expect(page.getByText('Prefer step-by-step proofs')).toBeVisible();
+  await button('Close memory settings').click();
 
   await page.reload();
   await button('Open tutor memory and preferences').click();
-  await expect(page.getByLabel('Language')).toHaveValue('en');
-  await expect(page.getByLabel('Study Goal')).toHaveValue('Master Fourier series');
-  await button('Clear Memory').click();
-  await expect(page.getByLabel('Study Goal')).toHaveValue('');
-  await button('Close memory preferences').click();
+  await expect(page.getByLabel('Academic Level')).toContainText(/Prépa \/ CPGE/i);
+  await expect(page.getByText('Prefer step-by-step proofs')).toBeVisible();
+  await button('Clear All Memory').click();
+  await button('Confirm Clear All').click();
+  await expect(page.getByText('No saved notes yet.')).toBeVisible();
+  await button('Close memory settings').click();
 
-  // 2. Preview-only draft NEVER writes to public.tasks; cancelling leaves zero rows
+  // 2. Inline chat proposal preview NEVER writes to public.tasks before confirmation; Cancel leaves zero rows
   const cancelledTitle = 'Cancel draft ' + randomUUID().slice(0, 6);
-  await button('Draft account action').click();
-  await page.getByLabel('Quick Draft (FR / EN)').fill(`Ajoute une tâche ${cancelledTitle} pour 2026-12-20 priorité haute`);
-  await button('Preview').click();
-  await expect(page.getByText('Preview Only — Not Saved Yet')).toBeVisible();
+  const composer = page.getByLabel('Ask about your course');
+  await composer.fill(`Ajoute une tâche ${cancelledTitle} pour 2026-12-20 priorité haute`);
+  await page.getByLabel('Send message').click();
+  await expect(page.getByRole('button', { name: 'Add Task', exact: true }).first()).toBeVisible();
 
   const beforeConfirm = data(await admin.from('tasks').select('id').eq('owner_id', user.id));
   assert.equal(beforeConfirm.length, 0, 'drafting a proposal must write zero tasks before confirmation');
 
-  await button('Cancel').click();
-  await expect(page.getByRole('dialog').getByText('Draft action cancelled. Nothing was written.')).toBeVisible();
+  await button('Cancel').first().click();
+  await expect(page.getByText('Cancelled').first()).toBeVisible();
   const afterCancel = data(await admin.from('tasks').select('id').eq('owner_id', user.id));
   assert.equal(afterCancel.length, 0, 'cancelling a proposal must leave zero tasks');
 
-  // 3. Explicit Confirm & Save commits the exact previewed task and refreshes Tasks cache
+  // 3. Explicit inline Add Task commits the exact previewed task and refreshes Tasks cache
   const confirmedTitle = 'Confirmed AI Task ' + randomUUID().slice(0, 6);
-  await page.getByLabel('Quick Draft (FR / EN)').fill(`Ajoute une tâche ${confirmedTitle} pour 2026-12-21 priorité haute`);
-  await button('Preview').click();
-  await expect(page.getByText('Preview Only — Not Saved Yet')).toBeVisible();
-  await button('Confirm & Save').click();
-  await expect(page.getByText('Confirmed & Saved')).toBeVisible();
-  await button('Close action drafts').click();
+  await composer.fill(`Ajoute une tâche ${confirmedTitle} pour 2026-12-21 priorité haute`);
+  await page.getByLabel('Send message').click();
+  await expect(page.getByRole('button', { name: 'Add Task', exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Add Task', exact: true }).first().click();
+  await expect(page.getByText('Applied').first()).toBeVisible();
 
   await button('Tasks').click();
   await page.waitForURL(app + '/tasks');

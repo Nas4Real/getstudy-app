@@ -283,20 +283,22 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
         style={LANDING_SANS_STYLE}
         className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 sm:py-8 pb-24 md:pb-12 flex flex-col justify-center"
       >
-        <div className="py-20 px-4 text-center flex flex-col items-center justify-center max-w-md mx-auto">
-          <div className="w-16 h-16 rounded-2xl bg-[#050507] border border-white/[0.12] flex items-center justify-center text-white/80 mb-5">
-            <Layers className="w-8 h-8" aria-hidden="true" />
+        <div className="py-16 sm:py-20 px-6 text-center flex flex-col items-center justify-center max-w-md mx-auto">
+          <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+            <Layers className="w-6 h-6" aria-hidden="true" />
           </div>
-          <h2 className="text-xl font-bold text-white tracking-tight mb-2">No flashcards yet</h2>
-          <p className="text-[15.5px] text-white/55 leading-relaxed mb-6">
+          <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2.5">
+            No flashcards yet
+          </h2>
+          <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md leading-relaxed mb-7">
             Create your first flashcard to start spaced repetition review across your subjects.
           </p>
           <button
             type="button"
             onClick={() => onOpenNewModal()}
-            className={`px-6 py-3 rounded-full bg-white hover:bg-white/90 text-black font-bold text-[15px] transition-colors inline-flex items-center gap-2 cursor-pointer active:scale-95 ${FOCUS_RING}`}
+            className={`px-7 py-3 rounded-full bg-white hover:bg-zinc-200 text-black font-bold text-[15px] sm:text-base transition-all shadow-md inline-flex items-center gap-2 cursor-pointer active:scale-95 ${FOCUS_RING}`}
           >
-            <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
+            <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
             <span>Create First Card</span>
           </button>
         </div>
@@ -744,16 +746,20 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
         )}
 
         {filteredCards.length === 0 ? (
-          <div className="px-6 py-16 text-center flex flex-col items-center rounded-b-2xl">
-            <SearchX className="w-8 h-8 text-white/45 mb-3.5" aria-hidden="true" />
-            <p className="text-[17px] font-bold text-white mb-1.5">No matching cards</p>
-            <p className="text-[15px] text-white/55 mb-5">
+          <div className="px-6 py-16 text-center flex flex-col items-center justify-center rounded-b-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center text-zinc-300 mb-4 shadow-inner">
+              <SearchX className="w-6 h-6" aria-hidden="true" />
+            </div>
+            <p className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-2.5">
+              No matching cards
+            </p>
+            <p className="text-base sm:text-[17px] font-medium text-zinc-200 max-w-md leading-relaxed mb-7">
               Clear your deck, status, or search filter to see all cards.
             </p>
             <button
               type="button"
               onClick={resetAllFilters}
-              className={`px-5 py-2.5 rounded-full bg-[#000000] border border-white/[0.16] hover:border-white/30 text-[14.5px] font-bold text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+              className={`px-7 py-3 rounded-full bg-white hover:bg-zinc-200 text-black text-[15px] sm:text-base font-bold transition-all shadow-md cursor-pointer active:scale-95 ${FOCUS_RING}`}
             >
               Reset Filters
             </button>

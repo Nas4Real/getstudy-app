@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Bell,
   Bot,
@@ -17,8 +17,9 @@ import { Sidebar } from '@/components/layout/Sidebar';
 import { ProfileDropdown } from '@/components/layout/ProfileDropdown';
 import { Dialog } from '@/components/common/Dialog';
 import { Toast } from '@/components/common/Toast';
-import { ToastContext } from '@/components/common/ToastContext';
+import { ToastContext, type ToastPayload, type ToastTone } from '@/components/common/ToastContext';
 import { useNotifications } from '@/components/notifications/useNotifications';
+import { NotificationDropdown } from '@/components/notifications/NotificationDropdown';
 import { browserSupabase } from '@/lib/supabase/client';
 import { workspaceCache } from '@/lib/workspace/cache';
 import { check, type SubjectRow } from '@/lib/workspace/data';
@@ -47,9 +48,11 @@ export function WorkspaceApp({
   const [pendingTasks, setPendingTasks] = useState<number>();
   const [dueCards, setDueCards] = useState(0);
   const [mobile, setMobile] = useState(false);
+  const [mobileNotifOpen, setMobileNotifOpen] = useState(false);
+  const mobileBellRef = useRef<HTMLButtonElement>(null);
   const [profile, setProfile] = useState(false);
   const [reminderVersion, setReminderVersion] = useState(0);
-  const [message, setMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<(ToastPayload & { id: number }) | null>(null);
   const [actionError, setActionError] = useState('');
   const [sessionChanged, setSessionChanged] = useState(false);
   const invalidateCache = useCallback(
@@ -80,6 +83,7 @@ export function WorkspaceApp({
   if (prevSection !== section) {
     setPrevSection(section);
     setMobile(false);
+    setMobileNotifOpen(false);
     setProfile(false);
   }
 
@@ -163,9 +167,14 @@ export function WorkspaceApp({
   const notifications = useNotifications({ section, ownerId: user.id,
     zone: zone.value ?? 'UTC', subjects: subjects.value ?? [], version: reminderVersion });
 
-  const notify = useCallback((text: string) => {
-    setMessage(text);
-    window.setTimeout(() => setMessage((current) => current === text ? null : current), 3200);
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const notify = useCallback((text: string, tone: ToastTone = 'success') => {
+    setToast((prev) => ({ id: (prev?.id ?? 0) + 1, message: text, tone }));
   }, []);
 
   const navigate = useCallback((page: PageType) => {
@@ -250,7 +259,7 @@ export function WorkspaceApp({
   if (sessionChanged) return <p role="status" className="p-6 text-sm text-zinc-400">Checking your session…</p>;
 
   return (
-    <ToastContext.Provider value={message}>
+    <ToastContext.Provider value={toast}>
       <div className="h-[100dvh] w-screen bg-black text-zinc-200 font-jakarta flex flex-col lg:flex-row p-0 sm:p-2 lg:p-3 gap-0 lg:gap-3 antialiased overflow-hidden selection:bg-white selection:text-black">
         {/* Mobile App Bar Header */}
         <header className="lg:hidden flex items-center justify-between px-4 py-3 bg-[#0c0c0e] border-b border-[#202026] shrink-0 z-30">
@@ -272,16 +281,34 @@ export function WorkspaceApp({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => navigate('notifications')}
-              className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-xl border transition-colors flex items-center justify-center relative cursor-pointer bg-[#18181b] border-[#27272a] text-zinc-300 hover:text-white"
-              aria-label="View notifications"
-              title={`${notifications.unreadCount} unread notifications`}
-            >
-              <Bell className="w-4 h-4" aria-hidden="true" />
-              {notifications.unreadCount > 0 && <span className="absolute top-2.5 right-2.5 size-2 rounded-full bg-red-500" />}
-            </button>
+            <div className="relative">
+              <button
+                ref={mobileBellRef}
+                type="button"
+                aria-expanded={mobileNotifOpen}
+                onClick={() => {
+                  setProfile(false);
+                  setMobileNotifOpen((prev) => !prev);
+                }}
+                className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-xl border transition-colors flex items-center justify-center relative cursor-pointer bg-[#18181b] border-[#27272a] text-zinc-300 hover:text-white"
+                aria-label="Notifications"
+                title={notifications.unreadCount > 0 ? `${notifications.unreadCount} unread notifications` : 'Notifications'}
+              >
+                <Bell className="w-4 h-4" aria-hidden="true" />
+                {notifications.unreadCount > 0 && <span className="absolute top-2.5 right-2.5 size-2 rounded-full bg-red-500" />}
+              </button>
+              {mobileNotifOpen && (
+                <NotificationDropdown
+                  feed={notifications}
+                  trigger={mobileBellRef}
+                  onClose={() => setMobileNotifOpen(false)}
+                  onNavigateToNotifications={() => {
+                    setMobileNotifOpen(false);
+                    navigate('notifications');
+                  }}
+                />
+              )}
+            </div>
 
             <button
               type="button"
@@ -381,7 +408,7 @@ export function WorkspaceApp({
         </main>
         <ProfileDropdown isOpen={profile} anchor="header" name={user.name} email={user.email}
           onClose={() => setProfile(false)} onNavigateSettings={() => navigate('settings')} onSignOut={() => void signOut()} />
-        <Toast message={message} />
+        <Toast message={toast?.message ?? null} tone={toast?.tone} />
       </div>
     </ToastContext.Provider>
   );

@@ -1,7 +1,12 @@
-import React, { memo } from 'react';
-import { X, CalendarPlus } from 'lucide-react';
+import React, { memo, useEffect, useRef, useState } from 'react';
+import { X, CalendarPlus, Trash2 } from 'lucide-react';
 import { Dialog } from '../common/Dialog';
-import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
+import {
+  DESTRUCTIVE_PILL,
+  FOCUS_RING,
+  NUMERAL_STYLE as LANDING_NUMERAL_STYLE,
+  SANS_STYLE as LANDING_SANS_STYLE,
+} from '../common/uiTokens';
 import type { ChapterData, ChapterLevel, SubjectData } from '../../types';
 
 interface ChapterDetailsModalProps {
@@ -11,6 +16,7 @@ interface ChapterDetailsModalProps {
   onClose: () => void;
   onLevelChange?: (level: ChapterLevel) => void;
   onScheduleRevision?: (chapter: ChapterData, subject: SubjectData) => void;
+  onDelete?: () => Promise<void>;
 }
 
 const LEVEL_ORDER: ChapterLevel[] = ['not_started', 'beginner', 'intermediate', 'mastered'];
@@ -69,17 +75,52 @@ const ChapterDetailsModalComponent: React.FC<ChapterDetailsModalProps> = ({
   onClose,
   onLevelChange,
   onScheduleRevision,
+  onDelete,
 }) => {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const deletingRef = useRef(false);
+  const chapterKey = chapter?.id ?? '';
+  const [prevChapterKey, setPrevChapterKey] = useState(chapterKey);
+  if (prevChapterKey !== chapterKey) {
+    setPrevChapterKey(chapterKey);
+    setConfirmDelete(false);
+    setDeleting(false);
+    setDeleteError('');
+  }
+  useEffect(() => {
+    deletingRef.current = false;
+  }, [chapterKey]);
+
   if (!isOpen || !chapter || !subject) return null;
 
   const currentMeta = LEVEL_META[chapter.level];
+  const handleSafeClose = () => {
+    if (!deletingRef.current && !deleting) onClose();
+  };
+
+  async function handleConfirmDelete() {
+    if (!onDelete || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await onDelete();
+    } catch (cause) {
+      setDeleteError(cause instanceof Error ? cause.message : 'Could not delete this chapter.');
+      setDeleting(false);
+    } finally {
+      deletingRef.current = false;
+    }
+  }
 
   return (
-    <Dialog label="Chapter details" onClose={onClose}>
+    <Dialog label="Chapter details" onClose={handleSafeClose}>
       <div
         style={LANDING_SANS_STYLE}
         className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/85"
-        onClick={onClose}
+        onClick={handleSafeClose}
       >
         <section
           tabIndex={-1}
@@ -136,10 +177,11 @@ const ChapterDetailsModalComponent: React.FC<ChapterDetailsModalProps> = ({
 
               <button
                 type="button"
-                onClick={onClose}
+                disabled={deleting}
+                onClick={handleSafeClose}
                 aria-label="Close chapter details"
                 title="Close (Esc)"
-                className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+                className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 <X className="w-[18px] h-[18px]" aria-hidden="true" />
               </button>
@@ -196,18 +238,19 @@ const ChapterDetailsModalComponent: React.FC<ChapterDetailsModalProps> = ({
                   const isSelected = chapter.level === lvlKey;
                   const meta = LEVEL_META[lvlKey];
                   return (
-                    <button
-                      key={lvlKey}
-                      type="button"
-                      role="radio"
-                      aria-checked={isSelected}
-                      onClick={() => onLevelChange?.(lvlKey)}
-                      className={`h-9 px-2.5 rounded-lg text-[13px] font-bold transition-colors cursor-pointer whitespace-nowrap ${FOCUS_RING} ${
-                        isSelected
-                          ? `bg-white/[0.12] ${meta.textClass}`
-                          : 'text-white/55 hover:text-white'
-                      }`}
-                    >
+                      <button
+                        key={lvlKey}
+                        type="button"
+                        role="radio"
+                        disabled={deleting}
+                        aria-checked={isSelected}
+                        onClick={() => onLevelChange?.(lvlKey)}
+                        className={`h-9 px-2.5 rounded-lg text-[13px] font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${FOCUS_RING} ${
+                          isSelected
+                            ? `bg-white/[0.12] ${meta.textClass}`
+                            : 'text-white/55 hover:text-white'
+                        }`}
+                      >
                       {meta.label}
                     </button>
                   );
@@ -250,23 +293,71 @@ const ChapterDetailsModalComponent: React.FC<ChapterDetailsModalProps> = ({
             </div>
           </div>
 
+          {deleteError && (
+            <div className="px-6 sm:px-7 py-2.5 bg-red-500/10 border-t border-red-500/25">
+              <p role="alert" className="text-[13.5px] font-medium text-red-300">
+                {deleteError}
+              </p>
+            </div>
+          )}
+
           {/* Solid #000000 Framed Footer (1:1 twin of TaskDetailsModal) */}
-          <div className="px-6 sm:px-7 py-4 border-t border-white/[0.1] bg-[#000000] flex items-center justify-between gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={onClose}
-              className={`px-2.5 py-1.5 -ml-2.5 rounded-lg text-[14px] font-semibold text-white/55 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer ${FOCUS_RING}`}
-            >
-              Close
-            </button>
+          <div className="px-6 sm:px-7 py-4 border-t border-white/[0.1] bg-[#000000] flex items-center justify-between gap-3 shrink-0 flex-wrap">
+            {confirmDelete && onDelete ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleConfirmDelete()}
+                  className={`${DESTRUCTIVE_PILL} px-4 py-2 text-[13.5px]`}
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{deleting ? 'Deleting…' : 'Confirm Delete'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    setConfirmDelete(false);
+                    setDeleteError('');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-[13.5px] font-semibold text-white/60 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleSafeClose}
+                  className={`px-2.5 py-1.5 -ml-2.5 rounded-lg text-[14px] font-semibold text-white/55 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  Close
+                </button>
+                {onDelete && (
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => setConfirmDelete(true)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13.5px] font-semibold text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Delete</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             <button
               type="button"
+              disabled={deleting}
               onClick={() => {
                 onScheduleRevision?.(chapter, subject);
-                onClose();
+                handleSafeClose();
               }}
-              className={`inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black text-[14px] font-bold transition-colors cursor-pointer whitespace-nowrap ${FOCUS_RING}`}
+              className={`inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black text-[14px] font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${FOCUS_RING}`}
             >
               <CalendarPlus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
               <span>Schedule revision</span>

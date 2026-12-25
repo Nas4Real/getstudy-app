@@ -79,13 +79,13 @@ const getSubjectPalette = (subject: string, isExam?: boolean): SubjectPalette =>
 };
 
 const WEEKDAY_HEADERS: { short: string; full: string }[] = [
-  { short: 'Lun', full: 'Lundi' },
-  { short: 'Mar', full: 'Mardi' },
-  { short: 'Mer', full: 'Mercredi' },
-  { short: 'Jeu', full: 'Jeudi' },
-  { short: 'Ven', full: 'Vendredi' },
-  { short: 'Sam', full: 'Samedi' },
-  { short: 'Dim', full: 'Dimanche' },
+  { short: 'Mon', full: 'Monday' },
+  { short: 'Tue', full: 'Tuesday' },
+  { short: 'Wed', full: 'Wednesday' },
+  { short: 'Thu', full: 'Thursday' },
+  { short: 'Fri', full: 'Friday' },
+  { short: 'Sat', full: 'Saturday' },
+  { short: 'Sun', full: 'Sunday' },
 ];
 
 const getIsoWeekNumber = (date: Date): number => {
@@ -96,10 +96,10 @@ const getIsoWeekNumber = (date: Date): number => {
   return Math.ceil((((target.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
 };
 
-const MONTH_FULL_DAYS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+const MONTH_FULL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTH_NAMES = [
-  'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
-  'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
 const buildMonthCells = (date: string, today: string, sessions: CalendarSession[]) => {

@@ -1,6 +1,6 @@
-import { useRef, type FC } from 'react';
-import { Bell, Plus } from 'lucide-react';
-import { NotificationDropdown } from '../notifications/NotificationDropdown';
+import type { FC } from 'react';
+import { Plus } from 'lucide-react';
+import { NotificationBell } from '../notifications/NotificationBell';
 import type { NotificationFeed } from '../notifications/useNotifications';
 import { DashboardStepVariant } from './DashboardStepVariant';
 import type { SessionData, SessionDetailSection, TaskData, ExamData } from '../../types';
@@ -24,9 +24,7 @@ export interface DashboardViewProps {
 }
 
 export const DashboardView: FC<DashboardViewProps> = (props) => {
-  const { onOpenNewTask, notifications, onNavigateToNotifications } = props;
-  const bell = useRef<HTMLButtonElement>(null);
-  const { unreadCount, visible: isNotificationsOpen } = notifications;
+  const { onOpenNewTask } = props;
   return (
     <div
       id="page-dashboard"
@@ -59,32 +57,7 @@ export const DashboardView: FC<DashboardViewProps> = (props) => {
         </div>
 
         <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
-          <div className="relative">
-            <button
-              type="button"
-              ref={bell}
-              aria-expanded={isNotificationsOpen}
-              onClick={() => notifications.setVisible((prev) => !prev)}
-              className={`w-10 h-10 rounded-full border transition-all flex items-center justify-center relative group cursor-pointer ${
-                isNotificationsOpen
-                  ? 'border-[#38bdf8] bg-white/[0.10] text-white'
-                  : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] text-zinc-300 hover:text-white hover:border-white/20'
-              }`}
-              aria-label="Notifications"
-              title={unreadCount > 0 ? `${unreadCount} unread notifications` : 'Notifications'}
-            >
-              <Bell
-                className="w-4 h-4 transition-transform group-hover:rotate-12 duration-200"
-                aria-hidden="true"
-              />
-              {unreadCount > 0 && (
-                <span className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full bg-red-500 border border-cardBg" />
-              )}
-            </button>
-
-            {notifications.visible && <NotificationDropdown feed={notifications} trigger={bell}
-              onClose={() => notifications.setVisible(false)} onNavigateToNotifications={onNavigateToNotifications} />}
-          </div>
+          <NotificationBell />
 
           <button
             type="button"

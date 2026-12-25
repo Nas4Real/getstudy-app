@@ -148,8 +148,11 @@ export async function readBoundedJsonBody(
 
 export function mapProposalRpcErrorStatus(code: string): number {
   switch (code) {
+    case 'unauthenticated':
+      return 401;
     case 'account_ai_paused':
     case 'operation_disabled':
+    case 'memory_disabled':
       return 403;
     case 'proposal_not_found':
     case 'subject_not_found':
@@ -160,6 +163,7 @@ export function mapProposalRpcErrorStatus(code: string): number {
     case 'proposal_expired':
     case 'proposal_already_confirmed':
     case 'payload_digest_mismatch':
+    case 'chapter_number_conflict':
       return 409;
     case 'too_many_pending_proposals':
       return 429;
