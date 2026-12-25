@@ -203,6 +203,7 @@ export function AiAssistantView() {
   const proposalActionInFlightRef = useRef(false);
   const postAnswerDraftInFlightRef = useRef(false);
   const request = useRef<AbortController | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const active = conversations.find(item => item.id === activeConvId);
@@ -229,7 +230,14 @@ export function AiAssistantView() {
       !visibleThreadProposalIds.has(p.proposalId),
   );
 
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => () => {
+    request.current?.abort();
+    request.current = null;
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/assistant/proposals?limit=10', { method: 'GET', cache: 'no-store', signal: controller.signal })
@@ -320,7 +328,11 @@ export function AiAssistantView() {
       }) ?? [];
       await navigator.clipboard.writeText([msg.text, ...generatedLines, ...excerpts].filter(Boolean).join('\n\n'));
       setCopiedMessageId(msg.id);
-      window.setTimeout(() => setCopiedMessageId(id => id === msg.id ? '' : id), 2000);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedMessageId(id => id === msg.id ? '' : id);
+      }, 2000);
     } catch { notify('Copy unavailable. Select the passage to copy it manually.', 'error'); }
   }
 
@@ -391,7 +403,7 @@ export function AiAssistantView() {
     );
   }
 
-  async function flushCachesForActionKinds(appliedKinds: ReadonlySet<string>) {
+  function flushCachesForActionKinds(appliedKinds: ReadonlySet<string>) {
     if (appliedKinds.size === 0) return;
     const prefixes = new Set<string>();
     let needReminders = false;
@@ -417,7 +429,7 @@ export function AiAssistantView() {
       }
     }
     if (prefixes.size > 0) invalidateCache([...prefixes]);
-    if (needSubjects) await refreshSubjects();
+    if (needSubjects) refreshSubjects();
     if (needReminders) refreshReminders();
   }
 
@@ -485,15 +497,18 @@ export function AiAssistantView() {
   }
 
   async function runChainedFollowUpPrompt(convId: string, followUpPrompt: string) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setIsThinking(true);
     try {
-      const controller = new AbortController();
       const result = await ask(
         followUpPrompt,
         undefined,
         AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
         { skillOverride, idempotencyKey: `chain-${crypto.randomUUID()}`, timeZone: zone },
       );
+      if (controller.signal.aborted) return;
       const reply: Message = {
         id: crypto.randomUUID(),
         sender: 'assistant',
@@ -507,7 +522,10 @@ export function AiAssistantView() {
     } catch {
       // Non-fatal: subject was already created cleanly
     } finally {
-      setIsThinking(false);
+      if (request.current === controller) {
+        request.current = null;
+        setIsThinking(false);
+      }
     }
   }
 
@@ -556,7 +574,7 @@ export function AiAssistantView() {
         notify(formatProposalConfirmError(result.code ?? ''), 'error');
       }
     } finally {
-      await flushCachesForActionKinds(appliedKinds);
+      flushCachesForActionKinds(appliedKinds);
       setBusyProposalId(null);
       setBusyDecision(null);
       proposalActionInFlightRef.current = false;
@@ -616,7 +634,7 @@ export function AiAssistantView() {
         }
       }
     } finally {
-      await flushCachesForActionKinds(appliedKinds);
+      flushCachesForActionKinds(appliedKinds);
       setBusyBatchKey(null);
       setBusyDecision(null);
       proposalActionInFlightRef.current = false;
@@ -818,7 +836,7 @@ export function AiAssistantView() {
     }
     if (controller.signal.aborted) {
       result = { text: 'Request stopped.', retry: true };
-    } else {
+    } else if (request.current === controller) {
       request.current = null;
       setIsThinking(false);
     }

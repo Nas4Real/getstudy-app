@@ -1,5 +1,7 @@
 import { AiAssistantView } from '@/components/ai/AiAssistantView';
+import { requireWorkspaceUser } from '@/lib/workspace/requireWorkspaceUser';
 
-export default function AssistantPage() {
+export default async function AssistantPage() {
+  await requireWorkspaceUser();
   return <AiAssistantView />;
 }
