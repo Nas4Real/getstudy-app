@@ -28,8 +28,7 @@ select is(public.course_ai_account_export(null)->'ai_tutor_preferences','null'::
 select is(public.course_ai_account_export(null)->'privacy_consent','null'::jsonb,'empty account has null privacy consent');
 insert into public.subjects(name,color) values('BobForeignSubject','#445566') returning id as bob_subject \gset
 insert into public.flashcards(subject_id,front,back,note) values(:'bob_subject','BobSecretFront','BobSecretBack','BobSecretNote');
-insert into public.ai_tutor_preferences(language,depth,course_first,study_goal,study_notes)
-values('en','detailed',true,'BobSecretGoal','BobSecretNotes');
+select public.save_ai_tutor_preferences('en','detailed',true,'BobSecretGoal','BobSecretNotes') as bob_prefs \gset
 set local request.jwt.claims = '{"session_id":"81000000-0000-4000-8000-000000000003","sub":"81000000-0000-4000-8000-000000000001"}';
 select is(public.course_ai_account_export(null)->'records','{}'::jsonb,'no other owner records');
 select ok(position('BobSecret' in public.course_ai_account_export(null)::text)=0,'second enrolled account records never leak to Alice');
@@ -102,8 +101,7 @@ insert into public.event_documents(owner_id,event_id,document_id) values(auth.ui
 insert into public.event_documents(owner_id,event_id,document_id) values(auth.uid(),:'exam',:'hidden');
 update public.calendar_events set notes = array['Bring formula sheet','Verify boundary'] where id = :'exam';
 set local role authenticated;
-insert into public.ai_tutor_preferences(language,depth,course_first,study_goal,study_notes)
-  values('fr','concise',true,'Prepare finals','Prefer worked examples');
+select public.save_ai_tutor_preferences('fr','concise',true,'Prepare finals','Prefer worked examples') as alice_prefs \gset
 insert into public.flashcards(subject_id,front,back,formula,tags,chapter_number,note)
   values(:'subject','Eigenvalue definition','Av = lambda v','A v = \lambda v',array['Algebra'],1,'Key theorem')
   returning id as card_id \gset

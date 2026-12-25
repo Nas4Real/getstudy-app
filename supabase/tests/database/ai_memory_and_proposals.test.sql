@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(100);
+select plan(108);
 
 -- Seed two isolated students, an anonymous user, live/expired sessions, and owned subjects
 insert into auth.users (id, created_at, is_anonymous) values
@@ -460,7 +460,7 @@ select is(
 select throws_ok(
   $$insert into public.ai_tutor_preferences (language, depth, course_first) values ('en', 'standard', true)$$,
   '42501',
-  'global_ai_disabled',
+  null,
   'direct PostgREST INSERT into ai_tutor_preferences fails closed under global_ai_disabled'
 );
 select lives_ok(
@@ -1190,6 +1190,89 @@ select ok(
   'Pillar B: internal proposal _impl functions keep REVOKE ALL from authenticated'
 );
 
+-- 12. Stage 0 Slice 0.2 (C03, C40, C47): Fail-closed revocation check, revoked direct DML,
+--     VOLATILE post-lock helpers, no GUC auth bypass, and safe auth.users delete cascade
+select ok(
+  not has_table_privilege('authenticated', 'public.ai_tutor_preferences', 'INSERT')
+  and not has_table_privilege('authenticated', 'public.ai_tutor_preferences', 'UPDATE')
+  and not has_table_privilege('authenticated', 'public.ai_tutor_preferences', 'DELETE')
+  and not has_table_privilege('anon', 'public.ai_tutor_preferences', 'INSERT')
+  and not has_table_privilege('anon', 'public.ai_tutor_preferences', 'UPDATE')
+  and not has_table_privilege('anon', 'public.ai_tutor_preferences', 'DELETE')
+  and not has_table_privilege('service_role', 'public.ai_tutor_preferences', 'INSERT')
+  and not has_table_privilege('service_role', 'public.ai_tutor_preferences', 'UPDATE')
+  and not has_table_privilege('service_role', 'public.ai_tutor_preferences', 'DELETE'),
+  'Slice 0.2 (C40/C47): direct INSERT/UPDATE/DELETE on public.ai_tutor_preferences revoked from API roles'
+);
+
+select is(
+  public.is_ai_memory_source_revoked(''),
+  true,
+  'Slice 0.2: is_ai_memory_source_revoked fails closed on empty key'
+);
+
+select is(
+  public.is_ai_memory_source_revoked(repeat('a', 129)),
+  true,
+  'Slice 0.2: is_ai_memory_source_revoked fails closed on >128 char key'
+);
+
+select is(
+  public.is_ai_memory_source_revoked(E'bad\nkey'),
+  true,
+  'Slice 0.2: is_ai_memory_source_revoked fails closed on control characters'
+);
+
+select throws_ok(
+  $$do $inner$ begin
+      perform set_config('course_ai.allow_provenance_write', '1', true);
+      insert into public.ai_tutor_preferences (language, depth, course_first, academic_level_source)
+      values ('fr', 'standard', true, 'auto_detected');
+    end $inner$ $$,
+  '42501',
+  null,
+  'Slice 0.2 (C47): caller-set GUC cannot bypass revoked direct INSERT on ai_tutor_preferences'
+);
+
+select throws_ok(
+  $$do $inner$ begin
+      perform set_config('course_ai.suppress_pref_delete_epoch_bump', '1', true);
+      delete from public.ai_tutor_preferences where owner_id = '1a111111-1111-4111-8111-111111111111';
+    end $inner$ $$,
+  '42501',
+  null,
+  'Slice 0.2 (C47): caller-set GUC cannot bypass revoked direct DELETE on ai_tutor_preferences'
+);
+
 reset role;
+select ok(
+  (select count(*) = 3 and bool_and(p.provolatile = 'v')
+     from pg_proc p
+     join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'course_ai'
+      and (
+        (p.proname = 'get_owner_memory_enabled' and p.pronargs = 0)
+        or (p.proname = 'get_live_owner_privacy_epoch' and p.pronargs = 0)
+        or (p.proname = 'is_ai_action_blocked' and p.pronargs = 1)
+      )),
+  'Slice 0.2 (C03): post-lock privacy and kill-switch helpers are VOLATILE'
+);
+
+-- Seed a disposable user with ai_tutor_preferences + detected_source_key_hash and verify auth.users cascade succeeds cleanly
+insert into auth.users (id, created_at, is_anonymous)
+values ('4d444444-4444-4444-8444-444444444444', now(), false);
+insert into public.ai_tutor_preferences (
+  owner_id, language, depth, course_first, academic_level, academic_level_source, detected_source_key_hash
+)
+values (
+  '4d444444-4444-4444-8444-444444444444', 'fr', 'standard', true, 'prepa', 'auto_detected',
+  course_ai.privacy_key_hash('doc:delete-cascade-test')
+);
+select set_config('course_ai.suppress_pref_delete_epoch_bump', '0', true);
+select lives_ok(
+  $$delete from auth.users where id = '4d444444-4444-4444-8444-444444444444'$$,
+  'Slice 0.2 (C03/C40): deleting auth.users cascades cleanly without 23503 FK crash in bump_privacy_epoch_on_pref_delete'
+);
+
 select * from finish();
 rollback;
