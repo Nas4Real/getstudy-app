@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://getstudy.app/contracts/embedding-service.schema.json",
-  "title": "GetStudy Query Embedding Service Contract (v1)",
-  "description": "Authenticated POST /embed contract (`Authorization: Bearer <token>`, `redirect: error`) for self-hosted multilingual-e5-small inference (Python or future Rust/ONNX service).",
+  "title": "GetStudy Query Embedding Service Contract (v1.1 Expand/Contract)",
+  "description": "Authenticated POST /embed contract (`Authorization: Bearer <token>`, `redirect: error`, HTTP/1.0, max body 16384 bytes) for self-hosted multilingual-e5-small inference. Readers accept legacy {model,revision,embedding} and expanded {model,revision,space,embedding,truncated} responses.",
   "type": "object",
   "properties": {
     "request": {
@@ -15,16 +15,19 @@
     },
     "response": {
       "type": "object",
-      "required": ["embedding", "space"],
+      "required": ["model", "revision", "embedding"],
       "additionalProperties": false,
       "properties": {
+        "model": { "const": "intfloat/multilingual-e5-small" },
+        "revision": { "const": "614241f622f53c4eeff9890bdc4f31cfecc418b3" },
         "space": { "const": "multilingual-e5-small:v1:384" },
         "embedding": {
           "type": "array",
           "minItems": 384,
           "maxItems": 384,
           "items": { "type": "number" }
-        }
+        },
+        "truncated": { "type": "boolean" }
       }
     }
   },

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://getstudy.app/contracts/assistant-ask.schema.json",
-  "title": "GetStudy Assistant Ask HTTP Contract (v1)",
-  "description": "Wire contract for POST /api/assistant/ask (Cookie session or future Supabase JWKS Bearer gateway).",
+  "title": "GetStudy Assistant Ask HTTP Contract (v1.1)",
+  "description": "Wire contract for POST /api/assistant/ask (same-origin Cookie session, max body 4096 bytes, total history text across turns <= 1600 chars).",
   "type": "object",
   "properties": {
     "request": {
@@ -10,11 +10,37 @@
       "required": ["question"],
       "additionalProperties": false,
       "properties": {
-        "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 1500 },
         "documentId": { "type": "string", "format": "uuid" },
         "chapterId": { "type": "string", "format": "uuid" },
         "documentName": { "type": "string", "minLength": 1, "maxLength": 255 },
         "generate": { "type": "boolean" },
+        "mode": { "const": "auto" },
+        "skillOverride": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "exam_rigor_v1",
+            "guided_hints_v1",
+            "check_work_v1",
+            "concept_intuition_v1",
+            "direct_v1"
+          ]
+        },
+        "history": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": ["role", "content"],
+            "additionalProperties": false,
+            "properties": {
+              "role": { "type": "string", "enum": ["user", "assistant"] },
+              "content": { "type": "string", "minLength": 1, "maxLength": 1600 }
+            }
+          }
+        },
+        "timeZone": { "type": "string", "minLength": 1, "maxLength": 64 },
         "clientRequestId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{8,128}$" }
       }
     },

@@ -1,5 +1,7 @@
 import { E5_SMALL_SPACE, validateUnitVector } from './retrieval.ts';
 
+export const EXPECTED_EMBEDDING_SPACE = 'multilingual-e5-small:v1:384';
+
 const MAX_RESPONSE_BYTES = 16_384;
 const DEFAULT_LOCAL_TIMEOUT_MS = 500;
 const DEFAULT_REMOTE_TIMEOUT_MS = 1500;
@@ -166,13 +168,25 @@ export async function getLocalAssistantEmbedding(
       reader.releaseLock();
     }
 
-    const parsed = JSON.parse(body) as { model?: unknown; revision?: unknown; embedding?: unknown } | null;
+    const parsed = JSON.parse(body) as {
+      model?: unknown;
+      revision?: unknown;
+      space?: unknown;
+      embedding?: unknown;
+      truncated?: unknown;
+    } | null;
     if (
       !parsed ||
       typeof parsed !== 'object' ||
       parsed.model !== E5_SMALL_SPACE.model ||
       parsed.revision !== E5_SMALL_SPACE.revision
     ) {
+      return undefined;
+    }
+    if (parsed.space !== undefined && parsed.space !== EXPECTED_EMBEDDING_SPACE) {
+      return undefined;
+    }
+    if (parsed.truncated !== undefined && typeof parsed.truncated !== 'boolean') {
       return undefined;
     }
 

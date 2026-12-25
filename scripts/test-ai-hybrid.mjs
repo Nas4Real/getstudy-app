@@ -268,6 +268,36 @@ test('getLocalAssistantEmbedding validates pinned E5 space against loopback serv
       res.end(JSON.stringify({ model: E5_SMALL_SPACE.model, revision: 'wrong', embedding: unitVector(0) }));
     } else if (mode === 'non_unit') {
       res.end(JSON.stringify({ model: E5_SMALL_SPACE.model, revision: E5_SMALL_SPACE.revision, embedding: Array(384).fill(0) }));
+    } else if (mode === 'expanded_ok') {
+      res.end(
+        JSON.stringify({
+          model: E5_SMALL_SPACE.model,
+          revision: E5_SMALL_SPACE.revision,
+          space: 'multilingual-e5-small:v1:384',
+          embedding: unitVector(0),
+          truncated: true,
+        }),
+      );
+    } else if (mode === 'wrong_space') {
+      res.end(
+        JSON.stringify({
+          model: E5_SMALL_SPACE.model,
+          revision: E5_SMALL_SPACE.revision,
+          space: 'arbitrary-foreign-space:v2:768',
+          embedding: unitVector(0),
+          truncated: false,
+        }),
+      );
+    } else if (mode === 'invalid_truncated') {
+      res.end(
+        JSON.stringify({
+          model: E5_SMALL_SPACE.model,
+          revision: E5_SMALL_SPACE.revision,
+          space: 'multilingual-e5-small:v1:384',
+          embedding: unitVector(0),
+          truncated: 'yes',
+        }),
+      );
     } else {
       res.end(JSON.stringify({ model: E5_SMALL_SPACE.model, revision: E5_SMALL_SPACE.revision, embedding: unitVector(0) }));
     }
@@ -283,6 +313,17 @@ test('getLocalAssistantEmbedding validates pinned E5 space against loopback serv
   const vecJson = await getLocalAssistantEmbedding('Comment obtient-on de la vapeur ?', AbortSignal.timeout(2000), { env });
   assert.ok(vecJson);
   assert.equal(JSON.parse(vecJson).length, 384);
+
+  mode = 'expanded_ok';
+  const expandedJson = await getLocalAssistantEmbedding('vapeur', AbortSignal.timeout(2000), { env });
+  assert.ok(expandedJson);
+  assert.equal(JSON.parse(expandedJson).length, 384);
+
+  mode = 'wrong_space';
+  assert.equal(await getLocalAssistantEmbedding('vapeur', AbortSignal.timeout(2000), { env }), undefined);
+
+  mode = 'invalid_truncated';
+  assert.equal(await getLocalAssistantEmbedding('vapeur', AbortSignal.timeout(2000), { env }), undefined);
 
   mode = 'wrong_revision';
   assert.equal(await getLocalAssistantEmbedding('vapeur', AbortSignal.timeout(2000), { env }), undefined);
