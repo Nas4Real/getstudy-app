@@ -25,7 +25,7 @@ export function useResource<T>(
 
   const usableInitialData =
     initialData !== undefined &&
-    !(ownerId && cacheKey && workspaceCache.hasBeenInvalidated(ownerId, cacheKey))
+    (!ownerId || !cacheKey || workspaceCache.canAcceptInitialData(ownerId, cacheKey))
       ? initialData
       : undefined;
 
@@ -88,17 +88,17 @@ export function useResource<T>(
         if (freshServerProps) {
           const isFirstSeed = !seededInitialRef.current.seeded;
           seededInitialRef.current = { seeded: true, data: initialData };
-          if (isFirstSeed) {
-            if (!workspaceCache.hasBeenInvalidated(ownerId, cacheKey)) {
+          if (workspaceCache.canAcceptInitialData(ownerId, cacheKey)) {
+            if (isFirstSeed) {
               workspaceCache.seed(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
+            } else {
+              // Fresh server bootstrap arrived while resource family is unmutated and session has not transitioned.
+              workspaceCache.set(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
+              setValue(initialData);
+              setError('');
+              setPending(false);
+              return;
             }
-          } else {
-            // Fresh server bootstrap arrived (e.g. router.refresh): update cache directly instead of re-fetching.
-            workspaceCache.set(ownerId, cacheKey, initialData, { staleTimeMs, maxAgeMs });
-            setValue(initialData);
-            setError('');
-            setPending(false);
-            return;
           }
         }
 

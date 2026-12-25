@@ -551,3 +551,99 @@ test('getQuizForCard wraps bare LaTeX formulas for RichMathText without double-w
   assert.equal(alreadyDelimited.hints[2], `$${bareFormula}$`);
   assert.equal(alreadyDelimited.options[0].explanation, `${card.back}\n$${bareFormula}$`);
 });
+
+test('Fault #1 (C39): pre-deletion RSC payload cannot resurrect deleted data even after multiple keys in family refresh', async () => {
+  const cache = new AccountScopedCache(50);
+  cache.seed('user-a', 'tasks:page:pending', ['T1', 'T2'], { now: 1_000 });
+  assert.deepEqual(cache.peek('user-a', 'tasks:page:pending', 1_000)?.value, ['T1', 'T2']);
+
+  // User deletes T2 -> invalidate tasks family
+  cache.invalidatePrefix('user-a', 'tasks:');
+
+  // Two task-list keys refresh cleanly via client fetches
+  await cache.fetch('user-a', 'tasks:page:pending', async () => ['T1'], { now: 2_000 });
+  await cache.fetch('user-a', 'tasks:page:all', async () => ['T1'], { now: 2_000 });
+
+  // Delayed/prefetched pre-deletion RSC payload (brand-new object) arrives for another key in tasks: family
+  assert.equal(cache.hasBeenInvalidated('user-a', 'tasks:page:completed'), true);
+  assert.equal(cache.canAcceptInitialData('user-a', 'tasks:page:completed'), false);
+  cache.seed('user-a', 'tasks:page:completed', ['T1', 'T2'], { now: 3_000 });
+  assert.equal(cache.peek('user-a', 'tasks:page:completed', 3_000), undefined);
+  assert.deepEqual(cache.peek('user-a', 'tasks:page:pending', 3_000)?.value, ['T1']);
+});
+
+test('Fault #2 (C48): same-user logout and re-login fences unversioned RSC payloads and late pre-logout responses', async () => {
+  const cache = new AccountScopedCache(50);
+  let releaseOldFetch;
+  const oldFetch = cache.fetch(
+    'user-a',
+    'tasks:page:pending',
+    () => new Promise((resolve) => { releaseOldFetch = resolve; }),
+    { now: 1_000 },
+  );
+
+  // User A logs out
+  cache.clearAccount('user-a');
+
+  // Same user A logs back in: unversioned RSC payload from previous session MUST be non-authoritative
+  assert.equal(cache.hasBeenInvalidated('user-a', 'tasks:page:pending'), true);
+  assert.equal(cache.canAcceptInitialData('user-a', 'tasks:page:pending'), false);
+  cache.seed('user-a', 'tasks:page:pending', ['stale-pre-logout-rsc'], { now: 2_000 });
+  assert.equal(cache.peek('user-a', 'tasks:page:pending', 2_000), undefined);
+
+  // Late response from pre-logout fetch settles after same-user re-login -> MUST NOT repopulate cache
+  releaseOldFetch(['stale-pre-logout-fetch']);
+  await oldFetch;
+  assert.equal(cache.peek('user-a', 'tasks:page:pending', 2_500), undefined);
+
+  // Fresh session-bound client fetch establishes authoritative entry
+  const fresh = await cache.fetch('user-a', 'tasks:page:pending', async () => ['fresh-new-session'], {
+    now: 3_000,
+  });
+  assert.deepEqual(fresh, ['fresh-new-session']);
+  assert.deepEqual(cache.peek('user-a', 'tasks:page:pending', 3_000)?.value, ['fresh-new-session']);
+});
+
+test('C48: older in-flight fetch cannot overwrite newer state even after LRU eviction and key recreation', async () => {
+  const cache = new AccountScopedCache(2);
+  let releaseSlow;
+  const slowFetch = cache.fetch(
+    'user-a',
+    'tasks:k1',
+    () => new Promise((resolve) => { releaseSlow = resolve; }),
+    { now: 1_000 },
+  );
+
+  // Force newer fetch on same key
+  const fastResult = await cache.fetch('user-a', 'tasks:k1', async () => 'fresh-v2', {
+    force: true,
+    now: 2_000,
+  });
+  assert.equal(fastResult, 'fresh-v2');
+
+  // Evict tasks:k1 via LRU
+  cache.set('user-a', 'tasks:k2', 'v2', { now: 3_000 });
+  cache.set('user-a', 'tasks:k3', 'v3', { now: 4_000 });
+  assert.equal(cache.peek('user-a', 'tasks:k1', 4_500), undefined);
+
+  // Slow pre-eviction fetch finally settles -> MUST NOT write stale-v1 back
+  releaseSlow('stale-v1');
+  await slowFetch;
+  assert.equal(cache.peek('user-a', 'tasks:k1', 5_000), undefined);
+});
+
+test('H03: metadata remains O(1) bounded across 10,000 distinct keys and invalidations', () => {
+  const cache = new AccountScopedCache(200);
+  for (let i = 0; i < 10_000; i += 1) {
+    const key = `tasks:item:${i}`;
+    cache.set('user-a', key, i, { now: i });
+    if (i % 5 === 0) {
+      cache.invalidateKey('user-a', key);
+    }
+  }
+  assert.ok(cache.size('user-a') <= 200, `entries exceeded cap: ${cache.size('user-a')}`);
+  assert.ok(
+    cache.metadataSize('user-a') <= 250,
+    `metadata grew unbounded across 10k keys: ${cache.metadataSize('user-a')}`,
+  );
+});

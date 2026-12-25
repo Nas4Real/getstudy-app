@@ -61,8 +61,8 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
   const hasMatchingInitial = Boolean(
     initialData &&
       initialData.today === today &&
-      !workspaceCache.hasBeenInvalidated(user.id, `flashcards:summary:${today}`) &&
-      !workspaceCache.hasBeenInvalidated(user.id, `flashcards:page1:${today}:${DEFAULT_FLASHCARD_FILTERS_KEY}`),
+      workspaceCache.canAcceptInitialData(user.id, `flashcards:summary:${today}`) &&
+      workspaceCache.canAcceptInitialData(user.id, `flashcards:page1:${today}:${DEFAULT_FLASHCARD_FILTERS_KEY}`),
   );
 
   // Controlled server-backed filters

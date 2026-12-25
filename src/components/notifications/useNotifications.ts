@@ -17,6 +17,8 @@ import type { PageType } from '@/types';
 
 const NOTIFICATION_CACHE_TTL_MS = 30_000;
 
+export type NotificationOpenAnchor = 'none' | 'desktop' | 'mobile';
+
 export function useNotifications({
   section,
   ownerId,
@@ -45,17 +47,38 @@ export function useNotifications({
     workspaceCache.invalidatePrefix(ownerId, 'notifications:');
     setRevision((value) => value + 1);
   }, [ownerId]);
-  const [visible, setVisible] = useState(false);
+  const [openAnchor, setOpenAnchor] = useState<NotificationOpenAnchor>('none');
+  const visible = openAnchor !== 'none';
+  const toggleAnchor = useCallback((anchor: Exclude<NotificationOpenAnchor, 'none'>) => {
+    setOpenAnchor((prev) => (prev === anchor ? 'none' : anchor));
+  }, []);
+  const close = useCallback(() => {
+    setOpenAnchor('none');
+  }, []);
+  const setVisible = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setOpenAnchor((prev) => {
+      const desired = typeof next === 'function' ? next(prev !== 'none') : next;
+      return desired ? (prev === 'none' ? 'desktop' : prev) : 'none';
+    });
+  }, []);
 
   if (previousSection !== section) {
     setPreviousSection(section);
-    setVisible(false);
+    setOpenAnchor('none');
     setFilter('all');
     setSearch('');
     setSettledSearch('');
     setPage(0);
     setActionError('');
   }
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const handleChange = () => setOpenAnchor('none');
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
 
   useEffect(() => {
     if (search === settledSearch) return;
@@ -118,8 +141,7 @@ export function useNotifications({
       count.value.version === version &&
       count.value.revision === revision);
 
-  const generatedStamp = shouldGenerate ? (count.value?.generatedAt ?? 0) : 0;
-  const listKey = JSON.stringify([filter, settledSearch, page, version, revision, generatedStamp]);
+  const listKey = JSON.stringify([filter, settledSearch, page, version, revision]);
   const loadList = useCallback(async () => {
     if ((!inbox && !visible) || !ready) return undefined;
     return { ...(await readNotifications(browserSupabase(), filter, settledSearch, page)), listKey };
@@ -131,7 +153,7 @@ export function useNotifications({
     (inbox || visible) && ready
       ? {
           ownerId,
-          key: `notifications:list:${filter}:${settledSearch}:${page}:${generatedStamp}`,
+          key: `notifications:list:${filter}:${settledSearch}:${page}`,
           staleTimeMs: NOTIFICATION_CACHE_TTL_MS,
         }
       : undefined,
@@ -203,14 +225,17 @@ export function useNotifications({
         );
       }
       router.push(href);
-      setVisible(false);
+      setOpenAnchor('none');
       refresh();
     });
   }
 
   return {
+    openAnchor,
     visible,
     setVisible,
+    toggleAnchor,
+    close,
     search,
     setSearch,
     filter,

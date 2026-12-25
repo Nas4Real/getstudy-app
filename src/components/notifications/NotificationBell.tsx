@@ -16,7 +16,8 @@ export function NotificationBell({ className = 'hidden lg:block' }: { className?
   const router = useRouter();
   const { notifications } = useWorkspace();
   const bellRef = useRef<HTMLButtonElement>(null);
-  const { unreadCount, visible: isOpen } = notifications;
+  const { unreadCount, openAnchor } = notifications;
+  const isOpen = openAnchor === 'desktop';
 
   return (
     <div className={`relative shrink-0 ${className}`}>
@@ -24,7 +25,7 @@ export function NotificationBell({ className = 'hidden lg:block' }: { className?
         type="button"
         ref={bellRef}
         aria-expanded={isOpen}
-        onClick={() => notifications.setVisible((prev) => !prev)}
+        onClick={() => notifications.toggleAnchor('desktop')}
         className={`w-10 h-10 rounded-full border transition-all flex items-center justify-center relative group cursor-pointer ${FOCUS_RING} ${
           isOpen
             ? 'border-white/45 bg-white/[0.12] text-white'
@@ -46,8 +47,11 @@ export function NotificationBell({ className = 'hidden lg:block' }: { className?
         <NotificationDropdown
           feed={notifications}
           trigger={bellRef}
-          onClose={() => notifications.setVisible(false)}
-          onNavigateToNotifications={() => router.push('/notifications')}
+          onClose={() => notifications.close()}
+          onNavigateToNotifications={() => {
+            notifications.close();
+            router.push('/notifications');
+          }}
         />
       )}
     </div>

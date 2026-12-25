@@ -48,7 +48,6 @@ export function WorkspaceApp({
   const [pendingTasks, setPendingTasks] = useState<number>();
   const [dueCards, setDueCards] = useState(0);
   const [mobile, setMobile] = useState(false);
-  const [mobileNotifOpen, setMobileNotifOpen] = useState(false);
   const mobileBellRef = useRef<HTMLButtonElement>(null);
   const [profile, setProfile] = useState(false);
   const [reminderVersion, setReminderVersion] = useState(0);
@@ -83,7 +82,6 @@ export function WorkspaceApp({
   if (prevSection !== section) {
     setPrevSection(section);
     setMobile(false);
-    setMobileNotifOpen(false);
     setProfile(false);
   }
 
@@ -285,10 +283,10 @@ export function WorkspaceApp({
               <button
                 ref={mobileBellRef}
                 type="button"
-                aria-expanded={mobileNotifOpen}
+                aria-expanded={notifications.openAnchor === 'mobile'}
                 onClick={() => {
                   setProfile(false);
-                  setMobileNotifOpen((prev) => !prev);
+                  notifications.toggleAnchor('mobile');
                 }}
                 className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-xl border transition-colors flex items-center justify-center relative cursor-pointer bg-[#18181b] border-[#27272a] text-zinc-300 hover:text-white"
                 aria-label="Notifications"
@@ -297,13 +295,13 @@ export function WorkspaceApp({
                 <Bell className="w-4 h-4" aria-hidden="true" />
                 {notifications.unreadCount > 0 && <span className="absolute top-2.5 right-2.5 size-2 rounded-full bg-red-500" />}
               </button>
-              {mobileNotifOpen && (
+              {notifications.openAnchor === 'mobile' && (
                 <NotificationDropdown
                   feed={notifications}
                   trigger={mobileBellRef}
-                  onClose={() => setMobileNotifOpen(false)}
+                  onClose={() => notifications.close()}
                   onNavigateToNotifications={() => {
-                    setMobileNotifOpen(false);
+                    notifications.close();
                     navigate('notifications');
                   }}
                 />
