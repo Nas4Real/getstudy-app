@@ -94,7 +94,7 @@ Measured on production `next build --webpack` (`Next.js 16.4.6`, `React 19.3.0`)
 | Stage 3A — Cursor-rotated pruning, online index precondition, full-coverage folder CTE | Local + Staging | **READY AFTER STAGE 2** | Deterministic DB safety & bounded batching (`C11–C12`, `H11`, `H23–H24`) |
 | Ledger sharding / `runtime_validation_cache` (`H02`, `C05`) | Hosted-gated optimization | **DEFERRED / BLOCKED** | Local 50-conn burst handles ~180 RPC/s (`0` errors); no hosted saturation evidence |
 | Stage 3C — `/login` bundle trim (`268 KB` → `<200 KB` transferred) | Local measurable | **COMPLETED & KEPT (`145 KB` transferred)** | `/login` transferred JS cut `-45.8%` (`268 KB` → `145 KB`), decoded `-45.4%`, `clickToDashboardMs` `987ms → 792ms` (`H18`, `H27`, `H14` verified) |
-| Stage 4 — Python ONNX vs Rust ONNX (`A→B→C→D` benchmark) | Evidence-gated | **BLOCKED UNTIL STAGE 4** | Must satisfy retrieval parity + absolute SLOs before any Rust code (`S01`, `S10–S11`) |
+| Stage 4 — Python ONNX vs Rust ONNX (`A→B→C→D` benchmark) | Evidence-gated | **COMPLETED — ARM C (`Python/ONNX`) SELECTED** | Controlled 4-arm benchmark + 2×2 parity matrix proved ONNX runtime drives `-72%` cold start & `-54%` seq p50; Rust (`C→D`) adds only `-2.1 ms` c=4 p95 / `-60 MB` RSS (`S01`, `S10–S11`) |
 | Phase 3 — Direct SQL Rust Gateway / Resumable SSE Hub | Hosted-gated | **BLOCKED** | No hosted PostgREST saturation or durable workflow requirement demonstrated (`S03–S05`) |
 
 ---
@@ -105,3 +105,36 @@ Measured on production `next build --webpack` (`Next.js 16.4.6`, `React 19.3.0`)
 |---|---|---|---|---|
 | 2026-12-25 | Slice 1.1 Zero-PII Observability + ADM-01 Catch-All | Canary leaks: `0`; ADM-01 parity: 5/5 byte-identical; offline tests: `+6` green | **Kept** | Pure-Node containment preserved; 0 telemetry overhead errors |
 | 2026-12-26 | Track 3C (`Slices 3C.1–3C.4`) Sentry tree-shake, Slim `/login`, Single `<ToastHost />`, Portaled `ObsidianSelect`, Memoized `AiChatComposer`, Auth-First `<Suspense>` & `loadAdminCoreOverview` | Total `.next` JS gzip: `1,343 KB` → **`1,216 KB`** (`-9.4%`); `/login` JS transferred: `268 KB` → **`145 KB`** (`-45.8%`, `13` → `7` chunks), decoded: `884 KB` → **`483 KB`** (`-45.4%`), 4× CPU load: `1,210 ms` → **`941 ms`**, click-to-dashboard: `987 ms` → **`792 ms`**; `/ai-assistant` 4× CPU load: `1,083 ms` → **`886 ms`**, composer keystroke p95: `90.6 ms` → **`68.8 ms`** | **Kept** | `[Local]` `H14` single `.session-toast` verified in live DOM (`1` root / `1` inside open `<Dialog>`), `H27` real HTTP `307`/`404` verified across 8 routes, `test-ui-entry.cjs` `3/3` PASS (`gsdisp3c`), `test:offline` `328/328` PASS (`2` live-skipped), `0` lint/TS/audit errors |
+| 2026-12-26 | Stage 4 (`Slices 4.1–4.2`) Controlled 4-Arm Compute Experiment (`A→B→C→D`) + Single-Passage Preemptive Micro-Chunking (`H07`) | **Arm C (`Python/ONNX`) vs Arm A (`PyTorch`)**: cold start `15,996 ms` → **`4,471 ms`** (`-72.0%`), seq p50 `55.7 ms` → **`25.7 ms`** (`-54.0%`), `c=4` p95 `211.5 ms` → **`124.5 ms`** (`0` 503s), `c=8` p95 `407.9 ms` (`2` 503s) → **`224.9 ms` (`0` 503s)**, mixed-contention p95 **`82.1 ms` (`12/12` OK, `0` 503s)**, bg throughput **`15.84 p/s`** (`+50.4%` vs PyTorch `10.53 p/s`), peak RSS `831.4 MB`. **Rust (`C→D`) delta**: `-2.1 ms` c=4 p95, `-60 MB` RSS (`771.4 MB`), slower on mixed p95 (`84.1 ms`) & bg throughput (`15.06 p/s`) | **Select Arm C (`Python/ONNX`)** | `[Local]` `2×2` vector parity `min_cosine = 1.0000000`, `max |Δ| = 2e-7`, `Recall@1 = 0.80 / Recall@3 = 1.00 / MRR@5 = 0.90` identical across all 4 cells; Rust deferred per `S01`/`S10` (insufficient net ROI vs dual-language cost) |
+
+---
+
+## 5. Stage 4 Controlled 4-Step Compute Experiment (`A → B → C → D`, `[Local]`)
+
+> **Harness:** `scripts/benchmark_embeddings_stage4.py` · **Holdout:** `scripts/eval/multilingual-e5-holdout.json` (20 passages, 20 FR/AR/EN/math/OCR/code-switched queries + >512-token truncation witness `H04`) · **Export:** `scripts/export_e5_onnx.py` (`intfloat/multilingual-e5-small@614241f622f53c4eeff9890bdc4f31cfecc418b3`, opset 17, `onnx_sha256: c3e53c26...`, `onnxruntime 1.32.0`, 2 CPU threads across all arms).
+
+### 5.1 Arm-by-Arm Decomposition (`S11`)
+| Metric (`[Local]`, 2 CPU threads) | **A** PyTorch Baseline (`serve_embeddings.py`) | **B** PyTorch + Preemptive Dual Queues | **C** Python / ONNX Runtime + Dual Queues | **D** Rust / ONNX Runtime (`ort` `load-dynamic`) + Dual Queues |
+|---|---:|---:|---:|---:|
+| Cold start (ms) | `15,996.5` | `16,780.9` | **`4,471.4`** (`-72.0%`) | `2,766.8` (`-82.7%`) |
+| Idle / Peak RSS (MB) | `816.3 / 841.0` | `832.2 / 855.2` | **`797.1 / 831.4`** | `738.7 / 771.4` (`-60.0 MB` vs C) |
+| CPU-seconds / query | `0.1711` | `0.1852` | **`0.1188`** (`-30.6%`) | `0.1094` (`-36.1%`) |
+| Interactive seq p50 / p95 (ms) | `55.7 / 66.0` | `61.8 / 85.8` | **`25.7 / 43.4`** | `25.9 / 37.6` |
+| Burst `c=4` p50 / p95 (ms, 503s) | `116.6 / 211.5` (`0`) | `127.5 / 238.3` (`0`) | **`64.1 / 124.5` (`0`)** | `55.1 / 122.4` (`0`) |
+| Burst `c=8` p50 / p95 (ms, 503s) | `196.1 / 407.9` (`2`) | `213.4 / 407.1` (`4`) | **`118.6 / 224.9` (`0`)** | `104.6 / 215.6` (`0`) |
+| Mixed contention (`H07`) interactive OK / p95 | N/A | `12/12` (`0` 503s) · `155.8 ms` | **`12/12` (`0` 503s) · `82.1 ms`** | `12/12` (`0` 503s) · `84.1 ms` |
+| Background throughput (passages/sec) | N/A | `10.53` | **`15.84`** (`+50.4%`) | `15.06` |
+| `H04` >512-token truncation detected | `true` | `true` | **`true`** | `true` |
+
+*Key `H07` empirical finding:* Initial unchunked 8-passage background batches held the single inference thread for `~1.5 s`, causing `12/12` interactive `503 busy` rejections under mixed contention. Switching background batches to single-passage micro-chunking with interactive preemption between passages eliminated all `503`s (`12/12` OK, `82.1 ms` p95), eliminated variable-length batch padding waste (raising throughput `5.36 → 15.84 passages/s`), and reduced peak RSS by `114 MB` (`945 → 831 MB`).
+
+### 5.2 Independent 2×2 Vector Compatibility Matrix (`H15`, `S11`)
+| Comparison | Min Cosine | Mean Cosine | Max `\|Δ\|` | Recall@1 (all 4 cells) | Recall@3 (all 4 cells) | MRR@5 (all 4 cells) | Wrong-Page Rate | Truncation Parity |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **Python/ONNX (C) vs PyTorch (B)** | **`1.0000000`** | **`1.0000000`** | `2e-7` | **`0.80`** (0 drift) | **`1.00`** (0 drift) | **`0.90`** (0 drift) | `0.20` (0 drift) | **`100%` identical** |
+| **Rust/ONNX (D) vs PyTorch (B)** | **`1.0000000`** | **`1.0000000`** | `2e-7` | **`0.80`** (0 drift) | **`1.00`** (0 drift) | **`0.90`** (0 drift) | `0.20` (0 drift) | **`100%` identical** |
+| **Rust/ONNX (D) vs Python/ONNX (C)** | **`1.0000000`** | **`1.0000000`** | `1e-7` | Identical | Identical | Identical | Identical | **`100%` identical** |
+
+### 5.3 Multi-Dimensional `S10` Decision Gate
+- **Winner for Stage 5:** **Arm C — Python / ONNX Runtime (`embedding_server_v2.py --backend onnx`)**.
+- **Rationale:** All mandatory gates pass identically (`1.0000000` cosine parity, zero retrieval drift across all 4 cells of the 2×2 matrix, fail-closed manifest + ORT shared-library SHA-256 verification, zero plaintext query cache). Switching the runtime (`B → C`) delivers `-72%` cold start, `-54%` sequential p50, `-48%` `c=4` p95, `0` overload `503`s at `c=8`, `82.1 ms` mixed-contention p95, and `+50%` background throughput. Switching the language (`C → D`, Rust) yields only `-2.1 ms` on `c=4` p95 and `-60 MB` peak RSS (`7.2%`, since `470 MB` FP32 ONNX weights + ORT arena dominate RAM in both runtimes) while regressing slightly on mixed-contention p95 (`84.1 vs 82.1 ms`) and background throughput (`15.06 vs 15.84 p/s`) and adding a dual-language toolchain/MSRV/CI burden. Rust migration remains **deferred (`NO_GO`)** until hosted scale demonstrates an unmet SLO or cost ceiling (`S01`, `S03`, `S10`).

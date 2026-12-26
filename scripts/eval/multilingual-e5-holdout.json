@@ -1,0 +1,290 @@
+{
+  "schema": "getstudy-multilingual-e5-holdout-v1",
+  "embedding_space": "multilingual-e5-small:v1:384",
+  "description": "Blind multilingual FR/AR/EN/math/OCR holdout corpus with hard negatives, cross-subject ambiguity, and >512-token truncation witness (H04, H15, S06).",
+  "passages": [
+    {
+      "id": "an-cauchy-p1",
+      "subject": "Analyse",
+      "page": 1,
+      "lang": "fr",
+      "text": "Théorème de Cauchy dans R : une suite réelle (u_n) converge si et seulement si elle est de Cauchy, c'est-à-dire ∀ε>0, ∃N∈N tel que ∀p,q≥N, |u_p - u_q| < ε. Cette propriété traduit la complétude de R."
+    },
+    {
+      "id": "an-dalembert-p2",
+      "subject": "Analyse",
+      "page": 2,
+      "lang": "fr",
+      "text": "Règle de d'Alembert pour une série numérique à termes strictement positifs Σ u_n : si u_{n+1}/u_n → L < 1 la série converge ; si L > 1 elle diverge ; si L = 1 le critère ne permet pas de conclure."
+    },
+    {
+      "id": "an-rolle-p3",
+      "subject": "Analyse",
+      "page": 3,
+      "lang": "fr",
+      "text": "Théorème des accroissements finis et de Rolle : si f est continue sur [a,b], dérivable sur ]a,b[ et f(a)=f(b), alors il existe c∈]a,b[ tel que f'(c)=0. Plus généralement f(b)-f(a) = f'(c)(b-a)."
+    },
+    {
+      "id": "an-taylor-p4",
+      "subject": "Analyse",
+      "page": 4,
+      "lang": "fr",
+      "text": "Formule de Taylor-Young à l'ordre n au voisinage de 0 : f(x) = Σ_{k=0}^{n} (f^{(k)}(0)/k!) x^k + o(x^n). Utile pour calculer des limites indéterminées et des équivalents locaux."
+    },
+    {
+      "id": "an-ocr-riemann-p5",
+      "subject": "Analyse",
+      "page": 5,
+      "lang": "fr-ocr",
+      "text": "Integra1e de Riemann et critere de convergence des series de Riemann : la serie sum 1/n^a1pha converge ssi alpha > 1. Attention a 1a c0mparaison serie-integra1e pour les fonctions decroissantes positives."
+    },
+    {
+      "id": "alg-rank-nullity-p1",
+      "subject": "Algèbre",
+      "page": 1,
+      "lang": "fr",
+      "text": "Théorème du rang : pour toute application linéaire f : E → F où E est de dimension finie, dim(E) = dim(Ker f) + rg(f). En particulier, si dim(E)=dim(F), f est injective ssi elle est surjective."
+    },
+    {
+      "id": "alg-diag-p2",
+      "subject": "Algèbre",
+      "page": 2,
+      "lang": "fr",
+      "text": "Diagonalisation d'un endomorphisme : une matrice carrée A∈M_n(K) est diagonalisable si et seulement si son polynôme caractéristique est scindé sur K et la multiplicité géométrique de chaque valeur propre égale sa multiplicité algébrique."
+    },
+    {
+      "id": "alg-gram-schmidt-p3",
+      "subject": "Algèbre",
+      "page": 3,
+      "lang": "fr",
+      "text": "Procédé d'orthonormalisation de Gram-Schmidt : à partir d'une base libre (e_1,...,e_n) d'un espace euclidien, on construit récursivement une base orthonormée en soustrayant les projections orthogonales."
+    },
+    {
+      "id": "alg-gauss-pivot-p4",
+      "subject": "Algèbre",
+      "page": 4,
+      "lang": "fr",
+      "text": "Méthode du pivot de Gauss pour résoudre un système linéaire AX = B : on effectue des opérations élémentaires sur les lignes (échange, dilatation non nulle, transvection) pour obtenir une matrice échelonnée réduite."
+    },
+    {
+      "id": "alg-cayley-p5",
+      "subject": "Algèbre",
+      "page": 5,
+      "lang": "en",
+      "text": "Cayley-Hamilton theorem: every square matrix A over a commutative ring satisfies its own characteristic polynomial χ_A(A) = 0, allowing powers A^k and A^{-1} to be expressed as polynomials in A of degree at most n-1."
+    },
+    {
+      "id": "phy-gauss-elec-p1",
+      "subject": "Physique",
+      "page": 1,
+      "lang": "fr",
+      "text": "Théorème de Gauss en électrostatique : le flux du champ électrique E à travers une surface fermée S vaut Q_int / ε_0. On choisit une surface de Gauss respectant les symétries et invariances du champ."
+    },
+    {
+      "id": "phy-maxwell-p2",
+      "subject": "Physique",
+      "page": 2,
+      "lang": "fr",
+      "text": "Équations de Maxwell dans le vide : div(E) = ρ/ε_0, div(B) = 0, rot(E) = -∂B/∂t (Faraday), rot(B) = μ_0 j + μ_0 ε_0 ∂E/∂t (Ampère-Maxwell avec courant de déplacement)."
+    },
+    {
+      "id": "phy-thermo-p3",
+      "subject": "Physique",
+      "page": 3,
+      "lang": "fr",
+      "text": "Premier et deuxième principes de la thermodynamique : ΔU = W + Q pour un système fermé, et ΔS = S_ech + S_cree avec S_cree ≥ 0. Pour une transformation réversible adiabatique d'un gaz parfait, PV^γ = constante (loi de Laplace)."
+    },
+    {
+      "id": "phy-arabic-optics-p4",
+      "subject": "Physique",
+      "page": 4,
+      "lang": "ar",
+      "text": "قَانُونُ سْنِيل-دِيكَارْت لِلِانْكِسَارِ الضَّوْئِيِّ: n1 * sin(i1) = n2 * sin(i2). عِنْدَ انْتِقَالِ شُعَاعٍ ضَوْئِيٍّ مِنْ وَسَطٍ أَكْثَرَ كَثَافَةً إِلَى وَسَطٍ أَقَلَّ كَثَافَةً بِزَاوِيَةٍ أَكْبَرَ مِنَ الزَّاوِيَةِ الْحَرِجَةِ يَحْدُثُ انْعِكَاسٌ كُلِّيٌّ دَاخِلِيٌّ."
+    },
+    {
+      "id": "phy-ocr-rlc-p5",
+      "subject": "Physique",
+      "page": 5,
+      "lang": "fr-ocr",
+      "text": "Circuit R1C serie en regime sinus0ida1 : 1a pulsation de resonnance vaut omega_0 = 1 / sqrt(L*C) et le facteur de qua1ite Q = (1/R)*sqrt(L/C). A 1a resonance d'intensite, l'impedance est minimale et purement resistive."
+    },
+    {
+      "id": "info-dijkstra-p1",
+      "subject": "Informatique",
+      "page": 1,
+      "lang": "en",
+      "text": "Dijkstra's shortest-path algorithm computes single-source shortest paths in graphs with strictly non-negative edge weights in O((V + E) log V) using a binary min-heap priority queue. Negative edge weights invalidate its greedy relaxation invariant."
+    },
+    {
+      "id": "info-bellman-p2",
+      "subject": "Informatique",
+      "page": 2,
+      "lang": "en",
+      "text": "Bellman-Ford relaxes all E edges V-1 times in O(V*E) time, supports negative edge weights, and detects reachable negative-weight cycles on a V-th relaxation pass."
+    },
+    {
+      "id": "info-arabic-complexity-p3",
+      "subject": "Informatique",
+      "page": 3,
+      "lang": "ar",
+      "text": "خَوَارِزْمِيَّةُ الْفَرْزِ بِالدَّمْجِ (Merge Sort) تَعْتَمِدُ عَلَى مَبْدَأِ فَرِّقْ تَسُدْ بِتَعْقِيدٍ زَمَنِيٍّ O(n log n) فِي جَمِيعِ الْحَالَاتِ وَتَحْتَاجُ إِلَى ذَاكِرَةٍ إِضَافِيَّةٍ O(n) وَهِيَ خَوَارِزْمِيَّةٌ مُسْتَقِرَّةٌ."
+    },
+    {
+      "id": "info-sql-mvcc-p4",
+      "subject": "Informatique",
+      "page": 4,
+      "lang": "en",
+      "text": "PostgreSQL MVCC uses row visibility snapshots and tuple xmax/xmin transaction IDs so readers never block writers; VACUUM reclaims dead tuples left by updates and deletes."
+    },
+    {
+      "id": "info-bilingual-bayes-p5",
+      "subject": "Informatique",
+      "page": 5,
+      "lang": "ar-fr",
+      "text": "مبرهنة بايز (Théorème de Bayes) في الاحتمالات الشرطية: P(A|B) = P(B|A) * P(A) / P(B). تستخدم لتحديث الاحتمال البعدي انطلاقاً من الاحتمال القبلي والبيانات المرصودة."
+    }
+  ],
+  "queries": [
+    {
+      "id": "q-fr-paraphrase-cauchy",
+      "category": "fr_paraphrase",
+      "expected_id": "an-cauchy-p1",
+      "hard_negative_ids": ["an-dalembert-p2", "an-ocr-riemann-p5"],
+      "text": "Comment caractériser la convergence d'une suite réelle sans connaître sa limite grâce à la complétude de R ?"
+    },
+    {
+      "id": "q-fr-paraphrase-dalembert",
+      "category": "fr_paraphrase",
+      "expected_id": "an-dalembert-p2",
+      "hard_negative_ids": ["an-cauchy-p1", "an-ocr-riemann-p5"],
+      "text": "Quand le quotient de deux termes consécutifs d'une série positive permet-il de conclure qu'elle converge ?"
+    },
+    {
+      "id": "q-fr-rolle",
+      "category": "fr_paraphrase",
+      "expected_id": "an-rolle-p3",
+      "hard_negative_ids": ["an-taylor-p4"],
+      "text": "Condition pour qu'une dérivée s'annule en un point intérieur quand la fonction prend la même valeur aux bornes"
+    },
+    {
+      "id": "q-fr-taylor-latex",
+      "category": "math_latex",
+      "expected_id": "an-taylor-p4",
+      "hard_negative_ids": ["an-rolle-p3"],
+      "text": "Développement limité $f(x) = \\sum_{k=0}^n \\frac{f^{(k)}(0)}{k!} x^k + o(x^n)$ autour de zéro"
+    },
+    {
+      "id": "q-ocr-riemann",
+      "category": "ocr_noisy",
+      "expected_id": "an-ocr-riemann-p5",
+      "hard_negative_ids": ["an-dalembert-p2"],
+      "text": "Pour quelle valeur du paramètre alpha la série harmonique généralisée 1/n^alpha est-elle convergente ?"
+    },
+    {
+      "id": "q-fr-rank-nullity",
+      "category": "fr_paraphrase",
+      "expected_id": "alg-rank-nullity-p1",
+      "hard_negative_ids": ["alg-diag-p2"],
+      "text": "Relation entre dimension du noyau, rang d'une application linéaire et dimension de l'espace de départ"
+    },
+    {
+      "id": "q-fr-diag",
+      "category": "fr_paraphrase",
+      "expected_id": "alg-diag-p2",
+      "hard_negative_ids": ["alg-cayley-p5", "alg-gram-schmidt-p3"],
+      "text": "Critère sur les multiplicités algébrique et géométrique des valeurs propres pour diagonaliser une matrice"
+    },
+    {
+      "id": "q-fr-gram-schmidt",
+      "category": "fr_paraphrase",
+      "expected_id": "alg-gram-schmidt-p3",
+      "hard_negative_ids": ["alg-gauss-pivot-p4"],
+      "text": "Comment transformer une famille libre en base orthonormale dans un espace euclidien ?"
+    },
+    {
+      "id": "q-cross-gauss-linear",
+      "category": "cross_subject_ambiguity",
+      "expected_id": "alg-gauss-pivot-p4",
+      "hard_negative_ids": ["phy-gauss-elec-p1"],
+      "text": "Gauss : échelonnement de matrice et résolution d'un système linéaire AX = B"
+    },
+    {
+      "id": "q-cross-gauss-elec",
+      "category": "cross_subject_ambiguity",
+      "expected_id": "phy-gauss-elec-p1",
+      "hard_negative_ids": ["alg-gauss-pivot-p4", "phy-maxwell-p2"],
+      "text": "Gauss : flux du champ électrique à travers une surface fermée et charge intérieure"
+    },
+    {
+      "id": "q-en-cayley",
+      "category": "en_stem",
+      "expected_id": "alg-cayley-p5",
+      "hard_negative_ids": ["alg-diag-p2"],
+      "text": "How can a matrix inverse be written as a polynomial using its own characteristic polynomial?"
+    },
+    {
+      "id": "q-fr-maxwell",
+      "category": "math_latex",
+      "expected_id": "phy-maxwell-p2",
+      "hard_negative_ids": ["phy-gauss-elec-p1"],
+      "text": "Quel est le terme de courant de déplacement dans l'équation de Maxwell-Ampère $\\nabla \\times \\vec{B}$ ?"
+    },
+    {
+      "id": "q-fr-laplace-thermo",
+      "category": "fr_paraphrase",
+      "expected_id": "phy-thermo-p3",
+      "hard_negative_ids": ["phy-ocr-rlc-p5"],
+      "text": "Relation PV^gamma constante lors d'une évolution adiabatique réversible d'un gaz parfait et création d'entropie"
+    },
+    {
+      "id": "q-ar-optics",
+      "category": "arabic_diacritics",
+      "expected_id": "phy-arabic-optics-p4",
+      "hard_negative_ids": ["phy-maxwell-p2"],
+      "text": "متى يحدث الانعكاس الكلي الداخلي للضوء وما هي صيغة قانون سنيل ديكارت للانكسار؟"
+    },
+    {
+      "id": "q-ocr-rlc",
+      "category": "ocr_noisy",
+      "expected_id": "phy-ocr-rlc-p5",
+      "hard_negative_ids": ["phy-thermo-p3"],
+      "text": "Fréquence de résonance et facteur de qualité Q d'un dipôle RLC en série"
+    },
+    {
+      "id": "q-en-dijkstra-neg",
+      "category": "en_stem",
+      "expected_id": "info-dijkstra-p1",
+      "hard_negative_ids": ["info-bellman-p2"],
+      "text": "Why does Dijkstra's binary min-heap shortest path fail when edge weights are negative?"
+    },
+    {
+      "id": "q-en-bellman-cycle",
+      "category": "en_stem",
+      "expected_id": "info-bellman-p2",
+      "hard_negative_ids": ["info-dijkstra-p1"],
+      "text": "Which shortest-path algorithm detects reachable negative-weight cycles on the V-th pass?"
+    },
+    {
+      "id": "q-ar-mergesort",
+      "category": "arabic_diacritics",
+      "expected_id": "info-arabic-complexity-p3",
+      "hard_negative_ids": ["info-dijkstra-p1"],
+      "text": "ما هو التعقيد الزمني والمكاني لخوارزمية الفرز بالدمج وهل هي مستقرة؟"
+    },
+    {
+      "id": "q-bilingual-bayes",
+      "category": "code_switched_ar_fr",
+      "expected_id": "info-bilingual-bayes-p5",
+      "hard_negative_ids": ["info-sql-mvcc-p4"],
+      "text": "كيف نحسب الاحتمال البعدي باستخدام théorème de Bayes P(A|B) ؟"
+    },
+    {
+      "id": "q-long-math-truncation",
+      "category": "truncation_witness_h04",
+      "expected_id": "an-cauchy-p1",
+      "expect_truncated": true,
+      "hard_negative_ids": ["an-dalembert-p2"],
+      "text": "Soit une suite réelle (u_n) vérifiant la propriété de Cauchy dans un espace complet R. Vérifions chaque terme de la somme partielle et chaque inégalité triangulaire : |u_2 - u_1| + |u_3 - u_2| + |u_4 - u_3| + |u_5 - u_4| + |u_6 - u_5| + |u_7 - u_6| + |u_8 - u_7| + |u_9 - u_8| + |u_10 - u_9| + |u_11 - u_10| + |u_12 - u_11| + |u_13 - u_12| + |u_14 - u_13| + |u_15 - u_14| + |u_16 - u_15| + |u_17 - u_16| + |u_18 - u_17| + |u_19 - u_18| + |u_20 - u_19| + |u_21 - u_20| + |u_22 - u_21| + |u_23 - u_22| + |u_24 - u_23| + |u_25 - u_24| + |u_26 - u_25| + |u_27 - u_26| + |u_28 - u_27| + |u_29 - u_28| + |u_30 - u_29| + |u_31 - u_30| + |u_32 - u_31| + |u_33 - u_32| + |u_34 - u_33| + |u_35 - u_34| + |u_36 - u_35| + |u_37 - u_36| + |u_38 - u_37| + |u_39 - u_38| + |u_40 - u_39| + |u_41 - u_40| + |u_42 - u_41| + |u_43 - u_42| + |u_44 - u_43| + |u_45 - u_44| + |u_46 - u_45| + |u_47 - u_46| + |u_48 - u_47| + |u_49 - u_48| + |u_50 - u_49| + |u_51 - u_50| + |u_52 - u_51| + |u_53 - u_52| + |u_54 - u_53| + |u_55 - u_54| + |u_56 - u_55| + |u_57 - u_56| + |u_58 - u_57| + |u_59 - u_58| + |u_60 - u_59| + |u_61 - u_60| + |u_62 - u_61| + |u_63 - u_62| + |u_64 - u_63| + |u_65 - u_64| + |u_66 - u_65| + |u_67 - u_66| + |u_68 - u_67| + |u_69 - u_68| + |u_70 - u_69| + |u_71 - u_70| + |u_72 - u_71| + |u_73 - u_72| + |u_74 - u_73| + |u_75 - u_74| + |u_76 - u_75| + |u_77 - u_76| + |u_78 - u_77| + |u_79 - u_78| + |u_80 - u_79| + |u_81 - u_80| + |u_82 - u_81| + |u_83 - u_82| + |u_84 - u_83| + |u_85 - u_84| + |u_86 - u_85| + |u_87 - u_86| + |u_88 - u_87| + |u_89 - u_88| + |u_90 - u_89| + |u_91 - u_90| + |u_92 - u_91| + |u_93 - u_92| + |u_94 - u_93| + |u_95 - u_94| + |u_96 - u_95| + |u_97 - u_96| + |u_98 - u_97| + |u_99 - u_98| + |u_100 - u_99| < epsilon pour montrer la convergence de Cauchy."
+    }
+  ]
+}
