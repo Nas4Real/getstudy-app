@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { AdminLayoutVariant } from './AdminMetricStrip';
 
 export type VariantChoice = 1 | 2 | 3;
@@ -251,20 +251,33 @@ export function AdminVariantProvider({ children }: { readonly children: ReactNod
 
   const legacyLayoutVariant: AdminLayoutVariant = 'editorial';
 
+  const contextValue = useMemo<AdminVariantContextValue>(
+    () => ({
+      prefs,
+      setSlotVariant,
+      setSidebarVariant,
+      setFontFamily,
+      setActiveTabStyle,
+      setAllVariants,
+      getPageVariant,
+      setPageVariant,
+      legacyLayoutVariant,
+    }),
+    [
+      prefs,
+      setSlotVariant,
+      setSidebarVariant,
+      setFontFamily,
+      setActiveTabStyle,
+      setAllVariants,
+      getPageVariant,
+      setPageVariant,
+      legacyLayoutVariant,
+    ],
+  );
+
   return (
-    <AdminVariantContext.Provider
-      value={{
-        prefs,
-        setSlotVariant,
-        setSidebarVariant,
-        setFontFamily,
-        setActiveTabStyle,
-        setAllVariants,
-        getPageVariant,
-        setPageVariant,
-        legacyLayoutVariant,
-      }}
-    >
+    <AdminVariantContext.Provider value={contextValue}>
       {children}
     </AdminVariantContext.Provider>
   );

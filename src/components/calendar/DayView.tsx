@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, Calendar, Plus, X } from 'lucide-react';
 import type { SessionData } from '../../types';
 import { RichMathText } from '../common/LatexMath';
@@ -43,20 +43,45 @@ const formatGap = (mins: number): string => {
   return `${m}m break`;
 };
 
+function loadDayNotes(storageKey: string): DayNoteItem[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
+    return Array.isArray(saved)
+      ? saved.filter((note) => typeof note?.text === 'string' && typeof note.id === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export const DayView: React.FC<DayViewProps> = ({ date, sessions, nextExam, onSelectSession, onOpenNewSession }) => {
   const { user, notify } = useWorkspace();
   const storageKey = 'getstudy:reminders:' + user.id + ':' + date;
-  const [notes, setNotes] = useState<DayNoteItem[]>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
-      return Array.isArray(saved) ? saved.filter(note => typeof note?.text === 'string' && typeof note.id === 'string') : [];
-    } catch { return []; }
-  });
+  const [notesState, setNotesState] = useState<{ key: string; items: DayNoteItem[] }>(() => ({
+    key: storageKey,
+    items: loadDayNotes(storageKey),
+  }));
   const [draftNote, setDraftNote] = useState('');
+
+  useEffect(() => {
+    if (notesState.key === storageKey) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      setNotesState({ key: storageKey, items: loadDayNotes(storageKey) });
+      setDraftNote('');
+    });
+    return () => {
+      active = false;
+    };
+  }, [storageKey, notesState.key]);
+
+  const notes = notesState.key === storageKey ? notesState.items : [];
+
   function saveNotes(next: DayNoteItem[]) {
     try {
       localStorage.setItem(storageKey, JSON.stringify(next));
-      setNotes(next);
+      setNotesState({ key: storageKey, items: next });
       setDraftNote('');
     } catch { notify('Could not save reminders in this browser.'); }
   }

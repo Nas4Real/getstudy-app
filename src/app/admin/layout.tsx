@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
 import { notFound } from 'next/navigation';
-import { loadAdminDashboardData } from '@/lib/admin/loadAdminDashboardData';
+import { loadAdminCoreOverview } from '@/lib/admin/loadAdminDashboardData';
 import { AdminWorkspaceShell } from '@/components/admin/AdminWorkspaceShell';
 
 export const dynamic = 'force-dynamic';
 
 export default async function AdminRootLayout({ children }: { readonly children: ReactNode }) {
-  const initial = await loadAdminDashboardData();
+  const initial = await loadAdminCoreOverview();
   if (!initial) {
     notFound();
   }

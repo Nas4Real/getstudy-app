@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { browserSupabase } from '@/lib/supabase/client';
 import { workspaceCache } from '@/lib/workspace/cache';
@@ -174,7 +174,7 @@ export function useNotifications({
     };
   }, [emptyPage]);
 
-  async function perform(action: () => Promise<void>) {
+  const perform = useCallback(async (action: () => Promise<void>) => {
     if (working.current) return;
     working.current = true;
     setBusy(true);
@@ -187,9 +187,9 @@ export function useNotifications({
       working.current = false;
       setBusy(false);
     }
-  }
+  }, []);
 
-  function update(item: NotificationItem, values: { is_read?: boolean; dismissed?: boolean }) {
+  const update = useCallback((item: NotificationItem, values: { is_read?: boolean; dismissed?: boolean }) => {
     return perform(async () => {
       const client = browserSupabase();
       check(
@@ -202,9 +202,9 @@ export function useNotifications({
       );
       refresh();
     });
-  }
+  }, [perform, ownerId, refresh]);
 
-  function open(item: NotificationItem) {
+  const open = useCallback((item: NotificationItem) => {
     return perform(async () => {
       const row = feed?.rows.find(({ id }) => id === item.id);
       if (!row) return;
@@ -228,46 +228,45 @@ export function useNotifications({
       setOpenAnchor('none');
       refresh();
     });
-  }
+  }, [perform, feed, zone, ownerId, router, refresh]);
 
-  return {
-    openAnchor,
-    visible,
-    setVisible,
-    toggleAnchor,
-    close,
-    search,
-    setSearch,
-    filter,
-    page,
-    busy,
-    loading,
-    open,
-    items: (feed?.rows ?? []).map((row) =>
-      notificationItem(row, subjects.find(({ id }) => id === row.subject_id)?.name, zone),
-    ),
-    unreadCount: count.value?.count ?? 0,
-    counts: count.value?.counts ?? { all: 0, unread: 0, announcement: 0, exam: 0, task: 0 },
-    error:
-      actionError ||
-      (count.error || list.error
-        ? 'Could not load notifications. Try again.'
-        : ready && count.value?.generationFailed
-          ? 'Could not refresh reminders. Try again.'
-          : ''),
-    retry: () => {
-      setActionError('');
-      refresh();
-    },
-    hasNext: feed?.hasNext ?? false,
-    setPage,
-    changeFilter: (value: NotificationFilter) => {
-      setFilter(value);
-      setPage(0);
-    },
-    toggle: (item: NotificationItem) => update(item, { is_read: !item.read }),
-    dismiss: (item: NotificationItem) => update(item, { dismissed: true }),
-    markAll: () =>
+  const items = useMemo(
+    () =>
+      (feed?.rows ?? []).map((row) =>
+        notificationItem(row, subjects.find(({ id }) => id === row.subject_id)?.name, zone),
+      ),
+    [feed, subjects, zone],
+  );
+
+  const counts = useMemo(
+    () => count.value?.counts ?? { all: 0, unread: 0, announcement: 0, exam: 0, task: 0 },
+    [count.value?.counts],
+  );
+
+  const unreadCount = count.value?.count ?? 0;
+  const error =
+    actionError ||
+    (count.error || list.error
+      ? 'Could not load notifications. Try again.'
+      : ready && count.value?.generationFailed
+        ? 'Could not refresh reminders. Try again.'
+        : '');
+  const hasNext = feed?.hasNext ?? false;
+
+  const retry = useCallback(() => {
+    setActionError('');
+    refresh();
+  }, [refresh]);
+
+  const changeFilter = useCallback((value: NotificationFilter) => {
+    setFilter(value);
+    setPage(0);
+  }, []);
+
+  const toggle = useCallback((item: NotificationItem) => update(item, { is_read: !item.read }), [update]);
+  const dismiss = useCallback((item: NotificationItem) => update(item, { dismissed: true }), [update]);
+  const markAll = useCallback(
+    () =>
       perform(async () => {
         check(
           await browserSupabase()
@@ -280,7 +279,56 @@ export function useNotifications({
         setPage(0);
         refresh();
       }),
-  };
+    [perform, ownerId, refresh],
+  );
+
+  return useMemo(() => ({
+    openAnchor,
+    visible,
+    setVisible,
+    toggleAnchor,
+    close,
+    search,
+    setSearch,
+    filter,
+    page,
+    busy,
+    loading,
+    open,
+    items,
+    unreadCount,
+    counts,
+    error,
+    retry,
+    hasNext,
+    setPage,
+    changeFilter,
+    toggle,
+    dismiss,
+    markAll,
+  }), [
+    openAnchor,
+    visible,
+    setVisible,
+    toggleAnchor,
+    close,
+    search,
+    filter,
+    page,
+    busy,
+    loading,
+    open,
+    items,
+    unreadCount,
+    counts,
+    error,
+    retry,
+    hasNext,
+    changeFilter,
+    toggle,
+    dismiss,
+    markAll,
+  ]);
 }
 
 export type NotificationFeed = ReturnType<typeof useNotifications>;

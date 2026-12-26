@@ -1,7 +1,13 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import {
+  computeFloatingMenuGeometry,
+  normalizePortaledMenuClassName,
+  type FloatingMenuStyle,
+} from './obsidianSelectGeometry';
 import { FOCUS_RING } from './uiTokens';
 
 export interface ObsidianSelectOption<T extends string = string> {
@@ -21,6 +27,7 @@ export interface ObsidianSelectProps<T extends string = string> {
   readonly placement?: 'top' | 'bottom';
   readonly align?: 'left' | 'right';
   readonly title?: string;
+  readonly matchTriggerWidth?: boolean;
   readonly className?: string;
   readonly triggerClassName?: string;
   readonly menuClassName?: string;
@@ -28,8 +35,8 @@ export interface ObsidianSelectProps<T extends string = string> {
 
 /**
  * Reusable accessible obsidian listbox dropdown.
- * Replaces native <select> elements to ensure consistent vertical centering,
- * custom obsidian surfaces across OSes, and full WCAG 2.1 AA keyboard navigation.
+ * Portals to `closest('dialog') ?? document.body` with fixed positioning so it is never
+ * clipped inside scrollable drawers or modals while staying in native <dialog> top-layer.
  */
 export function ObsidianSelect<T extends string = string>({
   id,
@@ -42,16 +49,23 @@ export function ObsidianSelect<T extends string = string>({
   placement = 'bottom',
   align = 'left',
   title,
+  matchTriggerWidth = false,
   className = '',
   triggerClassName = '',
   menuClassName = '',
 }: ObsidianSelectProps<T>) {
+  const { className: safeMenuClassName, wantsTriggerWidth } =
+    normalizePortaledMenuClassName(menuClassName);
+  const shouldMatchTriggerWidth = matchTriggerWidth || wantsTriggerWidth;
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(() =>
     Math.max(0, options.findIndex((opt) => opt.value === value)),
   );
+  const [menuStyle, setMenuStyle] = useState<FloatingMenuStyle | null>(null);
+  const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const listboxId = useId();
   const valueId = useId();
@@ -67,12 +81,55 @@ export function ObsidianSelect<T extends string = string>({
     optionRefs.current.length = options.length;
   }, [options.length]);
 
+  const updateMenuPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger || typeof window === 'undefined') return;
+    const rect = trigger.getBoundingClientRect();
+    setMenuStyle(
+      computeFloatingMenuGeometry({
+        rect,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        placement,
+        align,
+        matchTriggerWidth: shouldMatchTriggerWidth,
+      }),
+    );
+  }, [placement, align, shouldMatchTriggerWidth]);
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const trigger = triggerRef.current;
+    const host = trigger?.closest('dialog') ?? document.body;
+    setPortalTarget(host instanceof HTMLElement ? host : document.body);
+    updateMenuPosition();
+
+    let rafId: number | null = null;
+    const scheduleReposition = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        updateMenuPosition();
+      });
+    };
+
+    window.addEventListener('resize', scheduleReposition, { passive: true });
+    window.addEventListener('scroll', scheduleReposition, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener('resize', scheduleReposition);
+      window.removeEventListener('scroll', scheduleReposition, { capture: true });
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [isOpen, updateMenuPosition]);
+
   useEffect(() => {
     if (!isOpen) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (containerRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing) {
@@ -92,10 +149,10 @@ export function ObsidianSelect<T extends string = string>({
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !portalTarget) return;
     const btn = optionRefs.current[clampedActiveIndex];
     btn?.focus();
-  }, [isOpen, clampedActiveIndex]);
+  }, [isOpen, portalTarget, clampedActiveIndex]);
 
   function openMenu(initialIdx: number) {
     if (disabled || options.length === 0) return;
@@ -140,11 +197,6 @@ export function ObsidianSelect<T extends string = string>({
     }
   }
 
-  const menuPositionClass =
-    placement === 'top' ? 'bottom-full mb-2' : 'top-full mt-2';
-  const menuAlignClass =
-    align === 'right' ? 'right-0' : 'left-0';
-
   const triggerAriaLabelledBy = ariaLabelledBy ? `${ariaLabelledBy} ${valueId}` : undefined;
   const triggerAriaLabel = ariaLabelledBy
     ? undefined
@@ -153,6 +205,53 @@ export function ObsidianSelect<T extends string = string>({
         ? `${ariaLabel}: ${selectedText}`
         : ariaLabel
       : undefined;
+
+  const menuElement = isOpen && portalTarget && menuStyle ? (
+    <div
+      ref={menuRef}
+      id={listboxId}
+      role="listbox"
+      aria-labelledby={ariaLabelledBy}
+      aria-label={ariaLabelledBy ? undefined : (ariaLabel ?? 'Options')}
+      style={{
+        position: 'fixed',
+        top: menuStyle.top,
+        bottom: menuStyle.bottom,
+        left: menuStyle.left,
+        right: menuStyle.right,
+        width: menuStyle.width,
+        minWidth: menuStyle.minWidth,
+        maxWidth: menuStyle.maxWidth,
+      }}
+      className={`z-[140] max-h-60 overflow-y-auto overscroll-contain rounded-xl border border-white/[0.14] bg-[#060609] p-1 shadow-[0_14px_36px_rgba(0,0,0,0.85)] ${safeMenuClassName}`}
+    >
+      {options.map((opt, idx) => {
+        const isSelected = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            ref={(el) => {
+              optionRefs.current[idx] = el;
+            }}
+            type="button"
+            role="option"
+            tabIndex={idx === clampedActiveIndex ? 0 : -1}
+            aria-selected={isSelected}
+            onClick={() => selectValue(opt.value)}
+            onKeyDown={(e) => handleOptionKeyDown(e, idx)}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13.5px] font-semibold text-left transition-colors cursor-pointer ${FOCUS_RING} ${
+              isSelected
+                ? 'bg-white/[0.10] text-white'
+                : 'text-zinc-300 hover:text-white hover:bg-white/[0.05]'
+            }`}
+          >
+            <span className="truncate">{opt.label}</span>
+            {isSelected && <Check className="w-3.5 h-3.5 text-white shrink-0" aria-hidden="true" />}
+          </button>
+        );
+      })}
+    </div>
+  ) : null;
 
   return (
     <div ref={containerRef} className={`relative ${className}`}>
@@ -180,41 +279,7 @@ export function ObsidianSelect<T extends string = string>({
         />
       </button>
 
-      {isOpen && (
-        <div
-          id={listboxId}
-          role="listbox"
-          aria-labelledby={ariaLabelledBy}
-          aria-label={ariaLabelledBy ? undefined : (ariaLabel ?? 'Options')}
-          className={`absolute ${menuPositionClass} ${menuAlignClass} z-50 max-h-60 overflow-y-auto overscroll-contain rounded-xl border border-white/[0.14] bg-[#060609] p-1 shadow-[0_14px_36px_rgba(0,0,0,0.85)] ${menuClassName}`}
-        >
-          {options.map((opt, idx) => {
-            const isSelected = opt.value === value;
-            return (
-              <button
-                key={opt.value}
-                ref={(el) => {
-                  optionRefs.current[idx] = el;
-                }}
-                type="button"
-                role="option"
-                tabIndex={idx === clampedActiveIndex ? 0 : -1}
-                aria-selected={isSelected}
-                onClick={() => selectValue(opt.value)}
-                onKeyDown={(e) => handleOptionKeyDown(e, idx)}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13.5px] font-semibold text-left transition-colors cursor-pointer ${FOCUS_RING} ${
-                  isSelected
-                    ? 'bg-white/[0.10] text-white'
-                    : 'text-zinc-300 hover:text-white hover:bg-white/[0.05]'
-                }`}
-              >
-                <span className="truncate">{opt.label}</span>
-                {isSelected && <Check className="w-3.5 h-3.5 text-white shrink-0" aria-hidden="true" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {menuElement && portalTarget ? createPortal(menuElement, portalTarget) : null}
     </div>
   );
 }

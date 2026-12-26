@@ -1,5 +1,5 @@
 import { notFound } from 'next/navigation';
-import { loadAdminDashboardData } from '@/lib/admin/loadAdminDashboardData';
+import { loadAdminCoreOverview } from '@/lib/admin/loadAdminDashboardData';
 import { AdminUsersSection, type UsersSectionTab } from '@/components/admin/AdminUsersSection';
 
 export const dynamic = 'force-dynamic';
@@ -9,7 +9,7 @@ export default async function AdminUsersPage({
 }: {
   readonly searchParams: Promise<{ readonly tab?: string }>;
 }) {
-  const [initial, params] = await Promise.all([loadAdminDashboardData(), searchParams]);
+  const [initial, params] = await Promise.all([loadAdminCoreOverview(), searchParams]);
   if (!initial) notFound();
 
   const initialTab: UsersSectionTab =

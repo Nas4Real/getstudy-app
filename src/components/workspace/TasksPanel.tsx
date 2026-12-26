@@ -1,6 +1,6 @@
 'use client';
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { TasksView, type TaskFilter } from '@/components/tasks/TasksView';
 import { browserSupabase } from '@/lib/supabase/client';
@@ -52,7 +52,10 @@ export function TasksPanel({
   useEffect(() => {
     if (initial.value) setPendingTasks(initial.value.pendingCount);
   }, [initial.value, setPendingTasks]);
-  const currentExtras = extra.filter((page) => page.filter === filter);
+  const currentExtras = useMemo(
+    () => extra.filter((page) => page.filter === filter),
+    [extra, filter],
+  );
   const lastPage = currentExtras.at(-1) ?? initial.value;
 
   useEffect(() => {
@@ -70,27 +73,32 @@ export function TasksPanel({
     return () => { active = false; };
   }, [initialTask, subjects]);
 
-  async function perform(operation: () => Promise<void>) {
+  const perform = useCallback(async (operation: () => Promise<void>) => {
     setError('');
     try { await operation(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not update the task.'); }
-  }
+  }, []);
 
-  function reload() {
+  const refreshInitial = initial.refresh;
+  const reload = useCallback(() => {
     pageRevision.current += 1;
     setExtra([]);
     invalidateCache(['tasks:', 'dashboard:']);
-    initial.refresh();
+    refreshInitial();
     refreshReminders();
-  }
+  }, [invalidateCache, refreshInitial, refreshReminders]);
 
-  async function toggle(task: TaskData) {
+  const toggle = useCallback(async (task: TaskData) => {
     if (!task.id) return;
     await setTaskCompleted(browserSupabase(), task.id, !task.completed);
-    if (selected?.id === task.id) setSelected({ ...selected, id: task.id, completed: !task.completed });
+    setSelected((current) =>
+      current && current.id === task.id
+        ? { ...current, id: task.id, completed: !task.completed }
+        : current,
+    );
     reload();
-  }
+  }, [reload]);
 
-  function open(task: TaskData, editing: boolean) {
+  const open = useCallback((task: TaskData, editing: boolean) => {
     const id = task.id;
     if (!id) return;
     void perform(async () => {
@@ -98,9 +106,9 @@ export function TasksPanel({
       if (editing) setTaskEditor({ task: full });
       else setSelected(full);
     });
-  }
+  }, [perform, subjects]);
 
-  function loadMore() {
+  const loadMore = useCallback(() => {
     if (!lastPage?.nextCursor || lastPage.filter !== filter || loadingMore) return;
     const cursor = lastPage.nextCursor;
     const revision = pageRevision.current;
@@ -112,36 +120,46 @@ export function TasksPanel({
       }
       finally { setLoadingMore(false); }
     });
-  }
+  }, [lastPage, filter, loadingMore, perform]);
 
-  const rows = initial.value
-    ? [...initial.value.items, ...currentExtras.flatMap((page) => page.items)]
-    : [];
-  const unique = Array.from(new Map(rows.map((row) => [row.id, row])).values())
-    .filter((row) => filter === 'all' || row.completed === (filter === 'completed'));
+  const mappedTasks = useMemo(() => {
+    if (!initial.value) return [];
+    const rows = [...initial.value.items, ...currentExtras.flatMap((page) => page.items)];
+    return Array.from(new Map(rows.map((row) => [row.id, row])).values())
+      .filter((row) => filter === 'all' || row.completed === (filter === 'completed'))
+      .map((row) => toTask(row, subjects));
+  }, [initial.value, currentExtras, filter, subjects]);
+
+  const handleFilter = useCallback((value: TaskFilter) => {
+    pageRevision.current += 1;
+    setExtra([]);
+    const url = new URL(window.location.href);
+    url.searchParams.set('filter', value);
+    window.history.replaceState(null, '', url.pathname + url.search);
+  }, []);
+
+  const handleOpenNewTask = useCallback(() => setTaskEditor({}), []);
+  const handleSelectTask = useCallback((task: TaskData) => open(task, false), [open]);
+  const handleToggleTask = useCallback(async (task: TaskData) => {
+    setError('');
+    try { await toggle(task); } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not update the task.');
+      throw cause;
+    }
+  }, [toggle]);
+  const handleEditTask = useCallback((task: TaskData) => open(task, true), [open]);
+  const handleDeleteTask = useCallback((task: TaskData) => { setError(''); setDeleting(task); }, []);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {(error || initial.error) && <p role="alert" className="px-4 py-2 text-sm text-rose-300">{error || initial.error} <button className="underline" type="button" onClick={() => { setError(''); reload(); }}>Retry</button></p>}
       {!initial.value && initial.pending && <p role="status" className="p-6 text-sm text-zinc-400">Loading tasks…</p>}
-      {initial.value && <TasksView tasks={unique.map((row) => toTask(row, subjects))}
+      {initial.value && <TasksView tasks={mappedTasks}
         workspaceDate={initial.value.workspaceDate} pendingCount={initial.value.pendingCount} completedCount={initial.value.completedCount}
-        filter={filter} onFilter={(value) => {
-          pageRevision.current += 1;
-          setExtra([]);
-          const url = new URL(window.location.href);
-          url.searchParams.set('filter', value);
-          window.history.replaceState(null, '', url.pathname + url.search);
-        }}
-        onOpenNewTask={() => setTaskEditor({})}
-        onSelectTask={(task) => open(task, false)} onToggleTask={async (task) => {
-          setError('');
-          try { await toggle(task); } catch (cause) {
-            setError(cause instanceof Error ? cause.message : 'Could not update the task.');
-            throw cause;
-          }
-        }}
-        onEditTask={(task) => open(task, true)} onDeleteTask={(task) => { setError(''); setDeleting(task); }}
+        filter={filter} onFilter={handleFilter}
+        onOpenNewTask={handleOpenNewTask}
+        onSelectTask={handleSelectTask} onToggleTask={handleToggleTask}
+        onEditTask={handleEditTask} onDeleteTask={handleDeleteTask}
         onLoadMore={lastPage?.nextCursor && lastPage.filter === filter && !loadingMore && !initial.pending ? loadMore : undefined} />}
       <Suspense fallback={null}>
         {taskEditor && initial.value && <NewTaskModal isOpen task={taskEditor.task} subjects={subjects} initialDate={initial.value.workspaceDate}

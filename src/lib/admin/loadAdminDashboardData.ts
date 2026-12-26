@@ -14,6 +14,12 @@ export interface AdminActorProfile {
   readonly fullName: string;
 }
 
+export interface AdminCoreOverviewData {
+  readonly actor: AdminActorProfile;
+  readonly overview: AdminOverviewPayload;
+  readonly studioEnv: 'local' | 'staging' | 'production';
+}
+
 export interface AdminDashboardInitialData {
   readonly actor: AdminActorProfile;
   readonly overview: AdminOverviewPayload;
@@ -36,7 +42,7 @@ export function resolveAdminEnvironment(): 'local' | 'staging' | 'production' | 
   return 'local';
 }
 
-export const loadAdminDashboardData = cache(async (): Promise<AdminDashboardInitialData | null> => {
+const loadAdminCoreWithClient = cache(async () => {
   try {
     const supabase = await serverSupabase(AbortSignal.timeout(4000));
     const { data: authData, error: authError } = await supabase.auth.getUser();
@@ -44,20 +50,76 @@ export const loadAdminDashboardData = cache(async (): Promise<AdminDashboardInit
 
     const studioEnv = resolveAdminEnvironment();
     if (!studioEnv) return null;
-    const [overviewRes, revisionsRes, analyticsRes] = await Promise.all([
-      supabase.rpc('course_ai_admin_overview', { p_environment: studioEnv }),
-      supabase.rpc('course_ai_admin_list_revisions', { p_environment: studioEnv, p_limit: 50 }),
-      supabase.rpc('course_ai_admin_get_analytics_summary', {}),
-    ]);
 
+    const overviewRes = await supabase.rpc('course_ai_admin_overview', { p_environment: studioEnv });
     const overviewData = overviewRes.data;
-    const revisionsData = revisionsRes.data;
     if (
       overviewRes.error ||
       !overviewData ||
       typeof overviewData !== 'object' ||
       Array.isArray(overviewData) ||
-      'error' in overviewData ||
+      'error' in overviewData
+    ) {
+      return null;
+    }
+
+    const overview = overviewData as unknown as AdminOverviewPayload;
+    const metaName =
+      typeof authData.user.user_metadata?.full_name === 'string' && authData.user.user_metadata.full_name.trim()
+        ? authData.user.user_metadata.full_name.trim()
+        : (authData.user.email ?? 'Admin').split('@')[0];
+
+    return {
+      supabase,
+      studioEnv,
+      actor: {
+        id: authData.user.id,
+        email: authData.user.email ?? 'admin@getstudy.app',
+        fullName: metaName,
+      },
+      overview,
+    };
+  } catch {
+    return null;
+  }
+});
+
+/**
+ * Auth-first lightweight admin core loader (auth + single overview RPC).
+ * Used by admin layout and overview-only admin routes so they skip unused
+ * revisions, analytics summary, and uncertain-attempt RPCs.
+ */
+export const loadAdminCoreOverview = cache(async (): Promise<AdminCoreOverviewData | null> => {
+  const core = await loadAdminCoreWithClient();
+  if (!core) return null;
+  return {
+    actor: core.actor,
+    overview: core.overview,
+    studioEnv: core.studioEnv,
+  };
+});
+
+/**
+ * Full admin dashboard loader composed on top of the cached `loadAdminCoreWithClient()`
+ * so `course_ai_admin_overview` executes at most once per request across layout + page.
+ */
+export const loadAdminDashboardData = cache(async (): Promise<AdminDashboardInitialData | null> => {
+  try {
+    const core = await loadAdminCoreWithClient();
+    if (!core) return null;
+
+    const { supabase, studioEnv, actor, overview } = core;
+    const canReconcile = canRolePerform(overview.actorRole, 'ai.reconcile');
+    const [revisionsRes, analyticsRes, recRes] = await Promise.all([
+      supabase.rpc('course_ai_admin_list_revisions', { p_environment: studioEnv, p_limit: 50 }),
+      supabase.rpc('course_ai_admin_get_analytics_summary', {}),
+      canReconcile
+        ? supabase.rpc('course_ai_admin_list_uncertain_attempts', { p_limit: 50 })
+        : Promise.resolve({ data: null, error: null }),
+    ]);
+
+    const revisionsData = revisionsRes.data;
+    if (
       revisionsRes.error ||
       !revisionsData ||
       typeof revisionsData !== 'object' ||
@@ -67,23 +129,19 @@ export const loadAdminDashboardData = cache(async (): Promise<AdminDashboardInit
       return null;
     }
 
-    const overview = overviewData as unknown as AdminOverviewPayload;
     const revObj = revisionsData as { revisions?: unknown };
     let uncertainAttempts: readonly StudioUncertainAttemptItem[] = [];
-
-    if (canRolePerform(overview.actorRole, 'ai.reconcile')) {
-      const recRes = await supabase.rpc('course_ai_admin_list_uncertain_attempts', { p_limit: 50 });
-      if (
-        !recRes.error &&
-        recRes.data &&
-        typeof recRes.data === 'object' &&
-        !Array.isArray(recRes.data) &&
-        !('error' in recRes.data)
-      ) {
-        const recObj = recRes.data as { attempts?: unknown };
-        if (Array.isArray(recObj.attempts)) {
-          uncertainAttempts = recObj.attempts as StudioUncertainAttemptItem[];
-        }
+    if (
+      canReconcile &&
+      !recRes.error &&
+      recRes.data &&
+      typeof recRes.data === 'object' &&
+      !Array.isArray(recRes.data) &&
+      !('error' in recRes.data)
+    ) {
+      const recObj = recRes.data as { attempts?: unknown };
+      if (Array.isArray(recObj.attempts)) {
+        uncertainAttempts = recObj.attempts as StudioUncertainAttemptItem[];
       }
     }
 
@@ -96,17 +154,8 @@ export const loadAdminDashboardData = cache(async (): Promise<AdminDashboardInit
         ? (analyticsRes.data as unknown as StudioAnalyticsSummary)
         : null;
 
-    const metaName =
-      typeof authData.user.user_metadata?.full_name === 'string' && authData.user.user_metadata.full_name.trim()
-        ? authData.user.user_metadata.full_name.trim()
-        : (authData.user.email ?? 'Admin').split('@')[0];
-
     return {
-      actor: {
-        id: authData.user.id,
-        email: authData.user.email ?? 'admin@getstudy.app',
-        fullName: metaName,
-      },
+      actor,
       overview,
       revisions: Array.isArray(revObj.revisions) ? (revObj.revisions as StudioRevisionItem[]) : [],
       uncertainAttempts,

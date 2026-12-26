@@ -16,8 +16,8 @@ import { workspaceToday } from '@/lib/workspace/dates';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { ProfileDropdown } from '@/components/layout/ProfileDropdown';
 import { Dialog } from '@/components/common/Dialog';
-import { Toast } from '@/components/common/Toast';
-import { ToastContext, type ToastPayload, type ToastTone } from '@/components/common/ToastContext';
+import { ToastHost } from '@/components/common/ToastHost';
+import { showToast, type ToastTone } from '@/components/common/toastStore';
 import { useNotifications } from '@/components/notifications/useNotifications';
 import { NotificationDropdown } from '@/components/notifications/NotificationDropdown';
 import { browserSupabase } from '@/lib/supabase/client';
@@ -51,7 +51,6 @@ export function WorkspaceApp({
   const mobileBellRef = useRef<HTMLButtonElement>(null);
   const [profile, setProfile] = useState(false);
   const [reminderVersion, setReminderVersion] = useState(0);
-  const [toast, setToast] = useState<(ToastPayload & { id: number }) | null>(null);
   const [actionError, setActionError] = useState('');
   const [sessionChanged, setSessionChanged] = useState(false);
   const invalidateCache = useCallback(
@@ -165,14 +164,8 @@ export function WorkspaceApp({
   const notifications = useNotifications({ section, ownerId: user.id,
     zone: zone.value ?? 'UTC', subjects: subjects.value ?? [], version: reminderVersion });
 
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3200);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
-
   const notify = useCallback((text: string, tone: ToastTone = 'success') => {
-    setToast((prev) => ({ id: (prev?.id ?? 0) + 1, message: text, tone }));
+    showToast(text, tone);
   }, []);
 
   const navigate = useCallback((page: PageType) => {
@@ -257,7 +250,6 @@ export function WorkspaceApp({
   if (sessionChanged) return <p role="status" className="p-6 text-sm text-zinc-400">Checking your session…</p>;
 
   return (
-    <ToastContext.Provider value={toast}>
       <div className="h-[100dvh] w-screen bg-black text-zinc-200 font-jakarta flex flex-col lg:flex-row p-0 sm:p-2 lg:p-3 gap-0 lg:gap-3 antialiased overflow-hidden selection:bg-white selection:text-black">
         {/* Mobile App Bar Header */}
         <header className="lg:hidden flex items-center justify-between px-4 py-3 bg-[#0c0c0e] border-b border-[#202026] shrink-0 z-30">
@@ -406,8 +398,7 @@ export function WorkspaceApp({
         </main>
         <ProfileDropdown isOpen={profile} anchor="header" name={user.name} email={user.email}
           onClose={() => setProfile(false)} onNavigateSettings={() => navigate('settings')} onSignOut={() => void signOut()} />
-        <Toast message={toast?.message ?? null} tone={toast?.tone} />
+        <ToastHost layer="root" />
       </div>
-    </ToastContext.Provider>
   );
 }

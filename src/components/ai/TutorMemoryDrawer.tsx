@@ -425,9 +425,9 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
                       options={ACADEMIC_LEVELS}
                       onChange={(nextLevel) => void handleAcademicLevelChange(nextLevel, false)}
                       placement="bottom"
+                      matchTriggerWidth
                       className="w-full"
                       triggerClassName="w-full h-12 rounded-xl bg-[#050507] px-4 text-[15px] font-semibold text-white"
-                      menuClassName="w-full"
                     />
                     {profile.academicLevelSource === 'user_override' && profile.memoryEnabled && (
                       <div className="flex justify-end pt-1">

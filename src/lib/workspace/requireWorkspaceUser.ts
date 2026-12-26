@@ -6,7 +6,7 @@ import { readWorkspaceSubjects } from '@/lib/workspace/curriculum';
 // Layouts can be reused across navigations. Pages also verify the session.
 // Keep server-verified `getUser()` (not local-only `getClaims()`) so revoked sessions
 // are denied immediately, while deduplicating the Supabase client per request.
-const getAuthenticatedWorkspaceContext = cache(async () => {
+export const getAuthenticatedWorkspaceContext = cache(async () => {
   const client = await serverSupabase();
   const { data: { user } } = await client.auth.getUser();
   if (!user) redirect('/login');

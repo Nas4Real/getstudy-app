@@ -1,11 +1,11 @@
 import { notFound } from 'next/navigation';
-import { loadAdminDashboardData } from '@/lib/admin/loadAdminDashboardData';
+import { loadAdminCoreOverview } from '@/lib/admin/loadAdminDashboardData';
 import { AdminAiTracesSection } from '@/components/admin/AdminAiTracesSection';
 
 export const dynamic = 'force-dynamic';
 
 export default async function AiStudioTracesPage() {
-  const initial = await loadAdminDashboardData();
+  const initial = await loadAdminCoreOverview();
   if (!initial) notFound();
 
   return <AdminAiTracesSection variant="editorial" />;

@@ -1,11 +1,11 @@
 import { notFound } from 'next/navigation';
-import { loadAdminDashboardData } from '@/lib/admin/loadAdminDashboardData';
+import { loadAdminCoreOverview } from '@/lib/admin/loadAdminDashboardData';
 import { AdminWorkersPageClient } from '@/components/admin/AdminWorkersPageClient';
 
 export const dynamic = 'force-dynamic';
 
 export default async function AdminWorkersPage() {
-  const initial = await loadAdminDashboardData();
+  const initial = await loadAdminCoreOverview();
   if (!initial) notFound();
 
   const ingestionBlocked = initial.overview.emergencyControls.some(

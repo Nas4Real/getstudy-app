@@ -1,7 +1,6 @@
-import { useContext, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Toast } from './Toast';
-import { ToastContext } from './ToastContext';
+import { ToastHost } from './ToastHost';
 
 interface DialogProps {
   label: string;
@@ -36,7 +35,6 @@ function strictlyPrecedes(before: Node, after: Node): boolean {
 export function Dialog({ label, onClose, children, modal = true }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const composingRef = useRef(false);
-  const toast = useContext(ToastContext);
 
   useLayoutEffect(() => {
     if (!modal) return;
@@ -135,7 +133,7 @@ export function Dialog({ label, onClose, children, modal = true }: DialogProps) 
       }}
     >
       {children}
-      <Toast message={toast?.message ?? null} tone={toast?.tone} />
+      <ToastHost layer="dialog" />
     </dialog>,
     document.body,
   );
