@@ -920,6 +920,10 @@ export type Database = {
         }
         Returns: Json
       }
+      advance_prune_telemetry_cursor: {
+        Args: { p_next_index: number }
+        Returns: number
+      }
       apply_detected_student_context: {
         Args: {
           p_academic_level: string
@@ -1534,6 +1538,7 @@ export type Database = {
       get_flashcard_deck_summary: { Args: { p_today: string }; Returns: Json }
       get_notification_counts: { Args: never; Returns: Json }
       get_pdf_index_health: { Args: never; Returns: Json }
+      get_prune_telemetry_cursor: { Args: never; Returns: number }
       get_subject_progress: {
         Args: never
         Returns: {
@@ -1707,6 +1712,10 @@ export type Database = {
       }
       prune_expired_telemetry: {
         Args: { p_batch_size?: number; p_max_batches?: number }
+        Returns: Json
+      }
+      prune_expired_telemetry_step: {
+        Args: { p_batch_size?: number; p_table: string }
         Returns: Json
       }
       publish_pdf_evidence_job: {
