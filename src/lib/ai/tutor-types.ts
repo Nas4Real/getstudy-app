@@ -117,6 +117,8 @@ export type AskGenerationResult =
       readonly mode: 'fallback_excerpts_only';
       readonly reason: PublicFallbackReason;
       readonly idempotencyConflict?: boolean;
+      readonly authorizationRevoked?: boolean;
+      readonly authorizationRevokedReason?: string;
       readonly evidenceTruncated?: boolean;
       readonly droppedCitationCount?: number;
     };

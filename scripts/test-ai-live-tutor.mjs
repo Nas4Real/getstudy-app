@@ -775,3 +775,227 @@ test('Autonomous workflows, curriculum actions, and adversarial pedagogical guar
   assert.equal(routeStudentChatIntent('What exams do I have tomorrow?').intent, 'workspace_read');
   assert.equal(routeStudentChatIntent('I have an exam question about Fourier series').intent, 'course_tutor');
 });
+
+test('Stage 2 (C10, C07, C44): reserveSettlementBudgetMs refuses tight deadlines and Fence 1/2 enforce input-manifest authorization', async (t) => {
+  const citation = {
+    documentId: '11111111-1111-4111-8111-111111111111',
+    title: 'Physique',
+    page: 3,
+    passageNumber: 1,
+    excerpt: "La loi d'Ohm relie tension, résistance et courant : U = R * I. Si R = 5 et I = 2 alors U = 10 V.",
+    mimeType: 'application/pdf',
+    extractionMethod: 'embedded_text',
+    sourceVersion: VALID_SOURCE_VERSION,
+    sourceSha256: VALID_SOURCE_SHA256,
+  };
+  const spanId = '11111111-1111-4111-8111-111111111111:p3:n1';
+
+  let openRouterCalls = 0;
+  let settledCount = 0;
+  const mock = await startMockOpenRouter((req, res) => {
+    if (req.url === '/api/v1/chat/completions') {
+      openRouterCalls += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: `gen-fence-${openRouterCalls}`,
+          usage: { prompt_tokens: 300, completion_tokens: 80 },
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  outcome: 'answer',
+                  blocks: [
+                    {
+                      type: 'text_block',
+                      provenance: 'source',
+                      text: "D'après le cours, la loi d'Ohm relie tension, résistance et courant.",
+                      citations: [{ spanId, quote: "La loi d'Ohm relie tension, résistance et courant : U = R * I." }],
+                    },
+                    {
+                      type: 'formula_block',
+                      provenance: 'source',
+                      latex: 'U = R \\cdot I',
+                      units: 'V = \\Omega \\cdot A',
+                      citations: [{ spanId, quote: 'U = R * I.' }],
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url?.startsWith('/api/v1/generation')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          data: {
+            id: `gen-fence-${openRouterCalls}`,
+            tokens_prompt: 300,
+            tokens_completion: 80,
+            total_cost: 0.00038,
+            cancelled: false,
+          },
+        }),
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => mock.close());
+
+  const makeServiceRpcClient = () => ({
+    async rpc(fn) {
+      if (fn === 'get_active_routing_state') {
+        return {
+          data: {
+            environment: 'local',
+            generation: 1,
+            activeRevisionId: 'rev-fence-1',
+            configSha256: 'a'.repeat(64),
+            reviewCurrent: true,
+            configValid: true,
+            configJson: {
+              schemaVersion: 'ai-studio-config-v1',
+              routing: {
+                routineTutorEndpointId: 'ep-fence',
+                routineTutorBackupEndpointId: null,
+              },
+              retrieval: {
+                embeddingSpaceId: 'e5-small-v1',
+                denseFallbackEnabled: false,
+                rrfK: 60,
+                maxEvidenceSpans: 6,
+              },
+              prompts: { courseExplainerVersion: '1.0.0' },
+              skills: { enabledBuiltins: ['course_explainer_v1'] },
+              cachePolicy: {
+                privateResponseCacheEnabled: false,
+                retrievalEpochCacheEnabled: true,
+              },
+              deferredCapabilities: {
+                accountWritesEnabled: false,
+                deepRouteEnabled: false,
+                visualRouteEnabled: false,
+                voiceEnabled: false,
+                memoryEnabled: false,
+              },
+            },
+            emergencyControls: {
+              globalAiDisabled: false,
+              externalInferenceDisabled: false,
+              ingestionDisabled: false,
+            },
+            primaryEndpoint: {
+              endpointId: 'ep-fence',
+              provider: 'Google',
+              modelRevision: 'google/gemini-2.5-flash',
+              modality: 'text',
+              capabilityClass: 'routine_tutor',
+              region: 'eu',
+              retentionPolicy: 'zero_data_retention',
+              zdrEnforced: true,
+              allowDataCollection: false,
+              privateDataApproved: true,
+              inputNanoUsdPerToken: 150,
+              outputNanoUsdPerToken: 600,
+              maxRpm: 60,
+              maxTpm: 120000,
+              maxConcurrency: 5,
+              approvalStatus: 'approved',
+              expiresAt: '2027-06-01T00:00:00Z',
+            },
+            backupEndpoint: null,
+            budget: {
+              periodKey: '2026-12',
+              policyConfigured: true,
+              accountPaused: false,
+              remainingBudgetMicroUsd: '500000',
+            },
+          },
+          error: null,
+        };
+      }
+      if (fn === 'reserve_attempt') {
+        return { data: { attemptId: `att-${openRouterCalls + 1}`, reservedMicroUsd: '540' }, error: null };
+      }
+      if (fn === 'claim_dispatch') {
+        return { data: { attemptId: `att-${openRouterCalls + 1}`, state: 'sending' }, error: null };
+      }
+      if (fn === 'settle_attempt') {
+        settledCount += 1;
+        return { data: { attemptId: `att-${openRouterCalls}`, state: 'settled', settledMicroUsd: '380' }, error: null };
+      }
+      return { data: null, error: { message: 'unexpected rpc ' + fn } };
+    },
+  });
+
+  const baseArgs = {
+    question: "Explique la loi d'Ohm",
+    userId: '22222222-2222-4222-8222-222222222222',
+    citations: [citation],
+    preferences: { language: 'fr', depth: 'standard', courseFirst: true },
+    runtimeConfig: {
+      supabaseUrl: 'http://127.0.0.1:55421',
+      serviceRoleKey: 'dummy-key',
+      openRouterApiKey: 'sk-or-test-fence',
+      openRouterOrigin: mock.origin,
+      allowLoopbackMock: true,
+      environment: 'local',
+    },
+    serviceRpcClient: makeServiceRpcClient(),
+    now: () => new Date('2026-12-15T12:00:00Z'),
+  };
+
+  // 1. Tight remaining budget (< settleReserve + 1000ms) refuses dispatch before OpenRouter call
+  const tightRes = await runLiveRoutedTutorForAsk({
+    ...baseArgs,
+    elapsedSecondsBeforeGeneration: 12.2,
+    reserveSettlementBudgetMs: 2500,
+  });
+  assert.equal(tightRes.mode, 'fallback_excerpts_only');
+  assert.equal(tightRes.reason, 'temporarily_unavailable');
+  assert.equal(openRouterCalls, 0);
+
+  // 2. Fence 1 (pre_disclosure) denies before provider call -> 0 OpenRouter calls, authorizationRevoked=true
+  const fence1Phases = [];
+  const fence1Res = await runLiveRoutedTutorForAsk({
+    ...baseArgs,
+    elapsedSecondsBeforeGeneration: 1,
+    reserveSettlementBudgetMs: 2500,
+    authorizeInputManifest: async (phase) => {
+      fence1Phases.push(phase);
+      return { authorized: false, reason: 'evidence_revoked' };
+    },
+  });
+  assert.deepEqual(fence1Phases, ['pre_disclosure']);
+  assert.equal(fence1Res.mode, 'fallback_excerpts_only');
+  assert.equal(fence1Res.authorizationRevoked, true);
+  assert.equal(fence1Res.authorizationRevokedReason, 'evidence_revoked');
+  assert.equal(openRouterCalls, 0);
+
+  // 3. Fence 2 (pre_release) denies after provider completes -> provider attempt STILL settles, answer withheld!
+  const fence2Phases = [];
+  const fence2Res = await runLiveRoutedTutorForAsk({
+    ...baseArgs,
+    elapsedSecondsBeforeGeneration: 1,
+    reserveSettlementBudgetMs: 2500,
+    authorizeInputManifest: async (phase) => {
+      fence2Phases.push(phase);
+      return phase === 'pre_disclosure'
+        ? { authorized: true }
+        : { authorized: false, reason: 'privacy_epoch_changed' };
+    },
+  });
+  assert.deepEqual(fence2Phases, ['pre_disclosure', 'pre_release']);
+  assert.equal(openRouterCalls, 1, 'provider call ran after Fence 1 passed');
+  assert.equal(settledCount, 1, 'incurred provider spend MUST still settle before Fence 2 withholds answer');
+  assert.equal(fence2Res.mode, 'fallback_excerpts_only');
+  assert.equal(fence2Res.authorizationRevoked, true);
+  assert.equal(fence2Res.authorizationRevokedReason, 'privacy_epoch_changed');
+});

@@ -16,4 +16,11 @@
 3. Verify whether `course_ai.ledger_attempts` settlement RPCs are encountering lock waits on `(7151221, 1)` via `pg_stat_activity`.
 4. Never manually delete or zero out unresolved attempts without verifying upstream OpenRouter billing state; preserve budget holds until liability is resolved.
 
+**Automated Reconciliation Runner (`/api/ops/reconcile-ai-ledger`):**
+- Protected by constant-time `CRON_SECRET` Bearer check (fails closed `404` when unset or mismatched).
+- Target cadence: **every 5 minutes** (`T_recovery = T_eligibility (45s) + T_scheduler_wait (<=300s) + T_processing`).
+  - **Vercel Pro / Enterprise:** add `{ "path": "/api/ops/reconcile-ai-ledger", "schedule": "*/5 * * * *" }` to `vercel.json` once Pro plan is verified.
+  - **Vercel Hobby (daily cron limit):** invoke `GET /api/ops/reconcile-ai-ledger` with `Authorization: Bearer $CRON_SECRET` every 5 minutes from an external scheduler (e.g., systemd timer or trusted worker host).
+- Metrics emitted: `ai.reconcile.runs`, `ai.reconcile.duration_ms`, `ai.reconcile.swept` (`mode=released_reserved|quarantined_sending`), `ai.reconcile.backlog_age_sec`.
+
 **Escalate to:** AI Billing & Platform owner (`#getstudy-oncall`).

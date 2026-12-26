@@ -47,6 +47,9 @@ import { parseAskInput, retrieveAssistantEvidence } from '@/lib/workspace/assist
 export const maxDuration = 30;
 
 const maxBodyBytes = 4096;
+const STANDARD_ROUTE_DEADLINE_MS = 15_000;
+const SEARCH_ROUTE_DEADLINE_MS = 8_000;
+const SETTLE_VERIFY_RESERVE_MS = 2_500;
 const cacheHeaders = { 'Cache-Control': 'private, no-store' };
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 
@@ -176,9 +179,14 @@ export async function POST(request: Request) {
   const idempotencyKey = rawHeaderIdemKey?.trim() || input.clientRequestId || null;
 
   const isAutoMode = input.mode === 'auto';
+  // Single monotonic route deadline shared across auth, retrieval, Supabase retries, and generation (C10, C43).
+  const routeBudgetMs = input.generate === true || isAutoMode ? STANDARD_ROUTE_DEADLINE_MS : SEARCH_ROUTE_DEADLINE_MS;
+  const routeDeadlineAtMs = startedAtMs + routeBudgetMs;
+  const remainingRouteMs = () => Math.max(0, routeDeadlineAtMs - Date.now());
+  if (remainingRouteMs() < 250) return logAbortOrTimeout(AbortSignal.timeout(1));
   const signal = AbortSignal.any([
     request.signal,
-    AbortSignal.timeout(input.generate === true || isAutoMode ? 15_500 : 8_000),
+    AbortSignal.timeout(remainingRouteMs()),
   ]);
 
   try {
@@ -531,6 +539,56 @@ export async function POST(request: Request) {
       });
     }
 
+    const verifyCompleteInputManifest = async (
+      citationsToCheck: ReadonlyArray<{
+        readonly documentId: string;
+        readonly sourceVersion?: string | null;
+        readonly sourceSha256?: string | null;
+      }>,
+      expectedPrivacyEpoch: number | null,
+      requireMemoryEnabled: boolean,
+    ): Promise<{ readonly authorized: boolean; readonly reason?: string }> => {
+      const seen = new Set<string>();
+      const docIds: string[] = [];
+      const versions: string[] = [];
+      const sha256s: string[] = [];
+      for (const c of citationsToCheck) {
+        if (!c.documentId || seen.has(c.documentId)) continue;
+        seen.add(c.documentId);
+        docIds.push(c.documentId);
+        versions.push(typeof c.sourceVersion === 'string' ? c.sourceVersion : '');
+        sha256s.push(typeof c.sourceSha256 === 'string' ? c.sourceSha256 : '');
+      }
+      try {
+        const dynRpc = client as unknown as {
+          rpc: (
+            fn: string,
+            args: Record<string, unknown>,
+          ) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
+        };
+        const { data: fenceData, error: fenceErr } = await dynRpc.rpc('verify_assistant_input_manifest', {
+          p_document_ids: docIds,
+          p_expected_versions: versions,
+          p_expected_sha256s: sha256s,
+          p_expected_privacy_epoch: expectedPrivacyEpoch,
+          p_require_memory_enabled: requireMemoryEnabled,
+        });
+        if (fenceErr || !fenceData || typeof fenceData !== 'object' || Array.isArray(fenceData)) {
+          return { authorized: false, reason: 'fence_unavailable' };
+        }
+        const rec = fenceData as { authorized?: unknown; reason?: unknown };
+        if (rec.authorized === true) {
+          return { authorized: true };
+        }
+        return {
+          authorized: false,
+          reason: typeof rec.reason === 'string' ? rec.reason : 'evidence_revoked',
+        };
+      } catch {
+        return { authorized: false, reason: 'fence_unavailable' };
+      }
+    };
+
     const shouldGenerate =
       response.status === 'evidence' &&
       (isAutoMode ? autoRouteIntent === 'course_tutor' : input.generate === true);
@@ -580,8 +638,16 @@ export async function POST(request: Request) {
       const suggestedMemory = turnSuggestedMemory;
       const autoSavedMemory = turnAutoSavedMemory;
 
+      // Capture the complete immutable input manifest covering ALL citations supplied to the model
+      // and returned in response.citations (bounded at <= 10, within the RPC's 20-doc limit),
+      // plus privacy epoch and memory usage so no returned excerpt can bypass Fence 2 (C44).
+      const manifestCitations = response.citations;
+      const manifestPrivacyEpoch = studentMemory.privacyEpoch ?? 0;
+      const manifestRequireMemory = Boolean(scopedMemoryNotes.length > 0);
+      let preReleaseFenceChecked = false;
+
       let serverTutorTelemetry: LiveTutorServerTelemetry | null = null;
-      const generation = await runLiveRoutedTutorForAsk({
+      let generation = await runLiveRoutedTutorForAsk({
         question: input.question,
         userId: data.user.id,
         citations: response.citations,
@@ -592,11 +658,68 @@ export async function POST(request: Request) {
         scopedMemoryNotes,
         idempotencyKey,
         elapsedSecondsBeforeGeneration,
+        reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,
+        authorizeInputManifest: async (phase) => {
+          const decision = await verifyCompleteInputManifest(
+            manifestCitations,
+            manifestPrivacyEpoch,
+            manifestRequireMemory,
+          );
+          if (phase === 'pre_release') preReleaseFenceChecked = true;
+          return decision;
+        },
         signal,
         onServerTelemetry: (t) => {
           serverTutorTelemetry = t;
         },
       });
+      // Enforce Fence 2 even when runLiveRoutedTutorForAsk exited early (e.g., ai_disabled / missing key)
+      // before reaching its internal pre_release check, so excerpt fallbacks can never leak revoked sources (C44).
+      if (!preReleaseFenceChecked && !(generation.mode === 'fallback_excerpts_only' && generation.authorizationRevoked)) {
+        const fallbackFence = await verifyCompleteInputManifest(
+          manifestCitations,
+          manifestPrivacyEpoch,
+          manifestRequireMemory,
+        );
+        if (!fallbackFence.authorized) {
+          generation = {
+            mode: 'fallback_excerpts_only',
+            reason: 'no_evidence',
+            authorizationRevoked: true,
+            authorizationRevokedReason: fallbackFence.reason ?? 'evidence_revoked',
+          };
+        }
+      }
+      if (generation.mode === 'fallback_excerpts_only' && generation.authorizationRevoked) {
+        const totalMsRevoked = Math.max(0, Date.now() - startedAtMs);
+        const revokeReason = generation.authorizationRevokedReason ?? 'evidence_revoked';
+        const isSessionRevoked = revokeReason === 'session_revoked';
+        logServerEvent({
+          level: 'warn',
+          scope: 'assistant.ask',
+          event: 'ask_authorization_fenced',
+          status: isSessionRevoked ? 401 : 200,
+          durationMs: totalMsRevoked,
+          outcome: 'denied',
+          errorCode: revokeReason,
+          correlationId: requestId,
+          entryPoint: 'http',
+        });
+        emitServerMetric('ai.ask.requests', 1, {
+          scope: 'assistant.ask',
+          route: '/api/assistant/ask',
+          status_class: isSessionRevoked ? '4xx' : '2xx',
+          outcome: 'denied',
+          error_code: revokeReason,
+        });
+        if (isSessionRevoked) {
+          return problem('sign_in_required', 401, { 'X-Request-Id': requestId });
+        }
+        return Response.json(
+          { status: 'no_evidence', reason: 'authorization_revoked' },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
       const generationMs = Math.max(0, Date.now() - generationStartedAtMs);
       const totalMs = Math.max(0, Date.now() - startedAtMs);
       const t = serverTutorTelemetry as LiveTutorServerTelemetry | null;
@@ -740,6 +863,37 @@ export async function POST(request: Request) {
         },
         { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
       );
+    }
+
+    if (response.status === 'evidence') {
+      // Fence 2 (pre-release) for excerpt-only fallback responses as well (C44).
+      const excerptFence = await verifyCompleteInputManifest(
+        response.citations,
+        isAutoMode ? (studentMemory.privacyEpoch ?? 0) : null,
+        false,
+      );
+      if (!excerptFence.authorized) {
+        const revokeReason = excerptFence.reason ?? 'evidence_revoked';
+        const isSessionRevoked = revokeReason === 'session_revoked';
+        logServerEvent({
+          level: 'warn',
+          scope: 'assistant.ask',
+          event: 'ask_authorization_fenced',
+          status: isSessionRevoked ? 401 : 200,
+          durationMs: Math.max(0, Date.now() - startedAtMs),
+          outcome: 'denied',
+          errorCode: revokeReason,
+          correlationId: requestId,
+          entryPoint: 'http',
+        });
+        if (isSessionRevoked) {
+          return problem('sign_in_required', 401, { 'X-Request-Id': requestId });
+        }
+        return Response.json(
+          { status: 'no_evidence', reason: 'authorization_revoked' },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
     }
 
     if (isAutoMode) {

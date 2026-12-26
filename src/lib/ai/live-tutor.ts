@@ -334,6 +334,11 @@ export interface LiveTutorServerTelemetry {
   readonly attemptCount: number;
 }
 
+export interface InputManifestAuthDecision {
+  readonly authorized: boolean;
+  readonly reason?: string;
+}
+
 export async function runLiveRoutedTutorForAsk(input: {
   readonly question: string;
   readonly userId: string;
@@ -345,6 +350,10 @@ export async function runLiveRoutedTutorForAsk(input: {
   readonly scopedMemoryNotes?: readonly string[];
   readonly idempotencyKey?: string | null;
   readonly elapsedSecondsBeforeGeneration?: number;
+  readonly reserveSettlementBudgetMs?: number;
+  readonly authorizeInputManifest?: (
+    phase: 'pre_disclosure' | 'pre_release',
+  ) => Promise<InputManifestAuthDecision>;
   readonly signal?: AbortSignal;
   readonly runtimeConfig?: LiveTutorRuntimeConfig;
   readonly serviceRpcClient?: ServiceRoleRpcClient;
@@ -452,10 +461,35 @@ export async function runLiveRoutedTutorForAsk(input: {
   const ledger = createCourseAiLedgerPort(rpcClient);
   const runId = deriveDeterministicRunUuid(input.userId, cleanIdempotencyKey);
   const remainingMs = Math.floor((STANDARD_ROUTE_HARD_SECONDS - elapsedSec) * 1000);
-  if (remainingMs < 1_000) {
+  const settleReserveMs =
+    typeof input.reserveSettlementBudgetMs === 'number' &&
+    Number.isFinite(input.reserveSettlementBudgetMs) &&
+    input.reserveSettlementBudgetMs >= 0
+      ? Math.min(5_000, Math.floor(input.reserveSettlementBudgetMs))
+      : 0;
+  const providerBudgetMs = remainingMs - settleReserveMs;
+  if (providerBudgetMs < 1_000) {
     return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
   }
-  const timeoutMs = Math.min(14_000, remainingMs);
+  const timeoutMs = Math.min(settleReserveMs > 0 ? 11_500 : 14_000, providerBudgetMs);
+
+  // Fence 1 (pre-disclosure): verify complete immutable input manifest before any external provider disclosure or spend (C07, C44).
+  if (input.authorizeInputManifest) {
+    let fence1: InputManifestAuthDecision;
+    try {
+      fence1 = await input.authorizeInputManifest('pre_disclosure');
+    } catch {
+      fence1 = { authorized: false, reason: 'fence_unavailable' };
+    }
+    if (!fence1.authorized) {
+      return {
+        mode: 'fallback_excerpts_only',
+        reason: 'no_evidence',
+        authorizationRevoked: true,
+        authorizationRevokedReason: fence1.reason ?? 'evidence_revoked',
+      };
+    }
+  }
 
   const effectivePreferences: TutorPreferences =
     input.preferences.language === 'auto'
@@ -531,6 +565,26 @@ export async function runLiveRoutedTutorForAsk(input: {
       });
     } catch {
       // Telemetry callbacks must never alter generation behavior.
+    }
+  }
+
+  // Fence 2 (pre-release linearization boundary): recheck the complete immutable input manifest
+  // (every document supplied to the model, not only cited ones, plus live session & privacy epoch)
+  // AFTER settlement/verification and BEFORE returning any generated answer or excerpt fallback (C07, C44 / Fault #14).
+  if (input.authorizeInputManifest) {
+    let fence2: InputManifestAuthDecision;
+    try {
+      fence2 = await input.authorizeInputManifest('pre_release');
+    } catch {
+      fence2 = { authorized: false, reason: 'fence_unavailable' };
+    }
+    if (!fence2.authorized) {
+      return {
+        mode: 'fallback_excerpts_only',
+        reason: 'no_evidence',
+        authorizationRevoked: true,
+        authorizationRevokedReason: fence2.reason ?? 'evidence_revoked',
+      };
     }
   }
 
