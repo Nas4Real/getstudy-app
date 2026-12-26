@@ -50,7 +50,7 @@ async function signInPage(page, email, password) {
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.waitForURL(app + '/dashboard');
-  await expect(page.getByRole('button', { name: 'Subjects', exact: true })).toBeVisible({ timeout: 20000 });
+  await expect(page.getByRole('link', { name: 'Subjects', exact: true })).toBeVisible({ timeout: 20000 });
 }
 
 test('/admin/ai fails closed to 404 for unauthenticated visitors and signed-in students (ADM-01)', async (t) => {

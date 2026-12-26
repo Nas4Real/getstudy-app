@@ -21,7 +21,7 @@ async function signIn(page, { email, password }) {
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.waitForURL(app + '/dashboard');
-  await page.getByRole('button', { name: 'Subjects', exact: true }).click();
+  await page.getByRole('link', { name: 'Subjects', exact: true }).click();
   await page.waitForURL(app + '/subjects');
 }
 
@@ -151,7 +151,7 @@ test('large curriculum, on-demand chapters, mastery and shared task picker', asy
   await expect(changeLevel).toHaveText('Beginner');
   assert.equal(data(await owner.client.from('chapters').select('level').eq('subject_id', last).eq('number', 103).single()).level, 'beginner');
 
-  await button('Tasks').click();
+  await page.getByRole('link', { name: 'Tasks', exact: true }).click();
   await button('New Task').first().click();
   const task = page.getByRole('dialog', { name: 'Add New Task', exact: true });
   await task.getByPlaceholder(/Task title/).fill('Task on late subject');

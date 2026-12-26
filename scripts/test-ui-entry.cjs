@@ -203,7 +203,7 @@ test('auth guards protect /onboarding and /splash, and /login handles modes, err
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.waitForURL(app + '/dashboard');
-  await expect(page.getByRole('button', { name: 'Subjects', exact: true })).toBeVisible({ timeout: 20000 });
+  await expect(page.getByRole('link', { name: 'Subjects', exact: true })).toBeVisible({ timeout: 20000 });
 
   await page.goto(app + '/login');
   await page.waitForURL(app + '/dashboard');
@@ -268,7 +268,7 @@ test('signed-in onboarding saves a real private PDF to Documents and transitions
   await page.waitForURL(app + '/calendar', { timeout: 15000 });
 
   // The assistant has a dedicated entry and no inline actions.
-  await expect(page.getByRole('button', { name: /^(AI Assistant|AI)$/ }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: /^(AI Assistant|AI)$/ }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: /ask AI|AI suggest/i })).toHaveCount(0);
 
   // Verify uploaded PDF is persisted in both Supabase DB and /documents UI
@@ -276,7 +276,7 @@ test('signed-in onboarding saves a real private PDF to Documents and transitions
   assert.equal(savedRows.length, 1);
   assert.equal(savedRows[0].title, 'cours-algebre.pdf');
 
-  await page.getByRole('button', { name: 'Documents', exact: true }).first().click();
+  await page.getByRole('link', { name: 'Documents', exact: true }).first().click();
   await page.waitForURL(app + '/documents');
   await expect(page.getByText('cours-algebre.pdf', { exact: true })).toBeVisible();
 

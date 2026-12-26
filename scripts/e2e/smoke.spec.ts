@@ -101,7 +101,7 @@ test('authenticated student hydrates RSC-preloaded workspace routes and purges r
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.waitForURL(/\/dashboard$/);
 
-    await expect(page.getByRole('button', { name: 'Subjects', exact: true }).first()).toBeVisible({
+    await expect(page.getByRole('link', { name: 'Subjects', exact: true }).first()).toBeVisible({
       timeout: 20_000,
     });
 

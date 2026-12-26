@@ -68,8 +68,9 @@ async function workspace(t, allowSearch = false, allowTools = false) {
     if (url.pathname.startsWith('/rest/v1/')) assert.equal(url.origin, api);
   });
   const button = name => page.getByRole('button', { name, exact: true });
+  const navLink = name => page.getByRole('link', { name, exact: true });
   const checkAssistantNav = async () => {
-    await expect(page.getByRole('button', { name: /^(AI Assistant|AI)$/ }).first()).toBeVisible();
+    await expect(page.getByRole('link', { name: /^(AI Assistant|AI)$/ }).first()).toBeVisible();
     await expect(page.getByRole('button', { name: /ask AI|AI suggest/i })).toHaveCount(0);
   };
   page.setDefaultTimeout(15000);
@@ -79,13 +80,13 @@ async function workspace(t, allowSearch = false, allowTools = false) {
   await page.getByLabel('Password').fill(password);
   await button('Sign in').click();
   await page.waitForURL(app + '/dashboard');
-  await expect(button('Subjects')).toBeVisible({ timeout: 20000 });
+  await expect(navLink('Subjects')).toBeVisible({ timeout: 20000 });
   await checkAssistantNav();
-  return { page, admin, user, button, errors, checkAssistantNav, serviceKey: status.SERVICE_ROLE_KEY };
+  return { page, admin, user, button, navLink, errors, checkAssistantNav, serviceKey: status.SERVICE_ROLE_KEY };
 }
 
 test('signed-in navigation, personal data and mobile controls', async (t) => {
-  const { page, button, errors, checkAssistantNav } = await workspace(t);
+  const { page, button, navLink, errors, checkAssistantNav } = await workspace(t);
   await button('New Task').first().click();
   const dialog = page.getByRole('dialog', { name: 'Add New Task' });
   const title = 'Réviser la démonstration';
@@ -95,7 +96,7 @@ test('signed-in navigation, personal data and mobile controls', async (t) => {
   await dialog.getByRole('button', { name: 'Create Task', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
-  await button('Tasks').click();
+  await navLink('Tasks').click();
   await page.waitForURL(app + '/tasks');
   await page.reload();
   await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
@@ -123,7 +124,7 @@ test('signed-in navigation, personal data and mobile controls', async (t) => {
   await page.getByRole('tab', { name: /^Pending 1$/ }).click();
   await expect(button('Mark ' + changed + ' as completed')).toBeVisible();
   for (const label of ['Calendar', 'Subjects', 'Documents', 'Flashcards', 'Settings']) {
-    await button(label).first().click();
+    await navLink(label).first().click();
     await page.waitForURL(app + '/' + label.toLowerCase());
     await expect(page.locator('main h1, main h2').first()).toBeVisible();
     await checkAssistantNav();
@@ -137,7 +138,7 @@ test('signed-in navigation, personal data and mobile controls', async (t) => {
   await expect(page.getByRole('dialog', { name: 'Navigation' })).toBeVisible();
   await checkAssistantNav();
   await page.keyboard.press('Escape');
-  await button('Overview').click();
+  await navLink('Overview').click();
   await page.waitForURL(app + '/dashboard');
   await expect(page.getByText(changed, { exact: true }).first()).toBeVisible();
   await button('User profile and account options').click();
@@ -149,17 +150,17 @@ test('signed-in navigation, personal data and mobile controls', async (t) => {
 });
 
 test('desktop calendar retains classes across views, edits, notes and attendance', async (t) => {
-  const { page, button, errors } = await workspace(t);
+  const { page, button, navLink, errors } = await workspace(t);
   await page.getByRole('button', { name: 'Open Calendar', exact: true }).click();
   await expect(page).toHaveURL(app + '/calendar');
-  await button('Subjects').click();
+  await navLink('Subjects').click();
   await button('New Subject').first().click();
   await page.getByLabel('Subject name', { exact: true }).fill('Analyse');
   await page.getByRole('dialog').getByRole('button', { name: /^Subject color:/ }).click();
   await page.getByRole('dialog', { name: 'Choose subject color' }).getByRole('button', { name: 'Emerald', exact: true }).click();
   await button('Add subject').click();
   await expect(page.getByText('Analyse', { exact: true }).first()).toBeVisible();
-  await button('Calendar').click();
+  await navLink('Calendar').click();
   await button('New Session').click();
   const title = 'Suites et intégrales';
   await page.getByLabel('Session title').fill(title);
@@ -237,8 +238,8 @@ test('desktop calendar retains classes across views, edits, notes and attendance
 });
 
 test('desktop documents retry, download original bytes, and remove the file', async (t) => {
-  const { page, button, admin, user, errors } = await workspace(t);
-  await button('Documents').click();
+  const { page, button, navLink, admin, user, errors } = await workspace(t);
+  await navLink('Documents').click();
   await button('Upload').click();
   const dialog = page.getByRole('dialog', { name: 'Upload Documents' });
   const file = { name: 'analyse.txt', mimeType: 'text/plain', buffer: Buffer.from('Résumé de cours') };
@@ -270,8 +271,8 @@ test('desktop documents retry, download original bytes, and remove the file', as
 });
 
 test('manual flashcards retain review progress, edits, notes, and cross-device sync only for the signed-in account', async (t) => {
-  const { page, button, admin, errors, user: reviewer } = await workspace(t);
-  await button('Flashcards').click();
+  const { page, button, navLink, admin, errors, user: reviewer } = await workspace(t);
+  await navLink('Flashcards').click();
   await button('New Card').first().click();
   const title = 'Dérivée de sinus';
   await page.locator('#card-front').fill(title);
@@ -353,7 +354,7 @@ test('manual flashcards retain review progress, edits, notes, and cross-device s
   await button('Save Flashcard').click();
   await expect(page.getByText(title, { exact: true })).toBeVisible();
 
-  await button('Settings').first().click();
+  await navLink('Settings').first().click();
   await page.getByRole('button', { name: /sign out/i }).last().click();
   await page.waitForURL(app + '/login');
   const email = 'ui-' + randomUUID() + '@example.com';
@@ -364,14 +365,14 @@ test('manual flashcards retain review progress, edits, notes, and cross-device s
   await page.getByLabel('Password').fill(password);
   await button('Sign in').click();
   await page.waitForURL(app + '/dashboard');
-  await button('Flashcards').click();
+  await navLink('Flashcards').click();
   await expect(page.getByRole('button', { name: /Study Due.*0/ })).toBeDisabled();
   await expect(page.getByText(title, { exact: true })).toHaveCount(0);
   assert.deepEqual(errors, []);
 });
 
 test('flashcards paginate across 65 due cards, search page 2 on the server, and study beyond page 1', async (t) => {
-  const { page, admin, user, button, errors } = await workspace(t);
+  const { page, admin, user, button, navLink, errors } = await workspace(t);
   const subject = data(await admin.from('subjects').insert({
     owner_id: user.id, name: 'Analyse', color: '#38bdf8',
   }).select('id').single());
@@ -391,13 +392,13 @@ test('flashcards paginate across 65 due cards, search page 2 on the server, and 
   });
   data(await admin.from('flashcards').insert(seededCards));
 
-  await button('Flashcards').click();
+  await navLink('Flashcards').click();
   await page.waitForURL(app + '/flashcards');
 
-  // Initial page loads 50 rows while server-side deck summary reflects all 65 due cards
+  // Initial page loads 50 rows from server while bounded client window renders 16 rows initially; summary reflects all 65 due cards
   await expect(page.getByRole('button', { name: /Study Due.*65/ })).toBeEnabled();
-  await expect(page.getByText('Showing 50 loaded of 65 total cards', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(50);
+  await expect(page.getByText('Showing 16 of 65 total cards', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(16);
   await expect(page.getByText('Théorème Bolzano 50%_ unique', { exact: true })).toHaveCount(0);
 
   // Study Due launches a 65-card session from the server before loading page 2
@@ -411,10 +412,13 @@ test('flashcards paginate across 65 due cards, search page 2 on the server, and 
   await expect(page.getByText('Théorème Bolzano 50%_ unique', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(1);
 
-  // Clear search, interrupt an in-flight Load more with a search change to verify no loadingMore deadlock,
-  // then load page 2 via keyset pagination cleanly
+  // Clear search, expand local window to all 50 loaded rows, interrupt an in-flight Load more with a search change
+  // to verify no loadingMore deadlock, then load page 2 via keyset pagination cleanly
   await searchInput.fill('');
-  await expect(page.getByText('Showing 50 loaded of 65 total cards', { exact: true })).toBeVisible();
+  await expect(page.getByText('Showing 16 of 65 total cards', { exact: true })).toBeVisible();
+  await button('Show 25 more (34 loaded)').click();
+  await button('Show 9 more (9 loaded)').click();
+  await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(50);
   let releaseDelayedPage2;
   let markPage2Handled;
   const delayedPage2 = new Promise((resolve) => { releaseDelayedPage2 = resolve; });
@@ -438,9 +442,13 @@ test('flashcards paginate across 65 due cards, search page 2 on the server, and 
   await page2Handled;
   await page.unroute('**/rest/v1/rpc/list_flashcards_page');
   await searchInput.fill('');
-  await expect(page.getByText('Showing 50 loaded of 65 total cards', { exact: true })).toBeVisible();
+  await expect(page.getByText('Showing 16 of 65 total cards', { exact: true })).toBeVisible();
+  await button('Show 25 more (34 loaded)').click();
+  await button('Show 9 more (9 loaded)').click();
   await expect(button('Load more cards')).toBeEnabled();
   await button('Load more cards').click();
+  await expect(button('Show 15 more (15 remaining)')).toBeVisible();
+  await button('Show 15 more (15 remaining)').click();
   await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(65);
   await expect(page.getByText('Théorème Bolzano 50%_ unique', { exact: true })).toBeVisible();
   await expect(button('Load more cards')).toHaveCount(0);
@@ -466,8 +474,8 @@ test('dashboard notifications open saved account preferences without triggering 
 });
 
 test('assistant searches a private upload and chapter, cites the page, and clears session history', async t => {
-  const { page, admin, user, button, errors } = await workspace(t, true);
-  await button('AI Assistant').click();
+  const { page, admin, user, button, navLink, errors } = await workspace(t, true);
+  await navLink('AI Assistant').click();
   await page.waitForURL(app + '/ai-assistant');
   const input = page.getByLabel('Ask about your course');
   await expect(input).toBeVisible();
@@ -516,9 +524,9 @@ test('assistant searches a private upload and chapter, cites the page, and clear
   await input.fill('joule');
   await input.press('Enter');
   await expect(page.getByText(excerpt)).toBeVisible();
-  await button('Dashboard').click();
+  await navLink('Dashboard').click();
   await page.waitForURL(app + '/dashboard');
-  await button('AI Assistant').click();
+  await navLink('AI Assistant').click();
   await button('Open conversation history').click();
   await page.getByPlaceholder('Search history...').fill('joule');
   await expect(button('Delete joule')).toHaveCount(2);
@@ -552,7 +560,7 @@ test('assistant searches a private upload and chapter, cites the page, and clear
 });
 
 test('workspace caches tab switches, invalidates cross-panel mutations, and isolates accounts on sign-out', async (t) => {
-  const { page, admin, user, button, errors } = await workspace(t);
+  const { page, admin, user, button, navLink, errors } = await workspace(t);
   const taskTitle = 'Cache test ' + randomUUID().slice(0, 8);
   data(await admin.from('tasks').insert({
     owner_id: user.id,
@@ -577,22 +585,22 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
   });
 
   // Switch Dashboard -> Tasks (RSC-preloaded, 0 client fetches) -> Calendar -> Dashboard (cached!) -> Tasks (cached!)
-  await button('Tasks').click();
+  await navLink('Tasks').click();
   await page.waitForURL(app + '/tasks');
   await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
   const initialTasksRpcCount = tasksRpcCount;
   assert.ok(initialTasksRpcCount <= 1, `expected at most 1 client list_tasks call on first Tasks visit, got ${initialTasksRpcCount}`);
 
-  await button('Calendar').click();
+  await navLink('Calendar').click();
   await page.waitForURL(app + '/calendar');
   await expect(page.locator('main h1, main h2').first()).toBeVisible();
 
-  await button('Dashboard').click();
+  await navLink('Dashboard').click();
   await page.waitForURL(app + '/dashboard');
   await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
   assert.equal(dashboardRpcCount, 0, 'returning to Dashboard within TTL should serve from account-scoped cache');
 
-  await button('Tasks').click();
+  await navLink('Tasks').click();
   await page.waitForURL(app + '/tasks');
   await expect(page.getByText(taskTitle, { exact: true }).first()).toBeVisible();
   assert.equal(tasksRpcCount, initialTasksRpcCount, 'returning to Tasks within TTL should serve from account-scoped cache');
@@ -617,7 +625,7 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
     window.__staleDashboardObserver = obs;
   });
 
-  await button('Dashboard').click();
+  await navLink('Dashboard').click();
   await page.waitForURL(app + '/dashboard');
   await expect(page.getByText('Loading dashboard…')).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
@@ -634,7 +642,7 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
 
   // Re-open the task on Tasks and verify Dashboard invalidation remains race-free under a deliberately delayed RPC
   const rpcBeforeReopen = dashboardRpcCount;
-  await button('Tasks').click();
+  await navLink('Tasks').click();
   await page.waitForURL(app + '/tasks');
   await page.getByRole('tab', { name: /^Completed 1$/ }).click();
   await button('Mark ' + taskTitle + ' as incomplete').click();
@@ -658,7 +666,7 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
     window.__staleDashboardObserver = obs;
   });
 
-  await button('Dashboard').click();
+  await navLink('Dashboard').click();
   await page.waitForURL(app + '/dashboard');
   await expect(page.getByText('Loading dashboard…')).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
@@ -674,7 +682,7 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
   await page.unroute('**/rest/v1/rpc/get_task_dashboard');
 
   // Sign out as Account A and sign in as Account B in the same browser tab: zero cached bleed
-  await button('Settings').first().click();
+  await navLink('Settings').first().click();
   await page.getByRole('button', { name: /sign out/i }).last().click();
   await page.waitForURL(app + '/login');
   const emailB = 'cache-b-' + randomUUID() + '@example.com';
@@ -685,7 +693,7 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
   await page.getByLabel('Password').fill(passwordB);
   await button('Sign in').click();
   await page.waitForURL(app + '/dashboard');
-  await button('Tasks').click();
+  await navLink('Tasks').click();
   await page.waitForURL(app + '/tasks');
   await expect(page.getByRole('tab', { name: /^Pending 0$/ })).toBeVisible();
   await expect(page.getByRole('tab', { name: /^Completed 0$/ })).toBeVisible();
@@ -694,7 +702,7 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
 });
 
 test('documents display live indexing status, support worker completion and manual retry, and purge queue jobs on delete', async (t) => {
-  const { page, admin, button, errors, serviceKey } = await workspace(t);
+  const { page, admin, button, navLink, errors, serviceKey } = await workspace(t);
   data(await admin.rpc('purge_orphaned_pdf_index_jobs'));
 
   const makePdf = async (bodyText) => {
@@ -705,7 +713,7 @@ test('documents display live indexing status, support worker completion and manu
     return buffer;
   };
 
-  await button('Documents').click();
+  await navLink('Documents').click();
   await page.waitForURL(app + '/documents');
 
   // 1. Upload a PDF -> starts as Queued
@@ -794,8 +802,8 @@ test('documents display live indexing status, support worker completion and manu
 });
 
 test('assistant supports auto-detected memory override and inline confirm-before-write proposals without Actions popup', async (t) => {
-  const { page, admin, user, button, errors } = await workspace(t, true, true);
-  await button('AI Assistant').click();
+  const { page, admin, user, button, navLink, errors } = await workspace(t, true, true);
+  await navLink('AI Assistant').click();
   await page.waitForURL(app + '/ai-assistant');
 
   // 0. Actions popup button must not exist
@@ -843,7 +851,7 @@ test('assistant supports auto-detected memory override and inline confirm-before
   await page.getByRole('button', { name: 'Add Task', exact: true }).first().click();
   await expect(page.getByText('Applied').first()).toBeVisible();
 
-  await button('Tasks').click();
+  await navLink('Tasks').click();
   await page.waitForURL(app + '/tasks');
   await expect(page.getByText(confirmedTitle, { exact: true }).first()).toBeVisible();
   assert.deepEqual(errors, []);

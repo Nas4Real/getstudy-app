@@ -288,28 +288,28 @@ async function main() {
 
       // 6. Warm client-side navigation pass (exercises AccountScopedCache!)
       const dashWarm = await measureAction(page, apiUrl, async () => {
-        await page.getByRole('button', { name: /^Dashboard$/i }).click();
+        await page.getByRole('link', { name: /^Dashboard$/i }).click();
         await page.waitForURL(/\/dashboard/, { timeout: 15000 });
         await page.getByRole('heading', { name: /overview/i }).waitFor({ state: 'visible', timeout: 15000 });
       });
       warmSamples.dashboard.push(dashWarm);
 
       const calWarm = await measureAction(page, apiUrl, async () => {
-        await page.getByRole('button', { name: /^Calendar$/i }).click();
+        await page.getByRole('link', { name: /^Calendar$/i }).click();
         await page.waitForURL(/\/calendar/, { timeout: 15000 });
         await page.getByRole('button', { name: /new session/i }).waitFor({ state: 'visible', timeout: 15000 });
       });
       warmSamples.calendar.push(calWarm);
 
       const docWarm = await measureAction(page, apiUrl, async () => {
-        await page.getByRole('button', { name: /^Documents$/i }).click();
+        await page.getByRole('link', { name: /^Documents$/i }).click();
         await page.waitForURL(/\/documents/, { timeout: 15000 });
         await page.getByText('Alpha Lecture 1').waitFor({ state: 'visible', timeout: 15000 });
       });
       warmSamples.documents.push(docWarm);
 
       const aiWarm = await measureAction(page, apiUrl, async () => {
-        await page.getByRole('button', { name: /^AI Assistant$/i }).click();
+        await page.getByRole('link', { name: /^AI Assistant$/i }).click();
         await page.waitForURL(/\/ai-assistant/, { timeout: 15000 });
         await page.locator('textarea, input[placeholder]').first().waitFor({ state: 'visible', timeout: 15000 });
       });
