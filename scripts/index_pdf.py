@@ -37,6 +37,9 @@ VISION_EMBED_MODEL_ID = "nvidia/nemotron-3.5-embed-1b"
 VISION_EMBED_DIMS = 2048
 E5_MODEL = "intfloat/multilingual-e5-small"
 E5_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+E5_SPACE = "multilingual-e5-small:v1:384"
+MAX_EMBED_PASSAGES_RESPONSE_BYTES = 2_000_000
+EMBED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -375,6 +378,97 @@ class PdfLeaseLost(RuntimeError):
     pass
 
 
+def parse_embeddings_service_config(env=None):
+    """Parse optional Stage 5 ONNX embedding service config for /embed-passages.
+
+    Returns (endpoint_url, token) when configured; returns None to preserve in-process
+    local PyTorch fallback / instant rollback when GETSTUDY_EMBEDDINGS_SERVICE_URL is unset.
+    """
+    source = os.environ if env is None else env
+    raw_url = (source.get("GETSTUDY_EMBEDDINGS_SERVICE_URL") or "").strip()
+    token = source.get("GETSTUDY_EMBEDDINGS_TOKEN") or ""
+    if not raw_url:
+        return None
+    if len(token) < 24 or not token.isascii() or not token.isprintable() or token != token.strip():
+        raise ValueError("GETSTUDY_EMBEDDINGS_TOKEN must be >= 24 printable ASCII characters")
+    parsed = urlparse(raw_url)
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("GETSTUDY_EMBEDDINGS_SERVICE_URL must be a clean origin without credentials or query")
+    if parsed.scheme == "http":
+        if host not in EMBED_LOOPBACK_HOSTS:
+            raise ValueError("Plain HTTP GETSTUDY_EMBEDDINGS_SERVICE_URL is restricted to loopback hosts")
+    elif parsed.scheme != "https":
+        raise ValueError("GETSTUDY_EMBEDDINGS_SERVICE_URL must use https or loopback http")
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    return f"{origin}/embed-passages", token
+
+
+class RemotePassageEmbedder:
+    """Authenticated HTTP client for Stage 5 ONNX /embed-passages service (H16, H17)."""
+
+    def __init__(self, endpoint_url, token, *, timeout_seconds=15.0):
+        self.endpoint_url = endpoint_url
+        self.token = token
+        self.timeout_seconds = max(1.0, min(30.0, float(timeout_seconds)))
+
+    def embed_passages(self, texts):
+        if not texts:
+            return []
+        body = json.dumps({"passages": list(texts)}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body)),
+            "X-Request-Deadline-Ms": str(int(self.timeout_seconds * 1000)),
+        }
+        req = Request(self.endpoint_url, data=body, headers=headers, method="POST")
+        opener = build_opener(RejectRedirects())
+        with opener.open(req, timeout=self.timeout_seconds) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Embedding service returned HTTP {resp.status}")
+            raw = resp.read(MAX_EMBED_PASSAGES_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_EMBED_PASSAGES_RESPONSE_BYTES:
+            raise RuntimeError("Embedding service response exceeded size limit")
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise RuntimeError("Invalid embedding service payload")
+        if payload.get("model") != E5_MODEL or payload.get("revision") != E5_REVISION:
+            raise RuntimeError("Embedding service model/revision mismatch")
+        space = payload.get("space")
+        if space is not None and space != E5_SPACE:
+            raise RuntimeError("Embedding service space mismatch")
+        vectors = payload.get("embeddings")
+        if not isinstance(vectors, list) or len(vectors) != len(texts):
+            raise RuntimeError("Embedding service batch size mismatch")
+        validated = []
+        for vec in vectors:
+            if not isinstance(vec, list) or len(vec) != 384:
+                raise RuntimeError("Embedding vector dimension mismatch")
+            norm_sq = 0.0
+            clean_vec = []
+            for value in vec:
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+                    raise RuntimeError("Non-finite embedding coordinate")
+                fval = float(value)
+                norm_sq += fval * fval
+                clean_vec.append(fval)
+            norm = math.sqrt(norm_sq)
+            if not 0.95 <= norm <= 1.05:
+                raise RuntimeError("Embedding vector is not unit-normalized")
+            validated.append(clean_vec)
+        return validated
+
+
+def load_embedding_backend(env=None):
+    """Select remote ONNX /embed-passages service when configured, else local PyTorch model."""
+    remote_cfg = parse_embeddings_service_config(env)
+    if remote_cfg is not None:
+        endpoint_url, token = remote_cfg
+        return RemotePassageEmbedder(endpoint_url, token)
+    return load_embedding_model()
+
+
 def load_embedding_model():
     try:
         import torch
@@ -387,6 +481,8 @@ def load_embedding_model():
 
 
 def embed_text(model, texts, prefix):
+    if prefix == "passage: " and hasattr(model, "embed_passages"):
+        return model.embed_passages(texts)
     vectors = model.encode(
         [prefix + text for text in texts],
         batch_size=16,
@@ -1072,7 +1168,7 @@ def main():
             )
             print(json.dumps(indexer.get_health(), indent=2, ensure_ascii=False))
             return 0
-        model = load_embedding_model() if os.environ.get("GETSTUDY_PDF_SEMANTIC") == "1" else None
+        model = load_embedding_backend() if os.environ.get("GETSTUDY_PDF_SEMANTIC") == "1" else None
         indexer = SupabaseIndexer(os.environ.get("SUPABASE_URL", ""), os.environ.get("SUPABASE_INDEXER_KEY", ""), model)
         if args.worker:
             run_worker(

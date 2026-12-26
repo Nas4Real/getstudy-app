@@ -174,6 +174,7 @@ export async function getLocalAssistantEmbeddingDetailed(
       headers: {
         Authorization: `Bearer ${config.token}`,
         'Content-Type': 'application/json',
+        'X-Request-Deadline-Ms': String(Math.max(50, Math.round(timeoutMs))),
       },
       body: JSON.stringify({ question: question.trim() }),
       signal: AbortSignal.any([requestSignal, timeoutSignal]),
