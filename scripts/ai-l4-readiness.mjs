@@ -221,7 +221,29 @@ function isDisabledIfCondition(rawIfValue) {
   return cond === 'false' || cond === '${{ false }}' || cond === '${{false}}';
 }
 
-export function extractActiveNodeTestScripts(ciText) {
+function collectNodeTestScriptsFromCommand(commandText, packageScripts, executed, seenScripts) {
+  for (const cmdLine of commandText.split(/[\n;]|&&|\|\|/)) {
+    const cleaned = cmdLine.trim();
+    if (!cleaned) continue;
+    const npmRunMatch = cleaned.match(/(?:^|\s)npm\s+run\s+([a-zA-Z0-9:._-]+)(?:\s|$)/);
+    if (npmRunMatch && packageScripts && typeof packageScripts === 'object') {
+      const scriptName = npmRunMatch[1];
+      const scriptBody = packageScripts[scriptName];
+      if (typeof scriptBody === 'string' && !seenScripts.has(scriptName)) {
+        seenScripts.add(scriptName);
+        collectNodeTestScriptsFromCommand(scriptBody, packageScripts, executed, seenScripts);
+      }
+    }
+    if (!/(?:^|\s)node\s+(?:--[a-z0-9-]+\s+)*--test(?:\s|$)/.test(cleaned)) continue;
+    for (const token of cleaned.split(/\s+/)) {
+      const unquoted = token.replace(/^['"]|['"]$/g, '');
+      const match = unquoted.match(/^scripts\/([a-z0-9._-]+\.mjs)$/);
+      if (match) executed.add(match[1]);
+    }
+  }
+}
+
+export function extractActiveNodeTestScripts(ciText, packageScripts = null) {
   const lines = ciText.split(/\r?\n/);
   const jobs = [];
   let inJobs = false;
@@ -349,15 +371,7 @@ export function extractActiveNodeTestScripts(ciText) {
         .map((line) => stripShellComment(line))
         .join('\n')
         .replace(/\\\n/g, ' ');
-      for (const cmdLine of joined.split(/[\n;]|&&|\|\|/)) {
-        const cleaned = cmdLine.trim();
-        if (!/(?:^|\s)node\s+(?:--[a-z0-9-]+\s+)*--test(?:\s|$)/.test(cleaned)) continue;
-        for (const token of cleaned.split(/\s+/)) {
-          const unquoted = token.replace(/^['"]|['"]$/g, '');
-          const match = unquoted.match(/^scripts\/([a-z0-9._-]+\.mjs)$/);
-          if (match) executed.add(match[1]);
-        }
-      }
+      collectNodeTestScriptsFromCommand(joined, packageScripts, executed, new Set());
     }
   }
   return executed;
@@ -365,14 +379,32 @@ export function extractActiveNodeTestScripts(ciText) {
 
 export function checkCiTestRegistry(rootDir = defaultRoot) {
   const ciPath = path.join(rootDir, '.github/workflows/ci.yml');
+  const pkgPath = path.join(rootDir, 'package.json');
   const scriptsDir = path.join(rootDir, 'scripts');
   if (!existsSync(ciPath) || !existsSync(scriptsDir)) {
     return { ok: false, expectedCount: 0, missingFiles: ['ci_or_scripts_missing'] };
   }
   const ciText = readFileSync(ciPath, 'utf8');
-  const executed = extractActiveNodeTestScripts(ciText);
+  let packageScripts = null;
+  if (existsSync(pkgPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      if (parsed && typeof parsed.scripts === 'object' && parsed.scripts !== null) {
+        packageScripts = parsed.scripts;
+      }
+    } catch {
+      packageScripts = null;
+    }
+  }
+  const executed = extractActiveNodeTestScripts(ciText, packageScripts);
   const expectedFiles = readdirSync(scriptsDir)
-    .filter((name) => /^test-ai-[a-z0-9-]+\.mjs$/.test(name) || name === 'test-workspace-layout.mjs')
+    .filter(
+      (name) =>
+        /^test-ai-[a-z0-9-]+\.mjs$/.test(name) ||
+        /^test-stage[0-9a-z-]+\.mjs$/.test(name) ||
+        name === 'test-workspace-layout.mjs' ||
+        name === 'test-zero-pii-canary.mjs',
+    )
     .sort();
 
   const missingFiles = expectedFiles.filter((name) => !executed.has(name));

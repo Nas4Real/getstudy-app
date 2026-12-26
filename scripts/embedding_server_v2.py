@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-import numpy as np
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -77,9 +76,11 @@ class OnnxBackend:
     name = "python-onnx"
 
     def __init__(self, bundle_dir: Path, threads: int = 2):
+        import numpy as np
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
+        self._np = np
         verify_bundle(bundle_dir, check_ort_dylib=True)
         self.tokenizer = Tokenizer.from_file(str(bundle_dir / "tokenizer.json"))
         self.tokenizer.no_padding()
@@ -118,6 +119,7 @@ class OnnxBackend:
             if len(ids) > max_len:
                 max_len = len(ids)
 
+        np = self._np
         batch_size = len(clipped_ids)
         input_ids = np.full((batch_size, max_len), self.pad_token_id, dtype=np.int64)
         attention_mask = np.zeros((batch_size, max_len), dtype=np.int64)

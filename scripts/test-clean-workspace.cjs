@@ -601,10 +601,77 @@ test('workspace caches tab switches, invalidates cross-panel mutations, and isol
   // Mutating a task on Tasks invalidates Dashboard cache so Overview sees updated state immediately
   await button('Mark ' + taskTitle + ' as completed').click();
   await expect(page.getByRole('tab', { name: /^Completed 1$/ })).toBeVisible();
+
+  // Observe every DOM mutation across navigation to prove stale pre-mutation Dashboard data never flashes
+  await page.evaluate(() => {
+    window.__staleDashboardFlashes = [];
+    window.__staleDashboardObserver?.disconnect();
+    const record = () => {
+      const text = document.querySelector('main')?.innerText || '';
+      if (text.includes('ACTIVE TASKS') && (text.includes('1 DUE TODAY') || text.includes('01\nremaining'))) {
+        window.__staleDashboardFlashes.push(text.slice(0, 200));
+      }
+    };
+    const obs = new MutationObserver(record);
+    obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+    window.__staleDashboardObserver = obs;
+  });
+
   await button('Dashboard').click();
   await page.waitForURL(app + '/dashboard');
-  await expect(page.getByText(taskTitle, { exact: true })).toHaveCount(0);
-  assert.ok(dashboardRpcCount >= 1, 'completing a task must invalidate Dashboard cache');
+  await expect(page.getByText('Loading dashboard…')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect.poll(() => dashboardRpcCount, { message: 'completing a task must invalidate Dashboard cache' }).toBeGreaterThanOrEqual(1);
+  await expect(page.getByRole('button', { name: /ACTIVE TASKS[\s\S]*100% DONE[\s\S]*00[\s\S]*remaining \(1 done\)/i })).toBeVisible();
+  await expect(page.getByText('All tasks completed for today', { exact: true })).toBeVisible();
+  await expect(button('Mark ' + taskTitle + ' as completed')).toHaveCount(0);
+  await expect(button('Mark ' + taskTitle + ' as incomplete')).toHaveCount(1);
+  const staleFlashesAfterComplete = await page.evaluate(() => {
+    window.__staleDashboardObserver?.disconnect();
+    return window.__staleDashboardFlashes || [];
+  });
+  assert.deepEqual(staleFlashesAfterComplete, [], 'stale active-task Dashboard state must never flash during navigation');
+
+  // Re-open the task on Tasks and verify Dashboard invalidation remains race-free under a deliberately delayed RPC
+  const rpcBeforeReopen = dashboardRpcCount;
+  await button('Tasks').click();
+  await page.waitForURL(app + '/tasks');
+  await page.getByRole('tab', { name: /^Completed 1$/ }).click();
+  await button('Mark ' + taskTitle + ' as incomplete').click();
+  await expect(page.getByRole('tab', { name: /^Pending 1$/ })).toBeVisible();
+
+  await page.route('**/rest/v1/rpc/get_task_dashboard', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    await route.continue();
+  });
+  await page.evaluate(() => {
+    window.__staleDashboardFlashes = [];
+    window.__staleDashboardObserver?.disconnect();
+    const record = () => {
+      const text = document.querySelector('main')?.innerText || '';
+      if (text.includes('ACTIVE TASKS') && (text.includes('100% DONE') || text.includes('remaining (1 done)'))) {
+        window.__staleDashboardFlashes.push(text.slice(0, 200));
+      }
+    };
+    const obs = new MutationObserver(record);
+    obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+    window.__staleDashboardObserver = obs;
+  });
+
+  await button('Dashboard').click();
+  await page.waitForURL(app + '/dashboard');
+  await expect(page.getByText('Loading dashboard…')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect.poll(() => dashboardRpcCount, { message: 're-opening a task must trigger a fresh delayed Dashboard RPC' }).toBeGreaterThan(rpcBeforeReopen);
+  await expect(page.getByRole('button', { name: /ACTIVE TASKS[\s\S]*1 DUE TODAY[\s\S]*01[\s\S]*remaining/i })).toBeVisible();
+  await expect(button('Mark ' + taskTitle + ' as completed')).toHaveCount(1);
+  await expect(button('Mark ' + taskTitle + ' as incomplete')).toHaveCount(0);
+  const staleFlashesDuringDelay = await page.evaluate(() => {
+    window.__staleDashboardObserver?.disconnect();
+    return window.__staleDashboardFlashes || [];
+  });
+  assert.deepEqual(staleFlashesDuringDelay, [], 'stale completed-task Dashboard state must never flash during a delayed RPC');
+  await page.unroute('**/rest/v1/rpc/get_task_dashboard');
 
   // Sign out as Account A and sign in as Account B in the same browser tab: zero cached bleed
   await button('Settings').first().click();
