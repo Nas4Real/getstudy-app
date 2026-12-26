@@ -17,10 +17,19 @@
 4. Never manually delete or zero out unresolved attempts without verifying upstream OpenRouter billing state; preserve budget holds until liability is resolved.
 
 **Automated Reconciliation Runner (`/api/ops/reconcile-ai-ledger`):**
-- Protected by constant-time `CRON_SECRET` Bearer check (fails closed `404` when unset or mismatched).
+- Exports **both** `GET` and `POST` (`src/app/api/ops/reconcile-ai-ledger/route.ts`).
+- Protected by constant-time `CRON_SECRET` Bearer check (fails closed `404` when unset `< 16` chars or mismatched).
 - Target cadence: **every 5 minutes** (`T_recovery = T_eligibility (45s) + T_scheduler_wait (<=300s) + T_processing`).
-  - **Vercel Pro / Enterprise:** add `{ "path": "/api/ops/reconcile-ai-ledger", "schedule": "*/5 * * * *" }` to `vercel.json` once Pro plan is verified.
-  - **Vercel Hobby (daily cron limit):** invoke `GET /api/ops/reconcile-ai-ledger` with `Authorization: Bearer $CRON_SECRET` every 5 minutes from an external scheduler (e.g., systemd timer or trusted worker host).
+  - **Vercel Pro / Enterprise:** add `{ "path": "/api/ops/reconcile-ai-ledger", "schedule": "*/5 * * * *" }` to `vercel.json` once Pro plan is verified (Vercel Cron sends `GET`).
+  - **External VPS / systemd 5-minute scheduler:** invoke `POST /api/ops/reconcile-ai-ledger` with `Authorization: Bearer $CRON_SECRET`.
+  - **SSO-Protected Preview / Staging Deployments (DO NOT disable Deployment Protection):** pass Vercel's Protection Bypass for Automation header alongside `CRON_SECRET`:
+    ```bash
+    curl -fS -X POST \
+      -H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET" \
+      -H "Authorization: Bearer $CRON_SECRET" \
+      "https://<staging-preview-host>/api/ops/reconcile-ai-ledger"
+    ```
+    For manual operator verification from a logged-in CLI, use `vc curl https://<staging-preview-host>/api/ops/reconcile-ai-ledger -X POST -H "Authorization: Bearer $CRON_SECRET"`.
 - Metrics emitted: `ai.reconcile.runs`, `ai.reconcile.duration_ms`, `ai.reconcile.swept` (`mode=released_reserved|quarantined_sending`), `ai.reconcile.backlog_age_sec`.
 
 **Escalate to:** AI Billing & Platform owner (`#getstudy-oncall`).

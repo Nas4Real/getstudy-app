@@ -402,6 +402,7 @@ export function checkCiTestRegistry(rootDir = defaultRoot) {
       (name) =>
         /^test-ai-[a-z0-9-]+\.mjs$/.test(name) ||
         /^test-stage[0-9a-z-]+\.mjs$/.test(name) ||
+        name === 'test-staging-isolation.mjs' ||
         name === 'test-workspace-layout.mjs' ||
         name === 'test-zero-pii-canary.mjs',
     )
