@@ -1173,6 +1173,122 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
         self.assertGreaterEqual(rpc_paths.count("/rest/v1/rpc/stage_pdf_index_batch"), 2)
         self.assertEqual(rpc_paths[-1], "/rest/v1/rpc/commit_staged_pdf_evidence_job")
 
+    def test_stage2_slice22_v3_token_leases_abort_on_loss_and_rootless_docker_host(self):
+        import threading
+        import time
+        from urllib.error import HTTPError
+        from index_pdf import PdfLeaseLost, SupabaseIndexer
+        from parser_sandbox import resolve_docker_host
+
+        # 1. resolve_docker_host validates rootless/local sockets and rejects remote TCP or whitespace hosts
+        with patch("parser_sandbox.os.name", "posix"):
+            self.assertEqual(
+                resolve_docker_host({"GETSTUDY_DOCKER_HOST": "unix:///run/user/1000/docker.sock"}),
+                "unix:///run/user/1000/docker.sock",
+            )
+            with self.assertRaises(ValueError):
+                resolve_docker_host({"GETSTUDY_DOCKER_HOST": "tcp://10.0.0.5:2375"})
+            with self.assertRaises(ValueError):
+                resolve_docker_host({"GETSTUDY_DOCKER_HOST": "unix:///tmp/bad socket.sock"})
+        with patch("parser_sandbox.os.name", "nt"):
+            self.assertEqual(
+                resolve_docker_host({"GETSTUDY_DOCKER_HOST": "npipe:////./pipe/docker_engine"}),
+                "npipe:////./pipe/docker_engine",
+            )
+            with self.assertRaises(ValueError):
+                resolve_docker_host({"GETSTUDY_DOCKER_HOST": "tcp://10.0.0.5:2375"})
+
+        # 2. claim_next_job uses claim_pdf_index_job_v3 with worker_id and falls back to v2 on 404
+        from index_pdf import SupabaseHttpError
+        v3_calls = []
+        indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key")
+
+        def fake_v3_claim(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            v3_calls.append((path, payload))
+            return json.dumps([{
+                "job_id": 42,
+                "attempt": 1,
+                "document_id": "18200000-0000-4000-8000-000000000001",
+                "storage_object_id": "obj-42",
+                "storage_version": "v1",
+                "lease_token": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            }]).encode("utf-8")
+
+        indexer.request = fake_v3_claim
+        claimed = indexer.claim_next_job(worker_id="worker-v3")
+        self.assertEqual(claimed["lease_token"], "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        self.assertEqual(v3_calls[0][0], "/rest/v1/rpc/claim_pdf_index_job_v3")
+        self.assertEqual(v3_calls[0][1]["p_worker_id"], "worker-v3")
+
+        fallback_paths = []
+        def fake_v3_404(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            fallback_paths.append(path)
+            if path.endswith("claim_pdf_index_job_v3"):
+                raise SupabaseHttpError(404, "Not Found")
+            return json.dumps([{"job_id": 43, "attempt": 1}]).encode("utf-8")
+
+        indexer.request = fake_v3_404
+        claimed_fb = indexer.claim_next_job(worker_id="worker-v3")
+        self.assertEqual(claimed_fb["job_id"], 43)
+        self.assertEqual(fallback_paths, ["/rest/v1/rpc/claim_pdf_index_job_v3", "/rest/v1/rpc/claim_pdf_index_job_v2"])
+
+        # 3. Token-fenced jobs route renew/publish/finish through *_lease RPCs AND cancel extraction immediately on lease loss
+        lease_token = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        seen_rpcs = []
+        aborted_by_cancel_event = threading.Event()
+
+        def cancellable_extract(_bytes, _mime, cancel_event=None):
+            for _ in range(50):
+                if cancel_event is not None and cancel_event.is_set():
+                    aborted_by_cancel_event.set()
+                    raise PdfLeaseLost("cancelled during extraction")
+                time.sleep(0.01)
+            return {"passages": [{"page_number": 1, "passage_number": 1, "passage": "late"}], "pages": [{"page": 1}]}
+
+        cancel_indexer = SupabaseIndexer(
+            "http://127.0.0.1:55421",
+            "test-key",
+            extractor=cancellable_extract,
+            lease_renew_interval=0.02,
+        )
+
+        renew_attempts = {"n": 0}
+        def fake_token_rpc(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            seen_rpcs.append((path, payload))
+            if path.endswith("get_document_index_source"):
+                return json.dumps([{
+                    "storage_object_id": "obj-44",
+                    "storage_version": "v1",
+                    "storage_path": "u/doc.pdf",
+                    "mime_type": "application/pdf",
+                }]).encode("utf-8")
+            if path.startswith("/storage/"):
+                return b"%PDF-1.4\n%%EOF"
+            if path.endswith("renew_pdf_index_lease"):
+                renew_attempts["n"] += 1
+                # First renewal (pre-extraction) succeeds; second (mid-extraction) signals lease loss
+                return b"true" if renew_attempts["n"] == 1 else b"false"
+            return b"1"
+
+        cancel_indexer.request = fake_token_rpc
+        with self.assertRaises(PdfLeaseLost):
+            cancel_indexer.index_document(
+                "18200000-0000-4000-8000-000000000001",
+                job={
+                    "job_id": 44,
+                    "attempt": 1,
+                    "storage_object_id": "obj-44",
+                    "storage_version": "v1",
+                    "lease_token": lease_token,
+                },
+            )
+        self.assertTrue(aborted_by_cancel_event.is_set(), "lease loss must trigger cancel_event to abort extraction")
+        renew_entries = [p for p in seen_rpcs if p[0] == "/rest/v1/rpc/renew_pdf_index_lease"]
+        self.assertGreaterEqual(len(renew_entries), 1)
+        self.assertEqual(renew_entries[0][1]["p_lease_token"], lease_token)
+        # Verify no publish RPC was attempted after lease loss
+        self.assertFalse(any("publish" in p[0] for p in seen_rpcs))
+
 
 
 

@@ -957,11 +957,40 @@ export type Database = {
           storage_version: string
         }[]
       }
+      claim_pdf_index_job_v3: {
+        Args: {
+          p_lease_seconds?: number
+          p_max_lease_seconds?: number
+          p_worker_id?: string
+        }
+        Returns: {
+          attempt: number
+          document_id: string
+          enqueued_at: string
+          expires_at: string
+          job_id: number
+          lease_token: string
+          max_lease_expires_at: string
+          owner_id: string
+          storage_object_id: string
+          storage_version: string
+        }[]
+      }
       clear_ai_tutor_preferences: { Args: never; Returns: Json }
       commit_staged_pdf_evidence_job: {
         Args: {
           p_attempt: number
           p_job_id: number
+          p_pages?: Json
+          p_source_sha256?: string
+        }
+        Returns: number
+      }
+      commit_staged_pdf_evidence_lease: {
+        Args: {
+          p_attempt: number
+          p_job_id: number
+          p_lease_token: string
           p_pages?: Json
           p_source_sha256?: string
         }
@@ -1325,6 +1354,14 @@ export type Database = {
       }
       course_ai_snapshot: { Args: { p_run: string }; Returns: Json }
       course_ai_source: { Args: { p_document: string }; Returns: Json }
+      course_ai_sweep_stale_ledger_attempts: {
+        Args: {
+          p_batch_limit?: number
+          p_stale_reserved_seconds?: number
+          p_stale_sending_seconds?: number
+        }
+        Returns: Json
+      }
       course_ai_ticket: {
         Args: { p_document: string; p_owner: string }
         Returns: Json
@@ -1398,6 +1435,15 @@ export type Database = {
       }
       finish_pdf_index_job: {
         Args: { p_attempt: number; p_job_id: number; p_outcome: string }
+        Returns: boolean
+      }
+      finish_pdf_index_lease: {
+        Args: {
+          p_attempt: number
+          p_job_id: number
+          p_lease_token: string
+          p_outcome: string
+        }
         Returns: boolean
       }
       flashcard_tags_valid: { Args: { p_tags: string[] }; Returns: boolean }
@@ -1674,6 +1720,18 @@ export type Database = {
         }
         Returns: number
       }
+      publish_pdf_evidence_lease: {
+        Args: {
+          p_attempt: number
+          p_embeddings: Json
+          p_job_id: number
+          p_lease_token: string
+          p_pages: Json
+          p_passages: Json
+          p_source_sha256: string
+        }
+        Returns: number
+      }
       publish_pdf_index_job: {
         Args: {
           p_attempt: number
@@ -1800,6 +1858,15 @@ export type Database = {
       refresh_notifications: { Args: never; Returns: number }
       renew_pdf_index_job: {
         Args: { p_attempt: number; p_job_id: number }
+        Returns: boolean
+      }
+      renew_pdf_index_lease: {
+        Args: {
+          p_attempt: number
+          p_extend_seconds?: number
+          p_job_id: number
+          p_lease_token: string
+        }
         Returns: boolean
       }
       replace_document_pdf_passages: {
@@ -2062,12 +2129,33 @@ export type Database = {
         }
         Returns: number
       }
+      stage_pdf_index_batch_lease: {
+        Args: {
+          p_attempt: number
+          p_batch_index: number
+          p_embeddings?: Json
+          p_job_id: number
+          p_lease_token: string
+          p_passages: Json
+        }
+        Returns: number
+      }
       submit_student_feedback: {
         Args: {
           p_detail?: string
           p_kind: string
           p_run_id?: string
           p_summary: string
+        }
+        Returns: Json
+      }
+      verify_assistant_input_manifest: {
+        Args: {
+          p_document_ids: string[]
+          p_expected_privacy_epoch?: number
+          p_expected_sha256s: string[]
+          p_expected_versions: string[]
+          p_require_memory_enabled?: boolean
         }
         Returns: Json
       }

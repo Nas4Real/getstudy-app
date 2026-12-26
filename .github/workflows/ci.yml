@@ -105,6 +105,9 @@ jobs:
       - name: Verify concurrent privacy revocation and account-delete cascade safety
         run: node --test scripts/test-privacy-revocation-concurrency.mjs
 
+      - name: Verify Stage 2 durable ledger reconciliation, hoisted DB timeouts, PDF worker leases, and input-manifest fences
+        run: node --test scripts/test-ai-fault-injection.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
 

@@ -92,17 +92,47 @@ def read_passages(output, mime_type, *, include_pages=False):
     return result
 
 
+def resolve_docker_host(env=None):
+    """Resolves a strictly local Docker socket (preferring rootless Docker on Linux — C09).
+
+    Rejects remote TCP/HTTP/SSH hosts, whitespace, or control characters so untrusted
+    config cannot redirect parser containers off-host.
+    """
+    source = env if env is not None else os.environ
+    override = (source.get("GETSTUDY_DOCKER_HOST") or "").strip()
+    if override:
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in override):
+            raise ValueError("GETSTUDY_DOCKER_HOST contains invalid characters")
+        if os.name == "nt":
+            if not override.startswith("npipe:////./pipe/"):
+                raise ValueError("GETSTUDY_DOCKER_HOST on Windows must be a local named pipe")
+        else:
+            if not override.startswith("unix:///"):
+                raise ValueError("GETSTUDY_DOCKER_HOST on POSIX must be a local unix:/// socket (rootless Docker preferred)")
+        return override
+
+    if os.name == "nt":
+        return "npipe:////./pipe/dockerDesktopLinuxEngine"
+
+    xdg_runtime = (source.get("XDG_RUNTIME_DIR") or "").strip()
+    if xdg_runtime and xdg_runtime.startswith("/"):
+        rootless_sock = os.path.join(xdg_runtime, "docker.sock")
+        if os.path.exists(rootless_sock):
+            return f"unix://{rootless_sock}"
+    return "unix:///var/run/docker.sock"
+
+
 class DockerDocumentSandbox:
     def __init__(self, image, *, timeout):
         if not image or image.startswith("-") or any(char.isspace() for char in image):
             raise ValueError("GETSTUDY_PARSER_IMAGE must name a local Docker image")
         self.image = image
         self.timeout = timeout
-        host = "npipe:////./pipe/dockerDesktopLinuxEngine" if os.name == "nt" else "unix:///var/run/docker.sock"
+        host = resolve_docker_host()
         self.docker = ["docker", "--host", host]
         self.env = {name: value for name, value in os.environ.items() if name.upper() in MINIMAL_DOCKER_ENV}
 
-    def execute(self, file_bytes, script, arguments, *, env_args=()):
+    def execute(self, file_bytes, script, arguments, *, env_args=(), cancel_event=None):
         if len(file_bytes) > MAX_FILE_BYTES:
             raise PdfContentError("Document exceeds the upload size limit")
 
@@ -122,9 +152,11 @@ class DockerDocumentSandbox:
             source.write(file_bytes)
             source.seek(0)
             env = {**self.env, "DOCKER_CONFIG": docker_config}
+            if cancel_event is not None:
+                return self.run(command, name, source, env, cancel_event=cancel_event)
             return self.run(command, name, source, env)
 
-    def run(self, command, name, source, env):
+    def run(self, command, name, source, env, *, cancel_event=None):
         result = Queue(maxsize=1)
         deadline = time.monotonic() + self.timeout + 5
         with subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as child:
@@ -138,7 +170,17 @@ class DockerDocumentSandbox:
             reader.start()
             finished = False
             try:
-                output = result.get(timeout=max(0, deadline - time.monotonic()))
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("Document parser aborted due to lost lease")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise Empty()
+                    try:
+                        output = result.get(timeout=min(0.25, remaining))
+                        break
+                    except Empty:
+                        continue
                 if isinstance(output, OSError):
                     raise RuntimeError("Could not read sandbox output") from output
                 if len(output) > MAX_OUTPUT_BYTES:
@@ -174,12 +216,13 @@ class DockerDocumentParser(DockerDocumentSandbox):
         super().__init__(image, timeout=timeout)
         self.include_pages = include_pages
 
-    def __call__(self, file_bytes, mime_type=PDF_MIME):
+    def __call__(self, file_bytes, mime_type=PDF_MIME, *, cancel_event=None):
         if mime_type != PDF_MIME and mime_type not in IMAGE_FORMATS:
             raise PdfContentError("Unsupported document type")
         arguments = [mime_type]
         if self.include_pages:
             arguments.append("--with-pages")
         output = self.execute(file_bytes, "/app/extract_document.py", arguments,
-                              env_args=("--env", "GETSTUDY_OCR_LANGS=fra+eng+ara"))
+                              env_args=("--env", "GETSTUDY_OCR_LANGS=fra+eng+ara"),
+                              cancel_event=cancel_event)
         return read_passages(output, mime_type, include_pages=self.include_pages)

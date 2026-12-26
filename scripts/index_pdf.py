@@ -219,6 +219,8 @@ class _JobLeaseRenewer:
 
     Deliberately waits `interval_seconds` before the first renewal tick so normal short
     extractions add zero extra RPCs (preserving existing single-job call counts).
+    On `PdfLeaseLost`, sets `cancel_event` immediately so the active parser process or
+    sandbox container is terminated without wasting compute (C46).
     """
 
     def __init__(self, indexer, job, interval_seconds=DEFAULT_LEASE_RENEW_INTERVAL_SECONDS):
@@ -226,6 +228,7 @@ class _JobLeaseRenewer:
         self.job = job
         self.interval = max(0.01, float(interval_seconds))
         self.lease_lost = False
+        self.cancel_event = threading.Event()
         self._stop = threading.Event()
         self._thread = None
 
@@ -235,6 +238,7 @@ class _JobLeaseRenewer:
                 self.indexer.renew_job(self.job)
             except PdfLeaseLost:
                 self.lease_lost = True
+                self.cancel_event.set()
                 return
             except (OSError, ValueError) as exc:
                 print(f"Transient lease renewal error for job {self.job.get('job_id')}: {exc}", file=sys.stderr, flush=True)
@@ -249,8 +253,9 @@ class _JobLeaseRenewer:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5.0)
-        if exc_type is None and self.lease_lost:
-            raise PdfLeaseLost("Lease lost during document extraction")
+        if self.lease_lost:
+            if exc_type is None or exc_type is RuntimeError:
+                raise PdfLeaseLost("Lease lost during document extraction")
         return False
 
 
@@ -391,7 +396,7 @@ def embed_text(model, texts, prefix):
     return vectors.round(7).tolist()
 
 
-def extract_in_subprocess(file_bytes, mime_type=PDF_MIME, *, include_pages=False):
+def extract_in_subprocess(file_bytes, mime_type=PDF_MIME, *, include_pages=False, cancel_event=None):
     # The extraction processes receive file bytes and runtime settings.
     parser_env = {name: value for name, value in os.environ.items()
                   if name.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "TMP", "TEMP", "LANG", "LC_ALL",
@@ -400,19 +405,55 @@ def extract_in_subprocess(file_bytes, mime_type=PDF_MIME, *, include_pages=False
     command = [sys.executable, "-E", "-s", "-B", script, mime_type]
     if include_pages:
         command.append("--with-pages")
-    result = subprocess.run(
-        command,
-        input=file_bytes,
-        capture_output=True,
-        env=parser_env,
-        timeout=EXTRACTION_TIMEOUT_SECONDS,
-    )
-    if result.returncode == 2:
-        raise PdfContentError(result.stderr.decode("utf-8", errors="replace").strip())
-    if result.returncode != 0:
-        message = result.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(message or f"Document parser exited with status {result.returncode}")
-    return read_passages(result.stdout, mime_type, include_pages=include_pages)
+    if cancel_event is None:
+        result = subprocess.run(
+            command,
+            input=file_bytes,
+            capture_output=True,
+            env=parser_env,
+            timeout=EXTRACTION_TIMEOUT_SECONDS,
+        )
+        returncode, stdout, stderr = result.returncode, result.stdout, result.stderr
+    else:
+        proc = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=parser_env,
+        )
+        stdout_chunks = []
+        stderr_chunks = []
+        def _feed_and_read():
+            try:
+                out, err = proc.communicate(input=file_bytes)
+                stdout_chunks.append(out)
+                stderr_chunks.append(err)
+            except OSError:
+                pass
+        comm = threading.Thread(target=_feed_and_read, daemon=True)
+        comm.start()
+        deadline = time.monotonic() + EXTRACTION_TIMEOUT_SECONDS
+        while comm.is_alive():
+            if cancel_event.is_set():
+                proc.kill()
+                comm.join(timeout=2.0)
+                raise PdfLeaseLost("Lease lost during document extraction")
+            if time.monotonic() >= deadline:
+                proc.kill()
+                comm.join(timeout=2.0)
+                raise subprocess.TimeoutExpired(command, EXTRACTION_TIMEOUT_SECONDS)
+            comm.join(timeout=0.1)
+        returncode = proc.returncode
+        stdout = stdout_chunks[0] if stdout_chunks else b""
+        stderr = stderr_chunks[0] if stderr_chunks else b""
+
+    if returncode == 2:
+        raise PdfContentError(stderr.decode("utf-8", errors="replace").strip())
+    if returncode != 0:
+        message = stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(message or f"Document parser exited with status {returncode}")
+    return read_passages(stdout, mime_type, include_pages=include_pages)
 
 
 class SupabaseIndexer:
@@ -462,12 +503,31 @@ class SupabaseIndexer:
         return result
 
     def renew_job(self, job):
-        valid = json.loads(self.request("/rest/v1/rpc/renew_pdf_index_job", payload={
-            "p_job_id": job["job_id"],
-            "p_attempt": job["attempt"],
-        }))
+        lease_token = job.get("lease_token") if isinstance(job, dict) else None
+        if lease_token:
+            valid = json.loads(self.request("/rest/v1/rpc/renew_pdf_index_lease", payload={
+                "p_job_id": job["job_id"],
+                "p_attempt": job["attempt"],
+                "p_lease_token": lease_token,
+            }))
+        else:
+            valid = json.loads(self.request("/rest/v1/rpc/renew_pdf_index_job", payload={
+                "p_job_id": job["job_id"],
+                "p_attempt": job["attempt"],
+            }))
         if not valid:
             raise PdfLeaseLost("Lease no longer held")
+
+    def _run_extract(self, file_bytes, mime_type, cancel_event):
+        if cancel_event is not None:
+            try:
+                import inspect
+                params = inspect.signature(self.extract).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if "cancel_event" in params:
+                return self.extract(file_bytes, mime_type, cancel_event=cancel_event)
+        return self.extract(file_bytes, mime_type)
 
     def index_document(self, document_id, job=None):
         source = json.loads(self.request("/rest/v1/rpc/get_document_index_source", payload={
@@ -489,8 +549,12 @@ class SupabaseIndexer:
         )
         if job:
             self.renew_job(job)
-        with _JobLeaseRenewer(self, job, interval_seconds=self.lease_renew_interval):
-            extraction = self.extract(file_bytes, source["mime_type"])
+        with _JobLeaseRenewer(self, job, interval_seconds=self.lease_renew_interval) as renewer:
+            extraction = self._run_extract(
+                file_bytes,
+                source["mime_type"],
+                renewer.cancel_event if job else None,
+            )
         passages = extraction["passages"] if isinstance(extraction, dict) else extraction
         if job:
             self.renew_job(job)
@@ -507,6 +571,7 @@ class SupabaseIndexer:
                 embeddings.extend(embed_text(self.embedding_model, texts[first:first + 16], "passage: "))
 
         if job:
+            lease_token = job.get("lease_token") if isinstance(job, dict) else None
             passages_bytes = len(json.dumps(passages, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
             embeddings_bytes = (
                 len(json.dumps(embeddings, separators=(",", ":"), allow_nan=False).encode("utf-8"))
@@ -520,31 +585,38 @@ class SupabaseIndexer:
                     max_batch_bytes=MAX_STAGED_BATCH_BYTES,
                     max_passages_bytes=MAX_STAGED_PASSAGES_BYTES,
                 )
+                stage_endpoint = "/rest/v1/rpc/stage_pdf_index_batch_lease" if lease_token else "/rest/v1/rpc/stage_pdf_index_batch"
                 for batch_index, batch in enumerate(batches):
+                    stage_payload = {
+                        "p_job_id": job["job_id"],
+                        "p_attempt": job["attempt"],
+                        "p_batch_index": batch_index,
+                        "p_passages": batch["passages"],
+                        "p_embeddings": batch["embeddings"],
+                    }
+                    if lease_token:
+                        stage_payload["p_lease_token"] = lease_token
                     staged = json.loads(self.request(
-                        "/rest/v1/rpc/stage_pdf_index_batch",
-                        payload={
-                            "p_job_id": job["job_id"],
-                            "p_attempt": job["attempt"],
-                            "p_batch_index": batch_index,
-                            "p_passages": batch["passages"],
-                            "p_embeddings": batch["embeddings"],
-                        },
+                        stage_endpoint,
+                        payload=stage_payload,
                         max_payload=4_500_000,
                     ))
                     if staged is None:
                         raise PdfLeaseLost("Lease no longer held")
+                commit_endpoint = "/rest/v1/rpc/commit_staged_pdf_evidence_lease" if lease_token else "/rest/v1/rpc/commit_staged_pdf_evidence_job"
                 commit_payload = {
                     "p_job_id": job["job_id"],
                     "p_attempt": job["attempt"],
                 }
+                if lease_token:
+                    commit_payload["p_lease_token"] = lease_token
                 if isinstance(extraction, dict):
                     commit_payload.update(
                         p_source_sha256=sha256(file_bytes).hexdigest(),
                         p_pages=extraction["pages"],
                     )
                 published = json.loads(self.request(
-                    "/rest/v1/rpc/commit_staged_pdf_evidence_job",
+                    commit_endpoint,
                     payload=commit_payload,
                     max_payload=4_500_000,
                 ))
@@ -560,8 +632,12 @@ class SupabaseIndexer:
                 "p_embeddings": embeddings,
             }
             if isinstance(extraction, dict):
-                endpoint = "/rest/v1/rpc/publish_pdf_evidence_job"
+                endpoint = "/rest/v1/rpc/publish_pdf_evidence_lease" if lease_token else "/rest/v1/rpc/publish_pdf_evidence_job"
                 payload.update(p_source_sha256=sha256(file_bytes).hexdigest(), p_pages=extraction["pages"])
+                if lease_token:
+                    payload["p_lease_token"] = lease_token
+            elif lease_token:
+                raise ValueError("Token-fenced lease publication requires page evidence manifest")
             published = json.loads(self.request(endpoint, payload=payload, max_payload=10_000_000))
             if published is None:
                 raise PdfLeaseLost("Lease no longer held")
@@ -580,9 +656,17 @@ class SupabaseIndexer:
         return json.loads(self.request("/rest/v1/rpc/replace_document_pdf_passages_with_embeddings",
                                        payload=payload, max_payload=10_000_000))
 
-    def claim_next_job(self):
-        jobs = json.loads(self.request("/rest/v1/rpc/claim_pdf_index_job_v2", payload={}))
-        return jobs[0] if jobs else None
+    def claim_next_job(self, worker_id=None):
+        try:
+            payload = {"p_worker_id": worker_id} if worker_id else {}
+            jobs = json.loads(self.request("/rest/v1/rpc/claim_pdf_index_job_v3", payload=payload))
+            return jobs[0] if jobs else None
+        except SupabaseHttpError as exc:
+            if exc.code != 404:
+                raise
+            # Backward-compatible fallback during rolling migration before claim_pdf_index_job_v3 exists.
+            jobs = json.loads(self.request("/rest/v1/rpc/claim_pdf_index_job_v2", payload={}))
+            return jobs[0] if jobs else None
 
     def record_heartbeat(self, worker_id, status, *, processed_delta=0, failed_delta=0, last_error_code=None):
         try:
@@ -674,7 +758,10 @@ class _BusyHeartbeatKeeper:
 
 
 def process_next_job(indexer, *, worker_id=None, heartbeat_interval=HEARTBEAT_INTERVAL_SECONDS):
-    job = indexer.claim_next_job()
+    try:
+        job = indexer.claim_next_job(worker_id=worker_id)
+    except TypeError:
+        job = indexer.claim_next_job()
     if not job:
         return None
 
@@ -716,11 +803,20 @@ def process_next_job(indexer, *, worker_id=None, heartbeat_interval=HEARTBEAT_IN
             finish_outcome = "failed"
 
         if finish_outcome is not None:
-            finished = json.loads(indexer.request("/rest/v1/rpc/finish_pdf_index_job", payload={
-                "p_job_id": job["job_id"],
-                "p_attempt": job["attempt"],
-                "p_outcome": finish_outcome,
-            }))
+            lease_token = job.get("lease_token") if isinstance(job, dict) else None
+            if lease_token:
+                finished = json.loads(indexer.request("/rest/v1/rpc/finish_pdf_index_lease", payload={
+                    "p_job_id": job["job_id"],
+                    "p_attempt": job["attempt"],
+                    "p_lease_token": lease_token,
+                    "p_outcome": finish_outcome,
+                }))
+            else:
+                finished = json.loads(indexer.request("/rest/v1/rpc/finish_pdf_index_job", payload={
+                    "p_job_id": job["job_id"],
+                    "p_attempt": job["attempt"],
+                    "p_outcome": finish_outcome,
+                }))
             if not finished:
                 metric_outcome = "lease_lost"
                 error_code = "lease_lost"
