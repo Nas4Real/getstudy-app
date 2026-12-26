@@ -16,7 +16,7 @@ export interface QuizQuestionData {
 
 const DELIMITED_MATH_RE = /\$|\\\(|\\\[/;
 
-function formatFormulaAsMath(formula: string | undefined, display = false): string | undefined {
+export function formatFormulaAsMath(formula: string | undefined, display = false): string | undefined {
   const trimmed = formula?.trim();
   if (!trimmed) return undefined;
   if (DELIMITED_MATH_RE.test(trimmed)) return trimmed;

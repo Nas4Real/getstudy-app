@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   Menu,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useRouter, useSelectedLayoutSegment } from 'next/navigation';
 import { countDueFlashcards } from '@/lib/workspace/flashcards';
 import { workspaceToday } from '@/lib/workspace/dates';
@@ -35,17 +36,19 @@ export function WorkspaceApp({
   user,
   initialSubjects,
   initialZone,
+  initialPendingTasks,
   children,
 }: {
   user: WorkspaceUser;
   initialSubjects?: SubjectRow[];
   initialZone?: string;
+  initialPendingTasks?: number;
   children: ReactNode;
 }) {
   const router = useRouter();
   const segment = useSelectedLayoutSegment();
   const section: PageType = isWorkspacePage(segment) ? segment : 'dashboard';
-  const [pendingTasks, setPendingTasks] = useState<number>();
+  const [pendingTasks, setPendingTasks] = useState<number | undefined>(initialPendingTasks);
   const [dueCards, setDueCards] = useState(0);
   const [mobile, setMobile] = useState(false);
   const mobileBellRef = useRef<HTMLButtonElement>(null);
@@ -139,6 +142,32 @@ export function WorkspaceApp({
     ]);
     zone.refresh();
   }, [user.id, zone.refresh]);
+  useEffect(() => {
+    if (initialPendingTasks !== undefined) return;
+    let active = true;
+    void workspaceCache
+      .fetch(
+        user.id,
+        'tasks:pendingCount',
+        async () => {
+          const { count, error } = await browserSupabase()
+            .from('tasks')
+            .select('id', { count: 'exact', head: true })
+            .eq('completed', false);
+          if (error) throw error;
+          return count ?? 0;
+        },
+        { staleTimeMs: 30_000 },
+      )
+      .then((count) => {
+        if (active) setPendingTasks(count);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user.id, initialPendingTasks]);
+
   useEffect(() => {
     if (!zone.value) return;
     let active = true;
@@ -326,7 +355,7 @@ export function WorkspaceApp({
             <div className="relative z-10 h-full animate-in slide-in-from-left duration-200">
               <Sidebar
                 {...sidebar}
-                onSelectPage={navigate}
+                onPrefetchPage={prefetchPage}
                 onCloseMobile={() => setMobile(false)}
                 isMobile={true}
               />
@@ -338,7 +367,6 @@ export function WorkspaceApp({
         {/* Desktop Persistent Sidebar */}
         <Sidebar
           {...sidebar}
-          onSelectPage={navigate}
           onPrefetchPage={prefetchPage}
         />
 
@@ -367,10 +395,16 @@ export function WorkspaceApp({
             ].map((item) => {
               const isActive = section === item.id;
               return (
-                <button
+                <Link
                   key={item.id}
-                  type="button"
-                  onClick={() => navigate(item.id as PageType)}
+                  href={`/${item.id}`}
+                  prefetch={false}
+                  onClick={() => {
+                    setMobile(false);
+                    setProfile(false);
+                  }}
+                  onMouseEnter={() => prefetchPage(item.id as PageType)}
+                  onFocus={() => prefetchPage(item.id as PageType)}
                   aria-label={item.label}
                   aria-current={isActive ? 'page' : undefined}
                   className={`flex flex-col items-center justify-center flex-1 py-1 min-h-[44px] rounded-xl transition-colors cursor-pointer ${
@@ -391,7 +425,7 @@ export function WorkspaceApp({
                   >
                     {item.label}
                   </span>
-                </button>
+                </Link>
               );
             })}
           </nav>

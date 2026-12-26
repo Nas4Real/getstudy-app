@@ -66,6 +66,7 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   const modalSyncKey = `${isOpen ? 'open' : 'closed'}:${initialMode}`;
   const [prevModalSyncKey, setPrevModalSyncKey] = useState(modalSyncKey);
   const inlineDialogRef = useRef<HTMLDivElement>(null);
+  const HeadingTag: 'h1' | 'h2' = inline ? 'h1' : 'h2';
 
   useEffect(() => {
     if (!isOpen || initialAuthParam) return;
@@ -279,14 +280,14 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                   {mode === 'signin' && (
                     <>
                       {/* Editorial Title */}
-                      <h2
+                      <HeadingTag
                         className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
                       >
                         Welcome back to your <br />
                         <span className="font-serif italic font-bold text-[#facc15]">
                           second brain.
                         </span>
-                      </h2>
+                      </HeadingTag>
 
                       {/* Editorial Subtitle */}
                       <p
@@ -434,14 +435,14 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                   {mode === 'signup' && (
                     <>
                       {/* Editorial Title */}
-                      <h2
+                      <HeadingTag
                         className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
                       >
                         Build your personal <br />
                         <span className="font-serif italic font-bold text-[#facc15]">
                           cognitive OS.
                         </span>
-                      </h2>
+                      </HeadingTag>
 
                       {/* Editorial Subtitle */}
                       <p
@@ -605,14 +606,14 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                   {mode === 'forgot' && (
                     <>
                       {/* Editorial Title */}
-                      <h2
+                      <HeadingTag
                         className="text-2xl sm:text-3xl md:text-[34px] font-extrabold text-white tracking-tight leading-[1.2] mb-3 pt-1 sm:pt-2 font-jakarta"
                       >
                         Recover your <br />
                         <span className="font-serif italic font-bold text-[#facc15]">
                           workspace.
                         </span>
-                      </h2>
+                      </HeadingTag>
 
                       {/* Editorial Subtitle */}
                       <p

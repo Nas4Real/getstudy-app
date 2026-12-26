@@ -28,19 +28,24 @@ export const requireWorkspaceUser = cache(async () => {
 });
 
 // Request-scoped bootstrap shared between WorkspaceLayout and route RSC pages
-// so subjects and time zone are fetched once per navigation.
+// so subjects, time zone, and pending task counts are fetched once in parallel per navigation.
 export const getWorkspaceBootstrap = cache(async () => {
   const { user, client } = await getAuthenticatedWorkspaceContext();
-  const [subjectsResult, profileResult] = await Promise.allSettled([
+  const [subjectsResult, profileResult, pendingTasksResult] = await Promise.allSettled([
     readWorkspaceSubjects(client),
     client.from('profiles').select('time_zone').eq('id', user.id).maybeSingle(),
+    client.from('tasks').select('id', { count: 'exact', head: true }).eq('completed', false),
   ]);
   const subjects = subjectsResult.status === 'fulfilled' ? subjectsResult.value : undefined;
   const zone =
     profileResult.status === 'fulfilled' && !profileResult.value.error
       ? (profileResult.value.data?.time_zone ?? 'UTC')
       : undefined;
-  return { user, client, subjects, zone };
+  const pendingTasks =
+    pendingTasksResult.status === 'fulfilled' && !pendingTasksResult.value.error
+      ? (pendingTasksResult.value.count ?? 0)
+      : undefined;
+  return { user, client, subjects, zone, pendingTasks };
 });
 
 export type WorkspaceUser = Awaited<ReturnType<typeof requireWorkspaceUser>>;

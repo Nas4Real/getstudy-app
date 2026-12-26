@@ -138,6 +138,14 @@ export const POST = withApiTelemetry('auth.telemetry', 'record_session', async (
     if (error && (error.code === '42883' || error.code === 'PGRST202')) {
       return NextResponse.json({ ok: false, migrationRequired: true }, { status: 200, headers: NO_STORE_HEADERS });
     }
+    if (
+      error &&
+      process.env.VERCEL_ENV !== 'production' &&
+      /invalid api key|jwt|jwks|unauthorized/i.test(`${error.message ?? ''} ${error.hint ?? ''}`)
+    ) {
+      telemetry.setErrorCode('non_prod_service_key_mismatch');
+      return NextResponse.json({ ok: false, skipped: true }, { status: 200, headers: NO_STORE_HEADERS });
+    }
     if (error || !data || typeof data !== 'object' || 'error' in data) {
       return NextResponse.json({ error: 'temporarily_unavailable' }, { status: 503, headers: NO_STORE_HEADERS });
     }

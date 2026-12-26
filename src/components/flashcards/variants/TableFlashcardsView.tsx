@@ -1,8 +1,7 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from 'react';
 import {
   Search,
   X,
-  Play,
   Plus,
   Check,
   ChevronRight,
@@ -11,13 +10,14 @@ import {
   ArrowUpDown,
   Layers,
   SearchX,
-  Pencil,
-  Trash2,
 } from 'lucide-react';
 import type { FlashcardDeck, FlashcardItem, FlashcardMastery, StudyFilterOptions } from '../../../types';
 import { reviewInterval } from '../review';
-import { RichMathText } from '../../common/LatexMath';
 import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../../common/uiTokens';
+import { FlashcardTableRow } from './FlashcardTableRow';
+
+const INITIAL_VISIBLE_CARDS = 16;
+const VISIBLE_CARDS_STEP = 25;
 
 const MASTERY_META: Record<
   FlashcardMastery,
@@ -164,6 +164,7 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
   const [internalSearchQuery, setInternalSearchQuery] = useState('');
   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_CARDS);
 
   const selectedDeckId = controlledDeckId !== undefined ? controlledDeckId : internalDeckId;
   const setSelectedDeckId = (next: string | null) => {
@@ -235,8 +236,34 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
     selectedDeckId && deckById.has(selectedDeckId) ? selectedDeckId : null;
   const activeDeck = effectiveSelectedDeckId ? deckById.get(effectiveSelectedDeckId) ?? null : null;
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const filterWindowKey = `${effectiveSelectedDeckId ?? ''}|${reviewFilter}|${masteryFilter}|${hideMastered ? '1' : '0'}|${deferredSearchQuery}|${sortBy}`;
+  const [prevFilterWindowKey, setPrevFilterWindowKey] = useState(filterWindowKey);
+  if (prevFilterWindowKey !== filterWindowKey) {
+    setPrevFilterWindowKey(filterWindowKey);
+    setVisibleLimit(INITIAL_VISIBLE_CARDS);
+  }
+
+  const handleToggleRow = useCallback((cardId: string) => {
+    setConfirmDeleteId(null);
+    setExpandedCardId((prev) => (prev === cardId ? null : cardId));
+  }, []);
+
+  const handleConfirmDeleteCard = useCallback(
+    async (card: FlashcardItem) => {
+      if (!onDeleteCard) return;
+      const removed = await onDeleteCard(card);
+      if (removed) {
+        setConfirmDeleteId(null);
+        setExpandedCardId((prev) => (prev === card.id ? null : prev));
+      }
+    },
+    [onDeleteCard],
+  );
+
   const filteredCards = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     const matched = cards.filter((card) => {
       const effectiveMastery: FlashcardMastery = isAllDone ? 'mastered' : card.mastery;
       const isDue = !isAllDone && Boolean(card.due);
@@ -275,7 +302,13 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
       }
       return a.front.localeCompare(b.front);
     });
-  }, [cards, effectiveSelectedDeckId, reviewFilter, masteryFilter, hideMastered, isAllDone, searchQuery, sortBy]);
+  }, [cards, effectiveSelectedDeckId, reviewFilter, masteryFilter, hideMastered, isAllDone, deferredSearchQuery, sortBy]);
+
+  const visibleCards = useMemo(
+    () => filteredCards.slice(0, visibleLimit),
+    [filteredCards, visibleLimit],
+  );
+  const hiddenLocalCount = Math.max(0, filteredCards.length - visibleCards.length);
 
   if (decks.length === 0 && cards.length === 0 && !loadingCards && !searchQuery && activeFilterCount === 0) {
     return (
@@ -766,13 +799,14 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-white/[0.06]">
-            {filteredCards.map((card, idx) => {
+            {visibleCards.map((card, idx) => {
+              const hasFooter = hiddenLocalCount > 0 || (hasMore && Boolean(onLoadMore) && !loadingCards);
               const isOpen = expandedCardId === card.id;
-              const isLast = idx === filteredCards.length - 1;
+              const isLast = idx === visibleCards.length - 1 && !hasFooter;
               const effectiveMastery: FlashcardMastery = isAllDone ? 'mastered' : card.mastery;
               const meta = MASTERY_META[effectiveMastery];
               const cardNum = String(idx + 1).padStart(2, '0');
-              const isDueNow = card.due && !isAllDone;
+              const isDueNow = Boolean(card.due && !isAllDone);
               const deck = deckById.get(card.deckId);
               const deckTopic = getDeckTopic(deck?.title);
               const chapterLabel = card.chapterNumber
@@ -780,287 +814,65 @@ export const TableFlashcardsView: React.FC<TableFlashcardsViewProps> = ({
                 : 'General';
               const retentionPct = getRetentionPercent(card, isAllDone);
               const days = reviewInterval(card.streak + 1);
-              const reviewTone = getReviewScheduleTone(card.nextReviewDate, Boolean(isDueNow), isAllDone, today);
-              const toggleRow = () => {
-                setConfirmDeleteId(null);
-                setExpandedCardId(isOpen ? null : card.id);
-              };
+              const reviewTone = getReviewScheduleTone(card.nextReviewDate, isDueNow, isAllDone, today);
 
               return (
-                <div key={card.id} className={isLast ? 'rounded-b-2xl overflow-hidden' : ''}>
-                  {/* Locked Split Row — clicking anywhere on the row toggles details */}
-                  <div
-                    onClick={toggleRow}
-                    className={`grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_130px_125px_145px_150px] items-center gap-3 lg:gap-4 px-5 sm:px-7 py-5 transition-colors cursor-pointer ${
-                      isOpen ? 'bg-white/[0.03]' : 'hover:bg-white/[0.025]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleRow();
-                      }}
-                      aria-expanded={isOpen}
-                      className={`flex items-start gap-4 text-left min-w-0 cursor-pointer rounded-xl ${FOCUS_RING}`}
-                    >
-                      <span
-                        style={LANDING_NUMERAL_STYLE}
-                        className={`text-[15.5px] sm:text-[16.5px] font-bold tabular-nums pt-0.5 shrink-0 w-8 transition-colors ${
-                          isOpen ? 'text-white' : 'text-white/45'
-                        }`}
-                      >
-                        {cardNum}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={`text-[18.5px] sm:text-[20px] font-bold text-white tracking-[-0.015em] leading-snug ${
-                            isOpen ? 'whitespace-normal' : 'truncate'
-                          }`}
-                        >
-                          <RichMathText text={card.front} />
-                        </div>
-                        <div
-                          style={LANDING_NUMERAL_STYLE}
-                          className="flex lg:hidden items-center gap-2.5 text-[14.5px] font-medium text-white/55 mt-1.5 tabular-nums flex-wrap"
-                        >
-                          <span className="text-white/85 font-jakarta font-semibold">{card.subject}</span>
-                          <span>·</span>
-                          <span className={`${reviewTone} font-semibold`}>
-                            {isDueNow ? 'Due today' : card.nextReviewDate}
-                          </span>
-                          <span>·</span>
-                          <span className={meta.textColor}>{meta.label}</span>
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="hidden lg:block text-[16px] font-semibold text-white/85 truncate">
-                      {card.subject}
-                    </div>
-
-                    <div
-                      style={LANDING_NUMERAL_STYLE}
-                      className={`hidden lg:block text-[15.5px] font-semibold tabular-nums ${reviewTone}`}
-                    >
-                      {isDueNow ? 'Due today' : card.nextReviewDate}
-                    </div>
-
-                    <div className="hidden lg:flex items-center">
-                      <span className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-[#000000] border border-white/[0.12]">
-                        <span className="inline-flex items-end gap-[2.5px] h-3.5" aria-hidden="true">
-                          <span className={`w-[3px] h-1.5 rounded-full ${meta.bars >= 1 ? meta.barColor : 'bg-white/15'}`} />
-                          <span className={`w-[3px] h-2.5 rounded-full ${meta.bars >= 2 ? meta.barColor : 'bg-white/15'}`} />
-                          <span className={`w-[3px] h-3.5 rounded-full ${meta.bars >= 3 ? meta.barColor : 'bg-white/15'}`} />
-                        </span>
-                        <span
-                          style={LANDING_NUMERAL_STYLE}
-                          className={`text-[12.5px] font-bold uppercase tracking-[0.08em] ${meta.textColor}`}
-                        >
-                          {meta.label}
-                        </span>
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onStartStudy(card.deckId, {
-                            specificCardId: card.id,
-                            customTitle: card.subject,
-                          });
-                        }}
-                        className={`h-10 px-4 rounded-full bg-white hover:bg-zinc-200 text-black text-[14px] font-bold inline-flex items-center gap-1.5 transition-all shadow-sm active:scale-95 cursor-pointer ${FOCUS_RING}`}
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                        <span>Study</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleRow();
-                        }}
-                        aria-label={isOpen ? 'Collapse card details' : 'Expand card details'}
-                        aria-expanded={isOpen}
-                        className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING} ${
-                          isOpen
-                            ? 'bg-[#000000] border-white/30 text-white'
-                            : 'bg-transparent border-white/[0.12] text-white/55 hover:border-white/30 hover:text-white'
-                        }`}
-                      >
-                        <ChevronDown
-                          className={`w-[18px] h-[18px] transition-transform duration-200 ${
-                            isOpen ? 'rotate-180' : ''
-                          }`}
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Expanded Card Details — Locked 3-Column Stats & Interval Strip */}
-                  {isOpen && (
-                    <div className="px-5 sm:px-7 py-6 bg-[#000000] border-t border-white/[0.08] sm:pl-[76px]">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 items-start">
-                        {/* 1. Curriculum location */}
-                        <div className="flex flex-col gap-1.5 min-w-0">
-                          <span
-                            style={LANDING_NUMERAL_STYLE}
-                            className="text-[12px] font-bold uppercase tracking-[0.09em] text-white/60"
-                          >
-                            Curriculum
-                          </span>
-                          <span className="text-[18.5px] font-bold text-white tracking-[-0.015em] leading-tight truncate">
-                            {chapterLabel}
-                          </span>
-                          <span className="text-[14.5px] font-medium text-white/75 leading-snug truncate">
-                            {deckTopic}
-                          </span>
-                        </div>
-
-                        {/* 2. Recall performance */}
-                        <div className="flex flex-col gap-1.5 min-w-0">
-                          <span
-                            style={LANDING_NUMERAL_STYLE}
-                            className="text-[12px] font-bold uppercase tracking-[0.09em] text-white/60"
-                          >
-                            Recall
-                          </span>
-                          <span
-                            style={LANDING_NUMERAL_STYLE}
-                            className={`text-[19px] font-bold tabular-nums leading-tight ${
-                              retentionPct === null
-                                ? 'text-white'
-                                : retentionPct >= 75
-                                  ? 'text-emerald-400'
-                                  : retentionPct >= 50
-                                    ? 'text-amber-300'
-                                    : 'text-rose-400'
-                            }`}
-                          >
-                            {retentionPct === null ? 'New card' : `${retentionPct}%`}
-                          </span>
-                          <span
-                            style={LANDING_NUMERAL_STYLE}
-                            className="text-[14.5px] font-medium text-white/75 tabular-nums leading-snug"
-                          >
-                            {card.reviewCount === 0
-                              ? 'Not reviewed yet'
-                              : `${card.streak} streak · ${card.reviewCount} ${card.reviewCount === 1 ? 'review' : 'reviews'}`}
-                          </span>
-                        </div>
-
-                        {/* 3. Next interval forecast */}
-                        <div className="flex flex-col gap-1.5 min-w-0">
-                          <span
-                            style={LANDING_NUMERAL_STYLE}
-                            className="text-[12px] font-bold uppercase tracking-[0.09em] text-white/60"
-                          >
-                            Next interval
-                          </span>
-                          <div
-                            style={LANDING_NUMERAL_STYLE}
-                            className="flex items-baseline gap-2 leading-tight tabular-nums"
-                          >
-                            <span className={`text-[19px] font-bold ${meta.textColor}`}>
-                              +{days} {days === 1 ? 'day' : 'days'}
-                            </span>
-                            <span className="text-[14.5px] font-medium text-white/70">
-                              if correct
-                            </span>
-                          </div>
-                          <span
-                            style={LANDING_NUMERAL_STYLE}
-                            className="text-[14.5px] font-medium text-white/75 tabular-nums leading-snug"
-                          >
-                            If incorrect, review again today
-                          </span>
-                        </div>
-                      </div>
-
-                      {(onEditCard || onDeleteCard) && (
-                        <div className="mt-5 pt-4 border-t border-white/[0.08] flex flex-wrap items-center justify-end gap-2.5">
-                          {onEditCard && (
-                            <button
-                              type="button"
-                              disabled={deletingCardId === card.id}
-                              onClick={() => onEditCard(card)}
-                              className={`h-10 px-4 rounded-full bg-[#050507] hover:bg-white/[0.08] border border-white/[0.16] text-white text-[13.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                            >
-                              <Pencil className="w-3.5 h-3.5 text-white/75" aria-hidden="true" />
-                              <span>Edit Card</span>
-                            </button>
-                          )}
-
-                          {onDeleteCard && (
-                            confirmDeleteId === card.id ? (
-                              <div className="inline-flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={deletingCardId === card.id}
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className={`h-10 px-4 rounded-full bg-transparent hover:bg-white/[0.06] border border-white/[0.16] text-white/75 text-[13.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                                >
-                                  Cancel
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={deletingCardId === card.id}
-                                  onClick={async () => {
-                                    const removed = await onDeleteCard(card);
-                                    if (removed) {
-                                      setConfirmDeleteId(null);
-                                      setExpandedCardId((prev) => (prev === card.id ? null : prev));
-                                    }
-                                  }}
-                                  className={`h-10 px-4 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-300 text-[13.5px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>{deletingCardId === card.id ? 'Deleting…' : 'Confirm Delete'}</span>
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={deletingCardId === card.id}
-                                onClick={() => setConfirmDeleteId(card.id)}
-                                className={`h-10 px-4 rounded-full bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 text-[13.5px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Delete Card</span>
-                              </button>
-                            )
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <FlashcardTableRow
+                  key={card.id}
+                  card={card}
+                  cardNum={cardNum}
+                  isOpen={isOpen}
+                  isLast={isLast}
+                  isDueNow={isDueNow}
+                  meta={meta}
+                  reviewTone={reviewTone}
+                  chapterLabel={chapterLabel}
+                  deckTopic={deckTopic}
+                  retentionPct={retentionPct}
+                  nextIntervalDays={days}
+                  isConfirmingDelete={confirmDeleteId === card.id}
+                  isDeleting={deletingCardId === card.id}
+                  onToggle={handleToggleRow}
+                  onStartStudy={onStartStudy}
+                  onEditCard={onEditCard}
+                  onRequestDelete={setConfirmDeleteId}
+                  onConfirmDelete={onDeleteCard ? handleConfirmDeleteCard : undefined}
+                />
               );
             })}
           </div>
         )}
 
-        {hasMore && onLoadMore && !loadingCards && (
-          <div className="px-5 sm:px-7 py-5 bg-[#000000] border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
+        {(hiddenLocalCount > 0 || (hasMore && onLoadMore && !loadingCards)) && (
+          <div className="px-5 sm:px-7 py-5 bg-[#000000] border-t border-white/[0.08] rounded-b-2xl flex flex-wrap items-center justify-between gap-3">
             <span className="text-[13.5px] font-medium text-white/55 tabular-nums">
               {activeFilterCount > 0 || searchQuery.trim()
-                ? `Showing ${filteredCards.length} loaded matching cards`
+                ? `Showing ${visibleCards.length} of ${filteredCards.length} matching cards`
                 : activeDeck
-                  ? `Showing ${filteredCards.length} loaded of ${activeDeck.totalCards} cards in deck`
-                  : `Showing ${filteredCards.length} loaded${totalCardCount ? ` of ${totalCardCount} total cards` : ' cards'}`}
+                  ? `Showing ${visibleCards.length} of ${activeDeck.totalCards} cards in deck`
+                  : `Showing ${visibleCards.length}${totalCardCount ? ` of ${totalCardCount} total cards` : ` of ${filteredCards.length} cards`}`}
             </span>
-            <button
-              type="button"
-              disabled={loadingMore}
-              onClick={onLoadMore}
-              className={`h-10 px-5 rounded-full bg-[#050507] hover:bg-white/[0.08] border border-white/[0.16] text-white text-[13.5px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-            >
-              {loadingMore ? 'Loading more…' : 'Load more cards'}
-            </button>
+            <div className="flex items-center gap-2.5">
+              {hiddenLocalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + VISIBLE_CARDS_STEP)}
+                  className={`h-10 px-5 rounded-full bg-white hover:bg-zinc-200 text-black text-[13.5px] font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
+                >
+                  {`Show ${Math.min(hiddenLocalCount, VISIBLE_CARDS_STEP)} more (${hiddenLocalCount} ${hasMore ? 'loaded' : 'remaining'})`}
+                </button>
+              )}
+              {hiddenLocalCount === 0 && hasMore && onLoadMore && !loadingCards && (
+                <button
+                  type="button"
+                  disabled={loadingMore}
+                  onClick={onLoadMore}
+                  className={`h-10 px-5 rounded-full bg-[#050507] hover:bg-white/[0.08] border border-white/[0.16] text-white text-[13.5px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  {loadingMore ? 'Loading more…' : 'Load more cards'}
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>

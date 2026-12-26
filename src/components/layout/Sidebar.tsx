@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import Link from 'next/link';
 import {
   LayoutGrid,
   Calendar,
@@ -24,7 +25,6 @@ interface SidebarProps {
   currentPage: PageType;
   pendingTasks?: number;
   dueCards?: number;
-  onSelectPage: (page: PageType) => void;
   onPrefetchPage?: (page: PageType) => void;
   name: string;
   email: string;
@@ -131,7 +131,6 @@ const getActiveTabStyles = (isActive: boolean): TabStyleOutput => {
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
   currentPage,
-  onSelectPage,
   onPrefetchPage,
   name, email, onSignOut, pendingTasks, dueCards,
   onCloseMobile,
@@ -163,8 +162,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
   }, [isProfileMenuOpen]);
   const style = styleVariant ?? 'floating';
 
-  const handleNavClick = (id: PageType) => {
-    onSelectPage(id);
+  const closeDrawerOnNav = () => {
     if (isMobile && onCloseMobile) {
       onCloseMobile();
     }
@@ -175,9 +173,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
   /* -------------------------------------------------------------------------- */
   const renderMinimalHeader = () => (
     <div className="px-2 pt-2 pb-1 flex items-center justify-between text-white shrink-0">
-      <button
-        type="button"
-        onClick={() => handleNavClick('dashboard')}
+      <Link
+        href="/dashboard"
+        prefetch={false}
+        onClick={closeDrawerOnNav}
+        onMouseEnter={() => onPrefetchPage?.('dashboard')}
+        onFocus={() => onPrefetchPage?.('dashboard')}
         className="flex items-center gap-2 group cursor-pointer text-left select-none"
         aria-label="GetStudy Dashboard"
       >
@@ -187,7 +188,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
         <span className="text-amber-400 text-lg font-serif select-none drop-shadow-[0_0_10px_rgba(251,191,36,0.6)] group-hover:rotate-12 transition-transform duration-200">
           ✦
         </span>
-      </button>
+      </Link>
       {isMobile && onCloseMobile && (
         <button
           type="button"
@@ -202,7 +203,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
   );
 
   /* -------------------------------------------------------------------------- */
-  /* RENDER NAVIGATION BUTTON (Restrained hairline, subtle active style)         */
+  /* RENDER NAVIGATION LINK (Semantic Next.js Link with controlled prefetch)    */
   /* -------------------------------------------------------------------------- */
   const renderNavButton = (
     id: PageType,
@@ -213,10 +214,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
     const isActive = currentPage === id;
     const tabStyles = getActiveTabStyles(isActive);
     return (
-      <button
+      <Link
         key={id}
-        type="button"
-        onClick={() => handleNavClick(id)}
+        href={`/${id}`}
+        prefetch={false}
+        onClick={closeDrawerOnNav}
         onMouseEnter={() => onPrefetchPage?.(id)}
         onFocus={() => onPrefetchPage?.(id)}
         aria-current={isActive ? 'page' : undefined}
@@ -235,7 +237,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
             {id === 'ai-assistant' ? 'AI' : badge}
           </span>
         )}
-      </button>
+      </Link>
     );
   };
 
@@ -257,34 +259,40 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
       {isProfileMenuOpen && (
         <div className="divide-y divide-white/[0.06] border-b border-white/[0.06] bg-[#050507] animate-in fade-in duration-150">
           {/* Row 1: Profile & Account */}
-          <button
-            type="button"
+          <Link
+            href="/settings"
+            prefetch={false}
             onClick={() => {
-              handleNavClick('settings');
+              closeDrawerOnNav();
               setIsProfileMenuOpen(false);
             }}
+            onMouseEnter={() => onPrefetchPage?.('settings')}
+            onFocus={() => onPrefetchPage?.('settings')}
             className="w-full flex items-center gap-3.5 px-4 py-3 text-sm font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.04] transition-colors text-left cursor-pointer group"
           >
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-300 border border-white/[0.08] group-hover:text-white group-hover:border-white/[0.15] group-hover:bg-white/[0.08] transition-colors shrink-0">
               <User className="w-4 h-4" />
             </div>
             <span className="truncate">Profile & Account</span>
-          </button>
+          </Link>
 
           {/* Row 2: Preferences & Theme */}
-          <button
-            type="button"
+          <Link
+            href="/settings"
+            prefetch={false}
             onClick={() => {
-              handleNavClick('settings');
+              closeDrawerOnNav();
               setIsProfileMenuOpen(false);
             }}
+            onMouseEnter={() => onPrefetchPage?.('settings')}
+            onFocus={() => onPrefetchPage?.('settings')}
             className="w-full flex items-center gap-3.5 px-4 py-3 text-sm font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.04] transition-colors text-left cursor-pointer group"
           >
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-300 border border-white/[0.08] group-hover:text-white group-hover:border-white/[0.15] group-hover:bg-white/[0.08] transition-colors shrink-0">
               <SlidersHorizontal className="w-4 h-4" />
             </div>
             <span className="truncate">Preferences & Theme</span>
-          </button>
+          </Link>
 
           {/* Row 5: Sign Out */}
           <button
@@ -329,11 +337,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
           </div>
         </button>
 
-        {/* Right: Dedicated Settings Action Button */}
+        {/* Right: Dedicated Settings Action Link */}
         <div className="flex items-center shrink-0 ml-2">
-          <button
-            type="button"
-            onClick={() => handleNavClick('settings')}
+          <Link
+            href="/settings"
+            prefetch={false}
+            onClick={closeDrawerOnNav}
+            onMouseEnter={() => onPrefetchPage?.('settings')}
+            onFocus={() => onPrefetchPage?.('settings')}
             aria-label="Settings"
             aria-current={currentPage === 'settings' ? 'page' : undefined}
             className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center transition-all cursor-pointer ${
@@ -344,7 +355,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
             title="Settings"
           >
             <SettingsIcon className="w-5 h-5" />
-          </button>
+          </Link>
         </div>
       </div>
     </div>

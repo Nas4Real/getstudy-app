@@ -1,5 +1,18 @@
 import type { Database } from '@backend/database.types';
 import { check, toChapter, type Client, type SubjectRow } from './data';
+import {
+  aggregateDefaultCurriculumSummaries,
+  CHAPTER_SUMMARY_FAST_PATH_LIMIT,
+  type ChapterSummaryInput,
+  type DefaultSubjectSummary,
+} from './curriculumSummary';
+
+export {
+  aggregateDefaultCurriculumSummaries,
+  CHAPTER_SUMMARY_FAST_PATH_LIMIT,
+  type ChapterSummaryInput,
+  type DefaultSubjectSummary,
+};
 
 export interface CurriculumFilters {
   search: string;
@@ -10,6 +23,15 @@ export interface CurriculumFilters {
 type SubjectSummary = Database['public']['Functions']['get_curriculum_subjects']['Returns'][number];
 export const curriculumPageSize = 25;
 const batchSize = 500;
+
+export async function readChapterSummaryRowsFast(client: Client): Promise<ChapterSummaryInput[] | null> {
+  const { data, error } = await client
+    .from('chapters')
+    .select('subject_id, level, difficulty, number')
+    .limit(CHAPTER_SUMMARY_FAST_PATH_LIMIT);
+  if (error || !data) return null;
+  return data;
+}
 
 export async function readWorkspaceSubjects(client: Client) {
   const subjects: SubjectRow[] = [];

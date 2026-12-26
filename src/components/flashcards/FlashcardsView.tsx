@@ -280,11 +280,11 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
     setIsModalOpen(true);
   }
 
-  function openEditModal(card: FlashcardItem) {
+  const openEditModal = useCallback((card: FlashcardItem) => {
     setEditingCard(card);
     setDefaultDeckId(card.deckId);
     setIsModalOpen(true);
-  }
+  }, []);
 
   function closeModal() {
     setIsModalOpen(false);
@@ -315,7 +315,7 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
     }
   }
 
-  async function handleDeleteCard(card: FlashcardItem): Promise<boolean> {
+  const handleDeleteCard = useCallback(async (card: FlashcardItem): Promise<boolean> => {
     if (deletingIdsRef.current.has(card.id)) return false;
     deletingIdsRef.current.add(card.id);
     setDeletingCardId(card.id);
@@ -332,7 +332,7 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
       deletingIdsRef.current.delete(card.id);
       setDeletingCardId((prev) => (prev === card.id ? null : prev));
     }
-  }
+  }, [onShowToast, invalidateCache, fetchSummaryAndFirstPage]);
 
   const handleSaveNote = useCallback(async (cardId: string, note: string): Promise<boolean> => {
     try {
@@ -369,6 +369,13 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
       }
     },
     [today, subjectsById, onShowToast],
+  );
+
+  const handleStartStudyClick = useCallback(
+    (deckId?: string, options?: StudyFilterOptions) => {
+      void handleStartStudy(deckId, options);
+    },
+    [handleStartStudy],
   );
 
   const handleFinishSession = useCallback(
@@ -510,7 +517,7 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
           loadingMore={loadingMore}
           loadingCards={loadingPage || searchPending}
           onLoadMore={handleLoadMore}
-          onStartStudy={(deckId, options) => void handleStartStudy(deckId, options)}
+          onStartStudy={handleStartStudyClick}
           onOpenNewModal={openCreateModal}
           onEditCard={openEditModal}
           onDeleteCard={handleDeleteCard}
