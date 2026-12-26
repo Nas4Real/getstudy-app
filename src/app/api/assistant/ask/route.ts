@@ -29,6 +29,7 @@ import {
   detectStudentContextFromWorkspace,
 } from '@/lib/ai/student-context-detector';
 import { detectLearnerSignal } from '@/lib/ai/learner-signal-detector';
+import { runFailFastParallel } from '@/lib/ai/fail-fast';
 import type { SuggestedMemoryChip } from '@/lib/workspace/assistant';
 import {
   DEFAULT_STUDENT_TUTOR_MEMORY,
@@ -276,8 +277,52 @@ export async function POST(request: Request) {
     }
 
     const detectedLanguage = detectPromptLanguage(input.question);
+    const wantsSseStream =
+      (request.headers.get('accept') ?? '').toLowerCase().includes('text/event-stream');
 
-    // Load saved student tutor preferences once for auto mode or explicit generation.
+    // H20: Mandatory auth + consume_assistant_query ALWAYS execute first (above).
+    // Now route auto-mode intent BEFORE optional preference/memory/retrieval DB calls
+    // so simple greetings perform zero optional DB round-trips!
+    const preRoute = isAutoMode
+      ? routeStudentChatIntent(input.question, {
+          hasExplicitScope: Boolean(input.documentId || input.chapterId || input.documentName),
+        })
+      : null;
+
+    if (isAutoMode && preRoute?.intent === 'greeting') {
+      const greeting = formatConversationalGreeting(detectedLanguage);
+      const durationMs = Math.max(0, Date.now() - startedAtMs);
+      logServerEvent({
+        level: 'info',
+        scope: 'assistant.ask',
+        event: 'ask_greeting',
+        status: 200,
+        durationMs,
+        outcome: 'ok',
+        correlationId: requestId,
+        entryPoint: 'http',
+        stages: { authMs, rateLimitMs, prefsMs: 0 },
+      });
+      emitServerMetric('ai.ask.requests', 1, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        status_class: '2xx',
+        outcome: 'ok',
+        intent: 'greeting',
+      });
+      emitServerMetric('ai.ask.duration_ms', durationMs, {
+        scope: 'assistant.ask',
+        route: '/api/assistant/ask',
+        outcome: 'ok',
+        intent: 'greeting',
+      });
+      return Response.json(
+        { status: 'chat', reply: greeting, detectedLanguage },
+        { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+      );
+    }
+
+    // Load saved student tutor preferences once for non-greeting auto mode or explicit generation.
     let studentMemory = DEFAULT_STUDENT_TUTOR_MEMORY;
     let prefsMs = 0;
     if (isAutoMode || input.generate === true) {
@@ -392,26 +437,14 @@ export async function POST(request: Request) {
     // Unified zero-mode routing when Student UI sends `mode: 'auto'`.
     let autoRouteIntent: string = input.generate === true ? 'legacy_generate' : 'legacy_search';
     let autoSuggestedSkill: PedagogicalSkillId | undefined;
-    if (isAutoMode) {
-      const route = routeStudentChatIntent(input.question, {
-        hasExplicitScope: Boolean(input.documentId || input.chapterId || input.documentName),
-      });
+    if (isAutoMode && preRoute) {
+      const route = preRoute;
       autoRouteIntent = route.intent;
       autoSuggestedSkill = route.suggestedSkill;
-
-      if (route.intent === 'greeting') {
-        const greeting = formatConversationalGreeting(detectedLanguage);
-        emitEarlyAskOk('ask_greeting', 'greeting');
-        return Response.json(
-          { status: 'chat', reply: greeting, detectedLanguage },
-          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-        );
-      }
 
       scheduleContextAutoDetection();
 
       if (route.intent === 'workspace_workflow' && route.workflowKind) {
-        await persistLearnerSignalIfAny(null);
         const wfResult = await runChatStudyWorkflow({
           client,
           userId: data.user.id,
@@ -421,6 +454,8 @@ export async function POST(request: Request) {
           timeZone: input.timeZone,
           idempotencyKey,
         });
+        // H21: Persist optional learner signal ONLY AFTER workflow reaches successful response state.
+        await persistLearnerSignalIfAny(null);
         emitEarlyAskOk(`ask_workflow_${route.workflowKind}`, 'workspace_workflow');
         return Response.json(
           {
@@ -433,7 +468,6 @@ export async function POST(request: Request) {
       }
 
       if (route.intent === 'workspace_read') {
-        await persistLearnerSignalIfAny(null);
         const { data: profileData } = await client
           .from('profiles')
           .select('time_zone')
@@ -451,6 +485,8 @@ export async function POST(request: Request) {
           readKind: route.workspaceReadKind,
           timeZone: resolvedTz,
         });
+        // H21: Persist optional learner signal ONLY AFTER workspace read succeeds.
+        await persistLearnerSignalIfAny(null);
         emitEarlyAskOk('ask_workspace_read', 'workspace_read');
         return Response.json(
           {
@@ -463,7 +499,6 @@ export async function POST(request: Request) {
       }
 
       if (route.intent === 'workspace_action') {
-        await persistLearnerSignalIfAny(null);
         const drafted = await tryDraftChatActionProposal({
           client,
           userId: data.user.id,
@@ -473,6 +508,8 @@ export async function POST(request: Request) {
           language: detectedLanguage,
         });
         if (drafted) {
+          // H21: Persist optional learner signal ONLY AFTER proposal drafting succeeds.
+          await persistLearnerSignalIfAny(null);
           emitEarlyAskOk('ask_workspace_action', 'workspace_action');
           return Response.json(
             {
@@ -496,8 +533,6 @@ export async function POST(request: Request) {
             status: 'chat',
             reply: clarifyReply,
             detectedLanguage,
-            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
-            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
           },
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
         );
@@ -604,39 +639,50 @@ export async function POST(request: Request) {
       const effectivePrefs = isAutoMode
         ? { ...basePrefs, language: detectedLanguage }
         : basePrefs;
-      const accountContextJson = isAutoMode ? await buildCompactWorkspaceContextJson(client) : null;
       const discoveredSubject =
         response.discoveredDocuments?.[0]?.subjectName?.trim() || null;
 
-      // Load active subject-scoped learning notes (gracefully skipped if Memory v2 RPC not yet migrated)
-      let scopedMemoryNotes: string[] = [];
-      if (isAutoMode && studentMemory.memoryEnabled !== false) {
-        try {
-          const dynRpc = client as unknown as {
-            rpc: (fn: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;
-          };
-          const memRes = await dynRpc.rpc('list_student_scoped_memory');
-          const memObj = memRes.data as { memoryEnabled?: boolean; items?: Array<{ subjectLabel?: string | null; summary?: string }> } | null;
-          if (!memRes.error && memObj && memObj.memoryEnabled !== false && Array.isArray(memObj.items)) {
-            const subjectLower = discoveredSubject?.toLowerCase() ?? null;
-            scopedMemoryNotes = memObj.items
-              .filter((item) => {
-                if (typeof item.summary !== 'string' || item.summary.trim().length === 0) return false;
-                if (!item.subjectLabel || !subjectLower) return true;
-                return item.subjectLabel.toLowerCase() === subjectLower;
-              })
-              .slice(0, 6)
-              .map((item) => (item.subjectLabel ? `[${item.subjectLabel}] ${item.summary}` : item.summary!));
-          }
-        } catch {
-          scopedMemoryNotes = [];
-        }
-      }
+      // H20: Run optional pre-generation workspace context & scoped memory reads in parallel
+      // via fail-fast helper (non-fatal optional reads sharing the request deadline signal).
+      const preGenReads = await runFailFastParallel(
+        {
+          accountContextJson: {
+            fatal: false,
+            run: async () => (isAutoMode ? await buildCompactWorkspaceContextJson(client) : null),
+          },
+          scopedMemoryNotes: {
+            fatal: false,
+            run: async () => {
+              if (!isAutoMode || studentMemory.memoryEnabled === false) return [] as string[];
+              const dynRpc = client as unknown as {
+                rpc: (fn: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;
+              };
+              const memRes = await dynRpc.rpc('list_student_scoped_memory');
+              const memObj = memRes.data as
+                | { memoryEnabled?: boolean; items?: Array<{ subjectLabel?: string | null; summary?: string }> }
+                | null;
+              if (memRes.error || !memObj || memObj.memoryEnabled === false || !Array.isArray(memObj.items)) {
+                return [] as string[];
+              }
+              const subjectLower = discoveredSubject?.toLowerCase() ?? null;
+              return memObj.items
+                .filter((item) => {
+                  if (typeof item.summary !== 'string' || item.summary.trim().length === 0) return false;
+                  if (!item.subjectLabel || !subjectLower) return true;
+                  return item.subjectLabel.toLowerCase() === subjectLower;
+                })
+                .slice(0, 6)
+                .map((item) => (item.subjectLabel ? `[${item.subjectLabel}] ${item.summary}` : item.summary!));
+            },
+          },
+        },
+        signal,
+      );
 
-      // Every-turn learner signal detection (uses privacy-fenced save_auto_detected_scoped_memory)
-      await persistLearnerSignalIfAny(discoveredSubject);
-      const suggestedMemory = turnSuggestedMemory;
-      const autoSavedMemory = turnAutoSavedMemory;
+      const accountContextJson =
+        preGenReads.results.accountContextJson.ok ? preGenReads.results.accountContextJson.value : null;
+      const scopedMemoryNotes =
+        preGenReads.results.scopedMemoryNotes.ok ? preGenReads.results.scopedMemoryNotes.value : [];
 
       // Capture the complete immutable input manifest covering ALL citations supplied to the model
       // and returned in response.citations (bounded at <= 10, within the RPC's 20-doc limit),
@@ -644,6 +690,196 @@ export async function POST(request: Request) {
       const manifestCitations = response.citations;
       const manifestPrivacyEpoch = studentMemory.privacyEpoch ?? 0;
       const manifestRequireMemory = Boolean(scopedMemoryNotes.length > 0);
+
+      // Slice 3B.2 (C06, H08, H26): Opt-in Progress & Citation SSE with atomic verified answer delivery.
+      // Emits stage indicators and Fence-1-authorized citations early while withholding answer prose
+      // until settlement, academic verification, and Fence 2 all complete; registers after() synchronously.
+      if (wantsSseStream) {
+        let resolveSettlementDone!: () => void;
+        const settlementDone = new Promise<void>((resolve) => {
+          resolveSettlementDone = resolve;
+        });
+        scheduleAfterResponse(() => settlementDone);
+
+        const enc = new TextEncoder();
+        const sseEvent = (eventName: string, payload: unknown) =>
+          enc.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            const safeEnqueue = (chunk: Uint8Array) => {
+              try {
+                controller.enqueue(chunk);
+              } catch {
+                // Client disconnected; settlement continues cleanly in background via after()
+              }
+            };
+            try {
+              const ttfpMs = Math.max(0, Date.now() - startedAtMs);
+              safeEnqueue(sseEvent('stage', { stage: 'verifying_sources', elapsedMs: ttfpMs }));
+
+              // Fence 1 BEFORE emitting citations or calling external provider (C44)
+              const fence1 = await verifyCompleteInputManifest(
+                manifestCitations,
+                manifestPrivacyEpoch,
+                manifestRequireMemory,
+              );
+              if (!fence1.authorized) {
+                safeEnqueue(
+                  sseEvent('error', {
+                    code: fence1.reason === 'session_revoked' ? 'sign_in_required' : 'authorization_revoked',
+                  }),
+                );
+                return;
+              }
+
+              const ttfCitationsMs = Math.max(0, Date.now() - startedAtMs);
+              safeEnqueue(
+                sseEvent('citations', {
+                  citations: response.citations,
+                  elapsedMs: ttfCitationsMs,
+                }),
+              );
+              safeEnqueue(sseEvent('stage', { stage: 'generating', elapsedMs: Math.max(0, Date.now() - startedAtMs) }));
+
+              let ssePreReleaseChecked = false;
+              let sseTelemetry: LiveTutorServerTelemetry | null = null;
+              let sseGen = await runLiveRoutedTutorForAsk({
+                question: input.question,
+                userId: data.user.id,
+                citations: response.citations,
+                preferences: effectivePrefs,
+                skillId: activeSkill,
+                accountContextJson,
+                recentTurns: input.history,
+                scopedMemoryNotes,
+                idempotencyKey,
+                elapsedSecondsBeforeGeneration,
+                reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,
+                authorizeInputManifest: async (phase) => {
+                  if (phase === 'pre_disclosure') return { authorized: true };
+                  const decision = await verifyCompleteInputManifest(
+                    manifestCitations,
+                    manifestPrivacyEpoch,
+                    manifestRequireMemory,
+                  );
+                  ssePreReleaseChecked = true;
+                  return decision;
+                },
+                signal,
+                onServerTelemetry: (t) => {
+                  sseTelemetry = t;
+                },
+              });
+
+              if (!ssePreReleaseChecked && !(sseGen.mode === 'fallback_excerpts_only' && sseGen.authorizationRevoked)) {
+                const fallbackFence = await verifyCompleteInputManifest(
+                  manifestCitations,
+                  manifestPrivacyEpoch,
+                  manifestRequireMemory,
+                );
+                if (!fallbackFence.authorized) {
+                  sseGen = {
+                    mode: 'fallback_excerpts_only',
+                    reason: 'no_evidence',
+                    authorizationRevoked: true,
+                    authorizationRevokedReason: fallbackFence.reason ?? 'evidence_revoked',
+                  };
+                }
+              }
+
+              if (sseGen.mode === 'fallback_excerpts_only' && sseGen.authorizationRevoked) {
+                safeEnqueue(
+                  sseEvent('error', {
+                    code:
+                      sseGen.authorizationRevokedReason === 'session_revoked'
+                        ? 'sign_in_required'
+                        : 'authorization_revoked',
+                  }),
+                );
+                return;
+              }
+
+              if (sseGen.mode === 'fallback_excerpts_only' && sseGen.idempotencyConflict) {
+                safeEnqueue(sseEvent('error', { code: 'idempotency_payload_mismatch' }));
+                return;
+              }
+
+              // H21: Persist optional learner signal ONLY AFTER successful authorized completion.
+              if (sseGen.mode === 'generated' || response.citations.length > 0) {
+                await persistLearnerSignalIfAny(discoveredSubject);
+              }
+
+              const ttVerifiedAnswerMs = Math.max(0, Date.now() - startedAtMs);
+              emitServerMetric('ai.ask.ttfp_ms', ttfpMs, { scope: 'assistant.ask', route: '/api/assistant/ask' });
+              emitServerMetric('ai.ask.ttf_citations_ms', ttfCitationsMs, { scope: 'assistant.ask', route: '/api/assistant/ask' });
+              emitServerMetric('ai.ask.tt_verified_answer_ms', ttVerifiedAnswerMs, {
+                scope: 'assistant.ask',
+                route: '/api/assistant/ask',
+                mode: sseGen.mode,
+              });
+              const tSse = sseTelemetry as LiveTutorServerTelemetry | null;
+              logServerEvent({
+                level: 'info',
+                scope: 'assistant.ask',
+                event: 'ask_course_tutor_sse',
+                status: 200,
+                durationMs: ttVerifiedAnswerMs,
+                outcome: 'ok',
+                correlationId: requestId,
+                entryPoint: 'http',
+                lexicalFallbackReason,
+                stages: {
+                  authMs,
+                  rateLimitMs,
+                  prefsMs,
+                  embedMs,
+                  retrievalMs,
+                  ttfpMs,
+                  ttfCitationsMs,
+                  settleMs: tSse?.settleMs ?? 0,
+                  verifyMs: tSse?.verifyMs ?? 0,
+                },
+              });
+
+              safeEnqueue(
+                sseEvent('answer', {
+                  ...response,
+                  generation: sseGen,
+                  ...(isAutoMode
+                    ? {
+                        detectedLanguage,
+                        ...(activeSkill ? { activeSkill } : {}),
+                        ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+                        ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+                      }
+                    : {}),
+                }),
+              );
+            } catch {
+              safeEnqueue(sseEvent('error', { code: signal.aborted ? 'request_timeout' : 'temporarily_unavailable' }));
+            } finally {
+              resolveSettlementDone();
+              try {
+                controller.close();
+              } catch {
+                // ignore already-closed controller
+              }
+            }
+          },
+        });
+
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            ...cacheHeaders,
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'X-Accel-Buffering': 'no',
+            'X-Request-Id': requestId,
+          },
+        });
+      }
+
       let preReleaseFenceChecked = false;
 
       let serverTutorTelemetry: LiveTutorServerTelemetry | null = null;
@@ -810,6 +1046,14 @@ export async function POST(request: Request) {
         });
         return problem('idempotency_payload_mismatch', 422, { 'X-Request-Id': requestId });
       }
+      // H21: Persist optional learner signal ONLY AFTER the tutor turn reaches an authorized,
+      // non-conflicting successful response state (never on aborted, failed, or revoked turns).
+      if (generation.mode === 'generated' || (!signal.aborted && response.citations.length > 0)) {
+        await persistLearnerSignalIfAny(discoveredSubject);
+      }
+      const suggestedMemory = turnSuggestedMemory;
+      const autoSavedMemory = turnAutoSavedMemory;
+
       logServerEvent({
         level: 'info',
         scope: 'assistant.ask',

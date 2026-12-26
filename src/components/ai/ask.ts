@@ -26,6 +26,89 @@ export interface AskOptions {
   readonly history?: readonly AskHistoryTurn[];
   readonly idempotencyKey?: string;
   readonly timeZone?: string;
+  readonly stream?: boolean;
+  readonly onProgress?: (stage: string) => void;
+  readonly onCitations?: (citations: Citation[]) => void;
+}
+
+async function readAskSseResult(
+  body: ReadableStream<Uint8Array>,
+  options: AskOptions,
+): Promise<AskResult> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let currentEvent = 'message';
+  let dataLines: string[] = [];
+  let finalAnswer: AskResult | null = null;
+  let streamError: string | null = null;
+
+  const flush = () => {
+    if (dataLines.length === 0) {
+      currentEvent = 'message';
+      return;
+    }
+    const raw = dataLines.join('\n').trim();
+    const ev = currentEvent;
+    currentEvent = 'message';
+    dataLines = [];
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (ev === 'stage' && typeof parsed.stage === 'string') {
+        options.onProgress?.(parsed.stage);
+      } else if (ev === 'citations' && Array.isArray(parsed.citations)) {
+        options.onCitations?.(parsed.citations as Citation[]);
+      } else if (ev === 'answer') {
+        finalAnswer = parsed as unknown as AskResult;
+      } else if (ev === 'error' && typeof parsed.code === 'string') {
+        streamError = parsed.code;
+      }
+    } catch {
+      // ignore malformed frame
+    }
+  };
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl = buffer.indexOf('\n');
+      while (nl !== -1) {
+        const line = buffer.slice(0, nl).replace(/\r$/, '');
+        buffer = buffer.slice(nl + 1);
+        if (line === '') {
+          flush();
+        } else if (line.startsWith('event:')) {
+          currentEvent = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).replace(/^ /, ''));
+        }
+        nl = buffer.indexOf('\n');
+      }
+    }
+    const tail = decoder.decode();
+    if (tail) buffer += tail;
+    if (buffer.trim()) {
+      for (const line of buffer.split('\n')) {
+        const clean = line.replace(/\r$/, '');
+        if (clean.startsWith('event:')) currentEvent = clean.slice(6).trim();
+        else if (clean.startsWith('data:')) dataLines.push(clean.slice(5).replace(/^ /, ''));
+      }
+    }
+    flush();
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (streamError) {
+    throw new Error(streamError);
+  }
+  if (!finalAnswer) {
+    throw new Error('Assistant stream ended without final answer');
+  }
+  return finalAnswer;
 }
 
 export async function ask(
@@ -81,6 +164,7 @@ export async function ask(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(options.stream ? { Accept: 'text/event-stream' } : {}),
       ...(reqId ? { 'Idempotency-Key': reqId } : {}),
     },
     body: JSON.stringify(input),
@@ -90,7 +174,11 @@ export async function ask(
   if (response.status === 401) return { text: 'Your session expired. Sign in again.' };
   if (response.status === 429) return { text: 'Too many questions. Wait a moment and try again.', retry: true };
   if (!response.ok) throw new Error('Assistant unavailable');
-  const result: AskResult = await response.json();
+  const contentType = response.headers.get('content-type') ?? '';
+  const result: AskResult =
+    contentType.includes('text/event-stream') && response.body
+      ? await readAskSseResult(response.body, options)
+      : await response.json();
 
   if (result.status === 'chat') {
     return {
