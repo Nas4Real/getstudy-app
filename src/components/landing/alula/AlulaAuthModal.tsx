@@ -1,7 +1,5 @@
-import { browserSupabase } from '@/lib/supabase/client';
 import { Dialog } from '../../common/Dialog';
-import React, { useState, useEffect } from 'react';
-import { LazyMotion, MotionConfig, domAnimation, m, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   X,
   Eye,
@@ -14,23 +12,48 @@ import {
   User,
 } from 'lucide-react';
 
+let supabaseClientPromise: Promise<typeof import('@/lib/supabase/client')> | null = null;
+
+function preloadBrowserSupabase() {
+  if (!supabaseClientPromise) {
+    supabaseClientPromise = import('@/lib/supabase/client').catch((err) => {
+      supabaseClientPromise = null;
+      throw err;
+    });
+  }
+  return supabaseClientPromise;
+}
+
 export type AuthMode = 'signin' | 'signup' | 'forgot';
 
 interface AlulaAuthModalProps {
   isOpen: boolean;
   initialMode?: 'signin' | 'signup';
+  initialAuthParam?: 'expired' | 'cancelled';
+  inline?: boolean;
   onClose: () => void;
   onSuccess: (mode: 'signin' | 'signup') => void;
+}
+
+function authParamErrorMessage(authParam: string | null | undefined): string {
+  if (authParam === 'expired') {
+    return 'This link expired or was opened in a different browser. Request a new link and open it here.';
+  }
+  if (authParam === 'cancelled') {
+    return 'Google sign-in was cancelled. You can try again or continue with email.';
+  }
+  return '';
 }
 
 export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   isOpen,
   initialMode = 'signin',
+  initialAuthParam,
+  inline = false,
   onClose,
   onSuccess,
 }) => {
   const [mode, setMode] = useState<AuthMode>(initialMode);
-  const [direction, setDirection] = useState(0);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
@@ -38,20 +61,24 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   const [isLoading, setIsLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState(false);
   const [resetSent, setResetSent] = useState(false);
-  const [error, setError] = useState(() => {
-    if (typeof window === 'undefined') return '';
-    const authParam = new URLSearchParams(window.location.search).get('auth');
-    if (authParam === 'expired') {
-      return 'This link expired or was opened in a different browser. Request a new link and open it here.';
-    }
-    if (authParam === 'cancelled') {
-      return 'Google sign-in was cancelled. You can try again or continue with email.';
-    }
-    return '';
-  });
+  const [error, setError] = useState(() => authParamErrorMessage(initialAuthParam));
   const [confirmation, setConfirmation] = useState(false);
   const modalSyncKey = `${isOpen ? 'open' : 'closed'}:${initialMode}`;
   const [prevModalSyncKey, setPrevModalSyncKey] = useState(modalSyncKey);
+  const inlineDialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen || initialAuthParam) return;
+    const message = authParamErrorMessage(new URLSearchParams(window.location.search).get('auth'));
+    if (!message) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) setError((prev) => prev || message);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, initialAuthParam]);
 
   if (prevModalSyncKey !== modalSyncKey) {
     setPrevModalSyncKey(modalSyncKey);
@@ -84,6 +111,10 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     return () => window.removeEventListener('pageshow', handlePageShow);
   }, [isOpen]);
 
+  const warmAuthClient = useCallback(() => {
+    void preloadBrowserSupabase().catch(() => {});
+  }, []);
+
   const switchMode = (newMode: AuthMode) => {
     if (isLoading || newMode === mode) return;
     setError('');
@@ -91,21 +122,38 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     setShowPassword(false);
     setResetSent(false);
     setConfirmation(false);
-    if (newMode === 'signin') {
-      setDirection(-1);
-    } else {
-      setDirection(1);
-    }
     setMode(newMode);
   };
 
-  const close = () => { if (!isLoading) onClose(); };
+  const close = useCallback(() => {
+    if (!isLoading) onClose();
+  }, [isLoading, onClose]);
+
   useEffect(() => {
     if (!isOpen) return;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = overflow; };
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !inline) return;
+    const dialogEl = inlineDialogRef.current;
+    const target = dialogEl?.querySelector<HTMLElement>('[data-autofocus]');
+    target?.focus();
+  }, [isOpen, inline, mode]);
+
+  useEffect(() => {
+    if (!isOpen || !inline) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault();
+        close();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, inline, close]);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -114,7 +162,8 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     setError('');
     setIsLoading(true);
     try {
-      const {auth} = browserSupabase();
+      const { browserSupabase } = await preloadBrowserSupabase();
+      const { auth } = browserSupabase();
       const origin = window.location.origin;
       if (mode === 'forgot') {
         const result = await auth.resetPasswordForEmail(address, {redirectTo: origin + '/auth/recovery'});
@@ -147,6 +196,7 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     setIsLoading(true);
     setOauthLoading(true);
     try {
+      const { browserSupabase } = await preloadBrowserSupabase();
       const { auth } = browserSupabase();
       const next = mode === 'signup' ? '/onboarding' : '/dashboard';
       const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`;
@@ -176,56 +226,32 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     }
   }
 
-  const viewVariants = {
-    enter: (dir: number) => ({
-      x: dir > 0 ? 28 : dir < 0 ? -28 : 0,
-      opacity: 0,
-    }),
-    center: {
-      zIndex: 1,
-      x: 0,
-      opacity: 1,
-    },
-    exit: (dir: number) => ({
-      zIndex: 0,
-      x: dir > 0 ? -28 : dir < 0 ? 28 : 0,
-      opacity: 0,
-    }),
-  };
-
-  const viewTransition = {
-    x: { type: 'spring' as const, stiffness: 420, damping: 36, mass: 0.75 },
-    opacity: { duration: 0.15, ease: 'easeOut' as const },
-  };
-
   if (!isOpen) return null;
 
-  return (
-    <Dialog label="Account access" onClose={close}>
-    <MotionConfig reducedMotion="user">
-    <LazyMotion features={domAnimation} strict>
-    <AnimatePresence>
-      {isOpen && (
-        <div data-landing="true" data-lenis-prevent className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-5 md:p-6 overflow-y-auto">
-          {/* Ambient Deep Frosted Backdrop (Obsidian Black) */}
-          <m.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={close}
-            className="fixed inset-0 bg-black/90"
-            aria-hidden="true"
-          />
+  const modalBody = (
+    <div
+      ref={inline ? inlineDialogRef : undefined}
+      role={inline ? 'dialog' : undefined}
+      aria-modal={inline ? 'true' : undefined}
+      aria-label={inline ? 'Account access' : undefined}
+      data-landing="true"
+      data-lenis-prevent
+      onFocusCapture={warmAuthClient}
+      onKeyDownCapture={warmAuthClient}
+      onPointerEnter={warmAuthClient}
+      className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-5 md:p-6 overflow-y-auto"
+    >
+      {/* Ambient Deep Frosted Backdrop (Obsidian Black) */}
+      <div
+        onClick={close}
+        className="fixed inset-0 bg-black/90 transition-opacity duration-150 motion-reduce:transition-none"
+        aria-hidden="true"
+      />
 
-          {/* Elevated & Spacious Modal Card (Pure Obsidian Black - 60fps GPU Composited) */}
-          <m.div
-            initial={{ opacity: 0, scale: 0.97, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 8 }}
-            transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-            className="relative w-full max-w-[500px] rounded-3xl bg-black border border-white/[0.1] shadow-[0_32px_96px_rgba(0,0,0,0.98),inset_0_1px_0_0_rgba(255,255,255,0.08)] transform-gpu p-6 sm:p-8 md:p-10 z-10 overflow-hidden my-auto text-center font-jakarta"
-          >
+      {/* Elevated & Spacious Modal Card (Pure Obsidian Black - CSS Composited) */}
+      <div
+        className="relative w-full max-w-[500px] rounded-3xl bg-black border border-white/[0.1] shadow-[0_32px_96px_rgba(0,0,0,0.98),inset_0_1px_0_0_rgba(255,255,255,0.08)] transform-gpu p-6 sm:p-8 md:p-10 z-10 overflow-hidden my-auto text-center font-jakarta animate-fade-in motion-reduce:animate-none"
+      >
             {/* Top Specular Rim Reflection */}
             <div className="absolute top-0 inset-x-0 h-px bg-gradient-to-r from-transparent via-white/20 to-transparent pointer-events-none" />
 
@@ -245,16 +271,9 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
             {error && <p role="alert" className="my-4 text-sm text-rose-300">{error}</p>}
             {confirmation && <p role="status" className="my-4 text-sm text-emerald-300">Check your email and open the confirmation link in this browser.</p>}
             <div className="relative w-full overflow-hidden">
-              <AnimatePresence mode="popLayout" custom={direction} initial={false}>
-                <m.div
+                <div
                   key={mode}
-                  custom={direction}
-                  variants={viewVariants}
-                  initial="enter"
-                  animate="center"
-                  exit="exit"
-                  transition={viewTransition}
-                  className="w-full flex flex-col text-center"
+                  className="w-full flex flex-col text-center animate-fade-in motion-reduce:animate-none"
                 >
                   {/* === SIGN IN VIEW === */}
                   {mode === 'signin' && (
@@ -669,15 +688,17 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                       )}
                     </>
                   )}
-                </m.div>
-              </AnimatePresence>
+                </div>
             </div>
-          </m.div>
+          </div>
         </div>
-      )}
-    </AnimatePresence>
-    </LazyMotion>
-    </MotionConfig>
+  );
+
+  if (inline) return modalBody;
+
+  return (
+    <Dialog label="Account access" onClose={close}>
+      {modalBody}
     </Dialog>
   );
 });

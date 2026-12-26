@@ -16,7 +16,10 @@ export default async function LoginPage({
   }
   const params = await searchParams;
   const firstParam = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value);
-  const rawMode = (firstParam(params.mode) ?? firstParam(params.auth) ?? '').toLowerCase();
+  const rawAuth = (firstParam(params.auth) ?? '').toLowerCase();
+  const rawMode = (firstParam(params.mode) ?? rawAuth).toLowerCase();
   const initialMode = rawMode === 'signup' || rawMode === 'register' ? 'signup' : 'signin';
-  return <LoginClient initialMode={initialMode} />;
+  const initialAuthParam =
+    rawAuth === 'expired' || rawAuth === 'cancelled' ? rawAuth : undefined;
+  return <LoginClient initialMode={initialMode} initialAuthParam={initialAuthParam} />;
 }

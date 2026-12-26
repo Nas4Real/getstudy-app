@@ -1,19 +1,35 @@
 'use client';
 
-import dynamic from 'next/dynamic';
+import { useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import AlulaAuthModal from '@/components/landing/alula/AlulaAuthModal';
 
-const AuthModal = dynamic(() => import('@/components/landing/alula/AlulaAuthModal'), { ssr: false });
-
-export function LoginClient({ initialMode }: { initialMode: 'signin' | 'signup' }) {
+export function LoginClient({
+  initialMode,
+  initialAuthParam,
+}: {
+  initialMode: 'signin' | 'signup';
+  initialAuthParam?: 'expired' | 'cancelled';
+}) {
   const router = useRouter();
+  const handleClose = useCallback(() => {
+    router.replace('/');
+  }, [router]);
+  const handleSuccess = useCallback(
+    (mode: 'signin' | 'signup') => {
+      router.replace(mode === 'signup' ? '/onboarding' : '/dashboard');
+    },
+    [router],
+  );
   return (
     <main className="min-h-dvh bg-black">
-      <AuthModal
+      <AlulaAuthModal
         isOpen
+        inline
         initialMode={initialMode}
-        onClose={() => router.replace('/')}
-        onSuccess={mode => router.replace(mode === 'signup' ? '/onboarding' : '/dashboard')}
+        initialAuthParam={initialAuthParam}
+        onClose={handleClose}
+        onSuccess={handleSuccess}
       />
     </main>
   );

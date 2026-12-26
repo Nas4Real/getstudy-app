@@ -37,7 +37,13 @@ export default withSentryConfig(config, {
   project: 'getstudy',
   silent: true,
   telemetry: false,
-  bundleSizeOptimizations: { excludeTracing: true },
+  bundleSizeOptimizations: {
+    excludeDebugStatements: true,
+    excludeTracing: true,
+    excludeReplayIframe: true,
+    excludeReplayShadowDom: true,
+    excludeReplayWorker: true,
+  },
   sourcemaps: { disable: !process.env.SENTRY_AUTH_TOKEN },
   // Next.js reports App Router errors with the route template through onRequestError.
   webpack: { autoInstrumentAppDirectory: false },
