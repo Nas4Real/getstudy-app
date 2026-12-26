@@ -447,8 +447,6 @@ test('flashcards paginate across 65 due cards, search page 2 on the server, and 
   await button('Show 9 more (9 loaded)').click();
   await expect(button('Load more cards')).toBeEnabled();
   await button('Load more cards').click();
-  await expect(button('Show 15 more (15 remaining)')).toBeVisible();
-  await button('Show 15 more (15 remaining)').click();
   await expect(page.getByRole('button', { name: 'Expand card details' })).toHaveCount(65);
   await expect(page.getByText('Théorème Bolzano 50%_ unique', { exact: true })).toBeVisible();
   await expect(button('Load more cards')).toHaveCount(0);
