@@ -108,6 +108,11 @@ jobs:
       - name: Verify Stage 2 durable ledger reconciliation, hoisted DB timeouts, PDF worker leases, and input-manifest fences
         run: node --test scripts/test-ai-fault-injection.mjs
 
+      - name: Verify Track 3A online index validity, persisted-cursor pruning (Fault #10), and folder cycle detection
+        run: |
+          node scripts/verify-online-indexes.mjs
+          node --test scripts/test-stage3a-db.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
 
