@@ -1391,6 +1391,13 @@ export type Database = {
         }
         Returns: Json
       }
+      create_ai_action_proposals_batch: {
+        Args: {
+          p_batch_idempotency_key: string
+          p_items: Json
+        }
+        Returns: Json
+      }
       delete_student_scoped_memory: {
         Args: { p_pref_key: string }
         Returns: Json

@@ -360,3 +360,39 @@ export function packEvidence(
     budgetChars: options.maxChars,
   };
 }
+
+export interface ValidatedEvidenceBundle {
+  readonly spans: readonly CanonicalEvidenceSpan[];
+  readonly allowedScope: AllowedEvidenceScope | null;
+  readonly spanIds: ReadonlySet<string>;
+}
+
+/**
+ * Stage 3 (Slice 3B.1): Scope-bound deep-frozen evidence bundle guaranteeing unique span IDs
+ * and immutable span fields between validation and downstream prompt compilation / verification.
+ */
+export function createValidatedEvidenceBundle(
+  spans: readonly CanonicalEvidenceSpan[],
+  allowedScope?: AllowedEvidenceScope,
+): ValidatedEvidenceBundle {
+  validateAllowedScope(allowedScope);
+  if (!Array.isArray(spans)) {
+    throw new EvidenceContractError('spans must be an array');
+  }
+  const frozenSpans: CanonicalEvidenceSpan[] = [];
+  const seenIds = new Set<string>();
+  for (const span of spans) {
+    validateSpan(span, allowedScope);
+    if (seenIds.has(span.id)) {
+      throw new EvidenceContractError(`duplicate span id in ValidatedEvidenceBundle: ${span.id}`);
+    }
+    seenIds.add(span.id);
+    frozenSpans.push(Object.freeze({ ...span }));
+  }
+  const frozenScope = allowedScope ? Object.freeze({ ...allowedScope }) : null;
+  return Object.freeze({
+    spans: Object.freeze(frozenSpans),
+    allowedScope: frozenScope,
+    spanIds: seenIds,
+  });
+}

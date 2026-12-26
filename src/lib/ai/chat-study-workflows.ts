@@ -83,6 +83,80 @@ function toInlineProposal(record: Record<string, unknown>, fallbackSummary: stri
   };
 }
 
+interface ValidatedBatchItem {
+  readonly actionKind: string;
+  readonly clientRequestId: string;
+  readonly summary: string;
+  readonly payload: unknown;
+  readonly label: string;
+}
+
+async function submitProposalsBatch(
+  client: Client,
+  batchKey: string,
+  items: readonly ValidatedBatchItem[],
+): Promise<{
+  readonly proposals: InlineActionProposal[];
+  readonly warnings: string[];
+  readonly lastError: string | null;
+}> {
+  if (items.length === 0) {
+    return { proposals: [], warnings: [], lastError: null };
+  }
+
+  const batchItemsJson = items.map((item) => ({
+    actionKind: item.actionKind,
+    payload: item.payload,
+    summary: item.summary,
+    clientRequestId: item.clientRequestId,
+  }));
+
+  const batchRes = await client.rpc('create_ai_action_proposals_batch', {
+    p_batch_idempotency_key: batchKey.slice(0, 110),
+    p_items: batchItemsJson as unknown as Json,
+  });
+
+  // Graceful fallback only if rolling upgrade / unit mock does not expose create_ai_action_proposals_batch yet.
+  const isMissingBatchRpc =
+    Boolean(batchRes.error) &&
+    /create_ai_action_proposals_batch|not found|PGRST202/i.test(String(batchRes.error?.message ?? ''));
+
+  if (!isMissingBatchRpc) {
+    const rec = (batchRes.data && typeof batchRes.data === 'object' ? batchRes.data : null) as
+      | Record<string, unknown>
+      | null;
+    if (!batchRes.error && rec && Array.isArray(rec.proposals)) {
+      const proposals = rec.proposals
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .map((p, idx) => toInlineProposal(p, items[idx]?.summary ?? 'Action proposal'));
+      return { proposals, warnings: [], lastError: null };
+    }
+    const errCode = String(rec?.error ?? batchRes.error?.message ?? 'proposal_failed');
+    return { proposals: [], warnings: [errCode], lastError: errCode };
+  }
+
+  const proposals: InlineActionProposal[] = [];
+  const warnings: string[] = [];
+  let lastError: string | null = null;
+  for (const item of items) {
+    const { data, error } = await client.rpc('create_ai_action_proposal', {
+      p_action_kind: item.actionKind,
+      p_payload: item.payload as unknown as Json,
+      p_summary: item.summary,
+      p_client_request_id: item.clientRequestId,
+    });
+    const record = (data && typeof data === 'object' ? data : null) as Record<string, unknown> | null;
+    if (!error && record && typeof record.error !== 'string') {
+      proposals.push(toInlineProposal(record, item.summary));
+    } else {
+      const errCode = String(record?.error ?? 'proposal_failed');
+      lastError ??= errCode;
+      warnings.push(`${item.label}: ${errCode}`);
+    }
+  }
+  return { proposals, warnings, lastError };
+}
+
 function localizedBlockedMessage(errorCode: string, language: ResolvedTutorLanguage): string {
   if (errorCode === 'too_many_pending_proposals') {
     if (language === 'fr') return 'Tu as déjà 25 actions en attente de confirmation. Confirme ou annule quelques propositions en attente dans le chat avant d’en générer d’autres.';
@@ -422,6 +496,7 @@ export async function runChatStudyWorkflow(
             ];
 
     const proposals: InlineActionProposal[] = [];
+    const batchDrafts: ValidatedBatchItem[] = [];
     const warnings: string[] = [];
     let lastError: string | null = null;
 
@@ -479,21 +554,19 @@ export async function runChatStudyWorkflow(
           description: `Spaced revision block ahead of ${examTitle} (${examDateStr})`,
         },
       });
-      const { data, error } = await client.rpc('create_ai_action_proposal', {
-        p_action_kind: validated.actionKind,
-        p_payload: validated.payload as unknown as Json,
-        p_summary: validated.summary,
-        p_client_request_id: validated.clientRequestId,
+      batchDrafts.push({
+        actionKind: validated.actionKind,
+        clientRequestId: validated.clientRequestId,
+        summary: validated.summary,
+        payload: validated.payload,
+        label: `Session ${idx + 1}`,
       });
-      const record = (data && typeof data === 'object' ? data : null) as Record<string, unknown> | null;
-      if (!error && record && typeof record.error !== 'string') {
-        proposals.push(toInlineProposal(record, itemSummary));
-      } else {
-        const errCode = String(record?.error ?? 'proposal_failed');
-        lastError ??= errCode;
-        warnings.push(`Session ${idx + 1}: ${errCode}`);
-      }
     }
+
+    const batchOut = await submitProposalsBatch(client, `wf-rev-${idem}`, batchDrafts);
+    proposals.push(...batchOut.proposals);
+    warnings.push(...batchOut.warnings);
+    if (batchOut.lastError) lastError ??= batchOut.lastError;
 
     if (proposals.length === 0) {
       return {
@@ -671,12 +744,7 @@ export async function runChatStudyWorkflow(
     };
 
     const drafts = buildLocalizedCards();
-    const proposals: InlineActionProposal[] = [];
-    const warnings: string[] = [];
-    let lastError: string | null = null;
-
-    for (let idx = 0; idx < drafts.length; idx += 1) {
-      const card = drafts[idx]!;
+    const batchDrafts: ValidatedBatchItem[] = drafts.map((card, idx) => {
       const itemSummary = `Flashcard: ${card.front}`.slice(0, 120);
       const validated = validateProposalInput({
         actionKind: 'create_flashcard',
@@ -692,21 +760,16 @@ export async function runChatStudyWorkflow(
           tags: ['Active Recall', starterTag, topic.slice(0, 24)],
         },
       });
-      const { data, error } = await client.rpc('create_ai_action_proposal', {
-        p_action_kind: validated.actionKind,
-        p_payload: validated.payload as unknown as Json,
-        p_summary: validated.summary,
-        p_client_request_id: validated.clientRequestId,
-      });
-      const record = (data && typeof data === 'object' ? data : null) as Record<string, unknown> | null;
-      if (!error && record && typeof record.error !== 'string') {
-        proposals.push(toInlineProposal(record, itemSummary));
-      } else {
-        const errCode = String(record?.error ?? 'proposal_failed');
-        lastError ??= errCode;
-        warnings.push(`Card ${idx + 1}: ${errCode}`);
-      }
-    }
+      return {
+        actionKind: validated.actionKind,
+        clientRequestId: validated.clientRequestId,
+        summary: validated.summary,
+        payload: validated.payload,
+        label: `Card ${idx + 1}`,
+      };
+    });
+
+    const { proposals, warnings, lastError } = await submitProposalsBatch(client, `wf-fc-${idem}`, batchDrafts);
 
     if (proposals.length === 0) {
       return {
@@ -890,12 +953,7 @@ export async function runChatStudyWorkflow(
     }
 
     const palette = ['#3B82F6', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#06B6D4', '#EF4444', '#6366F1'];
-    const proposals: InlineActionProposal[] = [];
-    const warnings: string[] = [];
-    let lastError: string | null = null;
-
-    for (let idx = 0; idx < candidates.length; idx += 1) {
-      const cand = candidates[idx]!;
+    const batchDrafts: ValidatedBatchItem[] = candidates.map((cand) => {
       const itemSummary = `Create subject: ${cand.name}`.slice(0, 120);
       const colorHash = createHash('sha256').update(cand.slug, 'utf8').digest()[0] ?? 0;
       const validated = validateProposalInput({
@@ -909,21 +967,20 @@ export async function runChatStudyWorkflow(
           professor: null,
         },
       });
-      const { data, error } = await client.rpc('create_ai_action_proposal', {
-        p_action_kind: validated.actionKind,
-        p_payload: validated.payload as unknown as Json,
-        p_summary: validated.summary,
-        p_client_request_id: validated.clientRequestId,
-      });
-      const record = (data && typeof data === 'object' ? data : null) as Record<string, unknown> | null;
-      if (!error && record && typeof record.error !== 'string') {
-        proposals.push(toInlineProposal(record, itemSummary));
-      } else {
-        const errCode = String(record?.error ?? 'proposal_failed');
-        lastError ??= errCode;
-        warnings.push(`${cand.name}: ${errCode}`);
-      }
-    }
+      return {
+        actionKind: validated.actionKind,
+        clientRequestId: validated.clientRequestId,
+        summary: validated.summary,
+        payload: validated.payload,
+        label: cand.name,
+      };
+    });
+
+    const { proposals, warnings, lastError } = await submitProposalsBatch(
+      client,
+      `timetable-subj-${latestSched.id.slice(0, 8)}`,
+      batchDrafts,
+    );
 
     if (proposals.length === 0) {
       return {
