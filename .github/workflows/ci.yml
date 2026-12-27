@@ -116,6 +116,9 @@ jobs:
       - name: Verify Track 3B atomic proposal batch cap concurrency and idempotency (Fault #9)
         run: node --test scripts/test-stage3b-db.mjs
 
+      - name: Verify per-owner document SHA-256 deduplication security, immutability, MFA, and isolation
+        run: node --test scripts/test-document-dedup-db.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
 
@@ -231,7 +234,7 @@ jobs:
           "$RUNNER_TEMP/worker-venv/bin/pip" install --only-binary=:all: --no-deps --require-hashes -r scripts/pdf-indexer-requirements.txt
           GETSTUDY_TEST_PORT=3100 npm run test:e2e:smoke
           GETSTUDY_TEST_PORT=3100 GETSTUDY_PYTHON="$RUNNER_TEMP/worker-venv/bin/python" \
-            node --test --test-concurrency=1 scripts/test-ui-entry.cjs scripts/test-curriculum.cjs scripts/test-clean-workspace.cjs
+            node --test --test-concurrency=1 scripts/test-ui-entry.cjs scripts/test-curriculum.cjs scripts/test-clean-workspace.cjs scripts/test-document-dedup-e2e.cjs
 
   admin-e2e:
     name: Admin Chrome E2E
