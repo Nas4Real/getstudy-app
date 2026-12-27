@@ -45,15 +45,20 @@ import {
   statusClassOf,
 } from '@/lib/observability-server';
 import { parseAskInput, retrieveAssistantEvidence } from '@/lib/workspace/assistant';
+import { ASK_WIRE_LIMITS } from '@/lib/ai/ask-client-contract';
 
 export const maxDuration = 30;
 
-const maxBodyBytes = 4096;
-const STANDARD_ROUTE_DEADLINE_MS = 15_000;
-const SEARCH_ROUTE_DEADLINE_MS = 8_000;
+const maxBodyBytes = ASK_WIRE_LIMITS.maxBodyBytes;
+const STANDARD_ROUTE_DEADLINE_MS = ASK_WIRE_LIMITS.serverDeadlineMs;
+const SEARCH_ROUTE_DEADLINE_MS = ASK_WIRE_LIMITS.serverSearchDeadlineMs;
 const SETTLE_VERIFY_RESERVE_MS = 2_500;
 const cacheHeaders = { 'Cache-Control': 'private, no-store' };
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
+
+function elapsedMsSince(startMonotonicMs: number): number {
+  return Math.max(0, Math.round(performance.now() - startMonotonicMs));
+}
 
 const IANA_TZ_RE = /^(?:UTC|Etc\/GMT(?:[+-]\d{1,2})?|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)$/;
 
@@ -132,7 +137,7 @@ function resolveSkillForTurn(
 
 export async function POST(request: Request) {
   const requestId = randomUUID();
-  const startedAtMs = Date.now();
+  const startedAtMs = performance.now();
   if (!verifySameOriginIfPresent(request)) {
     return problem('csrf_origin_mismatch', 403, { 'X-Request-Id': requestId });
   }
@@ -146,7 +151,7 @@ export async function POST(request: Request) {
   const readSignal = AbortSignal.any([request.signal, AbortSignal.timeout(2500)]);
   const logAbortOrTimeout = (sig: AbortSignal) => {
     const classified = classifyErrorOutcome(undefined, sig);
-    const durationMs = Math.max(0, Date.now() - startedAtMs);
+    const durationMs = elapsedMsSince(startedAtMs);
     logServerEvent({
       level: classified.outcome === 'aborted' ? 'info' : 'error',
       scope: 'assistant.ask',
@@ -183,11 +188,11 @@ export async function POST(request: Request) {
   const isAutoMode = input.mode === 'auto';
   // Start the server route & generation budget clock strictly AFTER readBody completes
   // so client-paced slow POST body trickling cannot shrink provider timeoutMs (#1).
-  const routeStartMs = Date.now();
-  // Single monotonic route deadline shared across auth, retrieval, Supabase retries, and generation (C10, C43).
+  const routeStartMs = performance.now();
+  // Single genuine monotonic route deadline (performance.now()) shared across auth, retrieval, Supabase retries, and generation (C10, C43).
   const routeBudgetMs = input.generate === true || isAutoMode ? STANDARD_ROUTE_DEADLINE_MS : SEARCH_ROUTE_DEADLINE_MS;
   const routeDeadlineAtMs = routeStartMs + routeBudgetMs;
-  const remainingRouteMs = () => Math.max(0, routeDeadlineAtMs - Date.now());
+  const remainingRouteMs = () => Math.max(0, Math.floor(routeDeadlineAtMs - performance.now()));
   if (remainingRouteMs() < 250) return logAbortOrTimeout(AbortSignal.timeout(1));
   const signal = AbortSignal.any([
     request.signal,
@@ -201,7 +206,7 @@ export async function POST(request: Request) {
     const authMs = Math.max(0, Math.round((performance.now() - authStart) * 100) / 100);
     if (signal.aborted || (!session.ok && session.reason === 'aborted')) return logAbortOrTimeout(signal);
     if (!session.ok && session.reason === 'unavailable') {
-      const durationMs = Math.max(0, Date.now() - startedAtMs);
+      const durationMs = elapsedMsSince(startedAtMs);
       logServerEvent({
         level: 'error',
         scope: 'assistant.ask',
@@ -223,7 +228,7 @@ export async function POST(request: Request) {
       return problem('temporarily_unavailable', 503, { 'X-Request-Id': requestId });
     }
     if (!session.ok) {
-      const durationMs = Math.max(0, Date.now() - startedAtMs);
+      const durationMs = elapsedMsSince(startedAtMs);
       const isMfa = session.reason === 'mfa_aal2_required';
       const errCode = isMfa ? 'mfa_aal2_required' : 'sign_in_required';
       const errStatus = isMfa ? 403 : 401;
@@ -265,7 +270,7 @@ export async function POST(request: Request) {
           p_route_template: '/api/assistant/ask',
         });
       });
-      const durationMs = Math.max(0, Date.now() - startedAtMs);
+      const durationMs = elapsedMsSince(startedAtMs);
       logServerEvent({
         level: 'warn',
         scope: 'assistant.ask',
@@ -333,7 +338,7 @@ export async function POST(request: Request) {
 
     if (isAutoMode && preRoute?.intent === 'greeting') {
       const greeting = formatConversationalGreeting(detectedLanguage);
-      const durationMs = Math.max(0, Date.now() - startedAtMs);
+      const durationMs = elapsedMsSince(startedAtMs);
       logServerEvent({
         level: 'info',
         scope: 'assistant.ask',
@@ -449,7 +454,7 @@ export async function POST(request: Request) {
     };
 
     const emitEarlyAskOk = (eventName: string, intentTag: string) => {
-      const durationMs = Math.max(0, Date.now() - startedAtMs);
+      const durationMs = elapsedMsSince(startedAtMs);
       logServerEvent({
         level: 'info',
         scope: 'assistant.ask',
@@ -672,7 +677,7 @@ export async function POST(request: Request) {
 
     // Invoke the fail-closed ledger + ZDR OpenRouter + academic verifier router when tutoring is needed.
     if (shouldGenerate && response.status === 'evidence') {
-      const generationStartedAtMs = Date.now();
+      const generationStartedAtMs = performance.now();
       const elapsedSecondsBeforeGeneration = Math.max(0, (generationStartedAtMs - routeStartMs) / 1000);
       const activeSkill = isAutoMode
         ? resolveSkillForTurn(input.skillOverride, autoSuggestedSkill, studentMemory)
@@ -761,7 +766,7 @@ export async function POST(request: Request) {
               }
             };
             try {
-              const ttfpMs = Math.max(0, Date.now() - startedAtMs);
+              const ttfpMs = elapsedMsSince(startedAtMs);
               safeEnqueue(sseEvent('stage', { stage: 'verifying_sources', elapsedMs: ttfpMs }));
 
               // Fence 1 BEFORE emitting citations or calling external provider (C44)
@@ -779,14 +784,14 @@ export async function POST(request: Request) {
                 return;
               }
 
-              const ttfCitationsMs = Math.max(0, Date.now() - startedAtMs);
+              const ttfCitationsMs = elapsedMsSince(startedAtMs);
               safeEnqueue(
                 sseEvent('citations', {
                   citations: response.citations,
                   elapsedMs: ttfCitationsMs,
                 }),
               );
-              safeEnqueue(sseEvent('stage', { stage: 'generating', elapsedMs: Math.max(0, Date.now() - startedAtMs) }));
+              safeEnqueue(sseEvent('stage', { stage: 'generating', elapsedMs: elapsedMsSince(startedAtMs) }));
 
               let ssePreReleaseChecked = false;
               let sseTelemetry: LiveTutorServerTelemetry | null = null;
@@ -856,7 +861,7 @@ export async function POST(request: Request) {
                 await persistLearnerSignalIfAny(discoveredSubject);
               }
 
-              const ttVerifiedAnswerMs = Math.max(0, Date.now() - startedAtMs);
+              const ttVerifiedAnswerMs = elapsedMsSince(startedAtMs);
               emitServerMetric('ai.ask.ttfp_ms', ttfpMs, { scope: 'assistant.ask', route: '/api/assistant/ask' });
               emitServerMetric('ai.ask.ttf_citations_ms', ttfCitationsMs, { scope: 'assistant.ask', route: '/api/assistant/ask' });
               emitServerMetric('ai.ask.tt_verified_answer_ms', ttVerifiedAnswerMs, {
@@ -976,7 +981,7 @@ export async function POST(request: Request) {
         }
       }
       if (generation.mode === 'fallback_excerpts_only' && generation.authorizationRevoked) {
-        const totalMsRevoked = Math.max(0, Date.now() - startedAtMs);
+        const totalMsRevoked = elapsedMsSince(startedAtMs);
         const revokeReason = generation.authorizationRevokedReason ?? 'evidence_revoked';
         const isSessionRevoked = revokeReason === 'session_revoked';
         logServerEvent({
@@ -1005,8 +1010,8 @@ export async function POST(request: Request) {
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
         );
       }
-      const generationMs = Math.max(0, Date.now() - generationStartedAtMs);
-      const totalMs = Math.max(0, Date.now() - startedAtMs);
+      const generationMs = elapsedMsSince(generationStartedAtMs);
+      const totalMs = elapsedMsSince(startedAtMs);
       const t = serverTutorTelemetry as LiveTutorServerTelemetry | null;
       const routingStateMs = t?.routingStateMs ?? 0;
       const reserveMs = t?.reserveMs ?? 0;
@@ -1173,7 +1178,7 @@ export async function POST(request: Request) {
           scope: 'assistant.ask',
           event: 'ask_authorization_fenced',
           status: isSessionRevoked ? 401 : 200,
-          durationMs: Math.max(0, Date.now() - startedAtMs),
+          durationMs: elapsedMsSince(startedAtMs),
           outcome: 'denied',
           errorCode: revokeReason,
           correlationId: requestId,
@@ -1193,7 +1198,7 @@ export async function POST(request: Request) {
       await persistLearnerSignalIfAny(null);
     }
 
-    const totalMs = Math.max(0, Date.now() - startedAtMs);
+    const totalMs = elapsedMsSince(startedAtMs);
     logServerEvent({
       level: 'info',
       scope: 'assistant.ask',
@@ -1234,7 +1239,7 @@ export async function POST(request: Request) {
     const status = signal.aborted ? 504 : 503;
     const code = signal.aborted ? 'request_timeout' : 'temporarily_unavailable';
     const classified = classifyErrorOutcome(err, signal);
-    const totalMs = Math.max(0, Date.now() - startedAtMs);
+    const totalMs = elapsedMsSince(startedAtMs);
     // Zero-PII structured correlation telemetry (never log question text or raw DB errors).
     logServerEvent({
       level: classified.outcome === 'aborted' ? 'info' : 'error',

@@ -1,6 +1,12 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getServiceRoleSupabase } from '@/lib/supabase/service';
+import {
+  DEFAULT_STALE_RESERVED_SECONDS,
+  DEFAULT_STALE_SENDING_SECONDS,
+  runLedgerReconciliationSweep,
+  type ReconcileRpcClient,
+} from '@/lib/ai/reconcile-runner';
 import { logServerEvent } from '@/lib/observability';
 import { captureServerError, emitServerMetric } from '@/lib/observability-server';
 
@@ -12,12 +18,7 @@ const NO_STORE_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
 };
 
-const MAX_BATCHES_PER_INVOCATION = 10;
-const WALL_BUDGET_MS = 45_000;
 const OVERDUE_BACKLOG_WARN_SECONDS = 900; // 15 minutes
-const DEFAULT_STALE_SENDING_SECONDS = 45;
-const DEFAULT_STALE_RESERVED_SECONDS = 90;
-const DEFAULT_BATCH_LIMIT = 50;
 
 function constantTimeBearerEquals(provided: string | null, expectedSecret: string): boolean {
   if (!provided) return false;
@@ -26,31 +27,22 @@ function constantTimeBearerEquals(provided: string | null, expectedSecret: strin
   return timingSafeEqual(a, b);
 }
 
-interface SweepBatchResult {
-  readonly skipped?: string;
-  readonly releasedReservedCount?: number;
-  readonly quarantinedSendingCount?: number;
-  readonly hasMore?: boolean;
-  readonly uncertainCount?: number;
-  readonly overdueUncertainCount?: number;
-  readonly oldestUncertainAgeSeconds?: number;
-  readonly oldestSendingAgeSeconds?: number;
-  readonly oldestReservedAgeSeconds?: number;
-}
-
 /**
  * Authenticated durable AI ledger reconciliation runner (Stage 2 Slice 2.1a — C01, C41, C42).
- * Designed to run every 5 minutes (via Vercel Pro Cron or external scheduler with CRON_SECRET).
+ * Scheduled via Vercel Schedules (every 15 minutes, jitter 15 on Hobby) and/or an optional
+ * 5-minute external companion timer using `Authorization: Bearer $CRON_SECRET`.
  * Fails closed with 404 whenever CRON_SECRET is unset (<16 chars) or mismatched.
  *
  * Bounded recovery guarantees:
  * - Releases abandoned 'reserved' attempts past TTL (proving zero dispatch occurred).
  * - Transitions stale 'sending' attempts past TTL to 'uncertain_quarantined' (quarantine_reason='stale_sweep'),
  *   preserving budget holds without disabling shared provider endpoints.
- * - Loops with bounded batch continuation (max 10 batches, 45s wall budget) and overlap protection.
+ * - Loops with bounded batch continuation (max 10 batches, 45s monotonic wall budget) and overlap protection.
+ * - Emits differentiated `ai.reconcile.runs` outcome tags (`ok` | `skipped_busy` | `has_more` | `unavailable` | `error`)
+ *   so monitoring alerts on `outcome="ok"` measure genuine completed sweeps.
  */
 async function handleReconcile(request: Request) {
-  const startedAtMs = Date.now();
+  const startedAtMs = performance.now();
   const secret = process.env.CRON_SECRET?.trim() ?? '';
   if (secret.length < 16 || !constantTimeBearerEquals(request.headers.get('authorization'), secret)) {
     return NextResponse.json({ error: 'not_found' }, { status: 404, headers: NO_STORE_HEADERS });
@@ -58,7 +50,7 @@ async function handleReconcile(request: Request) {
 
   const serviceClient = getServiceRoleSupabase();
   if (!serviceClient) {
-    const durationMs = Math.max(0, Date.now() - startedAtMs);
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
     logServerEvent({
       level: 'error',
       scope: 'ops.reconcile',
@@ -90,113 +82,86 @@ async function handleReconcile(request: Request) {
       ? rawReserved
       : DEFAULT_STALE_RESERVED_SECONDS;
 
-  let totalReleased = 0;
-  let totalQuarantined = 0;
-  let batchesExecuted = 0;
-  let skippedBusy = false;
-  let hasMore = false;
-  let lastSnapshot: SweepBatchResult = {};
-
   try {
-    const rpcClient = serviceClient as unknown as {
-      rpc: (
-        fn: string,
-        args: Record<string, unknown>,
-      ) => Promise<{ data: unknown; error: { message?: string } | null }>;
-    };
+    const rpcClient = serviceClient as unknown as ReconcileRpcClient;
+    const sweep = await runLedgerReconciliationSweep(rpcClient, {
+      staleSendingSeconds,
+      staleReservedSeconds,
+    });
 
-    for (let batch = 0; batch < MAX_BATCHES_PER_INVOCATION; batch += 1) {
-      if (Date.now() - startedAtMs >= WALL_BUDGET_MS) {
-        hasMore = true;
-        break;
-      }
-      const { data, error } = await rpcClient.rpc('course_ai_sweep_stale_ledger_attempts', {
-        p_stale_sending_seconds: staleSendingSeconds,
-        p_stale_reserved_seconds: staleReservedSeconds,
-        p_batch_limit: DEFAULT_BATCH_LIMIT,
+    if (!sweep.ok) {
+      const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
+      logServerEvent({
+        level: 'error',
+        scope: 'ops.reconcile',
+        event: 'reconcile_ai_ledger',
+        status: 503,
+        durationMs,
+        outcome: 'unavailable',
+        errorCode: sweep.errorCode,
+        entryPoint: 'cron',
       });
-      if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
-        const durationMs = Math.max(0, Date.now() - startedAtMs);
-        logServerEvent({
-          level: 'error',
-          scope: 'ops.reconcile',
-          event: 'reconcile_ai_ledger',
-          status: 503,
-          durationMs,
-          outcome: 'unavailable',
-          errorCode: 'reconcile_rpc_failed',
-          entryPoint: 'cron',
-        });
-        emitServerMetric('ai.reconcile.runs', 1, {
-          scope: 'ops.reconcile',
-          route: '/api/ops/reconcile-ai-ledger',
-          outcome: 'unavailable',
-          entry_point: 'cron',
-        });
-        return NextResponse.json({ error: 'temporarily_unavailable' }, { status: 503, headers: NO_STORE_HEADERS });
-      }
-
-      const res = data as SweepBatchResult;
-      lastSnapshot = res;
-      batchesExecuted += 1;
-
-      if (res.skipped === 'busy') {
-        skippedBusy = true;
-        hasMore = false;
-        break;
-      }
-
-      totalReleased += Number(res.releasedReservedCount ?? 0);
-      totalQuarantined += Number(res.quarantinedSendingCount ?? 0);
-      hasMore = res.hasMore === true;
-      if (!hasMore) break;
+      emitServerMetric('ai.reconcile.runs', 1, {
+        scope: 'ops.reconcile',
+        route: '/api/ops/reconcile-ai-ledger',
+        outcome: 'unavailable',
+        entry_point: 'cron',
+      });
+      return NextResponse.json({ error: 'temporarily_unavailable' }, { status: 503, headers: NO_STORE_HEADERS });
     }
 
-    const durationMs = Math.max(0, Date.now() - startedAtMs);
-    const oldestUncertainAgeSeconds = Number(lastSnapshot.oldestUncertainAgeSeconds ?? 0);
-    const overdueUncertainCount = Number(lastSnapshot.overdueUncertainCount ?? 0);
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
     const level =
-      overdueUncertainCount > 0 || oldestUncertainAgeSeconds >= OVERDUE_BACKLOG_WARN_SECONDS
+      sweep.overdueUncertainCount > 0 ||
+      sweep.oldestUncertainAgeSeconds >= OVERDUE_BACKLOG_WARN_SECONDS ||
+      sweep.outcome !== 'ok'
         ? 'warn'
         : 'info';
 
     logServerEvent({
       level,
       scope: 'ops.reconcile',
-      event: 'reconcile_ai_ledger',
+      event: sweep.outcome === 'ok' ? 'reconcile_ai_ledger' : `reconcile_ai_ledger_${sweep.outcome}`,
       status: 200,
       durationMs,
       outcome: 'ok',
-      errorCode: overdueUncertainCount > 0 ? 'uncertain_backlog_overdue' : undefined,
+      errorCode:
+        sweep.overdueUncertainCount > 0
+          ? 'uncertain_backlog_overdue'
+          : sweep.skippedBusy
+            ? 'reconcile_skipped_busy'
+            : sweep.hasMore
+              ? 'reconcile_incomplete_batch'
+              : undefined,
       entryPoint: 'cron',
     });
     emitServerMetric('ai.reconcile.runs', 1, {
       scope: 'ops.reconcile',
       route: '/api/ops/reconcile-ai-ledger',
-      outcome: 'ok',
+      outcome: sweep.outcome,
       entry_point: 'cron',
     });
     emitServerMetric('ai.reconcile.duration_ms', durationMs, {
       scope: 'ops.reconcile',
       route: '/api/ops/reconcile-ai-ledger',
-      outcome: 'ok',
+      outcome: sweep.outcome,
     });
-    if (totalReleased > 0) {
-      emitServerMetric('ai.reconcile.swept', totalReleased, {
+    if (sweep.releasedReservedCount > 0) {
+      emitServerMetric('ai.reconcile.swept', sweep.releasedReservedCount, {
         scope: 'ops.reconcile',
         route: '/api/ops/reconcile-ai-ledger',
         mode: 'released_reserved',
       });
     }
-    if (totalQuarantined > 0) {
-      emitServerMetric('ai.reconcile.swept', totalQuarantined, {
+    if (sweep.quarantinedSendingCount > 0) {
+      emitServerMetric('ai.reconcile.swept', sweep.quarantinedSendingCount, {
         scope: 'ops.reconcile',
         route: '/api/ops/reconcile-ai-ledger',
         mode: 'quarantined_sending',
       });
     }
-    if (oldestUncertainAgeSeconds > 0) {
-      emitServerMetric('ai.reconcile.backlog_age_sec', oldestUncertainAgeSeconds, {
+    if (sweep.oldestUncertainAgeSeconds > 0) {
+      emitServerMetric('ai.reconcile.backlog_age_sec', sweep.oldestUncertainAgeSeconds, {
         scope: 'ops.reconcile',
         route: '/api/ops/reconcile-ai-ledger',
       });
@@ -205,21 +170,22 @@ async function handleReconcile(request: Request) {
     return NextResponse.json(
       {
         ok: true,
-        skippedBusy,
-        batchesExecuted,
-        releasedReservedCount: totalReleased,
-        quarantinedSendingCount: totalQuarantined,
-        hasMore,
-        uncertainCount: Number(lastSnapshot.uncertainCount ?? 0),
-        overdueUncertainCount,
-        oldestUncertainAgeSeconds,
-        oldestSendingAgeSeconds: Number(lastSnapshot.oldestSendingAgeSeconds ?? 0),
-        oldestReservedAgeSeconds: Number(lastSnapshot.oldestReservedAgeSeconds ?? 0),
+        outcome: sweep.outcome,
+        skippedBusy: sweep.skippedBusy,
+        batchesExecuted: sweep.batchesExecuted,
+        releasedReservedCount: sweep.releasedReservedCount,
+        quarantinedSendingCount: sweep.quarantinedSendingCount,
+        hasMore: sweep.hasMore,
+        uncertainCount: sweep.uncertainCount,
+        overdueUncertainCount: sweep.overdueUncertainCount,
+        oldestUncertainAgeSeconds: sweep.oldestUncertainAgeSeconds,
+        oldestSendingAgeSeconds: sweep.oldestSendingAgeSeconds,
+        oldestReservedAgeSeconds: sweep.oldestReservedAgeSeconds,
       },
       { status: 200, headers: NO_STORE_HEADERS },
     );
   } catch (err) {
-    const durationMs = Math.max(0, Date.now() - startedAtMs);
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAtMs));
     logServerEvent({
       level: 'error',
       scope: 'ops.reconcile',

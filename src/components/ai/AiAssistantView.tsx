@@ -21,9 +21,19 @@ import {
   X,
 } from 'lucide-react';
 import { formatScopedVerificationLabel } from '@/lib/ai/tutor-types';
+import {
+  ASK_WIRE_LIMITS,
+  buildBoundedAskHistory,
+  createImmutableRetryPayload,
+  createTransientStreamGuard,
+  formatProgressStageLabel,
+  resolveRetryScope,
+  type ImmutableAskRetryPayload,
+  type TransientStreamGuard,
+} from '@/lib/ai/ask-client-contract';
 import type {
-  AskHistoryTurn,
   AskSkillOverride,
+  Citation,
   InlineActionProposal,
   SuggestedMemoryChip,
 } from '@/lib/workspace/assistant';
@@ -187,9 +197,19 @@ export function AiAssistantView() {
   const [reportedIds, setReportedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [submittingReport, setSubmittingReport] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
+  const [transientStream, setTransientStream] = useState<{
+    readonly conversationId: string;
+    readonly stage: string | null;
+    readonly citations: readonly Citation[];
+  } | null>(null);
   const proposalActionInFlightRef = useRef(false);
   const postAnswerDraftInFlightRef = useRef(false);
   const request = useRef<AbortController | null>(null);
+  const activeConvIdRef = useRef(activeConvId);
+  const streamGuardRef = useRef<TransientStreamGuard<Citation> | null>(null);
+  useEffect(() => {
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
   const copiedTimerRef = useRef<number | null>(null);
   const composerRef = useRef<AiChatComposerHandle>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -217,9 +237,17 @@ export function AiAssistantView() {
       !visibleThreadProposalIds.has(p.proposalId),
   );
 
+  const clearActiveStreamGuard = useCallback((reason?: string) => {
+    streamGuardRef.current?.clear(reason);
+    streamGuardRef.current = null;
+    setTransientStream(null);
+  }, []);
+
   useEffect(() => () => {
     request.current?.abort();
     request.current = null;
+    streamGuardRef.current?.clear('unmount');
+    streamGuardRef.current = null;
     if (copiedTimerRef.current !== null) {
       window.clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = null;
@@ -249,10 +277,12 @@ export function AiAssistantView() {
   function selectChat(id: string) {
     request.current?.abort();
     request.current = null;
+    clearActiveStreamGuard('conversation_switched');
     setIsThinking(false);
     composerRef.current?.clear();
     setDraftSource(undefined);
     setSearchHistory('');
+    activeConvIdRef.current = id;
     setActiveConvId(id);
     setIsHistorySidebarOpen(false);
   }
@@ -321,40 +351,6 @@ export function AiAssistantView() {
         setCopiedMessageId(id => id === msg.id ? '' : id);
       }, 2000);
     } catch { notify('Copy unavailable. Select the passage to copy it manually.', 'error'); }
-  }
-
-  function buildCompactHistory(messages: readonly Message[], currentQuestion: string): AskHistoryTurn[] {
-    const encoder = new TextEncoder();
-    const questionBytes = encoder.encode(currentQuestion).length;
-    // Keep total JSON body safely under /api/assistant/ask's 4096-byte cap even for multi-byte Arabic/French text.
-    let byteBudget = Math.max(0, 3200 - questionBytes);
-    let charBudget = 1400;
-    const turns: AskHistoryTurn[] = [];
-    for (let i = messages.length - 1; i >= 0 && turns.length < 4 && byteBudget > 60; i -= 1) {
-      const m = messages[i]!;
-      const body =
-        m.sender === 'assistant' && m.generation?.mode === 'generated' && m.generation.blocks.length > 0
-          ? m.generation.blocks
-              .map((b) =>
-                b.type === 'text_block'
-                  ? b.text
-                  : b.type === 'formula_block'
-                    ? b.latex
-                    : b.type === 'steps_block'
-                      ? b.steps.join(' ')
-                      : `${b.title}: ${b.text}`,
-              )
-              .join(' ')
-          : m.text;
-      const trimmed = body.replace(/\s+/g, ' ').trim().slice(0, 300);
-      if (!trimmed || trimmed.length > charBudget) continue;
-      const turnBytes = encoder.encode(trimmed).length + 40;
-      if (turnBytes > byteBudget) continue;
-      byteBudget -= turnBytes;
-      charBudget -= trimmed.length;
-      turns.unshift({ role: m.sender === 'user' ? 'user' : 'assistant', content: trimmed });
-    }
-    return turns;
   }
 
   function markProposalState(proposalId: string, nextState: ProposalOutcome) {
@@ -486,21 +482,29 @@ export function AiAssistantView() {
   async function runChainedFollowUpPrompt(convId: string, followUpPrompt: string) {
     request.current?.abort();
     const controller = new AbortController();
+    const timeoutSignal = AbortSignal.timeout(ASK_WIRE_LIMITS.clientTimeoutMs);
     request.current = controller;
     setIsThinking(true);
     try {
-      const result = await ask(
-        followUpPrompt,
-        undefined,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
-        { skillOverride, idempotencyKey: `chain-${crypto.randomUUID()}`, timeZone: zone },
-      );
+      const snapshot = createImmutableRetryPayload({
+        question: followUpPrompt,
+        mode: 'auto',
+        skillOverride,
+        timeZone: zone,
+        idempotencyKey: `chain-${crypto.randomUUID()}`,
+      });
+      const result = await ask(snapshot, {
+        userAbortSignal: controller.signal,
+        timeoutSignal,
+      });
       if (controller.signal.aborted) return;
       const reply: Message = {
         id: crypto.randomUUID(),
         sender: 'assistant',
         timestamp: time(),
         question: followUpPrompt,
+        retryPayload: result.retry && result.errorKind ? snapshot : undefined,
+        requestIdempotencyKey: result.retry && result.errorKind ? snapshot.idempotencyKey : undefined,
         ...result,
       };
       setConversations((list) =>
@@ -792,51 +796,131 @@ export function AiAssistantView() {
     }
   }
 
-  async function handleSend(rawQuestion?: string, scope = source, retryIdempotencyKey?: string) {
-    const question = (rawQuestion ?? '').trim();
+  async function handleSend(
+    rawQuestion?: string,
+    scope = source,
+    replayPayload?: ImmutableAskRetryPayload,
+  ) {
+    const question = (replayPayload ? replayPayload.question : (rawQuestion ?? '')).trim();
     if (!question || request.current) return;
-    const attemptIdempotencyKey = retryIdempotencyKey ?? crypto.randomUUID();
-    const history = buildCompactHistory(visibleMessages, question);
-    const controller = new AbortController();
-    request.current = controller;
+    const effectiveScope = replayPayload ? replayPayload.source : scope;
     const id = active?.id ?? crypto.randomUUID();
-    const message: Message = { id: crypto.randomUUID(), sender: 'user', text: question,
-      timestamp: time(), attachments: scope ? [scope] : undefined };
-    const chat = { id, title: active?.title ?? question.slice(0, 80), timestamp: time(),
-      messages: [...visibleMessages, message], source: scope };
+
+    // Capture the exact immutable request snapshot BEFORE mutating conversation state so retries
+    // replay byte-identical history + Idempotency-Key (preventing 422 idempotency_payload_mismatch).
+    const retrySnapshot =
+      replayPayload ??
+      (() => {
+        const attemptIdempotencyKey = crypto.randomUUID();
+        const history = buildBoundedAskHistory(visibleMessages, {
+          question,
+          mode: 'auto',
+          source: effectiveScope,
+          skillOverride,
+          timeZone: zone,
+          clientRequestId: attemptIdempotencyKey,
+        });
+        return createImmutableRetryPayload({
+          question,
+          mode: 'auto',
+          source: effectiveScope,
+          history,
+          skillOverride,
+          timeZone: zone,
+          idempotencyKey: attemptIdempotencyKey,
+        });
+      })();
+
+    const userController = new AbortController();
+    const timeoutSignal = AbortSignal.timeout(ASK_WIRE_LIMITS.clientTimeoutMs);
+    request.current = userController;
+    activeConvIdRef.current = id;
+
+    clearActiveStreamGuard('superseded');
+    const streamGuard = createTransientStreamGuard<Citation>(id, retrySnapshot.idempotencyKey);
+    streamGuardRef.current = streamGuard;
+    setTransientStream({ conversationId: id, stage: null, citations: [] });
+
+    const message: Message = {
+      id: crypto.randomUUID(),
+      sender: 'user',
+      text: question,
+      timestamp: time(),
+      attachments: effectiveScope ? [effectiveScope] : undefined,
+    };
+    const chat = {
+      id,
+      title: active?.title ?? question.slice(0, 80),
+      timestamp: time(),
+      messages: [...visibleMessages, message],
+      source: effectiveScope,
+    };
     setConversations(list => [chat, ...list.filter(c => c.id !== id)]);
     setActiveConvId(id);
     setDraftSource(undefined);
     setIsThinking(true);
 
-    let result: Awaited<ReturnType<typeof ask>>;
-    try {
-      result = await ask(
-        question,
-        scope,
-        AbortSignal.any([controller.signal, AbortSignal.timeout(16500)]),
-        { history, skillOverride, idempotencyKey: attemptIdempotencyKey, timeZone: zone },
-      );
-    } catch {
-      result = { text: 'Assistant unavailable. Please try again.', retry: true };
+    const result = await ask(retrySnapshot, {
+      userAbortSignal: userController.signal,
+      timeoutSignal,
+      stream: true,
+      onProgress: (stage) => {
+        const next = streamGuard.applyStage(stage, activeConvIdRef.current);
+        if (next && streamGuardRef.current === streamGuard) {
+          setTransientStream({
+            conversationId: next.conversationId,
+            stage: next.stage,
+            citations: next.citations,
+          });
+        }
+      },
+      onCitations: (citations) => {
+        const next = streamGuard.applyCitations(citations, activeConvIdRef.current);
+        if (next && streamGuardRef.current === streamGuard) {
+          setTransientStream({
+            conversationId: next.conversationId,
+            stage: next.stage,
+            citations: next.citations,
+          });
+        }
+      },
+    });
+
+    // Clear transient streamed state immediately on completion, revocation, abort, or error.
+    if (result.errorKind || userController.signal.aborted) {
+      streamGuard.clear(result.errorKind ?? 'aborted');
+    } else {
+      streamGuard.complete();
     }
-    if (controller.signal.aborted) {
-      result = { text: 'Request stopped.', retry: true };
-    } else if (request.current === controller) {
+    if (streamGuardRef.current === streamGuard) {
+      streamGuardRef.current = null;
+      setTransientStream(null);
+    }
+    if (request.current === userController) {
       request.current = null;
       setIsThinking(false);
     }
-    const reply: Message = { id: crypto.randomUUID(), sender: 'assistant', timestamp: time(), question,
-      source: scope, requestIdempotencyKey: result.retry ? attemptIdempotencyKey : undefined, ...result };
+
+    const reply: Message = {
+      id: crypto.randomUUID(),
+      sender: 'assistant',
+      timestamp: time(),
+      question,
+      source: effectiveScope,
+      retryPayload: result.retry && result.errorKind ? retrySnapshot : undefined,
+      requestIdempotencyKey: result.retry && result.errorKind ? retrySnapshot.idempotencyKey : undefined,
+      ...result,
+    };
     setConversations(list => list.map(c => c.id === id ? { ...c, messages: [...c.messages, reply] } : c));
   }
 
   const stopSearch = useCallback(() => {
     request.current?.abort();
     request.current = null;
+    clearActiveStreamGuard('user_stopped');
     setIsThinking(false);
     composerRef.current?.focus();
-  }, []);
+  }, [clearActiveStreamGuard]);
 
   const handleOpenAttach = useCallback(() => {
     setPicker('document');
@@ -1376,7 +1460,13 @@ export function AiAssistantView() {
                               type="button"
                               disabled={isThinking}
                               className={`inline-flex items-center gap-2 rounded-full border border-white/[0.16] bg-black hover:bg-white/[0.06] px-5 py-2.5 text-[14.5px] font-bold text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                              onClick={() => handleSend(msg.question, msg.source ?? source, msg.requestIdempotencyKey)}
+                              onClick={() =>
+                                void handleSend(
+                                  msg.question,
+                                  resolveRetryScope(msg.retryPayload, source),
+                                  msg.retryPayload,
+                                )
+                              }
                             >
                               Retry
                             </button>
@@ -1491,11 +1581,38 @@ export function AiAssistantView() {
                   );
                 })}
 
-                {isThinking && (
-                  <p role="status" className="text-[15.5px] font-semibold text-zinc-300">
-                    Thinking…
-                  </p>
-                )}
+                {isThinking && (() => {
+                  const activeTransient =
+                    transientStream && transientStream.conversationId === activeId ? transientStream : null;
+                  return (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      aria-atomic="false"
+                      className="space-y-2 rounded-xl border border-white/[0.10] bg-[#050507] px-4 py-3"
+                    >
+                      <p className="text-[15px] font-semibold text-zinc-200">
+                        {formatProgressStageLabel(activeTransient?.stage ?? null)}
+                      </p>
+                      {activeTransient && activeTransient.citations.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 text-[13px] text-zinc-300">
+                          <span className="font-semibold text-zinc-400">
+                            Checking {activeTransient.citations.length} course passage{activeTransient.citations.length > 1 ? 's' : ''}:
+                          </span>
+                          {activeTransient.citations.slice(0, 3).map((cit, idx) => (
+                            <span
+                              key={`${cit.documentId}:${cit.page}:${idx}`}
+                              className="inline-flex items-center gap-1 rounded-full border border-white/[0.12] bg-black px-2.5 py-0.5 text-zinc-200"
+                            >
+                              <span className="max-w-[180px] truncate">{cit.title}</span>
+                              <span className="text-zinc-400 tabular-nums">p. {cit.page}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div ref={messagesEndRef} />
               </div>
             </div>
