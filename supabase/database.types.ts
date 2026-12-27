@@ -376,6 +376,7 @@ export type Database = {
       documents: {
         Row: {
           category: string
+          content_sha256: string | null
           created_at: string
           file_name: string
           folder_id: string | null
@@ -387,6 +388,7 @@ export type Database = {
         }
         Insert: {
           category: string
+          content_sha256?: string | null
           created_at?: string
           file_name: string
           folder_id?: string | null
@@ -398,6 +400,7 @@ export type Database = {
         }
         Update: {
           category?: string
+          content_sha256?: string | null
           created_at?: string
           file_name?: string
           folder_id?: string | null
@@ -1442,6 +1445,20 @@ export type Database = {
           document_id: string
           file_name: string
           in_chapter: boolean
+          title: string
+        }[]
+      }
+      find_owner_document_by_sha256: {
+        Args: { p_content_sha256: string }
+        Returns: {
+          can_retry: boolean
+          created_at: string
+          document_id: string
+          file_name: string
+          hash_verified: boolean
+          index_status: string
+          storage_object_id: string
+          storage_version: string
           title: string
         }[]
       }

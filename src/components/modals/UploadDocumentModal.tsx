@@ -12,8 +12,23 @@ import {
 import { Dialog } from '../common/Dialog';
 import { AiAssistantInlineHint } from './AiAssistantInlineHint';
 import { FOCUS_RING, NUMERAL_STYLE as LANDING_NUMERAL_STYLE, SANS_STYLE as LANDING_SANS_STYLE } from '../common/uiTokens';
-import { documentCategories, fileSizeLabel, type DocumentCategory, type DocumentReservation,
-  type DocumentUploadData } from '@/lib/workspace/documents';
+import { browserSupabase } from '@/lib/supabase/client';
+import {
+  computeBlobSha256Hex,
+  documentCategories,
+  fileSizeLabel,
+  findOwnerDocumentBySha256,
+  retryDocumentIndex,
+  verifyOwnerDocumentStillAttachable,
+  type DocumentCategory,
+  type DocumentReservation,
+  type DocumentUploadData,
+  type OwnerDocumentDuplicateMatch,
+} from '@/lib/workspace/documents';
+import {
+  createSequentialHashRunner,
+  describeDuplicateIndexStatus,
+} from '@/lib/workspace/documentDedup';
 import type { SubjectRow } from '@/lib/workspace/data';
 
 interface UploadDocumentModalProps {
@@ -22,6 +37,7 @@ interface UploadDocumentModalProps {
   onUpload: (input: DocumentUploadData, reservation: DocumentReservation | undefined,
     onReserved: (value: DocumentReservation) => void) => Promise<void>;
   onDiscard: (reservation: DocumentReservation) => Promise<void>;
+  onAttachExisting?: (doc: { readonly id: string; readonly title: string }) => void;
 }
 
 interface QueuedFileItem {
@@ -31,6 +47,10 @@ interface QueuedFileItem {
   fileSize: string;
   category: DocumentUploadData['category'];
   file: File;
+  contentSha256?: string | null;
+  checkingDuplicate?: boolean;
+  revalidatingAttach?: boolean;
+  duplicateMatch?: OwnerDocumentDuplicateMatch | null;
   reservation?: DocumentReservation;
 }
 
@@ -67,7 +87,7 @@ const guessCategory = (fileName: string): DocumentUploadData['category'] => {
 };
 
 const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
-  onClose, onUpload, subjects, onDiscard,
+  onClose, onUpload, subjects, onDiscard, onAttachExisting,
 }) => {
   const [queuedFiles, setQueuedFiles] = useState<QueuedFileItem[]>([]);
   const [queueError, setQueueError] = useState('');
@@ -76,9 +96,22 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [subjectMenuOpen, setSubjectMenuOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [isRevalidating, setIsRevalidating] = useState(false);
   const busy = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const subjectRef = useRef<HTMLDivElement>(null);
+  const activeItemIdsRef = useRef<Set<string>>(new Set());
+  const hashRunnerRef = useRef(createSequentialHashRunner());
+
+  useEffect(() => {
+    const runner = createSequentialHashRunner();
+    hashRunnerRef.current = runner;
+    const ids = activeItemIdsRef.current;
+    return () => {
+      ids.clear();
+      runner.dispose();
+    };
+  }, []);
 
   useEffect(() => {
     if (!subjectMenuOpen) return;
@@ -102,11 +135,44 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
       file, fileName: file.name,
       fileSize: fileSizeLabel(file.size),
       category: guessCategory(file.name),
-
+      checkingDuplicate: true,
     }));
 
+    for (const item of newItems) {
+      activeItemIdsRef.current.add(item.id);
+    }
     setQueuedFiles((prev) => [...prev, ...newItems]);
     setQueueError('');
+
+    // Bounded sequential SHA-256 preflight (1 file in memory at a time; fails open on error).
+    for (const item of newItems) {
+      void hashRunnerRef.current.enqueue({
+        isCancelled: () => !activeItemIdsRef.current.has(item.id),
+        run: async () => {
+          let sha256: string | null = null;
+          let match: OwnerDocumentDuplicateMatch | null = null;
+          try {
+            sha256 = await computeBlobSha256Hex(item.file);
+            if (!activeItemIdsRef.current.has(item.id)) return;
+            match = sha256
+              ? await findOwnerDocumentBySha256(browserSupabase(), sha256).catch(() => null)
+              : null;
+          } catch {
+            match = null;
+          } finally {
+            if (activeItemIdsRef.current.has(item.id)) {
+              setQueuedFiles((prev) =>
+                prev.map((entry) =>
+                  entry.id === item.id
+                    ? { ...entry, contentSha256: sha256, duplicateMatch: match, checkingDuplicate: false }
+                    : entry,
+                ),
+              );
+            }
+          }
+        },
+      });
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -152,6 +218,7 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
     setIsUploading(true);
     try {
       if (item?.reservation) await onDiscard(item.reservation);
+      activeItemIdsRef.current.delete(id);
       setQueuedFiles(prev => prev.filter(entry => entry.id !== id));
       setQueueError('');
     } catch {
@@ -180,6 +247,83 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
     onClose();
   }
 
+  async function handleAttachExisting(item: QueuedFileItem) {
+    if (busy.current || reserved || !onAttachExisting || !item.duplicateMatch || item.reservation) return;
+    busy.current = true;
+    setIsRevalidating(true);
+    setQueueError('');
+    setQueuedFiles((prev) =>
+      prev.map((entry) => (entry.id === item.id ? { ...entry, revalidatingAttach: true } : entry)),
+    );
+    try {
+      const client = browserSupabase();
+      const checkRes = await verifyOwnerDocumentStillAttachable(
+        client,
+        item.duplicateMatch,
+        item.contentSha256,
+      );
+      if (!activeItemIdsRef.current.has(item.id)) return;
+      if (!checkRes.attachable) {
+        setQueuedFiles((prev) =>
+          prev.map((entry) =>
+            entry.id === item.id
+              ? { ...entry, duplicateMatch: checkRes.refreshed, revalidatingAttach: false }
+              : entry,
+          ),
+        );
+        setQueueError(
+          checkRes.refreshed
+            ? 'That existing document changed. Review its updated status or upload this file.'
+            : 'That existing document is no longer available. You can upload this file now.',
+        );
+        return;
+      }
+
+      if (checkRes.refreshed.indexStatus === 'failed' && checkRes.refreshed.canRetry) {
+        const retryRes = await retryDocumentIndex(client, checkRes.refreshed.documentId);
+        if (!activeItemIdsRef.current.has(item.id)) return;
+        if (
+          !retryRes.ok &&
+          retryRes.error !== 'already_ready' &&
+          retryRes.error !== 'already_queued'
+        ) {
+          setQueuedFiles((prev) =>
+            prev.map((entry) =>
+              entry.id === item.id ? { ...entry, revalidatingAttach: false } : entry,
+            ),
+          );
+          setQueueError(
+            retryRes.error === 'retry_limit_reached'
+              ? 'Indexing retry limit reached for that document. You can upload a fresh copy instead.'
+              : 'Could not restart indexing for that document. You can upload a fresh copy instead.',
+          );
+          return;
+        }
+      }
+
+      activeItemIdsRef.current.delete(item.id);
+      setQueuedFiles((prev) => prev.filter((entry) => entry.id !== item.id));
+      onAttachExisting({
+        id: checkRes.refreshed.documentId,
+        title: checkRes.refreshed.title,
+      });
+    } catch (cause) {
+      if (activeItemIdsRef.current.has(item.id)) {
+        setQueuedFiles((prev) =>
+          prev.map((entry) => (entry.id === item.id ? { ...entry, revalidatingAttach: false } : entry)),
+        );
+        setQueueError(
+          cause instanceof Error
+            ? cause.message
+            : 'Could not attach the existing document. You can upload this file instead.',
+        );
+      }
+    } finally {
+      busy.current = false;
+      setIsRevalidating(false);
+    }
+  }
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     if (busy.current || !queuedFiles.length) return;
@@ -192,11 +336,15 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
       // Remove only published files. On failure retry with the original reservation.
       for (const item of queuedFiles) {
         await onUpload({
-          file: item.file, title: item.title.trim() || formatDefaultTitleFromFileName(item.file.name),
-          category: item.category, subjectId: currentSubject?.id ?? null,
+          file: item.file,
+          title: item.title.trim() || formatDefaultTitleFromFileName(item.file.name),
+          category: item.category,
+          subjectId: currentSubject?.id ?? null,
+          contentSha256: item.contentSha256,
         }, item.reservation, reservation => {
           setQueuedFiles(prev => prev.map(entry => entry.id === item.id ? { ...entry, reservation } : entry));
         });
+        activeItemIdsRef.current.delete(item.id);
         setQueuedFiles(prev => prev.filter(entry => entry.id !== item.id));
       }
       onClose();
@@ -340,6 +488,55 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
                                 >
                                   {item.fileName} · {item.fileSize}
                                 </span>
+                                {item.checkingDuplicate ? (
+                                  <span className="mt-1 block text-[12px] font-medium text-white/45">
+                                    Checking library…
+                                  </span>
+                                ) : item.duplicateMatch ? (() => {
+                                  const dupInfo = describeDuplicateIndexStatus(
+                                    item.duplicateMatch.indexStatus,
+                                    item.duplicateMatch.hashVerified,
+                                  );
+                                  const toneClass =
+                                    dupInfo.tone === 'ready'
+                                      ? 'text-emerald-400'
+                                      : dupInfo.tone === 'failed'
+                                        ? 'text-red-400'
+                                        : dupInfo.tone === 'pending'
+                                          ? 'text-sky-400'
+                                          : 'text-amber-300';
+                                  return (
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 min-w-0">
+                                      <span
+                                        role="status"
+                                        className={`min-w-0 max-w-full truncate text-[12.5px] font-semibold ${toneClass}`}
+                                      >
+                                        {dupInfo.label}: {item.duplicateMatch.title}
+                                      </span>
+                                      {onAttachExisting && (
+                                        <button
+                                          type="button"
+                                          disabled={isUploading || isRevalidating || reserved}
+                                          onClick={() => void handleAttachExisting(item)}
+                                          className={`h-7 px-2.5 rounded-lg bg-white text-black hover:bg-white/90 text-[12px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${FOCUS_RING}`}
+                                        >
+                                          {item.revalidatingAttach ? (
+                                            <>
+                                              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                                              <span>Checking…</span>
+                                            </>
+                                          ) : (
+                                            <span>
+                                              {item.duplicateMatch.indexStatus === 'failed' && item.duplicateMatch.canRetry
+                                                ? 'Retry & attach'
+                                                : 'Attach existing'}
+                                            </span>
+                                          )}
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })() : null}
                               </div>
 
                               <button
@@ -546,7 +743,7 @@ const UploadDocumentModalComponent: React.FC<UploadDocumentModalProps> = ({
 
               <button
                 type="submit"
-                disabled={isUploading || queuedFiles.length === 0}
+                disabled={isUploading || isRevalidating || queuedFiles.length === 0}
                 className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-white hover:bg-white/90 text-black text-[14px] font-bold transition-colors cursor-pointer shrink-0 ml-auto disabled:opacity-45 disabled:cursor-not-allowed ${FOCUS_RING}`}
               >
                 {isUploading ? (

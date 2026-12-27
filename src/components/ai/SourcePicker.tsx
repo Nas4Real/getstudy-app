@@ -44,6 +44,11 @@ export function SourcePicker({ onPick, close, initial }: {
   const { value, error, pending, refresh } = useResource(load);
 
   if (kind === 'upload') return <UploadDocumentModal subjects={subjects} onClose={close}
+    onAttachExisting={({ id, title }) => {
+      onPick({ id, name: title, kind: 'document' });
+      close();
+      notify('Attached existing document from your library.');
+    }}
     onUpload={async (input, reservation, onReserved) => {
       let saved = reservation;
       await uploadDocument(browserSupabase(), null, input, reservation, item => {

@@ -12,8 +12,21 @@ import {
   type DocumentIndexStatus,
   type RetryDocumentIndexResult,
 } from './documentIndexStatus';
+import {
+  computeBlobSha256Hex,
+  isDuplicateMatchStillCurrent,
+  isValidSha256Hex,
+  parseOwnerDuplicateMatch,
+  type OwnerDocumentDuplicateMatch,
+} from './documentDedup';
 
-export type { DocumentIndexState, DocumentIndexStatus, RetryDocumentIndexResult };
+export type {
+  DocumentIndexState,
+  DocumentIndexStatus,
+  OwnerDocumentDuplicateMatch,
+  RetryDocumentIndexResult,
+};
+export { computeBlobSha256Hex, isValidSha256Hex };
 
 export const documentCategories = {
   problem_set: 'Devoir / TD',
@@ -88,8 +101,46 @@ export interface DocumentUploadData {
   subjectId: string | null;
   category: DocumentCategory;
   file: File;
+  contentSha256?: string | null;
 }
 export interface DocumentReservation { id: string; storagePath: string }
+
+export async function findOwnerDocumentBySha256(
+  client: Client,
+  contentSha256: string,
+): Promise<OwnerDocumentDuplicateMatch | null> {
+  const normalized = contentSha256.trim().toLowerCase();
+  if (!isValidSha256Hex(normalized)) return null;
+  const res = await client.rpc('find_owner_document_by_sha256', {
+    p_content_sha256: normalized,
+  });
+  if (isMissingSchemaObjectError(res.error)) return null;
+  if (res.error) return null;
+  return parseOwnerDuplicateMatch(res.data);
+}
+
+/**
+ * Revalidates a duplicate suggestion against the live session, storage identity/version,
+ * hash verification status, and current indexing state right before attaching.
+ * UX safeguard only — server-side Fence 1 & Fence 2 remain authoritative.
+ */
+export async function verifyOwnerDocumentStillAttachable(
+  client: Client,
+  match: OwnerDocumentDuplicateMatch,
+  expectedSha256: string | null | undefined,
+): Promise<
+  | { readonly attachable: true; readonly refreshed: OwnerDocumentDuplicateMatch }
+  | { readonly attachable: false; readonly refreshed: OwnerDocumentDuplicateMatch | null }
+> {
+  if (!expectedSha256 || !isValidSha256Hex(expectedSha256.trim().toLowerCase())) {
+    return { attachable: false, refreshed: null };
+  }
+  const refreshed = await findOwnerDocumentBySha256(client, expectedSha256);
+  if (!isDuplicateMatchStillCurrent(match, refreshed)) {
+    return { attachable: false, refreshed };
+  }
+  return { attachable: true, refreshed };
+}
 
 export async function readDocumentsIndexStatus(
   client: Client,
@@ -288,8 +339,16 @@ export async function uploadDocument(client: Client, folderId: string | null, in
   reservation: DocumentReservation | undefined, onReserved: (value: DocumentReservation) => void) {
   const contentType = uploadContentType(input.file);
   if (!reservation) {
+    const resolvedSha256 = isValidSha256Hex(input.contentSha256)
+      ? input.contentSha256
+      : await computeBlobSha256Hex(input.file);
     const row = check(await client.from('documents').insert({
-      title: input.title, file_name: input.file.name, folder_id: folderId, subject_id: input.subjectId, category: input.category,
+      title: input.title,
+      file_name: input.file.name,
+      folder_id: folderId,
+      subject_id: input.subjectId,
+      category: input.category,
+      ...(resolvedSha256 ? { content_sha256: resolvedSha256 } : {}),
     }).select('id,storage_path').single());
     if (!row?.storage_path) throw new Error('The upload could not be registered.');
     reservation = { id: row.id, storagePath: row.storage_path };
