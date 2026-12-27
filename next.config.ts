@@ -37,6 +37,10 @@ export default withSentryConfig(config, {
   project: 'getstudy',
   silent: true,
   telemetry: false,
+  // Security v2 (#14, #15): never inject /admin App Router paths into public client bundles
+  // and never auto-generate an unauthenticated /sentry-tunnel relay on Vercel builds.
+  routeManifestInjection: false,
+  tunnelRoute: false,
   bundleSizeOptimizations: {
     excludeDebugStatements: true,
     excludeTracing: true,

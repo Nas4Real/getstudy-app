@@ -1,4 +1,5 @@
 import { logServerEvent } from '../observability.ts';
+import { requireVerifiedSession } from '../auth/session-assurance.ts';
 import { handleAnalyticsStudioAction } from './studio/analytics-handlers.ts';
 import { handleConfigStudioAction } from './studio/config-handlers.ts';
 import { handleGovernanceStudioAction } from './studio/governance-handlers.ts';
@@ -68,8 +69,8 @@ export async function handleAdminStudioApi(
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
   try {
     const supabase = await getClient(signal);
-    const { data: authData, error: authError } = await supabase.auth.getUser();
-    if (authError || !authData.user || authData.user.is_anonymous) {
+    const session = await requireVerifiedSession(supabase, { signal });
+    if (!session.ok) {
       return jsonNoStore(404, { error: 'not_found' });
     }
 

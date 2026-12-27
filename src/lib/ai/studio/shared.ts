@@ -1,12 +1,7 @@
 import { escapeCsvCell, type AdminPermission } from '../studio.ts';
+import type { SessionAssuranceAuthClient } from '../../auth/session-assurance.ts';
 
-export interface StudioRpcClient {
-  auth: {
-    getUser(): Promise<{
-      data: { user: { id: string; is_anonymous?: boolean } | null };
-      error: { name?: string; status?: number } | null;
-    }>;
-  };
+export interface StudioRpcClient extends SessionAssuranceAuthClient {
   rpc(
     fn: string,
     args?: Record<string, unknown>,
@@ -103,7 +98,7 @@ export const ALLOWED_EVAL_METRICS_KEYS = new Set<string>([
 export const CORPUS_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const SCORER_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 export const FORBIDDEN_MODEL_REVISION_RE =
-  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended|batch|tee)(?::|$)/i;
+  /\s|^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended|batch|tee)(?::|$)/i;
 export const PERIOD_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 export const ENDPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const ISO_TIMESTAMPTZ_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|([+-])(\d{2}):(\d{2}))$/;
@@ -135,7 +130,7 @@ export function isTrimmedString(value: unknown, minLen: number, maxLen: number):
     value.length >= minLen &&
     value.length <= maxLen &&
     value.trim() === value &&
-    !value.includes('\0')
+    !CONTROL_CHAR_RE.test(value)
   );
 }
 

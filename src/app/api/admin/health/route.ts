@@ -1,5 +1,7 @@
+import { zeroOracleMethodNotFound } from '@/lib/admin/zero-oracle-methods';
 import { NextResponse } from 'next/server';
 import { serverSupabase } from '@/lib/supabase/server';
+import { requireVerifiedSession } from '@/lib/auth/session-assurance';
 import { resolveAdminEnvironment } from '@/lib/admin/loadAdminDashboardData';
 import { withServerApiTelemetry } from '@/lib/observability-server';
 import { verifySameOriginIfPresent } from '@/lib/ai/assistant-tools-http';
@@ -21,8 +23,8 @@ export const GET = withServerApiTelemetry('admin.health', 'health_probe', async 
   let isAdminConfirmed = false;
   try {
     const supabase = await serverSupabase(signal);
-    const { data: claimsData, error: claimsError } = await supabase.auth.getClaims();
-    if (claimsError || !claimsData?.claims?.sub || claimsData.claims.is_anonymous === true) {
+    const session = await requireVerifiedSession(supabase, { signal });
+    if (!session.ok) {
       return NextResponse.json({ error: 'not_found' }, { status: 404, headers: NO_STORE_HEADERS });
     }
 
@@ -116,3 +118,10 @@ export const GET = withServerApiTelemetry('admin.health', 'health_probe', async 
     return NextResponse.json({ error: 'temporarily_unavailable' }, { status: 503, headers: NO_STORE_HEADERS });
   }
 }, { routeTemplate: '/api/admin/health', suppressRequestIdOn404: true });
+
+export const POST = zeroOracleMethodNotFound;
+export const PUT = zeroOracleMethodNotFound;
+export const PATCH = zeroOracleMethodNotFound;
+export const DELETE = zeroOracleMethodNotFound;
+export const OPTIONS = zeroOracleMethodNotFound;
+export const HEAD = zeroOracleMethodNotFound;

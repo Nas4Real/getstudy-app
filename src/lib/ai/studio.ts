@@ -79,8 +79,10 @@ export const ADMIN_ROLE_PERMISSIONS: Readonly<Record<AdminRole, readonly AdminPe
 };
 
 const SENSITIVE_AUDIT_KEY_RE =
-  /(secret|key|token|password|auth|bearer|cookie|credential|prompt|quote|content|transcript|body|email|ipaddress|\bip\b|fullname|adminnote|fingerprint|location|webhookurl)/i;
-const FORMULA_PREFIX_RE = /^[\s]*[=+\-@\t\r\n]/;
+  /(secret|key|token|password|auth|bearer|cookie|credential|prompt|quote|content|transcript|body|email|ip_?address|client_?ip|\bip\b|full_?name|admin_?note|fingerprint|location|webhook_?url)/i;
+const NON_PRINTABLE_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+const FORMULA_PREFIX_RE = /^[\s\x00-\x1f\x7f]*[=+\-@\t\r\n]/;
+const SEMICOLON_FORMULA_RE = /;([\s"]*[=+\-@])/g;
 
 function isTrimmedNonEmpty(value: unknown, maxLen: number): value is string {
   return (
@@ -243,13 +245,18 @@ export function validateStudioConfig(raw: unknown): { readonly valid: boolean; r
 
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  let text = String(value);
+  // Strip non-printable ASCII control chars so leading \x01-\x1f cannot bypass formula prefix detection (#31, #32).
+  let text = String(value).replace(NON_PRINTABLE_CTRL_RE, '');
   let mustQuote = false;
+  if (SEMICOLON_FORMULA_RE.test(text)) {
+    text = text.replace(SEMICOLON_FORMULA_RE, ";'$1");
+    mustQuote = true;
+  }
   if (FORMULA_PREFIX_RE.test(text)) {
     text = `'${text}`;
     mustQuote = true;
   }
-  if (mustQuote || /[",\r\n\t]/.test(text)) {
+  if (mustQuote || /[",\r\n\t;]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
   }
   return text;

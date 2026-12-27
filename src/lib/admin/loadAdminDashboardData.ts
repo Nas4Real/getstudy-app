@@ -1,5 +1,6 @@
 import { cache } from 'react';
 import { serverSupabase } from '@/lib/supabase/server';
+import { requireVerifiedSession } from '@/lib/auth/session-assurance';
 import { canRolePerform } from '@/lib/ai/studio';
 import type { StudioAnalyticsSummary } from '@/components/admin/AiStudioAnalyticsClient';
 import type {
@@ -44,9 +45,10 @@ export function resolveAdminEnvironment(): 'local' | 'staging' | 'production' | 
 
 const loadAdminCoreWithClient = cache(async () => {
   try {
-    const supabase = await serverSupabase(AbortSignal.timeout(4000));
-    const { data: authData, error: authError } = await supabase.auth.getUser();
-    if (authError || !authData.user || authData.user.is_anonymous) return null;
+    const signal = AbortSignal.timeout(4000);
+    const supabase = await serverSupabase(signal);
+    const session = await requireVerifiedSession(supabase, { signal });
+    if (!session.ok || !session.user.id) return null;
 
     const studioEnv = resolveAdminEnvironment();
     if (!studioEnv) return null;
@@ -63,18 +65,28 @@ const loadAdminCoreWithClient = cache(async () => {
       return null;
     }
 
-    const overview = overviewData as unknown as AdminOverviewPayload;
+    const rawOverview = overviewData as unknown as AdminOverviewPayload;
+    const ownerOnlyTargets = new Set(['account', 'account_quota', 'user']);
+    const overview: AdminOverviewPayload =
+      !canRolePerform(rawOverview.actorRole, 'ai.usage.account.read') && Array.isArray(rawOverview.recentAudit)
+        ? {
+            ...rawOverview,
+            recentAudit: rawOverview.recentAudit.filter(
+              (entry) => !ownerOnlyTargets.has(entry.targetType),
+            ),
+          }
+        : rawOverview;
     const metaName =
-      typeof authData.user.user_metadata?.full_name === 'string' && authData.user.user_metadata.full_name.trim()
-        ? authData.user.user_metadata.full_name.trim()
-        : (authData.user.email ?? 'Admin').split('@')[0];
+      typeof session.user.user_metadata?.full_name === 'string' && session.user.user_metadata.full_name.trim()
+        ? session.user.user_metadata.full_name.trim()
+        : (session.user.email ?? 'Admin').split('@')[0];
 
     return {
       supabase,
       studioEnv,
       actor: {
-        id: authData.user.id,
-        email: authData.user.email ?? 'admin@getstudy.app',
+        id: session.user.id,
+        email: session.user.email ?? 'admin@getstudy.app',
         fullName: metaName,
       },
       overview,
