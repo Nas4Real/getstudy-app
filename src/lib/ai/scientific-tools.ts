@@ -14,7 +14,9 @@
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 export type ScientificSandboxKind =
   | 'symbolic_residual'
@@ -105,8 +107,49 @@ function makeUnavailableReceipt(
   };
 }
 
+const DOCKER_SANDBOX_LABEL = 'getstudy.sandbox=scientific';
+
+/**
+ * Best-effort orphan container reaper for crashed Node parent processes (F-05f2f204a1).
+ * Never throws; kills and removes containers labeled `getstudy.sandbox=scientific`.
+ */
+export function reapOrphanScientificSandboxContainers(
+  env: Record<string, string | undefined> = pickAllowedEnv(DOCKER_ALLOW_ENV),
+): void {
+  try {
+    const lister = spawn(
+      'docker',
+      ['ps', '-aq', '--filter', `label=${DOCKER_SANDBOX_LABEL}`, '--filter', 'status=exited'],
+      { env: env as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+    );
+    const out: Buffer[] = [];
+    lister.stdout?.on('data', (c: Buffer) => out.push(c));
+    lister.on('error', () => {});
+    lister.on('close', (code) => {
+      if (code !== 0) return;
+      const ids = Buffer.concat(out)
+        .toString('utf8')
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter((s) => /^[0-9a-f]{12,64}$/i.test(s));
+      if (ids.length === 0) return;
+      const rm = spawn('docker', ['rm', '-f', ...ids], {
+        env: env as NodeJS.ProcessEnv,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      rm.on('error', () => {});
+      rm.unref();
+    });
+    lister.unref();
+  } catch {
+    // Best-effort cleanup only
+  }
+}
+
 /**
  * Invokes the isolated scientific sandbox with strict timeout and stripped environment.
+ * Defaults to isolated Docker execution (#11) and rejects `local_python` in production/Vercel.
  * Never throws on sandbox outage/timeout — always fails closed to `inconclusive` or `timeout`.
  */
 export async function runScientificSandbox(
@@ -123,47 +166,108 @@ export async function runScientificSandbox(
     typeof options.timeoutMs === 'number' && options.timeoutMs >= 100 && options.timeoutMs <= 30_000
       ? options.timeoutMs
       : 10_000;
-  const mode = options.mode ?? 'local_python';
+  // Security v2 (#11): default to isolated Docker container; forbid unisolated local_python in prod/Vercel.
+  const mode = options.mode ?? 'docker';
+  if (mode === 'local_python' && (process.env.VERCEL === '1' || process.env.NODE_ENV === 'production')) {
+    return makeUnavailableReceipt(
+      'inconclusive',
+      request.kind,
+      'local_python_forbidden_in_production',
+      startedMs,
+    );
+  }
 
   let cmd: string;
   let args: string[];
   let env: Record<string, string | undefined>;
   let dockerContainerName: string | null = null;
+  let isolatedDockerConfigDir: string | null = null;
 
   if (mode === 'docker') {
     const image = options.dockerImage ?? 'getstudy-sci-sandbox';
     dockerContainerName = `getstudy-sci-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    try {
+      isolatedDockerConfigDir = mkdtempSync(join(tmpdir(), 'getstudy-sci-dcfg-'));
+    } catch {
+      return makeUnavailableReceipt('inconclusive', request.kind, 'docker_config_dir_failed', startedMs);
+    }
     cmd = 'docker';
     args = [
       'run',
+      '--pull=never',
       '--rm',
       '-i',
       '--name', dockerContainerName,
+      '--label', DOCKER_SANDBOX_LABEL,
+      '--log-driver=none',
       '--network', 'none',
       '--read-only',
       '--cap-drop', 'ALL',
       '--security-opt', 'no-new-privileges',
-      '--pids-limit', '64',
+      '--pids-limit', '32',
       '--memory', '256m',
+      '--memory-swap', '256m',
       '--cpus', '1',
       '--user', '65534:65534',
       image,
     ];
-    // Preserve only minimal Docker CLI transport env; ZERO app secrets or API keys!
-    env = pickAllowedEnv(DOCKER_ALLOW_ENV);
+    // Preserve only minimal Docker CLI transport env + empty DOCKER_CONFIG (blocks operator proxy injection; F-05f2f204a1).
+    env = { ...pickAllowedEnv(DOCKER_ALLOW_ENV), DOCKER_CONFIG: isolatedDockerConfigDir };
   } else {
     cmd = options.pythonBin ?? (process.platform === 'win32' ? 'python' : 'python3');
     args = ['-E', '-s', '-B', options.scriptPath ?? resolve(process.cwd(), 'scripts', 'scientific_sandbox.py')];
     env = pickAllowedEnv(LOCAL_PYTHON_ALLOW_ENV);
   }
 
+  const cleanupTempDockerConfig = () => {
+    if (!isolatedDockerConfigDir) return;
+    const dir = isolatedDockerConfigDir;
+    isolatedDockerConfigDir = null;
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  };
+
+  const forceRemoveContainer = () => {
+    if (!dockerContainerName) {
+      cleanupTempDockerConfig();
+      return;
+    }
+    const name = dockerContainerName;
+    dockerContainerName = null;
+    try {
+      const cleanup = spawn('docker', ['rm', '-f', name], {
+        env: env as NodeJS.ProcessEnv,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      let cleaned = false;
+      const done = () => {
+        if (cleaned) return;
+        cleaned = true;
+        cleanupTempDockerConfig();
+      };
+      cleanup.on('error', done);
+      cleanup.on('close', done);
+      setTimeout(done, 5_000).unref();
+      cleanup.unref();
+    } catch {
+      cleanupTempDockerConfig();
+    }
+  };
+
   const inputBytes = Buffer.from(JSON.stringify(request), 'utf8');
 
   return new Promise<ScientificSandboxReceipt>((resolveReceipt) => {
     let settled = false;
-    const finish = (receipt: ScientificSandboxReceipt) => {
+    const finish = (receipt: ScientificSandboxReceipt, deferConfigCleanup = false) => {
       if (settled) return;
       settled = true;
+      if (!deferConfigCleanup) {
+        cleanupTempDockerConfig();
+      }
       resolveReceipt(receipt);
     };
 
@@ -188,20 +292,8 @@ export async function runScientificSandbox(
       } catch {
         // ignore kill error if already exited
       }
-      if (dockerContainerName) {
-        try {
-          const cleanup = spawn('docker', ['rm', '-f', dockerContainerName], {
-            env: env as NodeJS.ProcessEnv,
-            stdio: 'ignore',
-            windowsHide: true,
-          });
-          cleanup.on('error', () => {});
-          cleanup.unref();
-        } catch {
-          // best-effort container cleanup
-        }
-      }
-      finish(makeUnavailableReceipt('timeout', request.kind, `sandbox_timeout_${timeoutMs}ms`, startedMs));
+      forceRemoveContainer();
+      finish(makeUnavailableReceipt('timeout', request.kind, `sandbox_timeout_${timeoutMs}ms`, startedMs), true);
     }, timeoutMs);
 
     child.stderr?.resume();
@@ -209,6 +301,16 @@ export async function runScientificSandbox(
       totalBytes += chunk.length;
       if (totalBytes <= MAX_RESPONSE_BYTES) {
         chunks.push(chunk);
+      } else {
+        // Immediately halt runaway stdout producers and their backing container (F-466bc976e1).
+        clearTimeout(timer);
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        forceRemoveContainer();
+        finish(makeUnavailableReceipt('inconclusive', request.kind, 'sandbox_output_exceeded', startedMs), true);
       }
     });
 

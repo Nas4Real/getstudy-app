@@ -137,7 +137,9 @@ test('F53: discipline sandboxes default unqualified, forbid app-server/network/s
   };
 
   // Safe C17 snippet admitted under isolated sandbox contract
-  const ok = validateDisciplineSandboxRequest(
+  // Requirement change (Security v2 #7 / Decision #1): unrestricted C17/ngspice/Python execution
+  // is server-frozen qualified=false and CANNOT be unlocked by caller-supplied qualifiedProfiles.
+  const frozenC17 = validateDisciplineSandboxRequest(
     {
       disciplineId: 'c17_compile_test',
       sourceCode: '#include <stdio.h>\nint main(void) { printf("42\\n"); return 0; }',
@@ -147,13 +149,14 @@ test('F53: discipline sandboxes default unqualified, forbid app-server/network/s
     },
     qualifiedProfiles,
   );
-  assert.equal(ok.admitted, true);
-  assert.equal(ok.executedInAppServer, false);
-  assert.equal(ok.networkDisabled, true);
-  assert.equal(ok.readOnlyRootFs, true);
-  assert.equal(ok.secretsStripped, true);
+  assert.equal(frozenC17.admitted, false);
+  assert.equal(frozenC17.reasonCode, 'unknown_or_unqualified_discipline');
+  assert.equal(frozenC17.executedInAppServer, false);
+  assert.equal(frozenC17.networkDisabled, true);
+  assert.equal(frozenC17.readOnlyRootFs, true);
+  assert.equal(frozenC17.secretsStripped, true);
 
-  // App server, network, generic shell, resource overrun, and dangerous syscalls ALL rejected
+  // App server, network, generic shell, and unrestricted C17 ALL rejected
   assert.equal(
     validateDisciplineSandboxRequest(
       {
@@ -207,7 +210,7 @@ test('F53: discipline sandboxes default unqualified, forbid app-server/network/s
       },
       qualifiedProfiles,
     ).reasonCode,
-    'forbidden_source_construct',
+    'unknown_or_unqualified_discipline',
   );
 
   const sanitized = sanitizeDisciplineSandboxOutput('hello\0\x07world12345', 10);
@@ -297,8 +300,8 @@ test('F53: discipline sandboxes default unqualified, forbid app-server/network/s
         { disciplineId: disc, sourceCode: code, requestedCpuMs: 500, requestedWallMs: 1000, requestedMemoryMb: 64 },
         allQualified,
       ).reasonCode,
-      'forbidden_source_construct',
-      `expected block for ${disc}: ${code}`,
+      'unknown_or_unqualified_discipline',
+      `expected server-frozen block for ${disc}: ${code}`,
     );
   }
   assert.equal(
@@ -306,6 +309,6 @@ test('F53: discipline sandboxes default unqualified, forbid app-server/network/s
       { disciplineId: 'c17_compile_test', sourceCode: 'int main(void){return 0;}', requestedCpuMs: 500, requestedWallMs: 1000, requestedMemoryMb: 64 },
       { ...allQualified, c17_compile_test: { ...allQualified.c17_compile_test, maxCpuMs: Number.NaN } },
     ).reasonCode,
-    'invalid_resource_limits',
+    'unknown_or_unqualified_discipline',
   );
 });

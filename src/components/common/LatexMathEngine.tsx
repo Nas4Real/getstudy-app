@@ -46,16 +46,21 @@ function normalizeLatex(input: string): string {
 }
 
 function renderKatexCached(math: string, displayMode: boolean): string | null {
-  const safety = validateSafeLatexInput(math);
-  if (!safety.safe) return null;
+  const rawSafety = validateSafeLatexInput(math);
+  if (!rawSafety.safe) return null;
 
   const cacheKey = `${displayMode ? 'D' : 'I'}:${math}`;
   const cached = katexRenderCache.get(cacheKey);
   if (cached !== undefined) return cached;
 
+  // Validate post-normalization string too so 1-char Unicode -> TeX macro expansion
+  // cannot bypass MAX_MATH_INPUT_CHARS (4,000) or safety rules (#22).
+  const normalized = normalizeLatex(math);
+  const normalizedSafety = validateSafeLatexInput(normalized);
+  if (!normalizedSafety.safe) return null;
+
   let html: string;
   try {
-    const normalized = normalizeLatex(math);
     html = katex.renderToString(normalized, {
       ...KATEX_SAFE_OPTIONS,
       displayMode,

@@ -852,23 +852,28 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
             extract_passages(make_pdf(objs))
 
     def test_t61_upright_orientation_vision_hooks_vector_batching_and_negative_cases(self):
+        from extract_document import normalize_image_orientation_upright as container_normalize_upright
         from index_pdf import (
             PdfLeaseLost,
             PdfSourceUnavailable,
             SupabaseIndexer,
             batch_staged_payloads,
             build_vision_page_index_hooks,
-            normalize_image_orientation_upright,
+            normalize_image_orientation_upright as host_normalize_upright,
             validate_signed_storage_url,
         )
 
-        # 1. EXIF-rotated photo (orientation=6 -> 90 deg CW) is normalized to upright PNG with transposed dims
+        # 1. Host supervisor refuses in-process Pillow decoding of untrusted student images (X-c4340a3ec9)
         img = Image.new("RGB", (120, 60), color=(240, 240, 240))
         exif = img.getexif()
         exif[274] = 6  # Rotate 90 CW -> upright dimensions become (60, 120)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", exif=exif.tobytes())
-        norm = normalize_image_orientation_upright(buf.getvalue())
+        with self.assertRaisesRegex(RuntimeError, "host_in_process_image_decode_forbidden"):
+            host_normalize_upright(buf.getvalue())
+
+        # Isolated container normalizer (extract_document.py) normalizes EXIF-rotated photo to upright PNG
+        norm = container_normalize_upright(buf.getvalue())
         self.assertTrue(norm["orientation_normalized"])
         self.assertEqual(norm["original_orientation"], 6)
         self.assertEqual((norm["width"], norm["height"]), (60, 120))
@@ -924,20 +929,20 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_signed_storage_url(bad_url, "https://proj.supabase.co")
 
-        # S6-R1-F2: normalize_image_orientation_upright enforces MAX_IMAGE_PIXELS & composites transparent PNGs onto white
+        # S6-R1-F2: container normalize_image_orientation_upright enforces MAX_IMAGE_PIXELS & composites transparent PNGs onto white
         rgba = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
         rgba.putpixel((5, 5), (0, 0, 0, 255))
         rgba_buf = io.BytesIO()
         rgba.save(rgba_buf, format="PNG")
-        norm_rgba = normalize_image_orientation_upright(rgba_buf.getvalue())
+        norm_rgba = container_normalize_upright(rgba_buf.getvalue())
         with Image.open(io.BytesIO(norm_rgba["bytes"])) as rendered:
             # Transparent corner becomes white (255,255,255), NOT black; black ink pixel stays (0,0,0)!
             self.assertEqual(rendered.getpixel((0, 0)), (255, 255, 255))
             self.assertEqual(rendered.getpixel((5, 5)), (0, 0, 0))
 
-        with patch("index_pdf.MAX_IMAGE_PIXELS", 100):
+        with patch("extract_document.MAX_IMAGE_PIXELS", 100):
             with self.assertRaisesRegex(ValueError, "decompression safety limit"):
-                normalize_image_orientation_upright(rgba_buf.getvalue())
+                container_normalize_upright(rgba_buf.getvalue())
 
         # 5. Storage replacement during index raises PdfSourceUnavailable; delete-during-index lease loss raises PdfLeaseLost
         indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key", extractor=Mock(return_value={"passages": [], "pages": []}))

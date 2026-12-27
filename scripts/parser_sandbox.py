@@ -137,8 +137,9 @@ class DockerDocumentSandbox:
             raise PdfContentError("Document exceeds the upload size limit")
 
         name = f"getstudy-parser-{uuid4().hex}"
+        # Omit --rm so we can inspect State.OOMKilled before explicit forced removal in finally (#16).
         command = [
-            *self.docker, "run", "--pull=never", "--rm", "--init", "--interactive",
+            *self.docker, "run", "--pull=never", "--init", "--interactive",
             "--name", name, "--network=none", "--read-only", "--log-driver=none",
             "--user=65532:65532", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--memory=768m", "--memory-swap=768m", "--cpus=2", "--pids-limit=48",
@@ -192,20 +193,34 @@ class DockerDocumentSandbox:
             finally:
                 if not finished:
                     child.kill()
+                oom_killed = False
+                if finished and status != 0 and status != 137:
                     try:
-                        subprocess.run([*self.docker, "rm", "--force", name], timeout=5, check=False,
-                                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        inspected = subprocess.run(
+                            [*self.docker, "inspect", "--format", "{{.State.OOMKilled}}", name],
+                            timeout=3,
+                            check=False,
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                        )
+                        oom_killed = inspected.returncode == 0 and inspected.stdout.strip().lower() == "true"
                     except (OSError, subprocess.TimeoutExpired):
-                        # The in-container deadline also applies if the supervisor disappears.
-                        pass
+                        oom_killed = False
+                try:
+                    subprocess.run([*self.docker, "rm", "--force", name], timeout=5, check=False,
+                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except (OSError, subprocess.TimeoutExpired):
+                    # The in-container deadline also applies if the supervisor disappears.
+                    pass
                 reader.join(timeout=5)
 
         if status == 2:
             raise PdfContentError("Document is unreadable or exceeds an extraction limit")
-        if status == 137:
+        if status == 137 or oom_killed:
             raise PdfContentError("Document parser exceeded its memory limit")
         if status == 124:
-            raise RuntimeError("Document parser exceeded its time limit")
+            raise PdfContentError("Document parser exceeded its time limit")
         if status:
             raise RuntimeError(f"Document parser sandbox exited with status {status}")
         return output

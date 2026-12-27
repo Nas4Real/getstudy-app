@@ -3,11 +3,12 @@
 import argparse
 from hashlib import sha256
 from hmac import compare_digest, new as new_hmac
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
-from time import time
+import threading
+from time import monotonic, time
 from uuid import UUID
 
 from document_crop import CropUnavailable, DockerDocumentCrop, SupabaseCropSupervisor
@@ -18,6 +19,8 @@ SIGNATURE_CONTEXT = b"getstudy-crop-v1:"
 CROP_PATH = "/v1/document-crop"
 MAX_BODY = 8192
 GRANT_LIFETIME = 20
+MAX_CONCURRENT_CROPS = 8
+TOTAL_READ_DEADLINE_SECONDS = 3.0
 
 
 def decode_grant(body, signature, secret, now):
@@ -39,11 +42,29 @@ def decode_grant(body, signature, secret, now):
 
 def handler(supervisor, secret):
     seen = {}
+    seen_lock = threading.Lock()
+    concurrency_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CROPS)
 
     class CropHandler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
-            self.connection.settimeout(3)
+            self._read_deadline = monotonic() + TOTAL_READ_DEADLINE_SECONDS
+            self.connection.settimeout(TOTAL_READ_DEADLINE_SECONDS)
+
+        def _read_exact_with_deadline(self, length):
+            chunks = []
+            remaining = length
+            while remaining > 0:
+                left = self._read_deadline - monotonic()
+                if left <= 0:
+                    raise TimeoutError("Total request read deadline exceeded")
+                self.connection.settimeout(left)
+                chunk = self.rfile.read(remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            return b"".join(chunks)
 
         def log_message(self, format, *args):
             # Request details and tokens stay outside access logs.
@@ -67,32 +88,39 @@ def handler(supervisor, secret):
             if self.path != CROP_PATH:
                 self.respond(404)
                 return
+            if not concurrency_sem.acquire(blocking=False):
+                self.respond(503)
+                return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 1 <= length <= MAX_BODY or self.headers.get("Transfer-Encoding"):
                     self.respond(413)
                     return
-                body = self.rfile.read(length)
+                body = self._read_exact_with_deadline(length)
                 if len(body) != length:
                     self.respond(400)
                     return
                 now = int(time())
                 grant = decode_grant(body, self.headers.get("X-GetStudy-Crop-Signature"), secret, now)
-                for nonce in tuple(seen):
-                    if seen[nonce] <= now:
-                        del seen[nonce]
-                nonce = grant["nonce"]
-                if nonce in seen:
-                    self.respond(409)
-                    return
-                if len(seen) >= 256:
-                    self.respond(503)
-                    return
-                seen[nonce] = grant["expires"]
+                with seen_lock:
+                    for nonce in tuple(seen):
+                        if seen[nonce] <= now:
+                            del seen[nonce]
+                    nonce = grant["nonce"]
+                    if nonce in seen:
+                        self.respond(409)
+                        return
+                    if len(seen) >= 256:
+                        self.respond(503)
+                        return
+                    seen[nonce] = grant["expires"]
                 png = supervisor.crop(grant["session"], grant["documentId"], grant["page"], grant["region"],
                                       expected=grant["source"])
                 if time() >= grant["expires"]:
                     raise CropUnavailable("Expired crop grant")
+            except TimeoutError:
+                self.respond(408)
+                return
             except CropUnavailable:
                 self.respond(403)
                 return
@@ -102,9 +130,16 @@ def handler(supervisor, secret):
             except (OSError, RuntimeError):
                 self.respond(503)
                 return
+            finally:
+                concurrency_sem.release()
             self.respond(200, png)
 
     return CropHandler
+
+
+class BoundedCropHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 def main():
@@ -118,7 +153,7 @@ def main():
         os.environ["SUPABASE_URL"], os.environ["SUPABASE_PUBLISHABLE_KEY"],
         DockerDocumentCrop(os.environ["GETSTUDY_PARSER_IMAGE"]),
     )
-    with HTTPServer(("127.0.0.1", args.port), handler(supervisor, secret)) as server:
+    with BoundedCropHTTPServer(("127.0.0.1", args.port), handler(supervisor, secret)) as server:
         server.serve_forever()
 
 

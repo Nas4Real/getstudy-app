@@ -150,13 +150,21 @@ test('T6.2 & T6.4 (S6-R1-F1): runScientificSandbox strips secrets, enforces time
   assert.equal(stubTimeout.status, 'timeout');
   assert.equal(stubTimeout.receiptDigest, null);
 
-  // 2. Simulated sandbox outage (missing binary) MUST return `inconclusive`, NEVER fake `passed`!
+  // 2. Simulated sandbox outage (missing binary / missing Docker image) MUST return `inconclusive`, NEVER fake `passed`!
+  // Explicit mode: 'local_python' required since Stage 4 (#11) switched default mode to 'docker'.
   const down = await runScientificSandbox(
     { kind: 'unit_dimensional_check', lhsUnit: 'kg*m/s**2', rhsUnit: 'N' },
-    { pythonBin: 'definitely-nonexistent-sandbox-binary-xyz' },
+    { mode: 'local_python', pythonBin: 'definitely-nonexistent-sandbox-binary-xyz' },
   );
   assert.equal(down.status, 'inconclusive');
   assert.equal(down.receiptDigest, null);
+
+  const downDocker = await runScientificSandbox(
+    { kind: 'unit_dimensional_check', lhsUnit: 'kg*m/s**2', rhsUnit: 'N' },
+    { mode: 'docker', dockerImage: 'definitely-nonexistent-sandbox-image-xyz:never' },
+  );
+  assert.equal(downDocker.status, 'inconclusive');
+  assert.equal(downDocker.receiptDigest, null);
 
   // 3. Real SymPy verification: runs in Docker mode when GETSTUDY_SANDBOX_DOCKER=1 (CI Docker step)
   //    or via local Python when SymPy is installed on the host.

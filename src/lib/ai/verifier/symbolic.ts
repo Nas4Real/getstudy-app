@@ -193,7 +193,7 @@ export function hasOperatorContradiction(
 }
 
 const STRUCTURAL_REF_RE =
-  /\b(exercice|exercise|exo|question|theoreme|theorem|lemme|lemma|proposition|corollaire|corollary|definition|chapitre|chapter|section|td|tp|page)\s*(?:n°|no\.?|#)?\s*(\d+(?:\.\d+)?)\b|\bp\.\s*(\d+)\b/gi;
+  /\b(exercice|exercise|exo|question|theoreme|theorem|lemme|lemma|proposition|corollaire|corollary|definition|chapitre|chapter|section|td|tp|page)\s*(?:(?:n°|no\.?|#)\s*)?(\d+(?:\.\d+)?)\b|\bp\.\s*(\d+)\b/gi;
 
 function canonicalizeRefKind(rawKind: string): string {
   switch (rawKind) {
@@ -214,7 +214,8 @@ function canonicalizeRefKind(rawKind: string): string {
 }
 
 export function extractStructuralRefs(text: string): ReadonlySet<string> {
-  const folded = foldAccentLower(text);
+  // Collapse consecutive whitespace once before matching so STRUCTURAL_REF_RE stays strictly O(N) (#34).
+  const folded = foldAccentLower(text).replace(/\s+/g, ' ');
   const refs = new Set<string>();
   for (const m of folded.matchAll(STRUCTURAL_REF_RE)) {
     if (m[3] !== undefined) {

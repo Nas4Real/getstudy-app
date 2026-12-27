@@ -18,9 +18,20 @@ import {
 } from './protocol.ts';
 
 export function stripMarkdownJsonFence(raw: string): string {
+  // Strictly O(N) linear-time fence stripping with zero regex backtracking (#24).
   const trimmed = raw.trim();
-  const fenced = /^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
-  return fenced ? fenced[1].trim() : trimmed;
+  if (!trimmed.startsWith('```') || !trimmed.endsWith('```') || trimmed.length < 7) {
+    return trimmed;
+  }
+  const firstNewline = trimmed.indexOf('\n');
+  if (firstNewline === -1) return trimmed;
+  const header = trimmed.slice(3, firstNewline).replace(/\r$/, '').trim().toLowerCase();
+  if (header !== '' && header !== 'json') return trimmed;
+  const lastNewline = trimmed.lastIndexOf('\n');
+  if (lastNewline <= firstNewline) return trimmed;
+  const footer = trimmed.slice(lastNewline + 1).trim();
+  if (footer !== '```') return trimmed;
+  return trimmed.slice(firstNewline + 1, lastNewline).replace(/\r$/, '').trim();
 }
 
 export const fetchOpenRouterTransport: OpenRouterTransport = {

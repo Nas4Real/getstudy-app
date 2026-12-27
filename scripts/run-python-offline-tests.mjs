@@ -5,6 +5,7 @@ const SUITES = [
   'test_serve_embeddings.py',
   'test_stage4_embeddings.py',
   'test_stage5_cutover.py',
+  'test_sec_v2_stage4.py',
 ];
 
 function resolvePythonBin() {

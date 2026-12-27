@@ -347,6 +347,14 @@ function isValidProfileLimits(profile: DisciplineSandboxProfile): boolean {
   );
 }
 
+export const UNRESTRICTED_DISCIPLINE_SANDBOX_IDS: ReadonlySet<DisciplineSandboxId> = new Set<DisciplineSandboxId>([
+  'c17_compile_test',
+  'circuit_lcapy_ngspice',
+  'control_python',
+  'chemistry_stoichiometry',
+  'mechanics_sympy',
+]);
+
 export function validateDisciplineSandboxRequest(
   req: DisciplineSandboxRequest,
   profiles: Readonly<Record<DisciplineSandboxId, DisciplineSandboxProfile>> = DEFAULT_DISCIPLINE_SANDBOX_PROFILES,
@@ -366,6 +374,13 @@ export function validateDisciplineSandboxRequest(
   if (req.allowNetwork === true) return deny('network_access_forbidden');
   if (typeof req.genericShellCommand === 'string' && req.genericShellCommand.trim().length > 0) {
     return deny('generic_shell_forbidden');
+  }
+
+  // Security v2 (#7, Decision #1): Unrestricted source-code execution modes (C17, ngspice, Python)
+  // are server-frozen as qualified=false and CANNOT be unlocked by caller-supplied profile overrides.
+  // Only the allowlisted mathematical AST sandbox (scripts/scientific_sandbox.py) is enabled.
+  if (UNRESTRICTED_DISCIPLINE_SANDBOX_IDS.has(req.disciplineId)) {
+    return deny('unknown_or_unqualified_discipline');
   }
 
   const profile = Object.prototype.hasOwnProperty.call(profiles, req.disciplineId)

@@ -293,10 +293,12 @@ export function evaluateArithmeticExpression(
  * without stripping trailing units/words on the RHS (so `"5 m = 500 cm"` stays symbolic).
  */
 function stripLeadingProseFromFirstSegment(rawSegment: string): string {
-  const s = rawSegment.trim();
+  // Collapse consecutive whitespace once before matching so zero quadratic backtracking occurs (#33).
+  const s = rawSegment.replace(/\s+/g, ' ').trim();
   if (evaluateArithmeticExpression(s) !== null) return s;
+  // Require captured math tail to start with a non-whitespace math token (no overlap with leading [\s:]).
   const trailingMath = s.match(
-    /(?:^|[\s:])((?:\\(?:d|t)?frac\s*\{[^{}]+\}\s*\{[^{}]+\}|\\sqrt\s*\{[^{}]+\}|\\(?:cdot|times|div|pi|left|right)\b|sqrt\s*\([^)]*\)|pi|[0-9()+\-*/^.,{}\u2212\u2013\u00d7\u00b7\u00f7]|\s)+)$/,
+    /(?:^|[\s:])((?:\\(?:d|t)?frac ?\{[^{}]+\} ?\{[^{}]+\}|\\sqrt ?\{[^{}]+\}|\\(?:cdot|times|div|pi|left|right)\b|sqrt ?\([^)]*\)|pi|[0-9()+\-*/^.,{}\u2212\u2013\u00d7\u00b7\u00f7])(?: ?(?:\\(?:d|t)?frac ?\{[^{}]+\} ?\{[^{}]+\}|\\sqrt ?\{[^{}]+\}|\\(?:cdot|times|div|pi|left|right)\b|sqrt ?\([^)]*\)|pi|[0-9()+\-*/^.,{}\u2212\u2013\u00d7\u00b7\u00f7]))*)$/,
   );
   if (trailingMath) {
     const candidate = trailingMath[1].trim();

@@ -135,6 +135,91 @@ def build_symbol_map(raw_vars: Any) -> dict[str, sp.Symbol]:
     return symbols
 
 
+MAX_RATIONAL_BITS = 2048
+
+
+def _enforce_rational_bit_bound(expr: sp.Expr) -> None:
+    """Recursively rejects exact Integer or Rational atoms whose numerator or denominator exceeds 2048 bits (#4, F-b2fbf19a58)."""
+    if isinstance(expr, sp.Rational):
+        p_bits = abs(int(expr.p)).bit_length()
+        q_bits = abs(int(expr.q)).bit_length()
+        if p_bits > MAX_RATIONAL_BITS or q_bits > MAX_RATIONAL_BITS:
+            raise SandboxInputError("power_magnitude_exceeded", "Exact rational value exceeds 2048-bit safety bound")
+        return
+    if hasattr(expr, "atoms"):
+        for rat in expr.atoms(sp.Rational):
+            p_bits = abs(int(rat.p)).bit_length()
+            q_bits = abs(int(rat.q)).bit_length()
+            if p_bits > MAX_RATIONAL_BITS or q_bits > MAX_RATIONAL_BITS:
+                raise SandboxInputError("power_magnitude_exceeded", "Exact rational value exceeds 2048-bit safety bound")
+
+
+def _enforce_power_magnitude_bound(base: sp.Expr, abs_exp: float) -> None:
+    """Enforces 2048-bit growth cap across BOTH direct and composite (Mul/Add) Rational bases regardless of exponent sign (#4, F-b2fbf19a58)."""
+    rats = [base] if isinstance(base, sp.Rational) else list(base.atoms(sp.Rational)) if hasattr(base, "atoms") else []
+    for rat in rats:
+        num = abs(int(rat.p))
+        den = abs(int(rat.q))
+        max_bits = max(num.bit_length() if num > 1 else 0, den.bit_length() if den > 1 else 0)
+        if max_bits > 0 and max_bits * abs_exp > MAX_RATIONAL_BITS:
+            raise SandboxInputError("power_magnitude_exceeded", "Rational/integer power exceeds 2048-bit safety bound")
+
+
+def _enforce_symbolic_exponent_bound(exp_expr: sp.Expr) -> None:
+    """Rejects large numeric coefficients inside symbolic exponents before simplify() can collapse them (F-b2fbf19a58)."""
+    for num in exp_expr.atoms(sp.Number):
+        try:
+            v = float(num.evalf())
+        except (TypeError, ValueError):
+            raise SandboxInputError("invalid_exponent", "Non-evaluable exponent coefficient") from None
+        if not math.isfinite(v) or abs(v) > MAX_EXPONENT_ABS:
+            raise SandboxInputError("exponent_bound_exceeded", f"Exponent coefficient exceeds |{MAX_EXPONENT_ABS}| bound")
+
+
+def _safe_subs(expr: sp.Expr, subs_map: dict[sp.Symbol, sp.Expr]) -> sp.Expr:
+    """Bottom-up safe substitution validating inner Pow and exp(k*log(a)) nodes before outer evaluation (#4, F-b2fbf19a58)."""
+    def _eval_node(node: sp.Expr) -> sp.Expr:
+        if node.is_Atom:
+            return subs_map.get(node, node)
+        new_args = tuple(_eval_node(arg) for arg in node.args)
+        if isinstance(node, sp.Pow):
+            base_sub, exp_sub = new_args
+            if exp_sub.is_Number:
+                try:
+                    exp_float = float(exp_sub.evalf())
+                except (TypeError, ValueError):
+                    raise SandboxInputError("invalid_exponent", "Non-evaluable substituted exponent") from None
+                if not math.isfinite(exp_float) or abs(exp_float) > MAX_EXPONENT_ABS:
+                    raise SandboxInputError("exponent_bound_exceeded", f"Substituted exponent exceeds |{MAX_EXPONENT_ABS}| bound")
+                _enforce_power_magnitude_bound(base_sub, abs(exp_float))
+            else:
+                _enforce_symbolic_exponent_bound(exp_sub)
+            res = base_sub ** exp_sub
+            _enforce_rational_bit_bound(res)
+            return res
+        if isinstance(node, sp.exp):
+            arg_sub = new_args[0]
+            if arg_sub.has(sp.log):
+                _enforce_symbolic_exponent_bound(arg_sub)
+            elif arg_sub.is_Number:
+                try:
+                    v = float(arg_sub.evalf())
+                except (TypeError, ValueError):
+                    raise SandboxInputError("invalid_exponent", "Non-evaluable exp() argument") from None
+                if not math.isfinite(v) or abs(v) > MAX_EXPONENT_ABS:
+                    raise SandboxInputError("exponent_bound_exceeded", f"exp() argument exceeds |{MAX_EXPONENT_ABS}| bound")
+            res = sp.exp(arg_sub)
+            _enforce_rational_bit_bound(res)
+            return res
+        res = node.func(*new_args)
+        _enforce_rational_bit_bound(res)
+        return res
+
+    res = _eval_node(expr)
+    _enforce_rational_bit_bound(res)
+    return res
+
+
 class SafeMathAstCompiler:
     """
     Zero-eval, zero-sympify restricted Python AST expression compiler.
@@ -159,7 +244,7 @@ class SafeMathAstCompiler:
         self._node_count = 0
         return self._visit(tree.body, 1)
 
-    def _visit(self, node: ast.AST, depth: int) -> sp.Expr:
+    def _visit(self, node: ast.AST, depth: int, inside_pow: bool = False) -> sp.Expr:
         self._node_count += 1
         if self._node_count > MAX_AST_NODES:
             raise SandboxInputError("ast_node_limit_exceeded", f"AST exceeds {MAX_AST_NODES} nodes")
@@ -189,7 +274,7 @@ class SafeMathAstCompiler:
             raise SandboxInputError("unknown_identifier", f"Undeclared identifier: {ident}")
 
         if isinstance(node, ast.UnaryOp):
-            operand = self._visit(node.operand, depth + 1)
+            operand = self._visit(node.operand, depth + 1, inside_pow=inside_pow)
             if isinstance(node.op, ast.UAdd):
                 return operand
             if isinstance(node.op, ast.USub):
@@ -197,22 +282,13 @@ class SafeMathAstCompiler:
             raise SandboxInputError("forbidden_operator", f"Unsupported unary operator: {type(node.op).__name__}")
 
         if isinstance(node, ast.BinOp):
-            left = self._visit(node.left, depth + 1)
-            right = self._visit(node.right, depth + 1)
-            if isinstance(node.op, ast.Add):
-                return left + right
-            if isinstance(node.op, ast.Sub):
-                return left - right
-            if isinstance(node.op, ast.Mult):
-                return left * right
-            if isinstance(node.op, ast.Div):
-                return left / right
             if isinstance(node.op, ast.Pow):
-                # Reject BOTH right-nested (2**(2**30)) and left-nested (((2**200)**200)**200) power chains!
-                if isinstance(node.right, ast.BinOp) and isinstance(node.right.op, ast.Pow):
-                    raise SandboxInputError("nested_power_forbidden", "Nested symbolic power towers are forbidden")
-                if isinstance(node.left, ast.BinOp) and isinstance(node.left.op, ast.Pow):
-                    raise SandboxInputError("nested_power_forbidden", "Chained power towers are forbidden")
+                # Reject ANY nested ast.Pow anywhere in the base or exponent subtree (blocks unary-plus,
+                # parenthesized, and arithmetic-wrapped power towers; #4).
+                if inside_pow:
+                    raise SandboxInputError("nested_power_forbidden", "Nested or chained power towers are forbidden")
+                left = self._visit(node.left, depth + 1, inside_pow=True)
+                right = self._visit(node.right, depth + 1, inside_pow=True)
                 if right.is_Number:
                     try:
                         exp_float = float(right.evalf())
@@ -220,11 +296,31 @@ class SafeMathAstCompiler:
                         raise SandboxInputError("invalid_exponent", "Non-evaluable numeric exponent") from None
                     if not math.isfinite(exp_float) or abs(exp_float) > MAX_EXPONENT_ABS:
                         raise SandboxInputError("exponent_bound_exceeded", f"Exponent exceeds |{MAX_EXPONENT_ABS}| bound")
-                    if left.is_Integer and exp_float > 0:
-                        base_int = abs(int(left))
-                        if base_int > 1 and base_int.bit_length() * exp_float > 2048:
-                            raise SandboxInputError("power_magnitude_exceeded", "Integer power exceeds 2048-bit safety bound")
-                return left ** right
+                    _enforce_power_magnitude_bound(left, abs(exp_float))
+                else:
+                    _enforce_symbolic_exponent_bound(right)
+                result = left ** right
+                _enforce_rational_bit_bound(result)
+                return result
+
+            left = self._visit(node.left, depth + 1, inside_pow=inside_pow)
+            right = self._visit(node.right, depth + 1, inside_pow=inside_pow)
+            if isinstance(node.op, ast.Add):
+                result = left + right
+                _enforce_rational_bit_bound(result)
+                return result
+            if isinstance(node.op, ast.Sub):
+                result = left - right
+                _enforce_rational_bit_bound(result)
+                return result
+            if isinstance(node.op, ast.Mult):
+                result = left * right
+                _enforce_rational_bit_bound(result)
+                return result
+            if isinstance(node.op, ast.Div):
+                result = left / right
+                _enforce_rational_bit_bound(result)
+                return result
             raise SandboxInputError("forbidden_operator", f"Unsupported binary operator: {type(node.op).__name__}")
 
         if isinstance(node, ast.Call):
@@ -236,13 +332,26 @@ class SafeMathAstCompiler:
             fn_callable, min_args, max_args = ALLOWED_FUNCTIONS[fn_name]
             if not (min_args <= len(node.args) <= max_args):
                 raise SandboxInputError("invalid_arity", f"Function {fn_name} expects {min_args}..{max_args} args")
-            compiled_args = [self._visit(arg, depth + 1) for arg in node.args]
+            compiled_args = [self._visit(arg, depth + 1, inside_pow=inside_pow) for arg in node.args]
             if fn_name == "Rational":
                 if not all(a.is_Integer for a in compiled_args):
                     raise SandboxInputError("invalid_rational", "Rational() requires integer arguments")
                 if compiled_args[1] == 0:
                     raise SandboxInputError("division_by_zero", "Rational denominator cannot be zero")
-            return fn_callable(*compiled_args)
+            if fn_name == "exp":
+                arg0 = compiled_args[0]
+                if arg0.has(sp.log):
+                    _enforce_symbolic_exponent_bound(arg0)
+                elif arg0.is_Number:
+                    try:
+                        v = float(arg0.evalf())
+                    except (TypeError, ValueError):
+                        raise SandboxInputError("invalid_exponent", "Non-evaluable exp() argument") from None
+                    if not math.isfinite(v) or abs(v) > MAX_EXPONENT_ABS:
+                        raise SandboxInputError("exponent_bound_exceeded", f"exp() argument exceeds |{MAX_EXPONENT_ABS}| bound")
+            res = fn_callable(*compiled_args)
+            _enforce_rational_bit_bound(res)
+            return res
 
         raise SandboxInputError("forbidden_ast_node", f"Disallowed AST node: {type(node).__name__}")
 
@@ -265,7 +374,7 @@ def _check_symbolic_residual(req: dict[str, Any]) -> tuple[str, str]:
                 continue
             subs = {symbols[k]: sp.Float(str(v)) for k, v in pt.items() if k in symbols and _is_safe_number(v)}
             if len(subs) == len(symbols):
-                val = complex(diff.subs(subs).evalf())
+                val = complex(_safe_subs(diff, subs).evalf())
                 if abs(val) > 1e-6:
                     return "failed", f"counterexample at {pt}: residual={val}"
     elif symbols:
@@ -287,7 +396,7 @@ def _check_symbolic_residual(req: dict[str, Any]) -> tuple[str, str]:
             if not valid_probe:
                 continue
             try:
-                val = complex(diff.subs(subs).evalf())
+                val = complex(_safe_subs(diff, subs).evalf())
                 if math.isfinite(val.real) and math.isfinite(val.imag) and abs(val) > 1e-6:
                     return "failed", f"nonzero residual={val} at probe={probe_val}"
             except (TypeError, ValueError, ZeroDivisionError):
@@ -320,7 +429,7 @@ def _check_ode_ic(req: dict[str, Any]) -> tuple[str, str]:
     ode_symbols["d2y"] = sym_d2y
     ode_compiler = SafeMathAstCompiler(ode_symbols)
     ode_residual_raw = ode_compiler.compile_expr(req.get("odeResidual"))
-    ode_residual = sp.simplify(ode_residual_raw.subs({sym_y: y_expr, sym_dy: dy_expr, sym_d2y: d2y_expr}))
+    ode_residual = sp.simplify(_safe_subs(ode_residual_raw, {sym_y: y_expr, sym_dy: dy_expr, sym_d2y: d2y_expr}))
     if ode_residual != 0:
         return "failed", f"ODE residual non-zero: {str(ode_residual)[:160]}"
 
@@ -337,7 +446,7 @@ def _check_ode_ic(req: dict[str, Any]) -> tuple[str, str]:
         at_expr = compiler.compile_expr(str(ic.get("at", "")))
         expected_expr = compiler.compile_expr(str(ic.get("value", "")))
         target = y_expr if order == 0 else dy_expr
-        ic_diff = sp.simplify(target.subs(t, at_expr) - expected_expr)
+        ic_diff = sp.simplify(_safe_subs(target, {t: at_expr}) - expected_expr)
         if ic_diff != 0:
             return "failed", f"IC order={order} at {at_expr} failed: diff={str(ic_diff)[:120]}"
 
@@ -369,8 +478,8 @@ def _check_domain_roots(req: dict[str, Any]) -> tuple[str, str]:
         for c in constraints:
             if not isinstance(c, dict):
                 raise SandboxInputError("invalid_constraints", "each constraint must be an object")
-            c_expr = compiler.compile_expr(str(c.get("expr", ""))).subs(x, r_expr)
-            c_bound = compiler.compile_expr(str(c.get("bound", "0"))).subs(x, r_expr)
+            c_expr = _safe_subs(compiler.compile_expr(str(c.get("expr", ""))), {x: r_expr})
+            c_bound = _safe_subs(compiler.compile_expr(str(c.get("bound", "0"))), {x: r_expr})
             op = c.get("op")
             c_val = sp.simplify(c_expr - c_bound)
             if not c_val.is_real:
@@ -387,8 +496,8 @@ def _check_domain_roots(req: dict[str, Any]) -> tuple[str, str]:
                 return "failed", f"root {raw_root} violates domain constraint ({c.get('expr')} {op} {c.get('bound')})"
 
         # Check original unsquared equation lhs(r) == rhs(r) (catches extraneous roots!)
-        lv = lhs.subs(x, r_expr)
-        rv = rhs.subs(x, r_expr)
+        lv = _safe_subs(lhs, {x: r_expr})
+        rv = _safe_subs(rhs, {x: r_expr})
         if not (lv.is_real and rv.is_real):
             return "failed", f"root {raw_root} produces non-real equation evaluation"
         residual = sp.simplify(lv - rv)
@@ -535,8 +644,8 @@ def _check_numerical_tolerance(req: dict[str, Any]) -> tuple[str, str]:
             raise SandboxInputError("invalid_bindings", f"binding {k} must be a finite number")
         subs[symbols[k]] = sp.Float(str(v))
 
-    lv = complex(lhs.subs(subs).evalf())
-    rv = complex(rhs.subs(subs).evalf())
+    lv = complex(_safe_subs(lhs, subs).evalf())
+    rv = complex(_safe_subs(rhs, subs).evalf())
     if not (math.isfinite(lv.real) and math.isfinite(lv.imag) and math.isfinite(rv.real) and math.isfinite(rv.imag)):
         return "failed", "non-finite numerical evaluation"
     err = abs(lv - rv)
@@ -612,7 +721,28 @@ def _reject_nonfinite_json(token: str) -> Any:
     raise ValueError(f"Non-finite JSON constant forbidden: {token}")
 
 
+def _apply_in_container_limits() -> None:
+    """Enforce independent in-process CPU, memory, and wall-clock limits on POSIX (#4, F-05f2f204a1)."""
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
+        # Cap address space at 256 MB when running inside Linux containers (safe fallback if host disallows).
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
+        except (ValueError, OSError):
+            pass
+    except ImportError:
+        pass
+    try:
+        import signal
+        if hasattr(signal, "SIGALRM"):
+            signal.alarm(8)
+    except (ImportError, ValueError, OSError):
+        pass
+
+
 def main() -> int:
+    _apply_in_container_limits()
     raw = sys.stdin.buffer.read(MAX_REQUEST_BYTES + 1)
     if len(raw) > MAX_REQUEST_BYTES:
         out = _finalize_receipt("failed", "request_too_large", f"Request exceeds {MAX_REQUEST_BYTES} bytes", {}, {}, time.monotonic())

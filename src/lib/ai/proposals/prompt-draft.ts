@@ -94,13 +94,32 @@ function findUniqueMatchingSubject(
  * Extracts an explicitly named subject phrase (e.g. "of maths subject", "in physics", "de chimie")
  * when the prompt mentions a subject that isn't yet in the student's workspace.
  */
+const MAX_PROPOSAL_PROMPT_CHARS = 4_000;
+
+function trimEdgePunctuationAndSpace(input: string): string {
+  let start = 0;
+  let end = input.length;
+  while (start < end && /[-–—:,\s]/.test(input[start]!)) start += 1;
+  while (end > start && /[-–—:,\s]/.test(input[end - 1]!)) end -= 1;
+  return input.slice(start, end);
+}
+
+function normalizeLinearPrompt(input: string): string | null {
+  if (typeof input !== 'string' || input.length > MAX_PROPOSAL_PROMPT_CHARS) {
+    return null;
+  }
+  const collapsed = input.replace(/[ \t\f\v]+/g, ' ').trim();
+  return collapsed.length > 0 ? collapsed : null;
+}
+
 export function extractExplicitMentionedSubjectName(prompt: string): string | null {
-  const clean = prompt.trim();
+  const clean = normalizeLinearPrompt(prompt);
+  if (!clean) return null;
   const patterns = [
-    /\b(?:of|in|for)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9\s-]{1,32}?)\s+(?:subject|course|class)\b/i,
-    /\b(?:subject|mati[eè]re)\s*:?\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9\s-]{1,32}?)(?:\s+(?:about|on|sur|for|at|tomorrow|today|demain|duration|dur[eé]e)|[,.;]|$)/i,
-    /\b(?:chapter|chapitre|ch\.?)\s+[^,;]{1,80}?\s+(?:in|dans|for|pour|under|to)\s+(?:the\s+|la\s+|le\s+|l['’]|my\s+|ma\s+|mon\s+)?([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9\s-]{1,32}?)\s*$/i,
-    /\b(?:exam|midterm|examen|ds|partiel|contr[oô]le|session|s[eé]ance)\s+(?:of|in|on|de|d['’]|en)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9\s-]{1,28}?)(?:\s+(?:subject|about|sur|tomorrow|today|demain|vendredi|lundi|mardi|mercredi|jeudi|samedi|dimanche|monday|tuesday|wednesday|thursday|friday|saturday|sunday|at|[àa]\s+\d|duration|dur[eé]e|for|pendant)|[,.;]|$)/i,
+    /\b(?:of|in|for)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 -]{1,32}?)\s+(?:subject|course|class)\b/i,
+    /\b(?:subject|mati[eè]re)\s*(?::\s*)?([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 -]{1,32}?)(?:\s+(?:about|on|sur|for|at|tomorrow|today|demain|duration|dur[eé]e)|[,.;]|$)/i,
+    /\b(?:chapter|chapitre|ch\.?)\s+[^,;]{1,80}?\s+(?:in|dans|for|pour|under|to)\s+(?:the\s+|la\s+|le\s+|l['’]|my\s+|ma\s+|mon\s+)?([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 -]{1,32}?)\s*$/i,
+    /\b(?:exam|midterm|examen|ds|partiel|contr[oô]le|session|s[eé]ance)\s+(?:of|in|on|de|d['’]|en)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9 -]{1,28}?)(?:\s+(?:subject|about|sur|tomorrow|today|demain|vendredi|lundi|mardi|mercredi|jeudi|samedi|dimanche|monday|tuesday|wednesday|thursday|friday|saturday|sunday|at|[àa]\s+\d|duration|dur[eé]e|for|pendant)|[,.;]|$)/i,
   ];
   const stopWords = new Set([
     'tomorrow', 'today', 'demain', 'duration', 'duree', 'about', 'exam', 'examen', 'revision', 'study',
@@ -135,19 +154,19 @@ function parseExplicitDurationMinutes(text: string): number | null {
     return mins >= 15 && mins <= 12 * 60 ? mins : null;
   }
   // Latin durations: "duration 2h", "durée 1h30", "for 2 hours", "pendant 90 min"
-  const compactHm = text.match(/(?<![\p{L}\p{N}_])(?:duration|dur[eé]e|for|pendant|de)\s*:?\s*(\d{1,2})\s*h\s*(\d{2})(?![\p{L}\p{N}_])/iu);
+  const compactHm = text.match(/(?<![\p{L}\p{N}_])(?:duration|dur[eé]e|for|pendant|de)\s*(?::\s*)?(\d{1,2})\s*h\s*(\d{2})(?![\p{L}\p{N}_])/iu);
   if (compactHm) {
     const mins = Number(compactHm[1]) * 60 + Number(compactHm[2]);
     return mins >= 15 && mins <= 12 * 60 ? mins : null;
   }
-  const hoursMatch = text.match(/(?<![\p{L}\p{N}_])(?:duration|dur[eé]e|for|pendant)\s*:?\s*(\d{1,2}(?:[.,]\d)?)\s*(?:h|hours?|hrs?|heures?)(?![\p{L}\p{N}_])/iu);
+  const hoursMatch = text.match(/(?<![\p{L}\p{N}_])(?:duration|dur[eé]e|for|pendant)\s*(?::\s*)?(\d{1,2}(?:[.,]\d)?)\s*(?:h|hours?|hrs?|heures?)(?![\p{L}\p{N}_])/iu);
   if (hoursMatch) {
     const hrs = Number(hoursMatch[1]!.replace(',', '.'));
     if (!Number.isFinite(hrs)) return null;
     const mins = Math.round(hrs * 60);
     return mins >= 15 && mins <= 12 * 60 ? mins : null;
   }
-  const minsMatch = text.match(/(?<![\p{L}\p{N}_])(?:duration|dur[eé]e|for|pendant)\s*:?\s*(\d{1,3})\s*(?:min(?:ute)?s?|mn)(?![\p{L}\p{N}_])/iu);
+  const minsMatch = text.match(/(?<![\p{L}\p{N}_])(?:duration|dur[eé]e|for|pendant)\s*(?::\s*)?(\d{1,3})\s*(?:min(?:ute)?s?|mn)(?![\p{L}\p{N}_])/iu);
   if (minsMatch) {
     const mins = Number(minsMatch[1]);
     return mins >= 15 && mins <= 12 * 60 ? mins : null;
@@ -181,7 +200,7 @@ const NAMED_COLOR_HEX: Readonly<Record<string, string>> = {
 };
 
 function parseCuedSubjectColor(text: string): { readonly color: string; readonly stripped: string; readonly explicit: boolean } {
-  const hexCue = text.match(/(?:\b(?:color|colour|couleur|en)\s*:?\s*)?(#[0-9a-fA-F]{6})\b/i);
+  const hexCue = text.match(/(?:\b(?:color|colour|couleur|en)\s*(?::\s*)?)?(#[0-9a-fA-F]{6})\b/i);
   if (hexCue && HEX_COLOR_RE.test(hexCue[1]!)) {
     return {
       color: hexCue[1]!.toUpperCase(),
@@ -191,7 +210,7 @@ function parseCuedSubjectColor(text: string): { readonly color: string; readonly
   }
   const colorNames = Object.keys(NAMED_COLOR_HEX).join('|');
   // Require explicit color cue ("color green", "couleur vert", "in blue", "en rouge") so "Green Chemistry" stays untouched!
-  const namedCue = new RegExp(`\\b(?:color|colour|couleur|in\\s+color|en\\s+couleur|en|in)\\s*:?\\s*(${colorNames})\\b`, 'i');
+  const namedCue = new RegExp(`\\b(?:color|colour|couleur|in\\s+color|en\\s+couleur|en|in)\\s*(?::\\s*)?(${colorNames})\\b`, 'i');
   const m = text.match(namedCue);
   if (m) {
     const key = m[1]!.toLowerCase();
@@ -211,7 +230,7 @@ function parseSubjectDraftFromPrompt(clean: string, folded: string): DraftPropos
   const warnings: string[] = [];
   let rest = clean
     .replace(
-      /^(?:(?:ajoute[rz]?|cr[eé]e[rz]?|add|create|أضف|اضف|أنشئ|انشئ)\s+(?:(?:une|un|a|an|the|my|le|la|mon|ma)\s+)?(?:(?:nouvelle|nouveau|new)\s+)?|(?:nouvelle|nouveau|new)\s+)(?:subject|mati[eè]re|مادة(?:\s+جديدة)?)\s*:?\s*/iu,
+      /^(?:(?:ajoute[rz]?|cr[eé]e[rz]?|add|create|أضف|اضف|أنشئ|انشئ)\s+(?:(?:une|un|a|an|the|my|le|la|mon|ma)\s+)?(?:(?:nouvelle|nouveau|new)\s+)?|(?:nouvelle|nouveau|new)\s+)(?:subject|mati[eè]re|مادة(?:\s+جديدة)?)\s*(?::\s*)?/iu,
       '',
     )
     .trim();
@@ -219,7 +238,7 @@ function parseSubjectDraftFromPrompt(clean: string, folded: string): DraftPropos
 
   // Coefficient (supports comma decimals like 2,5)
   let coefficient = 3;
-  const coeffMatch = rest.match(/\b(?:coeff(?:icient)?|coef|weight|poids)\s*:?\s*(\d{1,2}(?:[.,]\d{1,2})?)\b/i);
+  const coeffMatch = rest.match(/\b(?:coeff(?:icient)?|coef|weight|poids)\s*(?::\s*)?(\d{1,2}(?:[.,]\d{1,2})?)\b/i);
   if (coeffMatch) {
     const rawVal = Number(coeffMatch[1]!.replace(',', '.'));
     if (!Number.isFinite(rawVal) || rawVal < 0.5 || rawVal > 20) return null;
@@ -235,7 +254,7 @@ function parseSubjectDraftFromPrompt(clean: string, folded: string): DraftPropos
   // Optional professor / instructor
   let professor: string | null = null;
   const profMatch = rest.match(
-    /(?:,|\s+)(?:with\s+)?(?:prof(?:essor|esseur)?|instructor|enseignant(?:e)?|dr\.?|mr\.?|mme\.?)\s*:?\s*([^,;]{2,80})$/i,
+    /(?:,|\s+)(?:with\s+)?(?:prof(?:essor|esseur)?|instructor|enseignant(?:e)?|dr\.?|mr\.?|mme\.?)\s*(?::\s*)?([^,;]{2,80})$/i,
   );
   if (profMatch) {
     professor = profMatch[1]!.trim().slice(0, 240);
@@ -244,8 +263,7 @@ function parseSubjectDraftFromPrompt(clean: string, folded: string): DraftPropos
 
   // Strip surrounding quotes if present
   const quoted = rest.match(/^(?:"([^"]{1,120})"|«([^»]{1,120})»)$/);
-  const name = (quoted ? (quoted[1] ?? quoted[2] ?? '') : rest)
-    .replace(/^[-–—:,\s]+|[-–—:,\s]+$/g, '')
+  const name = trimEdgePunctuationAndSpace(quoted ? (quoted[1] ?? quoted[2] ?? '') : rest)
     .trim()
     .slice(0, 120);
   if (name.length < 1 || hasNullOrBadControl(name, false)) return null;
@@ -296,7 +314,7 @@ function parseChapterDraftFromPrompt(
   // Optional difficulty cue
   let difficulty: ChapterProposalPayload['difficulty'] = null;
   const diffMatch = rest.match(
-    /\b(?:difficulty|difficult[eé]|level|niveau)\s*:?\s*(easy|medium|hard|facile|moyen(?:ne)?|difficile)\b/i,
+    /\b(?:difficulty|difficult[eé]|level|niveau)\s*(?::\s*)?(easy|medium|hard|facile|moyen(?:ne)?|difficile)\b/i,
   );
   if (diffMatch) {
     const tok = foldForMatch(diffMatch[1]!);
@@ -311,11 +329,11 @@ function parseChapterDraftFromPrompt(
 
   // Strip trailing/leading "in/to/for/dans/pour/في <Subject>"
   const subjEsc = escapeRegExpInline(subject.name.trim());
-  rest = rest
-    .replace(new RegExp(`\\s+(?:in|to|for|under|dans|pour|en|de|du|في)\\s+(?:the\\s+|la\\s+|le\\s+|l['’]|my\\s+|ma\\s+|mon\\s+)?${subjEsc}\\s*$`, 'iu'), '')
-    .replace(new RegExp(`^(?:in|to|for|under|dans|pour|en|de|du|في)\\s+(?:the\\s+|la\\s+|le\\s+|l['’]|my\\s+|ma\\s+|mon\\s+)?${subjEsc}\\s*[:\\-–—]?\\s*`, 'iu'), '')
-    .replace(/^[-–—:,\s]+|[-–—:,\s]+$/g, '')
-    .trim();
+  rest = trimEdgePunctuationAndSpace(
+    rest
+      .replace(new RegExp(`\\s+(?:in|to|for|under|dans|pour|en|de|du|في)\\s+(?:the\\s+|la\\s+|le\\s+|l['’]|my\\s+|ma\\s+|mon\\s+)?${subjEsc}\\s*$`, 'iu'), '')
+      .replace(new RegExp(`^(?:in|to|for|under|dans|pour|en|de|du|في)\\s+(?:the\\s+|la\\s+|le\\s+|l['’]|my\\s+|ma\\s+|mon\\s+)?${subjEsc}\\s*(?:[:\\-–—]\\s*)?`, 'iu'), ''),
+  ).trim();
 
   const quoted = rest.match(/^(?:"([^"]{1,240})"|«([^»]{1,240})»)$/);
   const title = (quoted ? (quoted[1] ?? quoted[2] ?? '') : rest).trim().slice(0, 240);
@@ -414,7 +432,7 @@ function splitFlashcardFrontBack(body: string): { front: string; back: string } 
   }
   // Fallback to arrow separator ONLY if there is a single arrow and it does not look like a math signature ("f: R -> R")
   const arrowMatches = body.match(/\s(?:->|=>)\s/g);
-  if (arrowMatches && arrowMatches.length === 1 && !/\b[a-zA-Z]\s*:\s*[^|]+(?:->|=>)/.test(body)) {
+  if (arrowMatches && arrowMatches.length === 1 && !/\b[a-zA-Z]\s*:\s*[^|\r\n]{1,64}(?:->|=>)/.test(body)) {
     const parts = body.split(/\s(?:->|=>)\s/);
     const front = (parts[0] ?? '').trim();
     const back = (parts[1] ?? '').trim();
@@ -431,10 +449,11 @@ export function buildDraftActionProposalFromPrompt(
   prompt: string,
   context: DraftPromptContext,
 ): DraftProposalSuggestion | null {
-  if (typeof prompt !== 'string' || prompt.trim().length === 0 || hasNullOrBadControl(prompt, true)) {
+  if (typeof prompt !== 'string' || hasNullOrBadControl(prompt, true)) {
     return null;
   }
-  const clean = prompt.trim();
+  const clean = normalizeLinearPrompt(prompt);
+  if (!clean) return null;
   const folded = foldForMatch(clean);
   const today = validateCalendarDate(context.todayDate, 'invalid_due_date');
   const timeZone = validateTimeZone(context.timeZone);
@@ -444,7 +463,7 @@ export function buildDraftActionProposalFromPrompt(
   // 1. Flashcard intent (check before task/session because flashcards often use front | back)
   if (/\b(flashcard|fiche\s+memo|carte\s+memo|anki)\b/.test(folded) || /بطاقة/u.test(clean)) {
     const body = clean
-      .replace(/^(?:cr[eé]e[rz]?|ajoute[rz]?|fais|create|add|make|أضف|اضف|أنشئ|انشئ)\s+(?:une\s+|a\s+|new\s+)?(?:flashcard|fiche\s+m[eé]mo|carte\s+m[eé]mo|بطاقة(?:\s+تعليمية)?)\s*:?\s*/iu, '')
+      .replace(/^(?:cr[eé]e[rz]?|ajoute[rz]?|fais|create|add|make|أضف|اضف|أنشئ|انشئ)\s+(?:une\s+|a\s+|new\s+)?(?:flashcard|fiche\s+m[eé]mo|carte\s+m[eé]mo|بطاقة(?:\s+تعليمية)?)\s*(?::\s*)?/iu, '')
       .trim();
     const split = splitFlashcardFrontBack(body);
     if (!split) return null;
@@ -468,7 +487,7 @@ export function buildDraftActionProposalFromPrompt(
 
   const cleanNoIsoDates = clean.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ');
   const TIME_RANGE_RE =
-    /\b(\d{1,2})(?::(\d{2})|h(\d{2})?)?\s*(am|pm)?\s*(?:-|à|to)\s*(\d{1,2})(?::(\d{2})|h(\d{2})?)?\s*(am|pm)?\b/i;
+    /\b(\d{1,2})(?::(\d{2})|h(\d{2})?)?(?:\s*(am|pm))?\s*(?:-|à|to)\s*(\d{1,2})(?::(\d{2})|h(\d{2})?)?(?:\s*(am|pm))?\b/i;
   const rawTimeRangeMatch = TIME_RANGE_RE.exec(cleanNoIsoDates);
   const timeRangeMatch =
     rawTimeRangeMatch &&
@@ -502,9 +521,9 @@ export function buildDraftActionProposalFromPrompt(
         : 'medium';
 
     const titleRaw = clean
-      .replace(/^(?:ajoute[rz]?|cr[eé]e[rz]?|add|create|أضف|اضف|أنشئ|انشئ)\s+(?:une\s+|un\s+|a\s+|new\s+)?(?:t[aâ]che|devoir|task|todo|to-do|assignment|homework|مهمة|واجب)\s*(?:pour\s+|to\s+|:)?\s*/iu, '')
-      .replace(/^(?:i\s+have\s+(?:a\s+|an\s+)?(?:homework|assignment|task)\s*(?:to\s+|:)?\s*|j['’]?ai\s+(?:un\s+|une\s+)?(?:devoir|t[aâ]che)\s*(?:[àa]\s+|de\s+|:)?\s*|je\s+dois\s+|il\s+faut\s+que\s+je\s+|i\s+(?:need|have)\s+to\s+|i\s+must\s+)/iu, '')
-      .replace(/(?<![\p{L}\p{N}_])(?:priorit[eé]|priority)\s*:?\s*(?:haute|moyenne|basse|faible|high|medium|low)(?![\p{L}\p{N}_])/giu, '')
+      .replace(/^(?:ajoute[rz]?|cr[eé]e[rz]?|add|create|أضف|اضف|أنشئ|انشئ)\s+(?:une\s+|un\s+|a\s+|new\s+)?(?:t[aâ]che|devoir|task|todo|to-do|assignment|homework|مهمة|واجب)\s*(?:(?:pour|to|:)\s*)?/iu, '')
+      .replace(/^(?:i\s+have\s+(?:a\s+|an\s+)?(?:homework|assignment|task)\s*(?:(?:to|:)\s*)?|j['’]?ai\s+(?:un\s+|une\s+)?(?:devoir|t[aâ]che)\s*(?:(?:[àa]|de|:)\s*)?|je\s+dois\s+|il\s+faut\s+que\s+je\s+|i\s+(?:need|have)\s+to\s+|i\s+must\s+)/iu, '')
+      .replace(/(?<![\p{L}\p{N}_])(?:priorit[eé]|priority)\s*(?::\s*)?(?:haute|moyenne|basse|faible|high|medium|low)(?![\p{L}\p{N}_])/giu, '')
       .replace(/\b(?:pour\s+le|pour|due\s+on|due|before|avant\s+le)\s+\d{4}-\d{2}-\d{2}\b/gi, '')
       .replace(/\b\d{4}-\d{2}-\d{2}\b/g, '')
       .replace(/\b(?:in|dans)\s+\d{1,2}\s+(?:days?|jours?)\b/gi, '')
@@ -634,10 +653,10 @@ export function buildDraftActionProposalFromPrompt(
       .replace(/^(?:i\s+have|i['’]?ve\s+got|we\s+have|j['’]?ai|on\s+a|عندي|لدي|planifie[rz]?|ajoute[rz]?|cr[eé]e[rz]?|schedule|add|create|جدول|أضف|اضف)\s+(?:une\s+|un\s+|a\s+|an\s+|new\s+)?/iu, '')
       .replace(/(?<![\p{L}\p{N}_])(?:s[eé]ance\s+de\s+r[eé]vision|s[eé]ance|revision\s+session|study\s+session|session|examen|exam|midterm|partiel|contr[oô]le|ds|class|cours|حصة\s+مراجعة|جلسة\s+مراجعة|امتحان)(?![\p{L}\p{N}_])/giu, ' ')
       .replace(/(?<![\p{L}\p{N}_])(?:(?:in|dans|en)\s+)?(?:room|salle|amphi(?:th[eé][aâ]tre)?|labo?|bloc)\s+[A-Za-z0-9._-]{1,20}(?![\p{L}\p{N}_])/giu, ' ')
-      .replace(/(?<![\p{L}\p{N}_])(?:duration|dur[eé]e|for|pendant)\s*:?\s*\d{1,3}(?:[.,]\d)?\s*(?:h\s*\d{0,2}|hours?|hrs?|heures?|min(?:ute)?s?|mn)(?![\p{L}\p{N}_])/giu, ' ')
+      .replace(/(?<![\p{L}\p{N}_])(?:duration|dur[eé]e|for|pendant)\s*(?::\s*)?\d{1,3}(?:[.,]\d)?\s*(?:h\s*\d{0,2}|hours?|hrs?|heures?|min(?:ute)?s?|mn)(?![\p{L}\p{N}_])/giu, ' ')
       .replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' ')
-      .replace(/\b(?:from\s+|de\s+)?\d{1,2}(?::\d{2}|h\d{0,2})?\s*(?:am|pm)?\s*(?:-|à|to)\s*\d{1,2}(?::\d{2}|h\d{0,2})?\s*(?:am|pm)?\b/gi, ' ')
-      .replace(/(?<![\p{L}\p{N}_])(?:at|à|a|الساعة)\s*\d{1,2}(?::\d{2}|h\d{0,2})?\s*(?:am|pm)?(?![\p{L}\p{N}_])/giu, ' ')
+      .replace(/\b(?:from\s+|de\s+)?\d{1,2}(?::\d{2}|h\d{0,2})?(?:\s*(?:am|pm))?\s*(?:-|à|to)\s*\d{1,2}(?::\d{2}|h\d{0,2})?(?:\s*(?:am|pm))?\b/gi, ' ')
+      .replace(/(?<![\p{L}\p{N}_])(?:at|à|a|الساعة)\s*\d{1,2}(?::\d{2}|h\d{0,2})?(?:\s*(?:am|pm))?(?![\p{L}\p{N}_])/giu, ' ')
       .replace(/(?<![\p{L}\p{N}_])(?:لمدة\s+)?(?:ساعت(?:ين|ان)|ساعة(?:\s+ونصف)?|\d{1,2}\s*ساعات|\d{1,3}\s*(?:دقيقة|دقائق))(?![\p{L}\p{N}_])/gu, ' ')
       .replace(/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, ' ')
       .replace(/\b(?:in|dans)\s+\d{1,2}\s+(?:days?|jours?)\b/gi, ' ')
@@ -738,10 +757,10 @@ export function parseWorkspaceQuickDraftV83(
   rawText: string,
   context: DraftPromptContext,
 ): WorkspaceNarrowParseResult {
-  if (typeof rawText !== 'string') {
+  if (typeof rawText !== 'string' || rawText.length > MAX_PROPOSAL_PROMPT_CHARS) {
     return { status: 'needs_review', reason: 'invalid', forwardToIntentOrClarification: true };
   }
-  const s = rawText.normalize('NFC').trim();
+  const s = rawText.normalize('NFC').replace(/[ \t\f\v]+/g, ' ').trim();
   if (!s || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(s)) {
     return { status: 'needs_review', reason: 'invalid', forwardToIntentOrClarification: true };
   }
@@ -750,7 +769,7 @@ export function parseWorkspaceQuickDraftV83(
   const f = foldForMatch(s);
 
   const cmd =
-    /^(?:ajoute|cree|add|create|schedule|planifie)\s+(?:(?:une|un|le|la|mon|ma|a|an|the|my)\s+)?(?:(?:new|nouveau|nouvelle)\s+)?(tache|task|session|seance|examen|exam|flashcard|fiche memo|subject|matiere|chapter|chapitre)\b\s*:?\s*/.exec(
+    /^(?:ajoute|cree|add|create|schedule|planifie)\s+(?:(?:une|un|le|la|mon|ma|a|an|the|my)\s+)?(?:(?:new|nouveau|nouvelle)\s+)?(tache|task|session|seance|examen|exam|flashcard|fiche memo|subject|matiere|chapter|chapitre)\b(?:\s*:\s*|\s*)/.exec(
       f,
     );
   if (!cmd) {
@@ -901,7 +920,7 @@ export function parseWorkspaceQuickDraftV83(
   // 2. Task
   if (kindToken === 'task' || kindToken === 'tache') {
     const priorities = [
-      ...body.matchAll(/\b(?:priorite|priority)\s*:?\s*(haute|moyenne|basse|high|medium|low)\b/g),
+      ...body.matchAll(/\b(?:priorite|priority)\s*(?::\s*)?(haute|moyenne|basse|high|medium|low)\b/g),
     ].map((m) => ({ haute: 'high', moyenne: 'medium', basse: 'low' }[m[1]] ?? m[1]));
     if (new Set(priorities).size > 1) {
       return { status: 'needs_review', reason: 'priority_conflict', forwardToIntentOrClarification: true };
@@ -914,7 +933,7 @@ export function parseWorkspaceQuickDraftV83(
       ? (quotedMatch[1] ?? quotedMatch[2] ?? '').trim()
       : raw
           .replace(/\b(?:pour|for|due on|on)?\s*(?:\d{4}-\d{2}-\d{2}|demain|tomorrow|aujourd'hui|today)\b/gi, '')
-          .replace(/\b(?:priorit[eé]|priority)\s*:?\s*(?:haute|moyenne|basse|high|medium|low)\b/gi, '')
+          .replace(/\b(?:priorit[eé]|priority)\s*(?::\s*)?(?:haute|moyenne|basse|high|medium|low)\b/gi, '')
           .replace(/\s+/g, ' ')
           .trim();
 

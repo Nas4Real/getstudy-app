@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import zlib
 from collections import Counter
 from contextlib import closing
@@ -44,15 +45,17 @@ DROPPED_OPERATOR_EQ_RE = re.compile(
 )
 BROKEN_FRACTION_STACK_RE = re.compile(r"(?:^|\n)[ \t]*[a-zA-Z0-9]{1,3}[ \t]*\n[ \t]*[—–_\-]{1,4}[ \t]*\n[ \t]*[a-zA-Z0-9]{1,3}[ \t]*(?:\n|$)")
 DANGLING_MATH_OP_RE = re.compile(r"(?:[∫∑∏√∂∇]|(?<![=<>!])=)[ \t]*(?:\n|$)")
-PDF_STREAM_RE = re.compile(rb"stream(?:\r\n|\n)(.*?)endstream", re.DOTALL)
 PDF_NAME_HEX_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
 PDF_FLATE_TOKEN_RE = re.compile(rb"/(?:FlateDecode|Fl)\b")
 PDF_INDIRECT_FILTER_RE = re.compile(rb"/Filter\s+(\d+)\s+(\d+)\s+R\b")
 PDF_HIGH_RISK_FILTER_RE = re.compile(rb"/(?:JBIG2Decode|LZWDecode)\b")
+PDF_OTHER_FILTER_RE = re.compile(rb"/(?:ASCIIHexDecode|AHx|ASCII85Decode|A85|RunLengthDecode|RL|CCITTFaxDecode|CCF|DCTDecode|DCT|JPXDecode|Crypt)\b")
 MAX_FLATE_FILTER_CHAIN = 4
 MAX_PDF_STREAMS = 2_000
 MAX_HIGH_RISK_STREAM_BYTES = 1_048_576
 MAX_STREAM_HEADER_LOOKBACK = 65_536
+MAX_OCR_PAGES = 60
+MAX_TOTAL_OCR_SECONDS = 75.0
 CAPTION_PATTERN = re.compile(
     r"^\s*((?:fig(?:ure)?\.?|graphique|graph|tableau|table|[ée]quation)\s+"
     r"[0-9]{1,4}(?:[.\-][0-9]{1,4}){0,2})(?:\s*$|\s*[:–—]|\s+-(?=\s))",
@@ -77,6 +80,46 @@ def split_passages(text):
         start = end
 
 
+class OomKilledError(Exception):
+    """Raised when a child OCR/parser process is killed by the Linux cgroup OOM killer (-9 / 137)."""
+
+
+def normalize_image_orientation_upright(image_bytes):
+    """Normalizes EXIF-rotated student photos to canonical upright PNG bytes inside the isolated container (X-c4340a3ec9)."""
+    if not isinstance(image_bytes, (bytes, bytearray)) or len(image_bytes) == 0:
+        raise ValueError("image_bytes must be non-empty bytes")
+    if len(image_bytes) > MAX_FILE_BYTES:
+        raise ValueError("image_bytes exceeds MAX_FILE_BYTES")
+    with Image.open(io.BytesIO(image_bytes), formats=["JPEG", "PNG", "WEBP"]) as img:
+        if img.width * img.height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"image exceeds {MAX_IMAGE_PIXELS}-pixel decompression safety limit")
+        exif = img.getexif()
+        original_orientation = int(exif.get(274, 1)) if exif else 1
+        upright = ImageOps.exif_transpose(img)
+        if upright.width * upright.height > MAX_IMAGE_PIXELS:
+            raise ValueError(f"image exceeds {MAX_IMAGE_PIXELS}-pixel decompression safety limit")
+        if upright.mode in ("RGBA", "LA") or (upright.mode == "P" and "transparency" in upright.info):
+            rgba = upright.convert("RGBA")
+            canvas = Image.new("RGBA", rgba.size, "white")
+            canvas.alpha_composite(rgba)
+            upright = canvas.convert("RGB")
+        elif upright.mode not in ("RGB", "L"):
+            upright = upright.convert("RGB")
+        buf = io.BytesIO()
+        upright.save(buf, format="PNG", optimize=False)
+        out_bytes = buf.getvalue()
+        width, height = upright.size
+    return {
+        "bytes": out_bytes,
+        "sha256": hashlib.sha256(out_bytes).hexdigest(),
+        "width": int(width),
+        "height": int(height),
+        "original_orientation": original_orientation,
+        "orientation_normalized": original_orientation != 1,
+        "coordinate_system": "top_left_rotated_normalized",
+    }
+
+
 def recognize_text(image):
     languages = os.environ.get("GETSTUDY_OCR_LANGS", "eng+fra")
     if not re.fullmatch(r"[a-z]{3}(?:\+[a-z]{3}){0,4}", languages):
@@ -91,6 +134,8 @@ def recognize_text(image):
             timeout=OCR_TIMEOUT_SECONDS,
             env={**os.environ, "OMP_THREAD_LIMIT": "1"},
         )
+    if result.returncode in (-9, 137):
+        raise OomKilledError("Tesseract child process killed by cgroup OOM killer")
     if result.returncode != 0:
         raise RuntimeError("Tesseract could not recognize the page. Check the configured language data.")
     return result.stdout.decode("utf-8").strip()
@@ -127,15 +172,58 @@ def image_text(file_bytes, mime_type, geometry=None, profiles=None, *, source_sh
             return recognized
 
 
+def _strip_pdf_comments_and_strings(window):
+    """Strip PDF line comments (%...) and balanced literal strings (...) so `(endobj)` or `% stream` cannot desync header inspection (F-4074c43751)."""
+    out = bytearray()
+    i = 0
+    n = len(window)
+    paren_depth = 0
+    while i < n:
+        ch = window[i]
+        if paren_depth > 0:
+            if ch == 92 and i + 1 < n:  # backslash escape inside literal string
+                i += 2
+                continue
+            if ch == 40:  # '('
+                paren_depth += 1
+            elif ch == 41:  # ')'
+                paren_depth -= 1
+            i += 1
+            continue
+        if ch == 37:  # '%' comment until EOL
+            nl = window.find(b"\n", i)
+            cr = window.find(b"\r", i)
+            if nl == -1 and cr == -1:
+                break
+            ends = [p for p in (nl, cr) if p != -1]
+            i = min(ends) + 1
+            out.append(32)
+            continue
+        if ch == 40:  # '('
+            paren_depth = 1
+            out.append(32)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return bytes(out)
+
+
 def _extract_enclosing_stream_dict(file_bytes, stream_start):
     """Locate and canonicalize the enclosing object dictionary immediately preceding `stream`."""
     lookback = max(0, stream_start - MAX_STREAM_HEADER_LOOKBACK)
-    window = file_bytes[lookback:stream_start]
+    window = _strip_pdf_comments_and_strings(file_bytes[lookback:stream_start])
     last_endobj = window.rfind(b"endobj")
     if last_endobj != -1:
         window = window[last_endobj + 6:]
     # Decode PDF Name hex escapes (e.g. /Fl#61teDecode -> /FlateDecode) before filter inspection.
     return PDF_NAME_HEX_RE.sub(lambda m: bytes([int(m.group(1), 16)]), window)
+
+
+def _is_inside_pdf_comment(file_bytes, pos):
+    """Return True if `pos` lies after an unescaped `%` on the same line."""
+    line_start = max(file_bytes.rfind(b"\n", 0, pos), file_bytes.rfind(b"\r", 0, pos)) + 1
+    return file_bytes.find(b"%", line_start, pos) != -1
 
 
 def _decompress_bounded_flate(raw_bytes, max_stream_bytes):
@@ -167,21 +255,46 @@ def check_pdf_decompression_bounds(
     max_stream_bytes=MAX_PDF_STREAM_DECOMPRESSED_BYTES,
     max_total_bytes=MAX_PDF_DECOMPRESSED_BYTES,
 ):
-    """Fail closed before PDFium parses single- or multi-layer FlateDecode decompression bombs."""
+    """Linear O(N) fail-closed check for single/multi-layer FlateDecode decompression bombs (F-2bbe031999, F-4074c43751)."""
     total_decompressed = 0
     stream_count = 0
-    for match in PDF_STREAM_RE.finditer(file_bytes):
+    pos = 0
+    total_len = len(file_bytes)
+    while pos < total_len:
+        idx = file_bytes.find(b"stream", pos)
+        if idx == -1:
+            break
+        after = idx + 6
+        if idx >= 3 and file_bytes[idx - 3 : idx] == b"end":
+            pos = after
+            continue
+        if after < total_len and file_bytes[after : after + 2] == b"\r\n":
+            data_start = after + 2
+        elif after < total_len and file_bytes[after : after + 1] == b"\n":
+            data_start = after + 1
+        else:
+            pos = after
+            continue
+        if _is_inside_pdf_comment(file_bytes, idx):
+            pos = data_start
+            continue
         stream_count += 1
         if stream_count > MAX_PDF_STREAMS:
             raise ValueError("PDF stream count exceeds safety limit")
-        header = _extract_enclosing_stream_dict(file_bytes, match.start())
+        end_idx = file_bytes.find(b"endstream", data_start)
+        if end_idx == -1:
+            # No endstream remains anywhere in file -> stop immediately (prevents O(N^2) rescan).
+            break
+        pos = end_idx + 9
+
+        header = _extract_enclosing_stream_dict(file_bytes, idx)
         filter_spec = header
         indirect_ref = PDF_INDIRECT_FILTER_RE.search(header)
         if indirect_ref is not None:
             filter_spec = header + b" " + _resolve_indirect_filter_target(
                 file_bytes, indirect_ref.group(1), indirect_ref.group(2)
             )
-        raw_stream = match.group(1)
+        raw_stream = file_bytes[data_start:end_idx]
         if raw_stream.endswith(b"\r\n"):
             raw_stream = raw_stream[:-2]
         elif raw_stream.endswith(b"\n") or raw_stream.endswith(b"\r"):
@@ -193,6 +306,8 @@ def check_pdf_decompression_bounds(
             continue
         if flate_layers > MAX_FLATE_FILTER_CHAIN:
             raise ValueError("PDF stream filter chain exceeds safety limit")
+        if PDF_OTHER_FILTER_RE.search(filter_spec):
+            raise ValueError("PDF stream combines FlateDecode with an unsupported chained filter")
         if not raw_stream:
             continue
         current = raw_stream
@@ -203,8 +318,7 @@ def check_pdf_decompression_bounds(
                 if total_decompressed > max_total_bytes:
                     raise ValueError("PDF total decompressed size exceeds safety limit")
         except zlib.error:
-            # Non-standard/predictor/encrypted stream left to PDFium validation.
-            continue
+            raise ValueError("PDF FlateDecode stream is corrupt or uses an unsupported predictor/encryption") from None
 
 
 def classify_text_math_quality(text, *, method="embedded_text", has_dominant_image_flag=False):
@@ -295,7 +409,16 @@ def build_page_representation_metadata(
 def has_dominant_image(page):
     left, bottom, right, top = page.get_bbox()
     page_area = (right - left) * (top - bottom)
-    for image in page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE]):
+    # Match pdf_figure_regions traversal bounds (max_depth=1 + MAX_LAYOUT_OBJECTS cap; F-35d6047619).
+    images = list(
+        islice(
+            page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=1),
+            MAX_LAYOUT_OBJECTS + 1,
+        )
+    )
+    if len(images) > MAX_LAYOUT_OBJECTS:
+        return False
+    for image in images:
         x0, y0, x1, y1 = image.get_bounds()
         width = max(0, min(right, x1) - max(left, x0))
         height = max(0, min(top, y1) - max(bottom, y0))
@@ -409,6 +532,8 @@ def pdf_pages(file_bytes, geometry=None, profiles=None, *, source_sha256=None):
     digest = source_sha256 or hashlib.sha256(file_bytes).hexdigest()
     total_chars = 0
     total_render_pixels = 0
+    ocr_pages_used = 0
+    ocr_elapsed_seconds = 0.0
     with pdfium.PdfDocument(file_bytes) as document:
         if len(document) > MAX_PAGES:
             raise ValueError("PDF exceeds the 500-page indexing limit")
@@ -446,6 +571,11 @@ def pdf_pages(file_bytes, geometry=None, profiles=None, *, source_sha256=None):
                     has_visual_content = False
 
                 if has_visual_content:
+                    ocr_pages_used += 1
+                    if ocr_pages_used > MAX_OCR_PAGES:
+                        raise ValueError("PDF exceeds the maximum OCR page limit")
+                    if ocr_elapsed_seconds >= MAX_TOTAL_OCR_SECONDS:
+                        raise ValueError("PDF exceeds the cumulative OCR time budget")
                     edge = max(width, height)
                     if edge <= 0:
                         raise ValueError("Invalid PDF page dimensions")
@@ -456,8 +586,12 @@ def pdf_pages(file_bytes, geometry=None, profiles=None, *, source_sha256=None):
                     total_render_pixels += est_pixels
                     if total_render_pixels > MAX_TOTAL_PAGE_PIXELS:
                         raise ValueError("PDF exceeds cumulative rendered pixel limit")
+                    ocr_started = time.monotonic()
                     with closing(page.render(scale=scale, grayscale=True)) as bitmap, bitmap.to_pil() as image:
                         recognized = recognize_text(image)
+                    ocr_elapsed_seconds += max(0.0, time.monotonic() - ocr_started)
+                    if ocr_elapsed_seconds > MAX_TOTAL_OCR_SECONDS:
+                        raise ValueError("PDF exceeds the cumulative OCR time budget")
                     if sum(character.isalnum() for character in recognized) > embedded_count:
                         text, method = recognized, "ocr"
                 if profiles is not None:
@@ -511,10 +645,13 @@ def main():
         geometry = [] if "--with-pages" in extra_args else None
         profiles = [] if "--with-profiles" in extra_args else None
         passages = extract_passages(document, sys.argv[1], geometry=geometry, profiles=profiles)
-    except (ValueError, pdfium.PdfiumError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+    except OomKilledError as exc:
+        sys.stderr.buffer.write(str(exc).encode("utf-8", errors="replace"))
+        return 137
+    except (ValueError, pdfium.PdfiumError, UnidentifiedImageError, Image.DecompressionBombError, subprocess.TimeoutExpired) as exc:
         sys.stderr.buffer.write(str(exc).encode("utf-8", errors="replace"))
         return 2
-    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+    except (RuntimeError, OSError) as exc:
         sys.stderr.buffer.write(str(exc).encode("utf-8", errors="replace"))
         return 1
     if geometry is None and profiles is None:
