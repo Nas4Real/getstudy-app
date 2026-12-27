@@ -1301,6 +1301,298 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
         self.assertFalse(any("publish" in p[0] for p in seen_rpcs))
 
 
+class IncrementalPageReuseTests(unittest.TestCase):
+    def test_feature_flag_defaults_off_and_preserves_v1_publish_path(self):
+        from index_pdf import is_page_reuse_enabled
+
+        self.assertFalse(is_page_reuse_enabled({}))
+        self.assertFalse(is_page_reuse_enabled({"GETSTUDY_PDF_PAGE_REUSE": "0"}))
+        self.assertTrue(is_page_reuse_enabled({"GETSTUDY_PDF_PAGE_REUSE": "1"}))
+
+        seen_rpcs = []
+        pdf = example_pdf()
+
+        def fake_extract(file_bytes, mime_type):
+            return {
+                "passages": [{"page_number": 2, "passage_number": 1, "passage": "Example 2: The matrix inverse is unique."}],
+                "pages": [
+                    {"page": 1, "width": 360.0, "height": 144.0, "rotation": 0, "regions": []},
+                    {"page": 2, "width": 360.0, "height": 144.0, "rotation": 0, "regions": []},
+                ],
+            }
+
+        with patch.dict(os.environ, {"GETSTUDY_PDF_PAGE_REUSE": ""}, clear=False):
+            indexer = SupabaseIndexer("http://127.0.0.1:54321", "key", extractor=fake_extract)
+        self.assertFalse(indexer.page_reuse_enabled)
+
+        def fake_request(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            seen_rpcs.append(path)
+            if path.endswith("get_document_index_source"):
+                return json.dumps([{
+                    "storage_object_id": "obj-1",
+                    "storage_version": "v1",
+                    "storage_path": "u/doc.pdf",
+                    "mime_type": "application/pdf",
+                }]).encode("utf-8")
+            if path.startswith("/storage/"):
+                return pdf
+            if path.endswith("renew_pdf_index_lease"):
+                return b"true"
+            if path.endswith("publish_pdf_evidence_lease"):
+                return b"1"
+            raise AssertionError(f"Unexpected RPC when flag is off: {path}")
+
+        indexer.request = fake_request
+        count = indexer.index_document(
+            "18200000-0000-4000-8000-000000000010",
+            job={
+                "job_id": 101,
+                "attempt": 1,
+                "storage_object_id": "obj-1",
+                "storage_version": "v1",
+                "lease_token": "22222222-2222-4222-8222-222222222222",
+            },
+        )
+        self.assertEqual(count, 1)
+        self.assertIn("/rest/v1/rpc/publish_pdf_evidence_lease", seen_rpcs)
+        self.assertFalse(any("reuse" in p or "publish_pdf_evidence_lease_v2" in p for p in seen_rpcs))
+
+    def test_digital_pdf_probe_completes_in_single_pass_and_preserves_destination_geometry(self):
+        from extract_document import probe_ocr_or_extract
+
+        pdf_a = figure_pdf(b"q 120 0 0 80 40 60 cm /Im0 Do Q", rotation=0)
+        pdf_b = figure_pdf(b"q 120 0 0 80 180 60 cm /Im0 Do Q", rotation=90)
+
+        res_a = probe_ocr_or_extract(pdf_a, "application/pdf")
+        res_b = probe_ocr_or_extract(pdf_b, "application/pdf")
+        self.assertEqual(res_a["mode"], "complete")
+        self.assertEqual(res_b["mode"], "complete")
+        self.assertEqual(res_a["ocr_artifacts"], [])
+        self.assertEqual(res_a["passages"], res_b["passages"])
+        # Same embedded text, different graph position & rotation -> destination geometry MUST differ!
+        self.assertNotEqual(res_a["pages"], res_b["pages"])
+        self.assertEqual(res_a["pages"][0]["rotation"], 0)
+        self.assertEqual(res_b["pages"][0]["rotation"], 90)
+
+    def test_ocr_reuse_skips_tesseract_on_exact_input_and_misses_on_1px_math_change(self):
+        import extract_document as ed
+
+        img1 = example_image()
+        buf1 = io.BytesIO()
+        img1.save(buf1, format="PNG")
+        png1 = buf1.getvalue()
+
+        # Subtle 1-pixel change (simulating changed minus sign / exponent / Arabic diacritic)
+        img2 = img1.copy()
+        img2.putpixel((10, 10), (0, 0, 0))
+        buf2 = io.BytesIO()
+        img2.save(buf2, format="PNG")
+        png2 = buf2.getvalue()
+
+        ocr_calls = {"n": 0}
+
+        def fake_tesseract(_gray):
+            ocr_calls["n"] += 1
+            return "f(x) = -x^2 + 3"
+
+        with patch.object(ed, "recognize_text", side_effect=fake_tesseract):
+            artifacts_1 = []
+            geom_1 = []
+            passages_1 = ed.extract_passages(png1, "image/png", geometry=geom_1, ocr_artifacts=artifacts_1)
+            self.assertEqual(ocr_calls["n"], 1)
+            self.assertEqual(len(artifacts_1), 1)
+            self.assertFalse(artifacts_1[0]["is_empty"])
+            cached_sha = artifacts_1[0]["ocr_input_sha256"]
+
+            # Exact identical OCR input -> cache HIT, zero Tesseract calls!
+            artifacts_hit = []
+            geom_hit = []
+            passages_hit = ed.extract_passages(
+                png1,
+                "image/png",
+                geometry=geom_hit,
+                ocr_cache={cached_sha: artifacts_1[0]["ocr_text"]},
+                ocr_artifacts=artifacts_hit,
+            )
+            self.assertEqual(ocr_calls["n"], 1, "cache hit must skip recognize_text completely")
+            self.assertEqual(passages_hit, passages_1)
+            self.assertEqual(geom_hit, geom_1)
+
+            # 1-pixel modified image -> DIFFERENT input hash -> cache MISS -> invokes recognize_text!
+            artifacts_miss = []
+            ed.extract_passages(
+                png2,
+                "image/png",
+                geometry=[],
+                ocr_cache={cached_sha: artifacts_1[0]["ocr_text"]},
+                ocr_artifacts=artifacts_miss,
+            )
+            self.assertEqual(ocr_calls["n"], 2, "1-pixel change must miss OCR cache and re-run OCR")
+            self.assertNotEqual(artifacts_miss[0]["ocr_input_sha256"], cached_sha)
+
+            # Explicitly empty cached OCR page still preserves textless-document rejection!
+            with self.assertRaisesRegex(ValueError, "no extractable text"):
+                ed.extract_passages(
+                    png1,
+                    "image/png",
+                    geometry=[],
+                    ocr_cache={cached_sha: ""},
+                    ocr_artifacts=[],
+                )
+            self.assertEqual(ocr_calls["n"], 2, "empty cached OCR page must still skip recognize_text")
+
+    def test_config_keys_are_independent_and_parser_validates_ocr_artifacts(self):
+        from extract_document import build_ocr_config_key
+        from index_pdf import build_embedding_config_key
+        from parser_sandbox import read_ocr_probe, read_passages
+
+        emb_before = build_embedding_config_key()
+        ocr_fr = build_ocr_config_key("fra+eng")
+        ocr_ar = build_ocr_config_key("fra+eng+ara")
+        self.assertNotEqual(ocr_fr, ocr_ar)
+        self.assertEqual(emb_before, build_embedding_config_key())
+
+        bad_empty = json.dumps({
+            "passages": [{"page_number": 1, "passage_number": 1, "passage": "ok"}],
+            "pages": [{"page": 1, "width": 100, "height": 100, "rotation": 0, "regions": []}],
+            "ocr_config_key": ocr_fr,
+            "ocr_artifacts": [{"page_number": 1, "ocr_input_sha256": "a" * 64, "is_empty": True, "ocr_text": "not empty"}],
+        }).encode("utf-8")
+        with self.assertRaises(RuntimeError):
+            read_passages(bad_empty, "application/pdf", include_pages=True, include_ocr_artifacts=True)
+
+        bad_probe = json.dumps({
+            "mode": "needs_ocr",
+            "ocr_config_key": ocr_fr,
+            "ocr_pages": [{"page": 1, "ocr_input_sha256": "not-hex"}],
+        }).encode("utf-8")
+        with self.assertRaises(RuntimeError):
+            read_ocr_probe(bad_probe, "application/pdf")
+
+    def test_embedding_reuse_validation_and_typed_reuse_invalidated_fresh_fallback(self):
+        import math
+        from index_pdf import passage_text_sha256
+
+        unit_vec_a = [0.0] * 384
+        unit_vec_a[0] = 1.0
+        unit_vec_b = [0.0] * 384
+        unit_vec_b[1] = 1.0
+        corrupt_vec = [0.01] * 384  # norm ~ 0.196, invalid!
+
+        p1 = "Passage Un reutilisable."
+        p2 = "Passage Deux nouveau."
+        p3 = "Passage Trois vecteur corrompu."
+        h1, h2, h3 = passage_text_sha256(p1), passage_text_sha256(p2), passage_text_sha256(p3)
+        src_doc_id = "11111111-1111-4111-8111-111111111111"
+        src_gen_id = "22222222-2222-4222-8222-222222222222"
+
+        embed_batches = []
+
+        class FakeEmbedder:
+            def embed_passages(self, texts):
+                embed_batches.append(list(texts))
+                return [unit_vec_b for _ in texts]
+
+        extract_calls = []
+
+        def fake_extract(file_bytes, mime_type, *, include_ocr_artifacts=False, ocr_cache=None):
+            extract_calls.append({"include_ocr_artifacts": include_ocr_artifacts, "ocr_cache": ocr_cache})
+            return {
+                "passages": [
+                    {"page_number": 1, "passage_number": 1, "passage": p1},
+                    {"page_number": 1, "passage_number": 2, "passage": p2},
+                    {"page_number": 1, "passage_number": 3, "passage": p3},
+                ],
+                "pages": [{"page": 1, "width": 360.0, "height": 240.0, "rotation": 0, "regions": []}],
+                "ocr_config_key": "getstudy-pdfium-v2|langs=fra+eng|psm=3|edge=3500|dpi=200|tess=5",
+                "ocr_artifacts": [],
+            }
+
+        indexer = SupabaseIndexer(
+            "http://127.0.0.1:54321",
+            "key",
+            embedding_model=FakeEmbedder(),
+            extractor=fake_extract,
+            page_reuse_enabled=True,
+        )
+
+        publish_payloads = []
+        renew_calls = {"n": 0}
+
+        def fake_request(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            if path.endswith("get_document_index_source"):
+                return json.dumps([{
+                    "storage_object_id": "obj-reuse-1",
+                    "storage_version": "v1",
+                    "storage_path": "u/doc2.pdf",
+                    "mime_type": "application/pdf",
+                }]).encode("utf-8")
+            if path.startswith("/storage/"):
+                return b"%PDF-1.4\n%%EOF"
+            if path.endswith("renew_pdf_index_lease"):
+                renew_calls["n"] += 1
+                return b"true"
+            if path.endswith("lookup_pdf_embedding_reuse_lease"):
+                # Return 1 valid cached vector (h1) + 1 corrupt non-unit vector (h3)
+                return json.dumps([
+                    {
+                        "passage_sha256": h1,
+                        "embedding_json": json.dumps(unit_vec_a),
+                        "source_document_id": src_doc_id,
+                        "source_artifact_generation": src_gen_id,
+                    },
+                    {
+                        "passage_sha256": h3,
+                        "embedding_json": json.dumps(corrupt_vec),
+                        "source_document_id": src_doc_id,
+                        "source_artifact_generation": src_gen_id,
+                    },
+                ]).encode("utf-8")
+            if path.endswith("publish_pdf_evidence_lease_v2"):
+                publish_payloads.append(payload)
+                if len(publish_payloads) == 1:
+                    # Simulate source document deleted mid-job -> typed reuse_invalidated rejection!
+                    return json.dumps({
+                        "status": "reuse_invalidated",
+                        "invalidated_source_ids": [src_doc_id],
+                        "indexed_count": None,
+                    }).encode("utf-8")
+                return json.dumps({
+                    "status": "published",
+                    "indexed_count": 3,
+                    "artifact_generation": "33333333-3333-4333-8333-333333333333",
+                }).encode("utf-8")
+            raise AssertionError(f"Unexpected RPC: {path}")
+
+        indexer.request = fake_request
+        count = indexer.index_document(
+            "18200000-0000-4000-8000-000000000020",
+            job={
+                "job_id": 202,
+                "attempt": 1,
+                "storage_object_id": "obj-reuse-1",
+                "storage_version": "v1",
+                "lease_token": "44444444-4444-4444-8444-444444444444",
+            },
+        )
+        self.assertEqual(count, 3)
+        self.assertEqual(len(publish_payloads), 2)
+        # First attempt reused h1 (only embedded misses p2 and corrupt p3!) and sent exact provenance
+        self.assertEqual(embed_batches[0], [p2, p3])
+        self.assertEqual(
+            publish_payloads[0]["p_reused_sources"],
+            [{"source_document_id": src_doc_id, "source_artifact_generation": src_gen_id}],
+        )
+        self.assertEqual(publish_payloads[0]["p_embeddings"][0], unit_vec_a)
+        # Second attempt (fresh fallback outside DB transaction) re-embedded ALL 3 passages with zero reused sources!
+        self.assertEqual(embed_batches[1], [p1, p2, p3])
+        self.assertEqual(publish_payloads[1]["p_reused_sources"], [])
+        self.assertEqual(publish_payloads[1]["p_embeddings"][0], unit_vec_b)
+        self.assertGreaterEqual(renew_calls["n"], 3, "lease must be renewed before fresh fallback")
+        self.assertTrue(all(math.isclose(math.sqrt(sum(v * v for v in vec)), 1.0, abs_tol=0.05) for vec in publish_payloads[1]["p_embeddings"]))
+
+
+
 
 
 

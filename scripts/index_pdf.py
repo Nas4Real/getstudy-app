@@ -13,6 +13,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -22,7 +23,13 @@ from uuid import UUID, uuid4
 
 from document_http import RejectRedirects, supabase_origin
 from document_types import MAX_FILE_BYTES, MAX_IMAGE_PIXELS, PDF_MIME
-from parser_sandbox import DockerDocumentParser, EXTRACTION_TIMEOUT_SECONDS, PdfContentError, read_passages
+from parser_sandbox import (
+    DockerDocumentParser,
+    EXTRACTION_TIMEOUT_SECONDS,
+    PdfContentError,
+    read_ocr_probe,
+    read_passages,
+)
 
 
 POLL_SECONDS = 5.0
@@ -39,8 +46,45 @@ E5_MODEL = "intfloat/multilingual-e5-small"
 E5_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
 E5_SPACE = "multilingual-e5-small:v1:384"
 MAX_EMBED_PASSAGES_RESPONSE_BYTES = 2_000_000
+MAX_OCR_REUSE_LOOKUP_BYTES = 524_288
+MAX_EMBEDDING_REUSE_LOOKUP_BYTES = 1_048_576
+MAX_OCR_REUSE_BATCH_HASHES = 100
+MAX_EMBEDDING_REUSE_BATCH_HASHES = 100
 EMBED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def is_page_reuse_enabled(env=None):
+    """Default-off feature flag for PR B per-owner incremental OCR & embedding reuse."""
+    source = os.environ if env is None else env
+    return (source.get("GETSTUDY_PDF_PAGE_REUSE") or "").strip() == "1"
+
+
+def build_embedding_config_key():
+    return f"{E5_MODEL}@{E5_REVISION}|{E5_SPACE}|dims=384|prefix=passage"
+
+
+def passage_text_sha256(text):
+    return sha256(text.encode("utf-8")).hexdigest()
+
+
+def validate_unit_embedding_384(raw_vec):
+    """Validate a 384d finite unit-normalized vector (raises ValueError on corruption)."""
+    if not isinstance(raw_vec, list) or len(raw_vec) != 384:
+        raise ValueError("Embedding vector dimension mismatch")
+    norm_sq = 0.0
+    clean = []
+    for value in raw_vec:
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError("Non-finite embedding coordinate")
+        fval = float(value)
+        norm_sq += fval * fval
+        clean.append(fval)
+    norm = math.sqrt(norm_sq)
+    if not 0.95 <= norm <= 1.05:
+        raise ValueError("Embedding vector is not unit-normalized")
+    return clean
 
 
 def normalize_image_orientation_upright(image_bytes, *, sandbox=None):
@@ -279,6 +323,9 @@ _SAFE_WORKER_LOG_KEYS = frozenset({
     "queue_wait_ms",
     "process_ms",
     "passage_count",
+    "ocr_reuse_hits",
+    "embedding_reuse_hits",
+    "invalidated_count",
     "error_code",
     "consecutive_errors",
     "previous_consecutive_errors",
@@ -464,15 +511,10 @@ def embed_text(model, texts, prefix):
     return vectors.round(7).tolist()
 
 
-def extract_in_subprocess(file_bytes, mime_type=PDF_MIME, *, include_pages=False, cancel_event=None):
-    # The extraction processes receive file bytes and runtime settings.
+def _run_extract_subprocess(file_bytes, command, *, cancel_event=None):
     parser_env = {name: value for name, value in os.environ.items()
                   if name.upper() in {"SYSTEMROOT", "WINDIR", "PATH", "TMP", "TEMP", "LANG", "LC_ALL",
                                       "TESSDATA_PREFIX", "GETSTUDY_OCR_LANGS"}}
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract_document.py")
-    command = [sys.executable, "-E", "-s", "-B", script, mime_type]
-    if include_pages:
-        command.append("--with-pages")
     if cancel_event is None:
         result = subprocess.run(
             command,
@@ -521,11 +563,63 @@ def extract_in_subprocess(file_bytes, mime_type=PDF_MIME, *, include_pages=False
     if returncode != 0:
         message = stderr.decode("utf-8", errors="replace").strip()
         raise RuntimeError(message or f"Document parser exited with status {returncode}")
-    return read_passages(stdout, mime_type, include_pages=include_pages)
+    return stdout
+
+
+def probe_ocr_in_subprocess(file_bytes, mime_type=PDF_MIME, *, cancel_event=None):
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract_document.py")
+    command = [sys.executable, "-E", "-s", "-B", script, mime_type, "--ocr-probe"]
+    stdout = _run_extract_subprocess(file_bytes, command, cancel_event=cancel_event)
+    return read_ocr_probe(stdout, mime_type)
+
+
+def extract_in_subprocess(
+    file_bytes,
+    mime_type=PDF_MIME,
+    *,
+    include_pages=False,
+    include_ocr_artifacts=False,
+    ocr_cache=None,
+    cancel_event=None,
+):
+    # The extraction processes receive file bytes and runtime settings.
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "extract_document.py")
+    command = [sys.executable, "-E", "-s", "-B", script, mime_type]
+    if include_pages:
+        command.append("--with-pages")
+    if include_ocr_artifacts:
+        command.append("--with-ocr-artifacts")
+    if ocr_cache:
+        with tempfile.TemporaryDirectory() as cache_dir:
+            cache_path = os.path.join(cache_dir, "ocr_cache.json")
+            with open(cache_path, "wb") as handle:
+                handle.write(json.dumps(ocr_cache, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            stdout = _run_extract_subprocess(
+                file_bytes,
+                [*command, "--ocr-cache-file", cache_path],
+                cancel_event=cancel_event,
+            )
+    else:
+        stdout = _run_extract_subprocess(file_bytes, command, cancel_event=cancel_event)
+    return read_passages(
+        stdout,
+        mime_type,
+        include_pages=include_pages,
+        include_ocr_artifacts=include_ocr_artifacts,
+    )
 
 
 class SupabaseIndexer:
-    def __init__(self, origin, key, embedding_model=None, *, extractor=None, lease_renew_interval=DEFAULT_LEASE_RENEW_INTERVAL_SECONDS):
+    def __init__(
+        self,
+        origin,
+        key,
+        embedding_model=None,
+        *,
+        extractor=None,
+        lease_renew_interval=DEFAULT_LEASE_RENEW_INTERVAL_SECONDS,
+        page_reuse_enabled=None,
+    ):
         origin, local = supabase_origin(origin)
         if not key:
             raise ValueError("Set SUPABASE_INDEXER_KEY to the worker's Supabase key")
@@ -539,6 +633,7 @@ class SupabaseIndexer:
         self.extract = extractor
         self.embedding_model = embedding_model
         self.lease_renew_interval = lease_renew_interval
+        self.page_reuse_enabled = is_page_reuse_enabled() if page_reuse_enabled is None else bool(page_reuse_enabled)
         self.headers = {"apikey": key}
         if not key.startswith("sb_"):
             self.headers["Authorization"] = "Bearer " + key
@@ -586,16 +681,357 @@ class SupabaseIndexer:
         if not valid:
             raise PdfLeaseLost("Lease no longer held")
 
-    def _run_extract(self, file_bytes, mime_type, cancel_event):
-        if cancel_event is not None:
+    def _run_extract(self, file_bytes, mime_type, cancel_event, *, include_ocr_artifacts=False, ocr_cache=None):
+        try:
+            import inspect
+            params = inspect.signature(self.extract).parameters
+        except (TypeError, ValueError):
+            params = {}
+        kwargs = {}
+        if cancel_event is not None and "cancel_event" in params:
+            kwargs["cancel_event"] = cancel_event
+        if include_ocr_artifacts and "include_ocr_artifacts" in params:
+            kwargs["include_ocr_artifacts"] = True
+        if ocr_cache and "ocr_cache" in params:
+            kwargs["ocr_cache"] = ocr_cache
+        return self.extract(file_bytes, mime_type, **kwargs)
+
+    def _probe_ocr(self, file_bytes, mime_type, cancel_event):
+        if isinstance(self.extract, DockerDocumentParser):
+            return self.extract.probe_ocr(file_bytes, mime_type, cancel_event=cancel_event)
+        if isinstance(self.extract, partial) and self.extract.func is extract_in_subprocess:
+            return probe_ocr_in_subprocess(file_bytes, mime_type, cancel_event=cancel_event)
+        if hasattr(self.extract, "probe_ocr") and callable(self.extract.probe_ocr):
+            return self.extract.probe_ocr(file_bytes, mime_type, cancel_event=cancel_event)
+        return None
+
+    def lookup_ocr_reuse(self, job, ocr_config_key, ocr_input_sha256s, *, max_response_bytes=MAX_OCR_REUSE_LOOKUP_BYTES):
+        """Byte-bounded, lease-derived per-owner OCR reuse lookup. Fails open to {} on errors."""
+        lease_token = job.get("lease_token") if isinstance(job, dict) else None
+        if not lease_token or not ocr_config_key or not ocr_input_sha256s:
+            return {}
+        unique_hashes = list(dict.fromkeys(h for h in ocr_input_sha256s if isinstance(h, str) and _SHA256_RE.match(h)))
+        if not unique_hashes:
+            return {}
+        results = {}
+        for start in range(0, len(unique_hashes), MAX_OCR_REUSE_BATCH_HASHES):
+            batch = unique_hashes[start:start + MAX_OCR_REUSE_BATCH_HASHES]
             try:
-                import inspect
-                params = inspect.signature(self.extract).parameters
-            except (TypeError, ValueError):
-                params = {}
-            if "cancel_event" in params:
-                return self.extract(file_bytes, mime_type, cancel_event=cancel_event)
-        return self.extract(file_bytes, mime_type)
+                rows = json.loads(self.request(
+                    "/rest/v1/rpc/lookup_pdf_ocr_reuse_lease",
+                    payload={
+                        "p_job_id": job["job_id"],
+                        "p_attempt": job["attempt"],
+                        "p_lease_token": lease_token,
+                        "p_ocr_config_key": ocr_config_key,
+                        "p_ocr_input_sha256s": batch,
+                        "p_max_response_bytes": max_response_bytes,
+                    },
+                    max_bytes=max_response_bytes + 65536,
+                ))
+            except (ValueError, OSError):
+                continue
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                sha = row.get("ocr_input_sha256")
+                text = row.get("ocr_text")
+                is_empty = row.get("is_empty")
+                src_doc = row.get("source_document_id")
+                src_gen = row.get("source_artifact_generation")
+                if (
+                    not isinstance(sha, str)
+                    or not _SHA256_RE.match(sha)
+                    or not isinstance(text, str)
+                    or "\x00" in text
+                    or type(is_empty) is not bool
+                    or (is_empty and text != "")
+                    or (not is_empty and not text.strip())
+                ):
+                    continue
+                try:
+                    src_doc_str = str(UUID(str(src_doc)))
+                    src_gen_str = str(UUID(str(src_gen)))
+                except (ValueError, TypeError):
+                    continue
+                results[sha] = {
+                    "ocr_text": text,
+                    "is_empty": is_empty,
+                    "source_document_id": src_doc_str,
+                    "source_artifact_generation": src_gen_str,
+                }
+        return results
+
+    def lookup_embedding_reuse(
+        self,
+        job,
+        embedding_config_key,
+        passage_sha256s,
+        *,
+        max_response_bytes=MAX_EMBEDDING_REUSE_LOOKUP_BYTES,
+    ):
+        """Byte-bounded, lease-derived per-owner embedding reuse lookup with strict vector validation."""
+        lease_token = job.get("lease_token") if isinstance(job, dict) else None
+        if not lease_token or not embedding_config_key or not passage_sha256s:
+            return {}
+        unique_hashes = list(dict.fromkeys(h for h in passage_sha256s if isinstance(h, str) and _SHA256_RE.match(h)))
+        if not unique_hashes:
+            return {}
+        results = {}
+        for start in range(0, len(unique_hashes), MAX_EMBEDDING_REUSE_BATCH_HASHES):
+            batch = unique_hashes[start:start + MAX_EMBEDDING_REUSE_BATCH_HASHES]
+            try:
+                rows = json.loads(self.request(
+                    "/rest/v1/rpc/lookup_pdf_embedding_reuse_lease",
+                    payload={
+                        "p_job_id": job["job_id"],
+                        "p_attempt": job["attempt"],
+                        "p_lease_token": lease_token,
+                        "p_embedding_config_key": embedding_config_key,
+                        "p_passage_sha256s": batch,
+                        "p_max_response_bytes": max_response_bytes,
+                    },
+                    max_bytes=max_response_bytes + 65536,
+                ))
+            except (ValueError, OSError):
+                continue
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                sha = row.get("passage_sha256")
+                emb_json = row.get("embedding_json")
+                src_doc = row.get("source_document_id")
+                src_gen = row.get("source_artifact_generation")
+                if not isinstance(sha, str) or not _SHA256_RE.match(sha) or not isinstance(emb_json, str):
+                    continue
+                try:
+                    vec = validate_unit_embedding_384(json.loads(emb_json))
+                    src_doc_str = str(UUID(str(src_doc)))
+                    src_gen_str = str(UUID(str(src_gen)))
+                except (ValueError, TypeError):
+                    continue
+                results[sha] = {
+                    "embedding": vec,
+                    "source_document_id": src_doc_str,
+                    "source_artifact_generation": src_gen_str,
+                }
+        return results
+
+    def _compute_embeddings(self, passages, job, *, reuse_map=None):
+        """Compute embeddings, reusing validated cached vectors for hits and embedding only misses."""
+        if self.embedding_model is None:
+            return None, [], None
+        embedding_config_key = build_embedding_config_key()
+        hashes = [passage_text_sha256(p["passage"]) for p in passages]
+        embeddings = [None] * len(passages)
+        miss_indices = []
+        used_sources = {}
+
+        for idx, h in enumerate(hashes):
+            hit = reuse_map.get(h) if reuse_map else None
+            if hit is not None:
+                embeddings[idx] = hit["embedding"]
+                used_sources[(hit["source_document_id"], hit["source_artifact_generation"])] = True
+            else:
+                miss_indices.append(idx)
+
+        next_renewal = 0.0
+        for first in range(0, len(miss_indices), 16):
+            if job and time.monotonic() >= next_renewal:
+                self.renew_job(job)
+                next_renewal = time.monotonic() + 45
+            chunk_indices = miss_indices[first:first + 16]
+            chunk_texts = [passages[i]["passage"] for i in chunk_indices]
+            chunk_vecs = embed_text(self.embedding_model, chunk_texts, "passage: ")
+            for i, vec in zip(chunk_indices, chunk_vecs):
+                embeddings[i] = vec
+
+        reused_source_list = [
+            {"source_document_id": doc_id, "source_artifact_generation": gen}
+            for doc_id, gen in sorted(used_sources.keys())
+        ]
+        return embeddings, reused_source_list, embedding_config_key
+
+    def _publish_v2(
+        self,
+        job,
+        file_bytes,
+        passages,
+        pages,
+        embeddings,
+        *,
+        reused_sources,
+        ocr_config_key,
+        ocr_artifacts,
+        embedding_config_key,
+    ):
+        lease_token = job["lease_token"]
+        source_sha256 = sha256(file_bytes).hexdigest()
+        passages_bytes = len(json.dumps(passages, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+        embeddings_bytes = (
+            len(json.dumps(embeddings, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+            if embeddings is not None
+            else 0
+        )
+        if passages_bytes > MAX_STAGED_PASSAGES_BYTES or (passages_bytes + embeddings_bytes) > MAX_STAGED_BATCH_BYTES:
+            batches = batch_staged_payloads(
+                passages,
+                embeddings,
+                max_batch_bytes=MAX_STAGED_BATCH_BYTES,
+                max_passages_bytes=MAX_STAGED_PASSAGES_BYTES,
+            )
+            for batch_index, batch in enumerate(batches):
+                staged = json.loads(self.request(
+                    "/rest/v1/rpc/stage_pdf_index_batch_lease",
+                    payload={
+                        "p_job_id": job["job_id"],
+                        "p_attempt": job["attempt"],
+                        "p_lease_token": lease_token,
+                        "p_batch_index": batch_index,
+                        "p_passages": batch["passages"],
+                        "p_embeddings": batch["embeddings"],
+                    },
+                    max_payload=4_500_000,
+                ))
+                if staged is None:
+                    raise PdfLeaseLost("Lease no longer held")
+            return json.loads(self.request(
+                "/rest/v1/rpc/commit_staged_pdf_evidence_lease_v2",
+                payload={
+                    "p_job_id": job["job_id"],
+                    "p_attempt": job["attempt"],
+                    "p_lease_token": lease_token,
+                    "p_source_sha256": source_sha256,
+                    "p_pages": pages,
+                    "p_reused_sources": reused_sources,
+                    "p_ocr_config_key": ocr_config_key,
+                    "p_ocr_artifacts": ocr_artifacts,
+                    "p_embedding_config_key": embedding_config_key,
+                },
+                max_payload=6_000_000,
+            ))
+
+        return json.loads(self.request(
+            "/rest/v1/rpc/publish_pdf_evidence_lease_v2",
+            payload={
+                "p_job_id": job["job_id"],
+                "p_attempt": job["attempt"],
+                "p_lease_token": lease_token,
+                "p_passages": passages,
+                "p_embeddings": embeddings,
+                "p_source_sha256": source_sha256,
+                "p_pages": pages,
+                "p_reused_sources": reused_sources,
+                "p_ocr_config_key": ocr_config_key,
+                "p_ocr_artifacts": ocr_artifacts,
+                "p_embedding_config_key": embedding_config_key,
+            },
+            max_payload=10_000_000,
+        ))
+
+    def _index_document_with_reuse(self, document_id, source, file_bytes, job):
+        """Incremental OCR + embedding reuse with typed invalidation rejection and fresh fallback outside DB locks."""
+        for allow_reuse in (True, False):
+            if not allow_reuse:
+                # Re-verify lease before performing fresh extraction outside DB transaction.
+                self.renew_job(job)
+
+            ocr_reused_sources = {}
+            with _JobLeaseRenewer(self, job, interval_seconds=self.lease_renew_interval) as renewer:
+                extraction = None
+                if allow_reuse:
+                    probe = self._probe_ocr(file_bytes, source["mime_type"], renewer.cancel_event)
+                    if isinstance(probe, dict) and probe.get("mode") == "complete":
+                        extraction = probe
+                    elif isinstance(probe, dict) and probe.get("mode") == "needs_ocr":
+                        ocr_hashes = [p["ocr_input_sha256"] for p in probe["ocr_pages"]]
+                        ocr_hits = self.lookup_ocr_reuse(job, probe["ocr_config_key"], ocr_hashes)
+                        ocr_cache = {sha: entry["ocr_text"] for sha, entry in ocr_hits.items()}
+                        extraction = self._run_extract(
+                            file_bytes,
+                            source["mime_type"],
+                            renewer.cancel_event,
+                            include_ocr_artifacts=True,
+                            ocr_cache=ocr_cache or None,
+                        )
+                        for sha, entry in ocr_hits.items():
+                            ocr_reused_sources[(entry["source_document_id"], entry["source_artifact_generation"])] = True
+                if extraction is None:
+                    extraction = self._run_extract(
+                        file_bytes,
+                        source["mime_type"],
+                        renewer.cancel_event,
+                        include_ocr_artifacts=True,
+                        ocr_cache=None,
+                    )
+
+            if not isinstance(extraction, dict) or "pages" not in extraction:
+                raise ValueError("Token-fenced v2 lease publication requires page evidence manifest")
+
+            passages = extraction["passages"]
+            pages = extraction["pages"]
+            ocr_config_key = extraction.get("ocr_config_key")
+            ocr_artifacts = extraction.get("ocr_artifacts") or []
+            self.renew_job(job)
+
+            emb_reuse_map = None
+            if allow_reuse and self.embedding_model is not None:
+                emb_config_key = build_embedding_config_key()
+                passage_hashes = [passage_text_sha256(p["passage"]) for p in passages]
+                emb_reuse_map = self.lookup_embedding_reuse(job, emb_config_key, passage_hashes)
+
+            embeddings, emb_reused_sources, embedding_config_key = self._compute_embeddings(
+                passages,
+                job,
+                reuse_map=emb_reuse_map,
+            )
+
+            all_reused = {}
+            for pair in ocr_reused_sources:
+                all_reused[pair] = True
+            for item in emb_reused_sources:
+                all_reused[(item["source_document_id"], item["source_artifact_generation"])] = True
+            reused_sources_payload = [
+                {"source_document_id": doc_id, "source_artifact_generation": gen}
+                for doc_id, gen in sorted(all_reused.keys())
+            ]
+
+            result = self._publish_v2(
+                job,
+                file_bytes,
+                passages,
+                pages,
+                embeddings,
+                reused_sources=reused_sources_payload,
+                ocr_config_key=ocr_config_key if ocr_artifacts else None,
+                ocr_artifacts=ocr_artifacts,
+                embedding_config_key=embedding_config_key,
+            )
+            if not isinstance(result, dict):
+                raise RuntimeError("Invalid v2 publication response")
+            status = result.get("status")
+            if status == "published":
+                return result["indexed_count"]
+            if status in ("lease_lost", "ingestion_disabled"):
+                raise PdfLeaseLost(f"Lease no longer publishable ({status})")
+            if status == "reuse_invalidated":
+                log_worker_event(
+                    "pdf_reuse_invalidated",
+                    job_id=job["job_id"],
+                    document_id=job.get("document_id") or document_id,
+                    attempt=job["attempt"],
+                    invalidated_count=len(result.get("invalidated_source_ids") or []),
+                )
+                if allow_reuse:
+                    continue
+                raise RuntimeError("Unexpected reuse_invalidated after fresh extraction")
+            raise RuntimeError(f"Unexpected v2 publish status: {status}")
+
+        raise RuntimeError("Unreachable reuse fallback state")
 
     def index_document(self, document_id, job=None):
         source = json.loads(self.request("/rest/v1/rpc/get_document_index_source", payload={
@@ -617,6 +1053,8 @@ class SupabaseIndexer:
         )
         if job:
             self.renew_job(job)
+        if self.page_reuse_enabled and isinstance(job, dict) and job.get("lease_token"):
+            return self._index_document_with_reuse(document_id, source, file_bytes, job)
         with _JobLeaseRenewer(self, job, interval_seconds=self.lease_renew_interval) as renewer:
             extraction = self._run_extract(
                 file_bytes,
