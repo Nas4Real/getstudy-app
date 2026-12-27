@@ -6,7 +6,10 @@ import {
   todayDateInTimeZone,
   validateProposalInput,
 } from '@/lib/ai/account-proposals';
-import { requireAuthenticatedStudent } from '@/lib/ai/assistant-tools-auth';
+import {
+  enforceAssistantRateLimitAndGate,
+  requireAuthenticatedStudent,
+} from '@/lib/ai/assistant-tools-auth';
 import {
   NO_STORE_HEADERS,
   mapProposalRpcErrorStatus,
@@ -82,6 +85,9 @@ async function handlePost(request: Request, telemetry: ApiTelemetryContext) {
   try {
     const auth = await requireAuthenticatedStudent(signal);
     if ('response' in auth) return auth.response;
+
+    const gateBlock = await enforceAssistantRateLimitAndGate(auth.client, signal);
+    if (gateBlock) return gateBlock;
 
     let warnings: readonly string[] = [];
     let proposalInputCandidate: unknown = raw;

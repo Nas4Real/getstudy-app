@@ -2,7 +2,10 @@ import {
   AccountProposalError,
   validateProposalConfirmInput,
 } from '@/lib/ai/account-proposals';
-import { requireAuthenticatedStudent } from '@/lib/ai/assistant-tools-auth';
+import {
+  enforceAssistantRateLimitAndGate,
+  requireAuthenticatedStudent,
+} from '@/lib/ai/assistant-tools-auth';
 import {
   NO_STORE_HEADERS,
   UUID_PARAM_RE,
@@ -47,6 +50,9 @@ export async function POST(
   try {
     const auth = await requireAuthenticatedStudent(signal);
     if ('response' in auth) return auth.response;
+
+    const gateErr = await enforceAssistantRateLimitAndGate(auth.client, signal, { skipRateLimit: true });
+    if (gateErr) return gateErr;
 
     const { data, error } = await auth.client.rpc('confirm_ai_action_proposal', {
       p_proposal_id: proposalId,

@@ -1,4 +1,7 @@
-import { requireAuthenticatedStudent } from '@/lib/ai/assistant-tools-auth';
+import {
+  enforceAssistantRateLimitAndGate,
+  requireAuthenticatedStudent,
+} from '@/lib/ai/assistant-tools-auth';
 import {
   NO_STORE_HEADERS,
   mapProposalRpcErrorStatus,
@@ -93,6 +96,12 @@ async function handlePost(request: Request, telemetry: ApiTelemetryContext) {
     // Toggle global memory pause/resume
     if (raw.action === 'set_enabled') {
       if (typeof raw.enabled !== 'boolean') return toolProblem('invalid_request', 400);
+      // Privacy opt-out (enabled === false) MUST remain operational during emergency shutdown;
+      // re-enabling AI memory honors global_ai_disabled / account_ai_paused (Q12).
+      if (raw.enabled === true) {
+        const gateBlock = await enforceAssistantRateLimitAndGate(auth.client, signal, { skipRateLimit: true });
+        if (gateBlock) return gateBlock;
+      }
       const { data, error } = await rpcClient.rpc('set_student_memory_enabled', {
         p_enabled: raw.enabled,
       });
@@ -116,6 +125,9 @@ async function handlePost(request: Request, telemetry: ApiTelemetryContext) {
         { headers: NO_STORE_HEADERS },
       );
     }
+
+    const gateBlock = await enforceAssistantRateLimitAndGate(auth.client, signal, { skipRateLimit: true });
+    if (gateBlock) return gateBlock;
 
     // Save a subject-scoped or habit learning memory chip
     const prefKey = typeof raw.prefKey === 'string' ? raw.prefKey.trim() : '';

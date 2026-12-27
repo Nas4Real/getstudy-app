@@ -1,4 +1,7 @@
-import { requireAuthenticatedStudent } from '@/lib/ai/assistant-tools-auth';
+import {
+  enforceAssistantRateLimitAndGate,
+  requireAuthenticatedStudent,
+} from '@/lib/ai/assistant-tools-auth';
 import {
   NO_STORE_HEADERS,
   mapProposalRpcErrorStatus,
@@ -100,6 +103,9 @@ async function handlePost(request: Request, telemetry: ApiTelemetryContext) {
     const auth = await requireAuthenticatedStudent(signal);
     if ('response' in auth) return auth.response;
 
+    const gateErr = await enforceAssistantRateLimitAndGate(auth.client, signal, { skipRateLimit: true });
+    if (gateErr) return gateErr;
+
     const { data: prefData, error: prefErr } = await auth.client.rpc('get_ai_tutor_preferences');
     if (prefErr) return toolProblem('temporarily_unavailable', 503);
     if (prefData === null) return toolProblem('sign_in_required', 401);
@@ -177,6 +183,9 @@ async function handlePut(request: Request, telemetry: ApiTelemetryContext) {
   try {
     const auth = await requireAuthenticatedStudent(signal);
     if ('response' in auth) return auth.response;
+
+    const gateErr = await enforceAssistantRateLimitAndGate(auth.client, signal, { skipRateLimit: true });
+    if (gateErr) return gateErr;
 
     if (isProfileV2) {
       let profileV2;

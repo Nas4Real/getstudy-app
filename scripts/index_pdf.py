@@ -43,46 +43,18 @@ EMBED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def normalize_image_orientation_upright(image_bytes):
-    """Normalizes EXIF-rotated student photos to canonical upright PNG bytes prior to digest binding (T6.1/C02)."""
+def normalize_image_orientation_upright(image_bytes, *, sandbox=None):
+    """Refuses host-supervisor in-process Pillow decoding of untrusted student images (X-c4340a3ec9 / I14).
+    Orientation normalization lives strictly inside the isolated parser container (`scripts/extract_document.py`)."""
+    if sandbox is None:
+        raise RuntimeError(
+            "host_in_process_image_decode_forbidden: run normalize_image_orientation_upright inside the isolated parser container"
+        )
     if not isinstance(image_bytes, (bytes, bytearray)) or len(image_bytes) == 0:
         raise ValueError("image_bytes must be non-empty bytes")
     if len(image_bytes) > MAX_FILE_BYTES:
         raise ValueError("image_bytes exceeds MAX_FILE_BYTES")
-    try:
-        from PIL import Image, ImageOps
-    except ImportError as exc:
-        raise RuntimeError("Pillow is required for upright orientation normalization") from exc
-
-    with Image.open(io.BytesIO(image_bytes), formats=["JPEG", "PNG", "WEBP"]) as img:
-        if img.width * img.height > MAX_IMAGE_PIXELS:
-            raise ValueError(f"image exceeds {MAX_IMAGE_PIXELS}-pixel decompression safety limit")
-        exif = img.getexif()
-        original_orientation = int(exif.get(274, 1)) if exif else 1
-        upright = ImageOps.exif_transpose(img)
-        if upright.width * upright.height > MAX_IMAGE_PIXELS:
-            raise ValueError(f"image exceeds {MAX_IMAGE_PIXELS}-pixel decompression safety limit")
-        if upright.mode in ("RGBA", "LA") or (upright.mode == "P" and "transparency" in upright.info):
-            rgba = upright.convert("RGBA")
-            canvas = Image.new("RGBA", rgba.size, "white")
-            canvas.alpha_composite(rgba)
-            upright = canvas.convert("RGB")
-        elif upright.mode not in ("RGB", "L"):
-            upright = upright.convert("RGB")
-        buf = io.BytesIO()
-        upright.save(buf, format="PNG", optimize=False)
-        out_bytes = buf.getvalue()
-        width, height = upright.size
-
-    return {
-        "bytes": out_bytes,
-        "sha256": sha256(out_bytes).hexdigest(),
-        "width": int(width),
-        "height": int(height),
-        "original_orientation": original_orientation,
-        "orientation_normalized": original_orientation != 1,
-        "coordinate_system": "top_left_rotated_normalized",
-    }
+    return sandbox(bytes(image_bytes))
 
 
 def validate_signed_storage_url(url, allowed_origin):
@@ -752,7 +724,25 @@ class SupabaseIndexer:
         return json.loads(self.request("/rest/v1/rpc/replace_document_pdf_passages_with_embeddings",
                                        payload=payload, max_payload=10_000_000))
 
+    def is_ingestion_enabled(self):
+        try:
+            raw = self.request("/rest/v1/rpc/is_pdf_ingestion_enabled", payload={})
+            return json.loads(raw) is True
+        except SupabaseHttpError as exc:
+            if exc.code == 404:
+                # Backward-compatible fallback before Stage 2 migration is applied.
+                return True
+            raise
+
     def claim_next_job(self, worker_id=None):
+        if not self.is_ingestion_enabled():
+            log_worker_event(
+                "worker_ingestion_paused",
+                worker_id=worker_id,
+                outcome="skipped",
+                error_code="ingestion_disabled",
+            )
+            return None
         try:
             payload = {"p_worker_id": worker_id} if worker_id else {}
             jobs = json.loads(self.request("/rest/v1/rpc/claim_pdf_index_job_v3", payload=payload))
