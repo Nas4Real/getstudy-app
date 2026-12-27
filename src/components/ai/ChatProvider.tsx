@@ -6,6 +6,7 @@ import type {
   Citation,
   InlineActionProposal,
   PracticeDrillQuestion,
+  ProactiveCoachOffer,
   SuggestedMemoryChip,
   WorkspaceSnapshotItem,
 } from '@/lib/workspace/assistant';
@@ -47,6 +48,7 @@ export type Message = {
   actionProposals?: InlineActionProposal[];
   proposalWarnings?: string[];
   followUpPrompt?: string;
+  proactiveOffer?: ProactiveCoachOffer | null;
   practiceDrill?: InlinePracticeDrillData;
   activeSkill?: string;
   detectedLanguage?: 'fr' | 'en' | 'ar';

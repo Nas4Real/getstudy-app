@@ -308,17 +308,39 @@ export function routeStudentChatIntent(
   }
 
   // Core workspace writes/proposals: require both an action verb AND a workspace entity,
-  // OR a natural declarative scheduling statement ("I have an exam tomorrow at 8am..."),
-  // while explicitly excluding pedagogical phrases and read-only questions.
+  // OR a natural declarative scheduling statement:
+  // - obligations ("I need to finish...", "Je dois finir...") and dated tasks/assignments stay workspace_action;
+  // - declarative calendar/exam mentions require an explicit clock time so vague mentions
+  //   like "J'ai un DS de maths vendredi" flow to Proactive Study Coach instead of failing draft!
+  const hasExplicitClockCue =
+    /(?:\bat\s+\d{1,2}(?::\d{2}|\s*(?:am|pm))?|\b\d{1,2}\s*(?:am|pm|h\d{0,2}|:\d{2}))/i.test(folded) ||
+    /(?:à\s+\d{1,2}(?::\d{2}|h\d{0,2})?|الساعة\s*\d{1,2})/iu.test(trimmed);
+
+  const isCalendarOrExamObject =
+    /\b(?:exam|examen|ds|midterm|partiel|controle|session|seance|creneau|class|cours|devoir\s+surveille)\b|امتحان|حصة|جلسة|فرض/iu.test(
+      folded,
+    ) || /امتحان|حصة|جلسة|فرض/u.test(trimmed);
+
+  const isTaskOrAssignmentObject =
+    /\b(?:task|tasks|todo|to-do|assignment|homework|deadline|tache|taches|devoir|devoirs)\b|مهمة|واجب/iu.test(
+      folded,
+    ) || /مهمة|واجب/u.test(trimmed);
+
+  const hasDeclarativeDateOrTime =
+    DECLARATIVE_SCHEDULE_TIME_LATIN_RE.test(folded) || DECLARATIVE_SCHEDULE_TIME_AR_RE.test(trimmed);
+  const hasDeclarativeLead =
+    DECLARATIVE_SCHEDULE_LEAD_LATIN_RE.test(folded) || DECLARATIVE_SCHEDULE_LEAD_AR_RE.test(trimmed);
+
   const isDeclarativeScheduleStatement =
     !trimmed.endsWith('?') &&
     !trimmed.endsWith('؟') &&
     !INTERROGATIVE_LEAD_LATIN_RE.test(folded) &&
     !INTERROGATIVE_LEAD_AR_RE.test(trimmed) &&
-    (DECLARATIVE_SCHEDULE_TIME_LATIN_RE.test(folded) || DECLARATIVE_SCHEDULE_TIME_AR_RE.test(trimmed)) &&
-    (((DECLARATIVE_SCHEDULE_LEAD_LATIN_RE.test(folded) || DECLARATIVE_SCHEDULE_LEAD_AR_RE.test(trimmed)) &&
-      (WORKSPACE_ACTION_OBJECT_RE.test(folded) || WORKSPACE_ACTION_OBJECT_RE.test(trimmed))) ||
-      DECLARATIVE_OBLIGATION_LATIN_RE.test(folded));
+    hasDeclarativeDateOrTime &&
+    (DECLARATIVE_OBLIGATION_LATIN_RE.test(folded) ||
+      (hasDeclarativeLead &&
+        ((isCalendarOrExamObject && hasExplicitClockCue) ||
+          (!isCalendarOrExamObject && isTaskOrAssignmentObject))));
 
   if (
     !isPedagogicalFalseAction &&

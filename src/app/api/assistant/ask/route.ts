@@ -25,6 +25,8 @@ import {
   tryDraftChatActionProposal,
 } from '@/lib/ai/workspace-context';
 import { runChatStudyWorkflow } from '@/lib/ai/chat-study-workflows';
+import { runProactiveStudyCoach } from '@/lib/ai/proactive-coach-adapter';
+import { classifyProactiveSituation } from '@/lib/ai/proactive-study-coach';
 import {
   detectStudentContextFromChat,
   detectStudentContextFromWorkspace,
@@ -567,6 +569,46 @@ export async function POST(request: Request) {
             { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
           );
         }
+        // If prompt was a casual exam mention or coaching moment that missed strict workspace_action
+        // fields, let the Proactive Study Coach respond instead of a generic error hint.
+        const fallbackCoachClass = classifyProactiveSituation(input.question);
+        if (fallbackCoachClass.matched || fallbackCoachClass.chatOnly) {
+          const clientTz = input.timeZone?.trim() || '';
+          const resolvedTz =
+            clientTz && isValidIanaTimeZone(clientTz)
+              ? clientTz
+              : await (async () => {
+                  const { data: profileData } = await client
+                    .from('profiles')
+                    .select('time_zone')
+                    .eq('id', data.user.id)
+                    .maybeSingle();
+                  const pTz = typeof profileData?.time_zone === 'string' ? profileData.time_zone.trim() : '';
+                  return pTz && isValidIanaTimeZone(pTz) ? pTz : 'UTC';
+                })();
+          const coachResult = await runProactiveStudyCoach({
+            client,
+            userId: data.user.id,
+            sessionId: session.sessionId,
+            jwtAal: session.aal,
+            question: input.question,
+            timeZone: resolvedTz,
+            activeDocumentId: input.documentId ?? null,
+            requestId,
+          });
+          if (coachResult) {
+            await persistLearnerSignalIfAny(null);
+            emitEarlyAskOk('ask_proactive_coach', 'proactive_coach');
+            return Response.json(
+              {
+                ...coachResult,
+                ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+                ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+              },
+              { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+            );
+          }
+        }
         // Prompt sounded like an action but missed required fields: give a concise localized hint.
         const clarifyReply =
           detectedLanguage === 'fr'
@@ -583,6 +625,48 @@ export async function POST(request: Request) {
           },
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
         );
+      }
+
+      // Deterministic Proactive Contextual Study Coach (0 LLM calls, 0 DB calls when not matched).
+      if (route.intent === 'course_tutor') {
+        const coachClass = classifyProactiveSituation(input.question);
+        if (coachClass.matched || coachClass.chatOnly) {
+          const clientTz = input.timeZone?.trim() || '';
+          const resolvedTz =
+            clientTz && isValidIanaTimeZone(clientTz)
+              ? clientTz
+              : await (async () => {
+                  const { data: profileData } = await client
+                    .from('profiles')
+                    .select('time_zone')
+                    .eq('id', data.user.id)
+                    .maybeSingle();
+                  const pTz = typeof profileData?.time_zone === 'string' ? profileData.time_zone.trim() : '';
+                  return pTz && isValidIanaTimeZone(pTz) ? pTz : 'UTC';
+                })();
+          const coachResult = await runProactiveStudyCoach({
+            client,
+            userId: data.user.id,
+            sessionId: session.sessionId,
+            jwtAal: session.aal,
+            question: input.question,
+            timeZone: resolvedTz,
+            activeDocumentId: input.documentId ?? null,
+            requestId,
+          });
+          if (coachResult) {
+            await persistLearnerSignalIfAny(null);
+            emitEarlyAskOk('ask_proactive_coach', 'proactive_coach');
+            return Response.json(
+              {
+                ...coachResult,
+                ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+                ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+              },
+              { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+            );
+          }
+        }
       }
     } else if (input.generate === true && !input.documentId && !input.chapterId && !input.documentName) {
       // Legacy explicit generate=true greeting fast-path.

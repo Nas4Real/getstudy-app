@@ -10,7 +10,12 @@ type AuthenticatedUser = NonNullable<
 
 export type AuthenticatedStudentResult =
   | { readonly response: Response }
-  | { readonly client: ServerSupabaseClient; readonly user: AuthenticatedUser };
+  | {
+      readonly client: ServerSupabaseClient;
+      readonly user: AuthenticatedUser;
+      readonly aal: 'aal1' | 'aal2';
+      readonly sessionId: string | null;
+    };
 
 export async function requireAuthenticatedStudent(
   signal: AbortSignal,
@@ -29,7 +34,7 @@ export async function requireAuthenticatedStudent(
     }
     return { response: toolProblem('sign_in_required', 401) };
   }
-  return { client, user: session.user };
+  return { client, user: session.user, aal: session.aal, sessionId: session.sessionId };
 }
 
 type DynamicRpcClient = {

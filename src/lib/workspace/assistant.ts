@@ -19,7 +19,9 @@ import {
   type PassageContinuation,
 } from '../ai/corrective-retrieval.ts';
 import type { AskGenerationResult } from '../ai/tutor-types.ts';
+import type { ProactiveCoachOffer } from '../ai/proactive-study-coach.ts';
 import { ASK_WIRE_LIMITS } from '../ai/ask-client-contract.ts';
+export type { ProactiveCoachOffer };
 
 type Client = SupabaseClient<Database>;
 type Passage = Database['public']['Functions']['search_chapter_document_passages']['Returns'][number];
@@ -112,6 +114,7 @@ export type AskResult =
       status: 'chat';
       reply: string;
       detectedLanguage?: 'fr' | 'en' | 'ar';
+      proactiveOffer?: ProactiveCoachOffer | null;
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
     }

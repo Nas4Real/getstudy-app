@@ -20,6 +20,7 @@ const PRUNE_TARGETS = [
   'index_job_metrics',
   'staged_pdf_batches',
   'ai_action_proposals',
+  'proactive_coach_offers',
 ] as const;
 
 type PruneTarget = (typeof PRUNE_TARGETS)[number];
@@ -45,8 +46,8 @@ interface StepResult {
 
 /**
  * Scheduled daily 30-day PII & telemetry retention cron (invoked via Vercel Cron HTTP GET).
- * Uses persisted round-robin cursor across 7 closed tables with a 45s wall budget and 12s
- * remaining-time guard so tables #5-#7 can never starve (H23 / Fault #10).
+ * Uses persisted round-robin cursor across 8 closed tables with a 45s wall budget and 12s
+ * remaining-time guard so tables #5-#8 can never starve (H23 / Fault #10).
  * Fails closed with 404 whenever CRON_SECRET is unset (<16 chars) or mismatched.
  */
 export async function GET(request: Request) {
@@ -91,6 +92,7 @@ export async function GET(request: Request) {
       index_job_metrics: 0,
       staged_pdf_batches: 0,
       ai_action_proposals: 0,
+      proactive_coach_offers: 0,
     };
     const busyTables: PruneTarget[] = [];
     const remainingWork = new Set<PruneTarget>(PRUNE_TARGETS);
@@ -193,6 +195,7 @@ export async function GET(request: Request) {
         prunedJobMetrics: deletedByTable.index_job_metrics,
         prunedStagedBatches: deletedByTable.staged_pdf_batches,
         expiredProposals: deletedByTable.ai_action_proposals,
+        prunedProactiveOffers: deletedByTable.proactive_coach_offers,
         totalDeleted,
       },
       { status: 200, headers: NO_STORE_HEADERS },

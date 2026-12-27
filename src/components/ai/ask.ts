@@ -39,6 +39,7 @@ export type AskReplyPatch = Pick<
   | 'actionProposals'
   | 'proposalWarnings'
   | 'followUpPrompt'
+  | 'proactiveOffer'
   | 'practiceDrill'
   | 'activeSkill'
   | 'detectedLanguage'
@@ -77,6 +78,7 @@ export async function ask(
   if (result.status === 'chat') {
     return {
       text: result.reply,
+      proactiveOffer: result.proactiveOffer ?? null,
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
