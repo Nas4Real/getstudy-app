@@ -13,7 +13,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(18);
+select plan(24);
 
 -- 1. Zero unintended SQL overloads on course_ai.settle_attempt and course_ai.reserve_attempt (A2)
 select is(
@@ -220,6 +220,47 @@ select is(
   (public.course_ai_admin_upsert_endpoint('ep-tee','openrouter','openai/gpt-4.1-mini:tee','text','routine_tutor','eu','zdr_0d',true,100,200,10,1000,2,'draft',now()+interval '30 days',true,'tee probe'))->>'error',
   'validation_failed',
   'admin_upsert_endpoint rejects :tee slug at DB layer (#30)'
+);
+
+-- 7. O-009 & sibling SECURITY DEFINER RPCs enforce verified MFA -> aal2
+reset role;
+insert into public.calendar_events (id, owner_id, subject_id, title, kind, starts_at, ends_at, time_zone) values
+  ('fd000000-0000-4000-8000-000000000099', 'fa000000-0000-4000-8000-000000000001', 'fd000000-0000-4000-8000-000000000001', 'Exam Session', 'exam', now() + interval '4 hours', now() + interval '6 hours', 'UTC');
+
+set local role authenticated;
+-- Student A has verified MFA factor -> aal1 MUST be blocked on ALL SECURITY DEFINER RPCs
+set local request.jwt.claims = '{"sub":"fa000000-0000-4000-8000-000000000001","session_id":"fb000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}';
+select is(assistant_internal.live_actor(), null, 'assistant_internal.live_actor denies aal1 session when MFA is enrolled (O-009)');
+select throws_ok(
+  $$select public.consume_assistant_query()$$,
+  '42501',
+  null,
+  'public.consume_assistant_query denies pre-MFA aal1 session (O-009)'
+);
+select is(
+  public.get_assistant_index_status('fe000000-0000-4000-8000-000000000001'),
+  'not_found',
+  'public.get_assistant_index_status returns not_found for pre-MFA aal1 session (O-009)'
+);
+select throws_ok(
+  $$select public.save_session_notes('fd000000-0000-4000-8000-000000000099', array['Bypass note'], 0)$$,
+  '42501',
+  null,
+  'public.save_session_notes denies pre-MFA aal1 session'
+);
+select throws_ok(
+  $$select public.refresh_notifications()$$,
+  '42501',
+  null,
+  'public.refresh_notifications denies pre-MFA aal1 session'
+);
+
+-- Student A with aal2 succeeds on save_session_notes & assistant_internal.live_actor
+set local request.jwt.claims = '{"sub":"fa000000-0000-4000-8000-000000000001","session_id":"fb000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal2"}';
+select is(
+  (public.save_session_notes('fd000000-0000-4000-8000-000000000099', array['Verified note'], 0))->>'status',
+  'saved',
+  'public.save_session_notes succeeds for verified aal2 session'
 );
 
 select * from finish();

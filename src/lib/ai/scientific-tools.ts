@@ -186,9 +186,12 @@ export function reapOrphanScientificSandboxContainers(
       inspector.stdout?.on('data', (c: Buffer) => inspOut.push(c));
       inspector.on('error', () => {});
       inspector.on('close', (inspCode) => {
-        if (inspCode !== 0) return;
+        // Note (SEC-V2-OPT1-01): `docker inspect ...ids` returns exit code 1 if one sibling
+        // auto-removed (`--rm`) mid-call while still emitting valid lines for the remaining IDs.
+        const raw = Buffer.concat(inspOut).toString('utf8');
+        if (inspCode !== 0 && !raw.trim()) return;
         const stale = selectStaleOrphanContainerIds(
-          Buffer.concat(inspOut).toString('utf8'),
+          raw,
           Date.now(),
           maxAgeMs,
         );
