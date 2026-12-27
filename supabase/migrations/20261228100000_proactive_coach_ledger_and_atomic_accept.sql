@@ -342,7 +342,7 @@ revoke all on function course_ai._check_proactive_governor_locked(uuid, text, bo
 -- 4. Server-only issuance & navigation claim RPCs (service_role ONLY)
 -- ============================================================================
 
-create or replace function public.course_ai_issue_proactive_offer(
+create or replace function course_ai.issue_proactive_offer(
   p_owner_id uuid,
   p_session_id uuid,
   p_jwt_aal text,
@@ -763,6 +763,44 @@ begin
 end;
 $$;
 
+revoke all on function course_ai.issue_proactive_offer(
+  uuid, uuid, text, text, text, text, jsonb, uuid, uuid
+) from public, anon, authenticated, service_role;
+grant execute on function course_ai.issue_proactive_offer(
+  uuid, uuid, text, text, text, text, jsonb, uuid, uuid
+) to service_role;
+
+create or replace function public.course_ai_issue_proactive_offer(
+  p_owner_id uuid,
+  p_session_id uuid,
+  p_jwt_aal text,
+  p_situation_kind text,
+  p_coach_action_kind text,
+  p_summary text,
+  p_payload jsonb,
+  p_attach_document_id uuid default null,
+  p_replaces_offer_id uuid default null
+) returns jsonb
+language sql
+volatile
+security invoker
+set search_path = ''
+set lock_timeout = '1500ms'
+set statement_timeout = '5000ms'
+as $$
+  select course_ai.issue_proactive_offer(
+    p_owner_id,
+    p_session_id,
+    p_jwt_aal,
+    p_situation_kind,
+    p_coach_action_kind,
+    p_summary,
+    p_payload,
+    p_attach_document_id,
+    p_replaces_offer_id
+  );
+$$;
+
 revoke all on function public.course_ai_issue_proactive_offer(
   uuid, uuid, text, text, text, text, jsonb, uuid, uuid
 ) from public, anon, authenticated, service_role;
@@ -770,7 +808,7 @@ grant execute on function public.course_ai_issue_proactive_offer(
   uuid, uuid, text, text, text, text, jsonb, uuid, uuid
 ) to service_role;
 
-create or replace function public.course_ai_claim_navigation_offer(
+create or replace function course_ai.claim_navigation_offer(
   p_owner_id uuid,
   p_session_id uuid,
   p_jwt_aal text,
@@ -841,6 +879,32 @@ begin
     'navigationId', v_nav_id
   );
 end;
+$$;
+
+revoke all on function course_ai.claim_navigation_offer(uuid, uuid, text, text)
+  from public, anon, authenticated, service_role;
+grant execute on function course_ai.claim_navigation_offer(uuid, uuid, text, text)
+  to service_role;
+
+create or replace function public.course_ai_claim_navigation_offer(
+  p_owner_id uuid,
+  p_session_id uuid,
+  p_jwt_aal text,
+  p_situation_kind text
+) returns jsonb
+language sql
+volatile
+security invoker
+set search_path = ''
+set lock_timeout = '1500ms'
+set statement_timeout = '5000ms'
+as $$
+  select course_ai.claim_navigation_offer(
+    p_owner_id,
+    p_session_id,
+    p_jwt_aal,
+    p_situation_kind
+  );
 $$;
 
 revoke all on function public.course_ai_claim_navigation_offer(uuid, uuid, text, text)

@@ -59,6 +59,7 @@ async function workspace(t, allowSearch = false, allowTools = false) {
       allowTools && url.origin === app && (
         url.pathname === '/api/assistant/preferences' ||
         url.pathname === '/api/assistant/memory' ||
+        url.pathname === '/api/assistant/proactive/preferences' ||
         url.pathname === '/api/assistant/proposals' ||
         /^\/api\/assistant\/proposals\/[0-9a-f-]+\/(?:confirm|cancel)$/i.test(url.pathname)
       );
