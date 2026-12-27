@@ -904,6 +904,13 @@ export type Database = {
         Args: { p_limit?: number; p_offset?: number; p_search?: string }
         Returns: Json
       }
+      accept_proactive_coach_offer: {
+        Args: {
+          p_include_attachment?: boolean
+          p_offer_id: string
+        }
+        Returns: Json
+      }
       admin_revoke_user_sessions: {
         Args: {
           p_reason?: string
@@ -1246,6 +1253,15 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_claim_navigation_offer: {
+        Args: {
+          p_jwt_aal: string
+          p_owner_id: string
+          p_session_id: string
+          p_situation_kind: string
+        }
+        Returns: Json
+      }
       course_ai_export: {
         Args: { p_document: string; p_source: string }
         Returns: Json
@@ -1272,6 +1288,20 @@ export type Database = {
           p_environment?: string
           p_period_key?: string
           p_user_id?: string
+        }
+        Returns: Json
+      }
+      course_ai_issue_proactive_offer: {
+        Args: {
+          p_attach_document_id?: string | null
+          p_coach_action_kind: string
+          p_jwt_aal: string
+          p_owner_id: string
+          p_payload: Json
+          p_replaces_offer_id?: string | null
+          p_session_id: string
+          p_situation_kind: string
+          p_summary: string
         }
         Returns: Json
       }
@@ -1421,6 +1451,14 @@ export type Database = {
         Returns: Json
       }
       disable_ai_memory_privacy: { Args: never; Returns: Json }
+      dismiss_proactive_coach_offer: {
+        Args: {
+          p_disable_all?: boolean
+          p_navigation_id?: string | null
+          p_offer_id?: string | null
+        }
+        Returns: Json
+      }
       discover_assistant_documents: {
         Args: {
           p_boost_all_terms?: boolean
@@ -1577,6 +1615,7 @@ export type Database = {
       get_flashcard_deck_summary: { Args: { p_today: string }; Returns: Json }
       get_notification_counts: { Args: never; Returns: Json }
       get_pdf_index_health: { Args: never; Returns: Json }
+      get_proactive_coach_preferences: { Args: never; Returns: Json }
       get_prune_telemetry_cursor: { Args: never; Returns: number }
       get_subject_progress: {
         Args: never
@@ -2213,6 +2252,10 @@ export type Database = {
         }[]
       }
       session_assurance_valid: { Args: never; Returns: boolean }
+      set_proactive_coach_enabled: {
+        Args: { p_enabled: boolean }
+        Returns: Json
+      }
       set_student_memory_enabled: {
         Args: { p_enabled: boolean }
         Returns: Json

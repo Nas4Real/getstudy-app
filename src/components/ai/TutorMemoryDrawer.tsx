@@ -85,6 +85,8 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [togglingPause, setTogglingPause] = useState(false);
+  const [proactiveEnabled, setProactiveEnabled] = useState(true);
+  const [togglingProactive, setTogglingProactive] = useState(false);
   const [newNoteText, setNewNoteText] = useState('');
   const [newNoteSubjectId, setNewNoteSubjectId] = useState('');
   const [addingNote, setAddingNote] = useState(false);
@@ -96,8 +98,9 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
     Promise.all([
       fetch('/api/assistant/preferences', { method: 'GET', cache: 'no-store', signal: controller.signal }),
       fetch('/api/assistant/memory', { method: 'GET', cache: 'no-store', signal: controller.signal }),
+      fetch('/api/assistant/proactive/preferences', { method: 'GET', cache: 'no-store', signal: controller.signal }),
     ])
-      .then(async ([prefRes, memRes]) => {
+      .then(async ([prefRes, memRes, proactiveRes]) => {
         if (!prefRes.ok) throw new Error('Could not load saved memory.');
         const prefJson = (await prefRes.json()) as {
           preferences?: Partial<ProfileState>;
@@ -105,6 +108,10 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
         const memJson = memRes.ok
           ? ((await memRes.json()) as { memoryEnabled?: boolean; items?: ScopedMemoryItem[] })
           : { memoryEnabled: true, items: [] };
+        const proactiveJson = proactiveRes.ok
+          ? ((await proactiveRes.json()) as { preferences?: { enabled?: boolean } })
+          : { preferences: { enabled: true } };
+        setProactiveEnabled(proactiveJson.preferences?.enabled !== false);
         const p = prefJson.preferences ?? {};
         setProfile({
           academicLevel: p.academicLevel ?? DEFAULT_PROFILE.academicLevel,
@@ -298,6 +305,30 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
     }
   }
 
+  async function handleToggleProactiveSuggestions() {
+    if (togglingProactive) return;
+    const nextEnabled = !proactiveEnabled;
+    setTogglingProactive(true);
+    setError('');
+    try {
+      const res = await fetch('/api/assistant/proactive/preferences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      if (!res.ok) {
+        throw new Error('Could not update proactive suggestions setting.');
+      }
+      setProactiveEnabled(nextEnabled);
+      notify(nextEnabled ? 'Proactive study suggestions enabled.' : 'Proactive study suggestions paused.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update proactive suggestions setting.');
+    } finally {
+      setTogglingProactive(false);
+    }
+  }
+
   async function handleClearAll() {
     setClearing(true);
     setError('');
@@ -441,6 +472,33 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
                         </button>
                       </div>
                     )}
+                  </div>
+                </section>
+
+                {/* Section 1b: Proactive Study Suggestions Toggle */}
+                <section className="space-y-3 pt-3 border-t border-white/[0.08]">
+                  <div className="rounded-2xl border border-white/[0.12] bg-black p-4 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <h3 className="text-[15px] font-bold text-white">Proactive study suggestions</h3>
+                      <p className="text-[13.5px] text-zinc-300 mt-0.5 leading-snug">
+                        Quietly suggest study slots, checklist steps, or flashcards when helpful.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={proactiveEnabled}
+                      disabled={togglingProactive}
+                      data-testid="toggle-proactive-suggestions"
+                      onClick={() => void handleToggleProactiveSuggestions()}
+                      className={`min-h-[40px] px-4 rounded-xl font-bold text-[13.5px] shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
+                        proactiveEnabled
+                          ? 'bg-white text-black hover:bg-zinc-200'
+                          : 'bg-white/[0.08] text-zinc-200 border border-white/[0.14] hover:bg-white/[0.14]'
+                      } ${FOCUS_RING}`}
+                    >
+                      {togglingProactive ? 'Saving…' : proactiveEnabled ? 'On' : 'Off'}
+                    </button>
                   </div>
                 </section>
 

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://getstudy.app/contracts/assistant-ask.schema.json",
   "title": "GetStudy Assistant Ask HTTP Contract (v1.2)",
-  "description": "Wire contract for POST /api/assistant/ask (same-origin Cookie session, max body 16384 bytes, total history text across turns <= 1600 chars).",
+  "description": "Wire contract for POST /api/assistant/ask (same-origin Cookie session, max body 16384 bytes, total history text across turns <= 1600 chars; additive optional response field proactiveOffer for server-issued Proactive Study Coach suggestions).",
   "type": "object",
   "properties": {
     "request": {

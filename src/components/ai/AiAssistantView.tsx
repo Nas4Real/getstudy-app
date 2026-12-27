@@ -48,6 +48,7 @@ import { AiChatComposer, type AiChatComposerHandle } from './AiChatComposer';
 import { ask, openCitation } from './ask';
 import { InlineProposalGroup, type ProposalOutcome } from './InlineProposalGroup';
 import { InlinePracticeDrill } from './InlinePracticeDrill';
+import { ProactiveOfferCard } from './ProactiveOfferCard';
 import {
   formatDueDateShort,
   formatProposalConfirmError,
@@ -1254,6 +1255,28 @@ export function AiAssistantView() {
                               proposalErrorById={proposalErrorById}
                               onDecision={(prop, decision) => void handleInlineProposalDecision(prop, decision)}
                               onBatchDecision={(key, list, decision) => void handleBatchProposalDecision(key, list, decision)}
+                            />
+                          )}
+
+                          {msg.proactiveOffer && (
+                            <ProactiveOfferCard
+                              offer={msg.proactiveOffer}
+                              onWorkspaceMutated={(actionKind) => {
+                                if (actionKind === 'create_session' || actionKind === 'create_exam') {
+                                  invalidateCache(['calendar:', 'dashboard:']);
+                                  refreshReminders();
+                                } else if (
+                                  actionKind === 'add_task_subtasks' ||
+                                  actionKind === 'create_task_with_subtasks'
+                                ) {
+                                  invalidateCache(['tasks:', 'dashboard:']);
+                                  refreshReminders();
+                                } else if (actionKind === 'create_subject') {
+                                  invalidateCache(['dashboard:']);
+                                  refreshSubjects();
+                                }
+                              }}
+                              onNotify={(message, kind) => notify(message, kind === 'error' ? 'error' : undefined)}
                             />
                           )}
 
