@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GetStudy AI Assistant — Complete Architecture, Pre-Prompts, Models &amp; Budgets</title>
+  <!-- Self-contained rendering: system monospace stack, no web-font fetch.
+       The two scripts below are OPTIONAL and power only the PNG/PDF export
+       buttons; the diagram renders fully offline without them. -->
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js" integrity="sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/" crossorigin="anonymous"></script>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+      background: #020617;
+      min-height: 100vh;
+      padding: 2rem;
+      color: #f8fafc;
+    }
+
+    .container {
+      max-width: 1260px;
+      margin: 0 auto;
+    }
+
+    .header {
+      margin-bottom: 1.75rem;
+    }
+
+    .header-row {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .title-dot {
+      width: 12px;
+      height: 12px;
+      background: #22d3ee;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+    }
+
+    .subtitle {
+      color: #cbd5e1;
+      font-size: 0.84rem;
+      margin-left: 1.75rem;
+      line-height: 1.5;
+    }
+
+    .section {
+      margin-top: 2rem;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .section-head h2 {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+
+    .section-tag {
+      font-size: 0.75rem;
+      color: #cbd5e1;
+      background: rgba(30, 41, 59, 0.75);
+      border: 1px solid #334155;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+    }
+
+    .diagram-container {
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 1rem;
+      border: 1px solid #1e293b;
+      padding: 1.25rem;
+      overflow-x: auto;
+    }
+
+    svg {
+      width: 100%;
+      min-width: 980px;
+      display: block;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1rem;
+      margin-top: 1.25rem;
+    }
+
+    .card {
+      background: rgba(15, 23, 42, 0.6);
+      border-radius: 0.75rem;
+      border: 1px solid #1e293b;
+      padding: 1.15rem;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.65rem;
+    }
+
+    .card-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .card-dot.cyan { background: #22d3ee; }
+    .card-dot.emerald { background: #34d399; }
+    .card-dot.violet { background: #a78bfa; }
+    .card-dot.amber { background: #fbbf24; }
+    .card-dot.rose { background: #fb7185; }
+    .card-dot.orange { background: #fb923c; }
+
+    .card h3 {
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: #f8fafc;
+    }
+
+    .card ul {
+      list-style: none;
+      color: #cbd5e1;
+      font-size: 0.875rem;
+      line-height: 1.55;
+    }
+
+    .card li {
+      margin-bottom: 0.4rem;
+    }
+
+    .footer {
+      text-align: center;
+      margin-top: 2rem;
+      color: #cbd5e1;
+      font-size: 0.8125rem;
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 0.5rem;
+      margin-left: auto;
+      flex-shrink: 0;
+      align-items: center;
+    }
+    .toolbar-toggle {
+      background: transparent;
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      cursor: pointer;
+      font-size: 1.15rem;
+      line-height: 1;
+      padding: 0.25rem 0.55rem;
+      border-radius: 0.375rem;
+      transition: color 0.2s, background 0.2s;
+    }
+    .toolbar-toggle:hover { color: #ffffff; background: rgba(30, 41, 59, 0.8); }
+    .toolbar-actions {
+      display: none;
+      gap: 0.5rem;
+    }
+    .toolbar.expanded .toolbar-actions { display: flex; }
+    .toolbar-actions button {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid #475569;
+      color: #e2e8f0;
+      padding: 0.375rem 0.75rem;
+      border-radius: 0.375rem;
+      font-family: inherit;
+      font-size: 0.75rem;
+      cursor: pointer;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+    .toolbar-actions button:hover {
+      background: rgba(51, 65, 85, 0.95);
+      color: #ffffff;
+      border-color: #94a3b8;
+    }
+
+    @media print {
+      body { background: #020617; padding: 1rem; }
+      .toolbar { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container" id="report-container">
+    <!-- Header -->
+    <div class="header">
+      <div class="header-row">
+        <div class="title-dot"></div>
+        <h1>GetStudy AI Assistant — Complete System Map &amp; Graphs</h1>
+        <div class="toolbar">
+          <div class="toolbar-actions">
+            <button onclick="copyAsImage(this)">Copy</button>
+            <button onclick="downloadPNG(this)">PNG</button>
+            <button onclick="downloadPDF(this)">PDF</button>
+          </div>
+          <button class="toolbar-toggle" onclick="this.parentElement.classList.toggle('expanded')" title="Export options" aria-label="Export options">⋯</button>
+        </div>
+      </div>
+      <p class="subtitle">End-to-End Runtime Pipeline · 5-Layer Pre-Prompt &amp; 22-Op Registry · Memory &amp; Caching · Workers &amp; Sandboxes · Exact Models, Profiles &amp; BigInt Budget Graphs</p>
+    </div>
+
+    <!-- ===================================================================
+         SECTION 1: END-TO-END AI ASSISTANT ARCHITECTURE DIAGRAM
+         =================================================================== -->
+    <section class="section">
+      <div class="section-head">
+        <h2>1. End-to-End AI Assistant Runtime, Memory, Caching &amp; Workers</h2>
+        <span class="section-tag">LIVE-WIRED vs V8.3 STAGED · Source: ask/route.ts + src/lib/ai/* + scripts/*</span>
+      </div>
+      <div class="diagram-container">
+        <svg viewBox="0 0 1160 820" role="img" aria-label="End-to-end GetStudy AI Assistant architecture diagram">
+          <defs>
+            <marker id="arr-cyan" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#22d3ee"/></marker>
+            <marker id="arr-em" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#34d399"/></marker>
+            <marker id="arr-vio" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#a78bfa"/></marker>
+            <marker id="arr-org" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#fb923c"/></marker>
+            <marker id="arr-rose" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#fb7185"/></marker>
+            <marker id="arr-sky" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#38bdf8"/></marker>
+            <marker id="arr-amb" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#fbbf24"/></marker>
+            <pattern id="grid1" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#grid1)"/>
+
+          <!-- Trust / Runtime Zone Boundaries -->
+          <rect x="200" y="24" width="380" height="670" rx="12" fill="rgba(6, 78, 59, 0.06)" stroke="#34d399" stroke-width="1" stroke-dasharray="8,4"/>
+          <text x="214" y="44" fill="#34d399" font-size="10" font-weight="600">Vercel Runtime (cdg1): /api/assistant/ask (15s monotonic · 22s client · maxDuration 30)</text>
+
+          <rect x="610" y="24" width="250" height="670" rx="12" fill="rgba(76, 29, 149, 0.07)" stroke="#a78bfa" stroke-width="1" stroke-dasharray="8,4"/>
+          <text x="624" y="44" fill="#a78bfa" font-size="10" font-weight="600">Supabase Postgres 17 + PGMQ + Storage</text>
+
+          <rect x="890" y="24" width="248" height="670" rx="12" fill="rgba(251, 113, 133, 0.05)" stroke="#fb7185" stroke-width="1" stroke-dasharray="6,4"/>
+          <text x="904" y="44" fill="#fb7185" font-size="10" font-weight="600">Off-Vercel Workers &amp; External LLMs</text>
+
+          <!-- Connections (drawn BEFORE boxes) -->
+          <!-- 1. Student -> Entry Gate -->
+          <line x1="170" y1="102" x2="218" y2="102" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arr-cyan)"/>
+          <text x="194" y="94" fill="#22d3ee" font-size="8" text-anchor="middle">① POST</text>
+
+          <!-- 2. Entry Gate -> Zero-Cost Router -->
+          <line x1="305" y1="138" x2="305" y2="176" stroke="#34d399" stroke-width="1.5" marker-end="url(#arr-em)"/>
+
+          <!-- 2b. Zero-Cost Router -> Fast Paths ($0) -->
+          <line x1="392" y1="210" x2="416" y2="210" stroke="#38bdf8" stroke-width="1.4" marker-end="url(#arr-sky)"/>
+
+          <!-- 3. Zero-Cost Router -> Retrieval & Memory -->
+          <line x1="305" y1="246" x2="305" y2="286" stroke="#34d399" stroke-width="1.5" marker-end="url(#arr-em)"/>
+          <text x="315" y="270" fill="#cbd5e1" font-size="7.5">course_tutor</text>
+
+          <!-- 4. Retrieval -> Postgres Passages & Memory -->
+          <line x1="392" y1="322" x2="628" y2="232" stroke="#a78bfa" stroke-width="1.4" marker-end="url(#arr-vio)"/>
+          <text x="512" y="264" fill="#a78bfa" font-size="7.5" text-anchor="middle">③ Hybrid FTS + 384d Vector</text>
+
+          <!-- 4b. Retrieval -> embedding_server_v2.py (dashed fallback) -->
+          <path d="M 392 310 L 594 310 L 594 110 L 908 110" fill="none" stroke="#34d399" stroke-width="1.3" stroke-dasharray="5,3" marker-end="url(#arr-em)"/>
+          <text x="740" y="102" fill="#34d399" font-size="7.5" text-anchor="middle">② POST /embed (500–1500ms · fallback FTS)</text>
+
+          <!-- 5. Retrieval -> 5-Layer Prompt Compiler -->
+          <line x1="305" y1="358" x2="305" y2="398" stroke="#34d399" stroke-width="1.5" marker-end="url(#arr-em)"/>
+
+          <!-- 5b. Memory -> Prompt Compiler -->
+          <path d="M 630 132 L 585 132 L 585 430 L 394 430" fill="none" stroke="#a78bfa" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#arr-vio)"/>
+          <text x="546" y="422" fill="#a78bfa" font-size="7.5" text-anchor="end">prefs + scoped notes</text>
+
+          <!-- 6. Prompt Compiler -> Fence 1 + Ledger -->
+          <line x1="305" y1="468" x2="305" y2="508" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arr-rose)"/>
+
+          <!-- 6b. Fence 1 + Ledger -> Postgres Ledger Mutex -->
+          <line x1="392" y1="544" x2="628" y2="364" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arr-amb)"/>
+          <text x="520" y="476" fill="#fbbf24" font-size="7.5" text-anchor="middle">④ Reserve + Claim + Settle</text>
+
+          <!-- 7. Ledger -> Model Router & OpenRouter -->
+          <line x1="392" y1="560" x2="416" y2="560" stroke="#34d399" stroke-width="1.5" marker-end="url(#arr-em)"/>
+          <path d="M 562 560 L 594 560 L 594 236 L 908 236" fill="none" stroke="#fbbf24" stroke-width="1.6" marker-end="url(#arr-amb)"/>
+          <text x="740" y="228" fill="#fbbf24" font-size="8" text-anchor="middle">⑤ OpenRouter ZDR (Primary + max 1 Backup)</text>
+
+          <!-- 8. Model Router -> Verifier + Fence 2 -->
+          <line x1="489" y1="598" x2="489" y2="624" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arr-rose)"/>
+
+          <!-- 8b. Verifier -> Scientific Sandbox (STAGED dashed) -->
+          <path d="M 562 652 L 875 652 L 875 568 L 908 568" fill="none" stroke="#fb7185" stroke-width="1.3" stroke-dasharray="4,4" marker-end="url(#arr-rose)"/>
+          <text x="740" y="644" fill="#fb7185" font-size="7.5" text-anchor="middle">STAGED: SymPy/SciPy AST Sandbox (not wired)</text>
+
+          <!-- 9. Storage -> PGMQ -> index_pdf.py -> Postgres Passages -->
+          <line x1="735" y1="566" x2="735" y2="526" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arr-org)"/>
+          <line x1="840" y1="490" x2="908" y2="416" stroke="#fb923c" stroke-width="1.6" marker-end="url(#arr-org)"/>
+          <text x="875" y="446" fill="#fb923c" font-size="7.5" text-anchor="middle">⑥ Lease</text>
+          <path d="M 910 385 L 876 385 L 876 266 L 842 266" fill="none" stroke="#34d399" stroke-width="1.4" marker-end="url(#arr-em)"/>
+          <text x="876" y="324" fill="#34d399" font-size="7.5" text-anchor="middle">Stage+Commit</text>
+
+          <!-- 10. Caching Box to Retrieval/Ledger (dashed) -->
+          <line x1="170" y1="408" x2="218" y2="432" stroke="#38bdf8" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#arr-sky)"/>
+
+          <!-- ===============================================================
+               BOXES (Opaque #0f172a mask + Semantic Styled Rect)
+               =============================================================== -->
+
+          <!-- Col 1: Student Client -->
+          <rect x="20" y="66" width="150" height="72" rx="6" fill="#0f172a"/>
+          <rect x="20" y="66" width="150" height="72" rx="6" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.5"/>
+          <text x="95" y="88" fill="white" font-size="11" font-weight="600" text-anchor="middle">Student UI</text>
+          <text x="95" y="104" fill="#cbd5e1" font-size="8.5" text-anchor="middle">AiAssistantView</text>
+          <text x="95" y="119" fill="#22d3ee" font-size="8" text-anchor="middle">SSE Stage + Citations</text>
+          <text x="95" y="131" fill="#cbd5e1" font-size="7.5" text-anchor="middle">KaTeX trust:false</text>
+
+          <!-- Col 1: Caching Rules Card -->
+          <rect x="20" y="346" width="150" height="126" rx="6" fill="#0f172a"/>
+          <rect x="20" y="346" width="150" height="126" rx="6" fill="rgba(8, 51, 68, 0.45)" stroke="#38bdf8" stroke-width="1.5"/>
+          <text x="95" y="366" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Caching Policy</text>
+          <text x="95" y="384" fill="#fb7185" font-size="8" font-weight="600" text-anchor="middle">Private Answers: OFF</text>
+          <text x="95" y="400" fill="#38bdf8" font-size="8" text-anchor="middle">HTTP: private, no-store</text>
+          <text x="95" y="416" fill="#34d399" font-size="8" text-anchor="middle">/healthz: 5s singleflight</text>
+          <text x="95" y="432" fill="#cbd5e1" font-size="7.5" text-anchor="middle">STAGED (index-dedup):</text>
+          <text x="95" y="446" fill="#cbd5e1" font-size="7.5" text-anchor="middle">• Prefix Cache (cold res.)</text>
+          <text x="95" y="460" fill="#cbd5e1" font-size="7.5" text-anchor="middle">• Per-owner SHA dedup</text>
+
+          <!-- Col 1: Vercel Schedules / Reconcile -->
+          <rect x="20" y="530" width="150" height="106" rx="6" fill="#0f172a"/>
+          <rect x="20" y="530" width="150" height="106" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5"/>
+          <text x="95" y="550" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Vercel Schedules</text>
+          <text x="95" y="568" fill="#34d399" font-size="8" text-anchor="middle">prune-telemetry</text>
+          <text x="95" y="582" fill="#cbd5e1" font-size="7.5" text-anchor="middle">0 3 * * * · j=15 (7 tables)</text>
+          <text x="95" y="600" fill="#34d399" font-size="8" font-weight="600" text-anchor="middle">reconcile-ai-ledger</text>
+          <text x="95" y="614" fill="#fbbf24" font-size="7.5" text-anchor="middle">*/15m · j=15 (Hobby)</text>
+          <text x="95" y="628" fill="#cbd5e1" font-size="7.5" text-anchor="middle">outcome="ok" · 404 fail-closed</text>
+
+          <!-- Col 2 (Vercel): Entry Gate -->
+          <rect x="220" y="66" width="172" height="72" rx="6" fill="#0f172a"/>
+          <rect x="220" y="66" width="172" height="72" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="306" y="86" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Auth + Rate Limit</text>
+          <text x="306" y="102" fill="#cbd5e1" font-size="8" text-anchor="middle">CSRF · JSON &lt;=16KiB</text>
+          <text x="306" y="116" fill="#fb7185" font-size="8" text-anchor="middle">getUser() · 30 req/min</text>
+          <text x="306" y="130" fill="#cbd5e1" font-size="7.5" text-anchor="middle">Idempotency-Key</text>
+
+          <!-- Col 2 (Vercel): Intent Router -->
+          <rect x="220" y="178" width="172" height="68" rx="6" fill="#0f172a"/>
+          <rect x="220" y="178" width="172" height="68" rx="6" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.5"/>
+          <text x="306" y="198" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Intent Router ($0)</text>
+          <text x="306" y="214" fill="#cbd5e1" font-size="8" text-anchor="middle">chat-intent-router.ts</text>
+          <text x="306" y="229" fill="#34d399" font-size="8" text-anchor="middle">FR / EN / AR / Darija</text>
+
+          <!-- Col 2b (Vercel): $0 Fast Paths -->
+          <rect x="418" y="160" width="146" height="106" rx="6" fill="#0f172a"/>
+          <rect x="418" y="160" width="146" height="106" rx="6" fill="rgba(8, 51, 68, 0.45)" stroke="#38bdf8" stroke-width="1.5"/>
+          <text x="491" y="179" fill="white" font-size="10" font-weight="600" text-anchor="middle">$0 Local Paths</text>
+          <text x="491" y="196" fill="#cbd5e1" font-size="8" text-anchor="middle">• Greeting (0 DB)</text>
+          <text x="491" y="211" fill="#cbd5e1" font-size="8" text-anchor="middle">• Workspace Reads</text>
+          <text x="491" y="226" fill="#cbd5e1" font-size="8" text-anchor="middle">• Confirm Proposals</text>
+          <text x="491" y="241" fill="#cbd5e1" font-size="8" text-anchor="middle">• Study Workflows</text>
+          <text x="491" y="256" fill="#38bdf8" font-size="7.5" text-anchor="middle">Zero LLM Spend</text>
+
+          <!-- Col 2 (Vercel): Hybrid Retrieval -->
+          <rect x="220" y="288" width="172" height="70" rx="6" fill="#0f172a"/>
+          <rect x="220" y="288" width="172" height="70" rx="6" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.5"/>
+          <text x="306" y="308" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Hybrid Retrieval</text>
+          <text x="306" y="324" fill="#cbd5e1" font-size="8" text-anchor="middle">Discovery + Scored Search</text>
+          <text x="306" y="339" fill="#34d399" font-size="8" text-anchor="middle">Top 6 Spans (&lt;=11K chars)</text>
+          <text x="306" y="352" fill="#cbd5e1" font-size="7.5" text-anchor="middle">Provenance + SHA-256</text>
+
+          <!-- Col 2 (Vercel): 5-Layer Prompt Compiler -->
+          <rect x="220" y="400" width="172" height="68" rx="6" fill="#0f172a"/>
+          <rect x="220" y="400" width="172" height="68" rx="6" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.5"/>
+          <text x="306" y="420" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">5-Layer Prompt</text>
+          <text x="306" y="436" fill="#cbd5e1" font-size="8" text-anchor="middle">tutor-context.ts</text>
+          <text x="306" y="451" fill="#34d399" font-size="8" text-anchor="middle">6 Builtin Skills (SHA)</text>
+
+          <!-- Col 2 (Vercel): Fence 1 + Ledger -->
+          <rect x="220" y="510" width="172" height="84" rx="6" fill="#0f172a"/>
+          <rect x="220" y="510" width="172" height="84" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="306" y="530" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Fence 1 + Ledger</text>
+          <text x="306" y="546" fill="#cbd5e1" font-size="8" text-anchor="middle">verify_input_manifest</text>
+          <text x="306" y="561" fill="#fbbf24" font-size="8" text-anchor="middle">Reserve -&gt; Claim -&gt; Settle</text>
+          <text x="306" y="576" fill="#fb7185" font-size="7.5" text-anchor="middle">Cold BigInt µUSD Hold</text>
+
+          <!-- Col 2b (Vercel): Model Router -->
+          <rect x="418" y="514" width="146" height="82" rx="6" fill="#0f172a"/>
+          <rect x="418" y="514" width="146" height="82" rx="6" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.5"/>
+          <text x="491" y="534" fill="white" font-size="10" font-weight="600" text-anchor="middle">Model Router</text>
+          <text x="491" y="550" fill="#cbd5e1" font-size="7.8" text-anchor="middle">LIVE: routine_tutor</text>
+          <text x="491" y="564" fill="#fbbf24" font-size="7.8" text-anchor="middle">+ 1 Backup (502/503)</text>
+          <text x="491" y="580" fill="#cbd5e1" font-size="7.5" text-anchor="middle">STAGED: 22-op plan</text>
+
+          <!-- Col 2b (Vercel): Verifier + Fence 2 -->
+          <rect x="418" y="626" width="146" height="56" rx="6" fill="#0f172a"/>
+          <rect x="418" y="626" width="146" height="56" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="491" y="645" fill="white" font-size="10" font-weight="600" text-anchor="middle">V1 Verifier + Fence 2</text>
+          <text x="491" y="661" fill="#cbd5e1" font-size="7.8" text-anchor="middle">Math · Citations · Epoch</text>
+          <text x="491" y="674" fill="#fb7185" font-size="7.5" text-anchor="middle">Fail-closed Excerpts</text>
+
+          <!-- Col 3 (Supabase): Memory & Privacy -->
+          <rect x="630" y="68" width="210" height="96" rx="6" fill="#0f172a"/>
+          <rect x="630" y="68" width="210" height="96" rx="6" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="735" y="88" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Memory &amp; Privacy Epoch</text>
+          <text x="735" y="104" fill="#cbd5e1" font-size="8" text-anchor="middle">ai_tutor_preferences</text>
+          <text x="735" y="119" fill="#cbd5e1" font-size="8" text-anchor="middle">course_ai.scoped_preferences</text>
+          <text x="735" y="134" fill="#a78bfa" font-size="8" text-anchor="middle">owner_privacy_state (epoch++)</text>
+          <text x="735" y="149" fill="#fb7185" font-size="7.5" text-anchor="middle">revoked_* opaque tombstones</text>
+
+          <!-- Col 3 (Supabase): Passages + pgvector -->
+          <rect x="630" y="196" width="210" height="92" rx="6" fill="#0f172a"/>
+          <rect x="630" y="196" width="210" height="92" rx="6" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="735" y="216" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Passages + pgvector 0.8</text>
+          <text x="735" y="232" fill="#cbd5e1" font-size="8" text-anchor="middle">document_pdf_passages</text>
+          <text x="735" y="247" fill="#a78bfa" font-size="8" text-anchor="middle">FTS GIN + Folded GIN + 384d</text>
+          <text x="735" y="262" fill="#cbd5e1" font-size="8" text-anchor="middle">page_evidence (bbox + sha256)</text>
+          <text x="735" y="277" fill="#34d399" font-size="7.5" text-anchor="middle">Exact Owner RLS Scan (no HNSW)</text>
+
+          <!-- Col 3 (Supabase): Ledger & Studio Tables -->
+          <rect x="630" y="320" width="210" height="100" rx="6" fill="#0f172a"/>
+          <rect x="630" y="320" width="210" height="100" rx="6" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="735" y="340" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Ledger &amp; Studio Control</text>
+          <text x="735" y="356" fill="#fbbf24" font-size="8" text-anchor="middle">Mutex (7151221,1) ~180 RPC/s</text>
+          <text x="735" y="371" fill="#cbd5e1" font-size="8" text-anchor="middle">ledger_attempts + envelopes</text>
+          <text x="735" y="386" fill="#cbd5e1" font-size="8" text-anchor="middle">endpoint_approvals (ZDR)</text>
+          <text x="735" y="401" fill="#cbd5e1" font-size="8" text-anchor="middle">budget_policies + account_quotas</text>
+          <text x="735" y="414" fill="#fb7185" font-size="7.5" text-anchor="middle">emergency_controls kill switch</text>
+
+          <!-- Col 3 (Supabase): PGMQ -->
+          <rect x="630" y="456" width="210" height="68" rx="6" fill="#0f172a"/>
+          <rect x="630" y="456" width="210" height="68" rx="6" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.5"/>
+          <text x="735" y="476" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">PGMQ: getstudy_pdf_index</text>
+          <text x="735" y="492" fill="#cbd5e1" font-size="8" text-anchor="middle">active_index_leases (180s/900s)</text>
+          <text x="735" y="508" fill="#fb923c" font-size="8" text-anchor="middle">3 Retries · Archive DLQ</text>
+
+          <!-- Col 3 (Supabase): Storage -->
+          <rect x="630" y="568" width="210" height="60" rx="6" fill="#0f172a"/>
+          <rect x="630" y="568" width="210" height="60" rx="6" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="735" y="588" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">Storage: study-documents</text>
+          <text x="735" y="604" fill="#cbd5e1" font-size="8" text-anchor="middle">Private PDFs + Deletion Journal</text>
+          <text x="735" y="618" fill="#a78bfa" font-size="7.5" text-anchor="middle">Storage-API-only deletion</text>
+
+          <!-- Col 4 (Workers/External): Embedding Server -->
+          <rect x="910" y="68" width="210" height="84" rx="6" fill="#0f172a"/>
+          <rect x="910" y="68" width="210" height="84" rx="6" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.5"/>
+          <text x="1015" y="88" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">embedding_server_v2.py</text>
+          <text x="1015" y="104" fill="#cbd5e1" font-size="8" text-anchor="middle">ONNX Runtime · GET /healthz</text>
+          <text x="1015" y="119" fill="#34d399" font-size="8" text-anchor="middle">Dual Preemptive Queues · Non-Root</text>
+          <text x="1015" y="136" fill="#fbbf24" font-size="7.8" font-weight="600" text-anchor="middle">Rollback: serve_embeddings.py</text>
+
+          <!-- Col 4 (Workers/External): OpenRouter LLMs -->
+          <rect x="910" y="186" width="210" height="126" rx="6" fill="#0f172a"/>
+          <rect x="910" y="186" width="210" height="126" rx="6" fill="rgba(30, 41, 59, 0.65)" stroke="#94a3b8" stroke-width="1.5"/>
+          <text x="1015" y="206" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">OpenRouter ZDR LLMs</text>
+          <text x="1015" y="223" fill="#34d399" font-size="8" text-anchor="middle">MVP: Mistral 3.1 · Gemini 2.5F</text>
+          <text x="1015" y="237" fill="#34d399" font-size="8" text-anchor="middle">GPT-4.1m · Llama 3.3 · DS V3</text>
+          <text x="1015" y="255" fill="#fbbf24" font-size="8" text-anchor="middle">V8.3 Solver: Qwen4 35B A3B</text>
+          <text x="1015" y="269" fill="#fbbf24" font-size="8" text-anchor="middle">V8.3 V2: DeepSeek V4.1 Flash</text>
+          <text x="1015" y="283" fill="#fbbf24" font-size="8" text-anchor="middle">V8.3 V3: Gemini 4 Hydrogen</text>
+          <text x="1015" y="299" fill="#cbd5e1" font-size="7.5" text-anchor="middle">Pinned provider.order + ZDR</text>
+
+          <!-- Col 4 (Workers/External): PDF Indexer -->
+          <rect x="910" y="348" width="210" height="94" rx="6" fill="#0f172a"/>
+          <rect x="910" y="348" width="210" height="94" rx="6" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.5"/>
+          <text x="1015" y="368" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">index_pdf.py Worker</text>
+          <text x="1015" y="384" fill="#cbd5e1" font-size="8" text-anchor="middle">PyPDFium2 + Tesseract OCR</text>
+          <text x="1015" y="399" fill="#34d399" font-size="8" text-anchor="middle">Non-root 65532 · Heartbeats</text>
+          <text x="1015" y="414" fill="#cbd5e1" font-size="8" text-anchor="middle">EXIF Upright + &lt;=4MB Batches</text>
+          <text x="1015" y="429" fill="#fbbf24" font-size="7.5" text-anchor="middle">Opt: Nemotron 1B / E5 embeds</text>
+
+          <!-- Col 4 (Workers/External): Scientific Sandbox -->
+          <rect x="910" y="484" width="210" height="94" rx="6" fill="#0f172a"/>
+          <rect x="910" y="484" width="210" height="94" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="1015" y="504" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">scientific_sandbox.py</text>
+          <text x="1015" y="520" fill="#cbd5e1" font-size="8" text-anchor="middle">SymPy/SciPy/Pint AST Whitelist</text>
+          <text x="1015" y="535" fill="#fb7185" font-size="8" text-anchor="middle">--network none --read-only</text>
+          <text x="1015" y="550" fill="#cbd5e1" font-size="8" text-anchor="middle">USER 65534 · 256MB · 64 PIDs</text>
+          <text x="1015" y="565" fill="#fbbf24" font-size="7.5" text-anchor="middle">STAGED (CI-verified, unwired)</text>
+
+          <!-- Col 4 (Workers/External): Async Run Worker -->
+          <rect x="910" y="610" width="210" height="66" rx="6" fill="#0f172a"/>
+          <rect x="910" y="610" width="210" height="66" rx="6" fill="rgba(30, 41, 59, 0.55)" stroke="#94a3b8" stroke-width="1.5"/>
+          <text x="1015" y="630" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">ai-run-worker.mjs</text>
+          <text x="1015" y="646" fill="#cbd5e1" font-size="8" text-anchor="middle">Lease-fenced Ack-After-Commit</text>
+          <text x="1015" y="661" fill="#fbbf24" font-size="7.5" text-anchor="middle">Loopback Fixture Only (!VERCEL)</text>
+
+          <!-- Legend (Outside all boundaries, y=724) -->
+          <rect x="20" y="720" width="1118" height="74" rx="8" fill="rgba(15, 23, 42, 0.75)" stroke="#1e293b" stroke-width="1"/>
+          <text x="38" y="742" fill="white" font-size="10" font-weight="600">Legend</text>
+
+          <rect x="105" y="733" width="14" height="10" rx="2" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="125" y="741" fill="#cbd5e1" font-size="8.5">Client / Cache</text>
+
+          <rect x="245" y="733" width="14" height="10" rx="2" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="265" y="741" fill="#cbd5e1" font-size="8.5">Live Backend / Worker</text>
+
+          <rect x="435" y="733" width="14" height="10" rx="2" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="455" y="741" fill="#cbd5e1" font-size="8.5">Postgres / Memory / Storage</text>
+
+          <rect x="665" y="733" width="14" height="10" rx="2" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.2"/>
+          <text x="685" y="741" fill="#cbd5e1" font-size="8.5">PGMQ Queue</text>
+
+          <rect x="805" y="733" width="14" height="10" rx="2" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="825" y="741" fill="#cbd5e1" font-size="8.5">Security / Fences / Sandbox</text>
+
+          <rect x="105" y="766" width="14" height="10" rx="2" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.2"/>
+          <text x="125" y="774" fill="#cbd5e1" font-size="8.5">Routing / Financial Ledger</text>
+
+          <rect x="315" y="766" width="14" height="10" rx="2" fill="rgba(30, 41, 59, 0.65)" stroke="#94a3b8" stroke-width="1.2"/>
+          <text x="335" y="774" fill="#cbd5e1" font-size="8.5">External Provider / Prototype</text>
+
+          <line x1="550" y1="771" x2="576" y2="771" stroke="#34d399" stroke-width="1.6"/>
+          <text x="584" y="774" fill="#cbd5e1" font-size="8.5">Sync Call (Numbered ①–⑥)</text>
+
+          <line x1="785" y1="771" x2="811" y2="771" stroke="#cbd5e1" stroke-width="1.4" stroke-dasharray="4,3"/>
+          <text x="819" y="774" fill="#cbd5e1" font-size="8.5">Async / Fallback / Staged</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 2: 5-LAYER PRE-PROMPT ARCHITECTURE & 22 OPERATIONS
+         =================================================================== -->
+    <section class="section">
+      <div class="section-head">
+        <h2>2. 5-Layer Prompt Hierarchy, 6 Live Skills &amp; 22-Operation Pre-Prompt Registry</h2>
+        <span class="section-tag">SHA-256 Digest Bound · Source: tutor-context.ts + prompt-registry.ts</span>
+      </div>
+      <div class="diagram-container">
+        <svg viewBox="0 0 1160 440" role="img" aria-label="5-layer prompt hierarchy and 22-operation pre-prompt registry">
+          <defs>
+            <pattern id="grid2" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#grid2)"/>
+
+          <!-- Left Panel: 5-Layer Prompt Stack -->
+          <rect x="20" y="20" width="450" height="398" rx="10" fill="rgba(15, 23, 42, 0.65)" stroke="#334155" stroke-width="1"/>
+          <text x="38" y="44" fill="#22d3ee" font-size="11" font-weight="700">LIVE 5-LAYER INSTRUCTION HIERARCHY</text>
+          <text x="38" y="60" fill="#cbd5e1" font-size="8.2">Role separation lowers injection risk; Fence 1/2 &amp; confirm-only writes enforce security</text>
+
+          <!-- System Role Group -->
+          <rect x="36" y="74" width="418" height="176" rx="8" fill="rgba(136, 19, 55, 0.14)" stroke="#fb7185" stroke-width="1" stroke-dasharray="5,3"/>
+          <text x="48" y="92" fill="#fb7185" font-size="9" font-weight="600">role: "system" (Trusted Control Plane)</text>
+
+          <rect x="48" y="102" width="394" height="42" rx="5" fill="#0f172a"/>
+          <rect x="48" y="102" width="394" height="42" rx="5" fill="rgba(136, 19, 55, 0.35)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="60" y="120" fill="white" font-size="9.5" font-weight="600">L1 · system_policy</text>
+          <text x="60" y="135" fill="#cbd5e1" font-size="8">STEM grounding · anti-injection · no HTML/unsafe KaTeX · verbatim quotes</text>
+
+          <rect x="48" y="152" width="394" height="40" rx="5" fill="#0f172a"/>
+          <rect x="48" y="152" width="394" height="40" rx="5" fill="rgba(76, 29, 149, 0.38)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="60" y="169" fill="white" font-size="9.5" font-weight="600">L3 · explicit_preferences (Closed Enums Only)</text>
+          <text x="60" y="184" fill="#cbd5e1" font-size="8">language · depth · course_first · level (lycee..ingenieur) · mode · habits</text>
+
+          <rect x="48" y="200" width="394" height="42" rx="5" fill="#0f172a"/>
+          <rect x="48" y="200" width="394" height="42" rx="5" fill="rgba(6, 78, 59, 0.42)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="60" y="218" fill="white" font-size="9.5" font-weight="600">L4 · builtin_skill@1.1.0 (6 SHA-256 Skills + JSON Schema)</text>
+          <text x="60" y="233" fill="#cbd5e1" font-size="8">course_explainer · exam_rigor · guided_hints · check_work · intuition · direct</text>
+
+          <!-- User Role Group -->
+          <rect x="36" y="264" width="418" height="140" rx="8" fill="rgba(8, 51, 68, 0.18)" stroke="#22d3ee" stroke-width="1" stroke-dasharray="5,3"/>
+          <text x="48" y="282" fill="#22d3ee" font-size="9" font-weight="600">role: "user" (Untrusted Data Plane — Escaped Delimiters)</text>
+
+          <rect x="48" y="292" width="394" height="46" rx="5" fill="#0f172a"/>
+          <rect x="48" y="292" width="394" height="46" rx="5" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.2"/>
+          <text x="60" y="310" fill="white" font-size="9.5" font-weight="600">L2 · current_user_intent</text>
+          <text x="60" y="325" fill="#cbd5e1" font-size="8">USER_REQUEST (&lt;=4,000 cp) + &lt;untrusted_student_notes&gt; (goal/notes)</text>
+
+          <rect x="48" y="346" width="394" height="48" rx="5" fill="#0f172a"/>
+          <rect x="48" y="346" width="394" height="48" rx="5" fill="rgba(251, 146, 60, 0.25)" stroke="#fb923c" stroke-width="1.2"/>
+          <text x="60" y="364" fill="white" font-size="9.5" font-weight="600">L5 · untrusted_evidence (&lt;untrusted_evidence&gt;)</text>
+          <text x="60" y="379" fill="#cbd5e1" font-size="8">Top 6 spans (&lt;=11K chars) · workspace JSON · 4 recent turns · 8 scoped notes</text>
+
+          <!-- Right Panel: 22 V8.3 Pre-Prompt Operations -->
+          <rect x="494" y="20" width="646" height="398" rx="10" fill="rgba(15, 23, 42, 0.65)" stroke="#334155" stroke-width="1"/>
+          <text x="512" y="44" fill="#fbbf24" font-size="11" font-weight="700">22 VERSIONED V8.3 PRE-PROMPT OPERATIONS (v8.3.2)</text>
+          <text x="512" y="60" fill="#cbd5e1" font-size="8.5">Any prompt/model/limit/decider edit changes SHA-256 configDigest and invalidates prior approval</text>
+
+          <!-- Group 1: Workspace (8) -->
+          <rect x="512" y="76" width="300" height="162" rx="6" fill="#0f172a"/>
+          <rect x="512" y="76" width="300" height="162" rx="6" fill="rgba(8, 51, 68, 0.35)" stroke="#38bdf8" stroke-width="1.2"/>
+          <text x="524" y="96" fill="#38bdf8" font-size="9.5" font-weight="700">Workspace Ops (8 · 8–15s · Confirm-Only)</text>
+          <text x="524" y="114" fill="#e2e8f0" font-size="8">• workspace.intent (1.2k / 256 tok)</text>
+          <text x="524" y="129" fill="#e2e8f0" font-size="8">• workspace.create_task (1.6k / 320)</text>
+          <text x="524" y="144" fill="#e2e8f0" font-size="8">• workspace.refine_task (2.0k / 400)</text>
+          <text x="524" y="159" fill="#e2e8f0" font-size="8">• workspace.decompose_task (2.4k / 600)</text>
+          <text x="524" y="174" fill="#e2e8f0" font-size="8">• workspace.create_session (1.8k / 320)</text>
+          <text x="524" y="189" fill="#e2e8f0" font-size="8">• workspace.create_exam (1.8k / 320)</text>
+          <text x="524" y="204" fill="#e2e8f0" font-size="8">• workspace.create_flashcard (2.4k / 900)</text>
+          <text x="524" y="219" fill="#fb7185" font-size="8">• workspace.revision_plan [LOCKED OFF]</text>
+
+          <!-- Group 2: Study (6) -->
+          <rect x="826" y="76" width="298" height="162" rx="6" fill="#0f172a"/>
+          <rect x="826" y="76" width="298" height="162" rx="6" fill="rgba(6, 78, 59, 0.38)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="838" y="96" fill="#34d399" font-size="9.5" font-weight="700">Study &amp; Tutoring Ops (6 · 15–60s)</text>
+          <text x="838" y="116" fill="#e2e8f0" font-size="8">• study.explain (course_explainer_v1 · 6k/1.2k)</text>
+          <text x="838" y="134" fill="#e2e8f0" font-size="8">• study.quiz (3–5 Qs · 6k/1.5k · 2 img)</text>
+          <text x="838" y="152" fill="#e2e8f0" font-size="8">• study.hint (Socratic lvl 1..3 · 5k/800)</text>
+          <text x="838" y="170" fill="#e2e8f0" font-size="8">• study.summary (10k/2k · 2 img · 25s)</text>
+          <text x="838" y="190" fill="#fbbf24" font-size="8" font-weight="600">• study.solve (16k/8k · 4 img · 60s · V2 LOCK)</text>
+          <text x="838" y="208" fill="#fbbf24" font-size="8" font-weight="600">• study.verify (16k/6k · 4 img · 45s · V2 LOCK)</text>
+
+          <!-- Group 3: Verification (3) -->
+          <rect x="512" y="254" width="300" height="148" rx="6" fill="#0f172a"/>
+          <rect x="512" y="254" width="300" height="148" rx="6" fill="rgba(136, 19, 55, 0.35)" stroke="#fb7185" stroke-width="1.2"/>
+          <text x="524" y="274" fill="#fb7185" font-size="9.5" font-weight="700">Independent Critics &amp; Verification (3)</text>
+          <text x="524" y="294" fill="#e2e8f0" font-size="8">• verify.v2 (24k/5k · 4 img · 60s)</text>
+          <text x="524" y="309" fill="#cbd5e1" font-size="7.6">  Different family + provider from solver</text>
+          <text x="524" y="328" fill="#e2e8f0" font-size="8">• verify.visual_fidelity (16k/3.5k · 45s)</text>
+          <text x="524" y="343" fill="#cbd5e1" font-size="7.6">  Audits crops: signs, units, axes, intervals</text>
+          <text x="524" y="362" fill="#fbbf24" font-size="8">• verify.v3 (32k/6k · 90s · Frontier Proof)</text>
+          <text x="524" y="377" fill="#cbd5e1" font-size="7.6">  Re-derives contested proofs from scratch</text>
+
+          <!-- Group 4: Ingestion, Retrieval, Context, Memory (5) -->
+          <rect x="826" y="254" width="298" height="148" rx="6" fill="#0f172a"/>
+          <rect x="826" y="254" width="298" height="148" rx="6" fill="rgba(76, 29, 149, 0.38)" stroke="#a78bfa" stroke-width="1.2"/>
+          <text x="838" y="274" fill="#a78bfa" font-size="9.5" font-weight="700">Docs, Retrieval, Context &amp; Memory (5)</text>
+          <text x="838" y="294" fill="#e2e8f0" font-size="8">• document.ocr (4k/1.4k · 1 img · 25s)</text>
+          <text x="838" y="313" fill="#e2e8f0" font-size="8">• retrieval.query (1k/200 · 6s · FR/EN/AR)</text>
+          <text x="838" y="332" fill="#e2e8f0" font-size="8">• context.compact (12k/1k · 15s)</text>
+          <text x="838" y="352" fill="#fb7185" font-size="8">• memory.extract (2k/400) [LOCKED OFF]</text>
+          <text x="838" y="371" fill="#fb7185" font-size="8">• learning.observe (3k/450) [LOCKED OFF]</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 3: BUDGETS, 6-STATE LEDGER WORKFLOW & 5 PROFILES
+         =================================================================== -->
+    <section class="section">
+      <div class="section-head">
+        <h2>3. Atomic 6-State Financial Ledger Workflow, 5 Profiles &amp; 13 Deciders</h2>
+        <span class="section-tag">Zero Floating-Point Money · Canonical Mutex (7151221, 1)</span>
+      </div>
+      <div class="diagram-container">
+        <svg viewBox="0 0 1160 430" role="img" aria-label="6-state AI ledger workflow and 5 profiles diagram">
+          <defs>
+            <marker id="st-amb" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#fbbf24"/></marker>
+            <marker id="st-em" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#34d399"/></marker>
+            <marker id="st-rose" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#fb7185"/></marker>
+            <marker id="st-sky" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#38bdf8"/></marker>
+            <pattern id="grid3" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#grid3)"/>
+
+          <!-- Top Band: 6-State Ledger Machine -->
+          <text x="24" y="30" fill="#fbbf24" font-size="11" font-weight="700">6-STATE LEDGER LIFECYCLE (course_ai.ledger_attempts)</text>
+
+          <!-- Arrows -->
+          <line x1="184" y1="86" x2="254" y2="86" stroke="#fbbf24" stroke-width="1.6" marker-end="url(#st-amb)"/>
+          <text x="219" y="78" fill="#cbd5e1" font-size="7.5" text-anchor="middle">claim()</text>
+
+          <line x1="104" y1="120" x2="104" y2="178" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#st-sky)"/>
+          <text x="114" y="152" fill="#38bdf8" font-size="7.5">stale &gt;90s</text>
+
+          <line x1="428" y1="74" x2="548" y2="74" stroke="#34d399" stroke-width="1.6" marker-end="url(#st-em)"/>
+          <text x="488" y="66" fill="#34d399" font-size="7.5" text-anchor="middle">HTTP 200 + receipt</text>
+
+          <line x1="428" y1="98" x2="548" y2="164" stroke="#38bdf8" stroke-width="1.4" marker-end="url(#st-sky)"/>
+          <text x="492" y="122" fill="#38bdf8" font-size="7.5" text-anchor="middle">404/429/502/503</text>
+
+          <path d="M 342 120 L 342 204 L 840 204" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#st-rose)"/>
+          <text x="470" y="196" fill="#fb7185" font-size="7.5">timeout / corrupt / stale &gt;45s sweep (0 retry!)</text>
+
+          <path d="M 960 166 L 960 74 L 748 74" fill="none" stroke="#34d399" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#st-em)"/>
+          <text x="862" y="66" fill="#34d399" font-size="7.5" text-anchor="middle">late receipt (stale_sweep) / AAL2 admin</text>
+
+          <!-- State Boxes -->
+          <rect x="24" y="52" width="160" height="68" rx="6" fill="#0f172a"/>
+          <rect x="24" y="52" width="160" height="68" rx="6" fill="rgba(120, 53, 15, 0.4)" stroke="#fbbf24" stroke-width="1.5"/>
+          <text x="104" y="74" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">1. reserved</text>
+          <text x="104" y="90" fill="#cbd5e1" font-size="7.8" text-anchor="middle">Cold BigInt µUSD Hold</text>
+          <text x="104" y="104" fill="#fbbf24" font-size="7.5" text-anchor="middle">remote_occupied=false</text>
+
+          <rect x="256" y="52" width="172" height="68" rx="6" fill="#0f172a"/>
+          <rect x="256" y="52" width="172" height="68" rx="6" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.5"/>
+          <text x="342" y="74" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">2. sending</text>
+          <text x="342" y="90" fill="#cbd5e1" font-size="7.8" text-anchor="middle">Single-Dispatch Claimed</text>
+          <text x="342" y="104" fill="#fb923c" font-size="7.5" text-anchor="middle">remote_occupied=true</text>
+
+          <rect x="550" y="46" width="196" height="58" rx="6" fill="#0f172a"/>
+          <rect x="550" y="46" width="196" height="58" rx="6" fill="rgba(6, 78, 59, 0.48)" stroke="#34d399" stroke-width="1.5"/>
+          <text x="648" y="67" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">3. settled (Terminal)</text>
+          <text x="648" y="83" fill="#cbd5e1" font-size="7.8" text-anchor="middle">Exact tokens × snapshot rate</text>
+          <text x="648" y="96" fill="#34d399" font-size="7.5" text-anchor="middle">Frees hold · Stores receipt_id</text>
+
+          <rect x="550" y="130" width="196" height="58" rx="6" fill="#0f172a"/>
+          <rect x="550" y="130" width="196" height="58" rx="6" fill="rgba(8, 51, 68, 0.45)" stroke="#38bdf8" stroke-width="1.5"/>
+          <text x="648" y="151" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">4. failed_unbilled</text>
+          <text x="648" y="167" fill="#cbd5e1" font-size="7.8" text-anchor="middle">0 µUSD · Frees hold</text>
+          <text x="648" y="180" fill="#38bdf8" font-size="7.5" text-anchor="middle">Backup OK iff 404/502/503</text>
+
+          <rect x="24" y="180" width="160" height="52" rx="6" fill="#0f172a"/>
+          <rect x="24" y="180" width="160" height="52" rx="6" fill="rgba(30, 41, 59, 0.65)" stroke="#94a3b8" stroke-width="1.4"/>
+          <text x="104" y="200" fill="white" font-size="10" font-weight="600" text-anchor="middle">5. released</text>
+          <text x="104" y="216" fill="#cbd5e1" font-size="7.5" text-anchor="middle">Swept · Zero dispatch proved</text>
+
+          <rect x="842" y="168" width="294" height="64" rx="6" fill="#0f172a"/>
+          <rect x="842" y="168" width="294" height="64" rx="6" fill="rgba(136, 19, 55, 0.45)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="989" y="188" fill="white" font-size="10" font-weight="600" text-anchor="middle">6. uncertain_quarantined</text>
+          <text x="989" y="204" fill="#cbd5e1" font-size="7.8" text-anchor="middle">Holds budget · 15m reconcile deadline</text>
+          <text x="989" y="219" fill="#fb7185" font-size="7.5" text-anchor="middle">provider_uncertain vs stale_sweep</text>
+
+          <!-- Bottom Band: 5 Profiles -->
+          <text x="24" y="274" fill="#22d3ee" font-size="11" font-weight="700">5 V8.3 AI PROFILES &amp; DENY-ONLY POLICY INTERSECTION (13 DECIDERS)</text>
+
+          <rect x="24" y="290" width="212" height="118" rx="6" fill="#0f172a"/>
+          <rect x="24" y="290" width="212" height="118" rx="6" fill="rgba(30, 41, 59, 0.55)" stroke="#94a3b8" stroke-width="1.4"/>
+          <text x="130" y="310" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">1. lean ($0)</text>
+          <text x="130" y="328" fill="#cbd5e1" font-size="8" text-anchor="middle">External LLM: OFF</text>
+          <text x="130" y="344" fill="#cbd5e1" font-size="8" text-anchor="middle">FTS + Local E5 Excerpts</text>
+          <text x="130" y="360" fill="#cbd5e1" font-size="8" text-anchor="middle">Workspace Grammar Only</text>
+          <text x="130" y="378" fill="#94a3b8" font-size="7.8" text-anchor="middle">Effort: none · Repairs: 0</text>
+          <text x="130" y="394" fill="#34d399" font-size="7.5" text-anchor="middle">Zero API Spend</text>
+
+          <rect x="250" y="290" width="212" height="118" rx="6" fill="#0f172a"/>
+          <rect x="250" y="290" width="212" height="118" rx="6" fill="rgba(6, 78, 59, 0.45)" stroke="#34d399" stroke-width="1.4"/>
+          <text x="356" y="310" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">2. affordable</text>
+          <text x="356" y="328" fill="#34d399" font-size="8" text-anchor="middle">Solver: Qwen4 35B A3B</text>
+          <text x="356" y="344" fill="#cbd5e1" font-size="8" text-anchor="middle">V2 Critic: DS V4.1 Flash</text>
+          <text x="356" y="360" fill="#cbd5e1" font-size="8" text-anchor="middle">V3: OFF · Visual Emb: OFF</text>
+          <text x="356" y="378" fill="#cbd5e1" font-size="7.8" text-anchor="middle">Effort: low · Repairs: 0</text>
+          <text x="356" y="394" fill="#34d399" font-size="7.8" font-weight="600" text-anchor="middle">~$2.48–$2.70 / user / mo</text>
+
+          <rect x="476" y="290" width="212" height="118" rx="6" fill="#0f172a"/>
+          <rect x="476" y="290" width="212" height="118" rx="6" fill="rgba(120, 53, 15, 0.4)" stroke="#fbbf24" stroke-width="1.4"/>
+          <text x="582" y="310" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">3. adaptive</text>
+          <text x="582" y="328" fill="#fbbf24" font-size="8" text-anchor="middle">difficulty_risk &lt; 0.70:</text>
+          <text x="582" y="343" fill="#cbd5e1" font-size="8" text-anchor="middle">  -&gt; affordable</text>
+          <text x="582" y="359" fill="#fbbf24" font-size="8" text-anchor="middle">difficulty_risk &gt;= 0.70:</text>
+          <text x="582" y="374" fill="#cbd5e1" font-size="8" text-anchor="middle">  -&gt; escalates to premium</text>
+          <text x="582" y="394" fill="#fbbf24" font-size="7.5" text-anchor="middle">Bounded by account cap</text>
+
+          <rect x="702" y="290" width="212" height="118" rx="6" fill="#0f172a"/>
+          <rect x="702" y="290" width="212" height="118" rx="6" fill="rgba(76, 29, 149, 0.45)" stroke="#a78bfa" stroke-width="1.4"/>
+          <text x="808" y="310" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">4. premium</text>
+          <text x="808" y="328" fill="#a78bfa" font-size="8" text-anchor="middle">Adds V3 Frontier Review</text>
+          <text x="808" y="344" fill="#cbd5e1" font-size="8" text-anchor="middle">(Gemini 4 Hydrogen)</text>
+          <text x="808" y="360" fill="#cbd5e1" font-size="8" text-anchor="middle">+ Visual Embeds (Nemotron)</text>
+          <text x="808" y="378" fill="#cbd5e1" font-size="7.8" text-anchor="middle">Effort: medium · Repairs: 1</text>
+          <text x="808" y="394" fill="#fb7185" font-size="7.8" font-weight="600" text-anchor="middle">Full-P Ref: ~$21.50 / usr</text>
+
+          <rect x="928" y="290" width="208" height="118" rx="6" fill="#0f172a"/>
+          <rect x="928" y="290" width="208" height="118" rx="6" fill="rgba(8, 51, 68, 0.45)" stroke="#22d3ee" stroke-width="1.4"/>
+          <text x="1032" y="310" fill="white" font-size="10.5" font-weight="600" text-anchor="middle">5. custom</text>
+          <text x="1032" y="328" fill="#22d3ee" font-size="8" text-anchor="middle">Admin Studio Overrides</text>
+          <text x="1032" y="344" fill="#cbd5e1" font-size="8" text-anchor="middle">Deny-Only Intersection</text>
+          <text x="1032" y="360" fill="#fb7185" font-size="8" text-anchor="middle">V2 Lock Never Strippable</text>
+          <text x="1032" y="378" fill="#cbd5e1" font-size="7.8" text-anchor="middle">13 Deciders Configurable</text>
+          <text x="1032" y="394" fill="#22d3ee" font-size="7.5" text-anchor="middle">Requires Eval SHA-256</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SECTION 4: QUANTITATIVE BUDGET & MODEL PRICING GRAPHS (PURE SVG)
+         =================================================================== -->
+    <section class="section">
+      <div class="section-head">
+        <h2>4. Exact Monthly Budget Scenarios &amp; Model Unit Pricing Graphs</h2>
+        <span class="section-tag">Computed directly from cost-engine.ts &amp; studio-models.ts (1,000 Users · 922K Msgs · 109.5K Pages)</span>
+      </div>
+      <div class="diagram-container">
+        <svg viewBox="0 0 1160 470" role="img" aria-label="Monthly AI budget comparison and per-1000-turn model pricing graphs">
+          <defs>
+            <pattern id="grid4" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/>
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#grid4)"/>
+
+          <!-- Left Chart: V8.3 Monthly Scenarios (1,000 users) -->
+          <rect x="20" y="20" width="590" height="430" rx="10" fill="rgba(15, 23, 42, 0.65)" stroke="#334155" stroke-width="1"/>
+          <text x="38" y="46" fill="#34d399" font-size="11" font-weight="700">A. MONTHLY BUDGET BY SCENARIO (1,000 USERS · USD/MO)</text>
+          <text x="38" y="62" fill="#cbd5e1" font-size="8.2">Exact BigInt output from runAllV83ReferenceEconomicsScenarios() — excludes 5.5%/8% funding fee</text>
+
+          <!-- Bar scale: max $22,000 = 330px -> px = usd / 22000 * 330 -->
+          <!-- Row 1: Qwen + DS = $2,481.48 -> 37px -->
+          <text x="38" y="100" fill="#e2e8f0" font-size="9" font-weight="600">Qwen Solver + DS Critic</text>
+          <rect x="210" y="88" width="37" height="18" rx="3" fill="#34d399"/>
+          <text x="256" y="101" fill="#34d399" font-size="9" font-weight="600">$2,481.48 ($2.48/usr)</text>
+
+          <!-- Row 2: V8.2 A = $2,647.80 -> 40px -->
+          <text x="38" y="142" fill="#e2e8f0" font-size="9" font-weight="600">V8.2 Affordable A</text>
+          <rect x="210" y="130" width="40" height="18" rx="3" fill="#22d3ee"/>
+          <text x="259" y="143" fill="#22d3ee" font-size="9" font-weight="600">$2,647.80 ($2.65/usr)</text>
+
+          <!-- Row 3: A + Rechecks = $2,671.38 -> 40px -->
+          <text x="38" y="184" fill="#e2e8f0" font-size="9" font-weight="600">A + Post-Repair Recheck</text>
+          <rect x="210" y="172" width="40" height="18" rx="3" fill="#38bdf8"/>
+          <text x="259" y="185" fill="#38bdf8" font-size="9" font-weight="600">$2,671.38 ($2.67/usr)</text>
+
+          <!-- Row 4: A + 2k Out = $2,699.89 -> 41px -->
+          <text x="38" y="226" fill="#e2e8f0" font-size="9" font-weight="600">A + Rechecks + 2K Out</text>
+          <rect x="210" y="214" width="41" height="18" rx="3" fill="#38bdf8"/>
+          <text x="260" y="227" fill="#38bdf8" font-size="9" font-weight="600">$2,699.89 ($2.70/usr)</text>
+
+          <!-- Row 5: DS Sensitivity = $3,091.73 -> 46px -->
+          <text x="38" y="268" fill="#e2e8f0" font-size="9" font-weight="600">DS Checker Sensitivity</text>
+          <rect x="210" y="256" width="46" height="18" rx="3" fill="#fbbf24"/>
+          <text x="265" y="269" fill="#fbbf24" font-size="9" font-weight="600">$3,091.73 ($3.09/usr)</text>
+
+          <!-- Row 6: A + 50% Critic Media = $4,046.41 -> 61px -->
+          <text x="38" y="310" fill="#e2e8f0" font-size="9" font-weight="600">A + 50% Critic Media</text>
+          <rect x="210" y="298" width="61" height="18" rx="3" fill="#fb923c"/>
+          <text x="280" y="311" fill="#fb923c" font-size="9" font-weight="600">$4,046.41 ($4.05/usr)</text>
+
+          <!-- Row 7: Full-P Ref = $21,210.27 -> 318px -->
+          <text x="38" y="352" fill="#e2e8f0" font-size="9" font-weight="600">Full-P (No Repair)</text>
+          <rect x="210" y="340" width="318" height="18" rx="3" fill="#fb7185"/>
+          <text x="220" y="353" fill="#020617" font-size="8.5" font-weight="700">$21,210.27 ($21.21/usr)</text>
+
+          <!-- Row 8: Full-P 2k = $21,495.42 -> 322px -->
+          <text x="38" y="394" fill="#e2e8f0" font-size="9" font-weight="600">Full-P + 2K Std Out</text>
+          <rect x="210" y="382" width="322" height="18" rx="3" fill="#f43f5e"/>
+          <text x="220" y="395" fill="#020617" font-size="8.5" font-weight="700">$21,495.42 ($21.50/usr)</text>
+
+          <!-- Axis ticks -->
+          <line x1="210" y1="418" x2="540" y2="418" stroke="#475569" stroke-width="1"/>
+          <text x="210" y="434" fill="#cbd5e1" font-size="8">$0</text>
+          <text x="360" y="434" fill="#cbd5e1" font-size="8" text-anchor="middle">$10,000</text>
+          <text x="530" y="434" fill="#cbd5e1" font-size="8" text-anchor="end">$22,000</text>
+
+          <!-- Right Chart: Per-1,000-Turns Cost by Registered Model -->
+          <rect x="630" y="20" width="510" height="430" rx="10" fill="rgba(15, 23, 42, 0.65)" stroke="#334155" stroke-width="1"/>
+          <text x="648" y="46" fill="#22d3ee" font-size="11" font-weight="700">B. COST PER 1,000 TURNS (1.8K IN / 450 OUT)</text>
+          <text x="648" y="62" fill="#cbd5e1" font-size="8.2">Standard MVP Cap = $3.00 / 1,000 turns ($0.003 / turn · 3,000 µUSD)</text>
+
+          <!-- Scale: max $6.50 = 260px -> px = usd / 6.5 * 260 (40px per $1) -->
+          <!-- Vertical $3.00 MVP Cap line at x = 830 + 120 = 950 -->
+          <line x1="950" y1="80" x2="950" y2="410" stroke="#fb7185" stroke-width="1.2" stroke-dasharray="4,3"/>
+          <text x="954" y="92" fill="#fb7185" font-size="8" font-weight="600">MVP Cap ($3.00/1k)</text>
+
+          <!-- 1. Mistral Small 3.1 ($0.315 -> 13px) -->
+          <text x="648" y="122" fill="#e2e8f0" font-size="8.8">Mistral Small 3.1 24B</text>
+          <rect x="830" y="110" width="13" height="16" rx="3" fill="#34d399"/>
+          <text x="850" y="122" fill="#34d399" font-size="8.5">$0.315</text>
+
+          <!-- 2. DeepSeek V4.1 Flash ($0.360 -> 14px) -->
+          <text x="648" y="158" fill="#e2e8f0" font-size="8.8">DS V4.1 Flash (V2 Critic)</text>
+          <rect x="830" y="146" width="14" height="16" rx="3" fill="#34d399"/>
+          <text x="851" y="158" fill="#34d399" font-size="8.5">$0.360</text>
+
+          <!-- 3. Gemini 2.5 Flash ($0.540 -> 22px) -->
+          <text x="648" y="194" fill="#e2e8f0" font-size="8.8">Gemini 2.5 Flash</text>
+          <rect x="830" y="182" width="22" height="16" rx="3" fill="#22d3ee"/>
+          <text x="859" y="194" fill="#22d3ee" font-size="8.5">$0.540</text>
+
+          <!-- 4. Qwen4 35B A3B ($0.540 -> 22px) -->
+          <text x="648" y="230" fill="#e2e8f0" font-size="8.8">Qwen4 35B A3B (Solver)</text>
+          <rect x="830" y="218" width="22" height="16" rx="3" fill="#22d3ee"/>
+          <text x="859" y="230" fill="#22d3ee" font-size="8.5">$0.540</text>
+
+          <!-- 5. Llama 3.3 70B ($0.594 -> 24px) -->
+          <text x="648" y="266" fill="#e2e8f0" font-size="8.8">Llama 3.3 70B Instruct</text>
+          <rect x="830" y="254" width="24" height="16" rx="3" fill="#38bdf8"/>
+          <text x="861" y="266" fill="#38bdf8" font-size="8.5">$0.594</text>
+
+          <!-- 6. DeepSeek V3 0324 ($0.900 -> 36px) -->
+          <text x="648" y="302" fill="#e2e8f0" font-size="8.8">DeepSeek V3 0324</text>
+          <rect x="830" y="290" width="36" height="16" rx="3" fill="#fbbf24"/>
+          <text x="873" y="302" fill="#fbbf24" font-size="8.5">$0.900</text>
+
+          <!-- 7. GPT-4.1 Mini ($1.440 -> 58px) -->
+          <text x="648" y="338" fill="#e2e8f0" font-size="8.8">GPT-4.1 Mini</text>
+          <rect x="830" y="326" width="58" height="16" rx="3" fill="#fb923c"/>
+          <text x="895" y="338" fill="#fb923c" font-size="8.5">$1.440</text>
+
+          <!-- 8. Gemini 4 Hydrogen ($6.075 -> 243px) -->
+          <text x="648" y="374" fill="#e2e8f0" font-size="8.8">Gemini 4 Hydrogen (V3)</text>
+          <rect x="830" y="362" width="243" height="16" rx="3" fill="#a78bfa"/>
+          <text x="1079" y="374" fill="#a78bfa" font-size="8.5">$6.08</text>
+
+          <!-- Axis ticks -->
+          <line x1="830" y1="410" x2="1090" y2="410" stroke="#475569" stroke-width="1"/>
+          <text x="830" y="426" fill="#cbd5e1" font-size="8">$0</text>
+          <text x="950" y="426" fill="#cbd5e1" font-size="8" text-anchor="middle">$3.00</text>
+          <text x="1090" y="426" fill="#cbd5e1" font-size="8" text-anchor="end">$6.50</text>
+        </svg>
+      </div>
+
+      <!-- Summary Cards -->
+      <div class="cards">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-dot emerald"></div>
+            <h3>Live Today in /api/assistant/ask</h3>
+          </div>
+          <ul>
+            <li>• Zero-cost intent router (greetings, reads, proposals, study workflows).</li>
+            <li>• 5-layer prompt compiler + 6 SHA-256 builtin skills.</li>
+            <li>• Hybrid FTS + E5-small 384d retrieval + Fence 1 &amp; Fence 2 manifests.</li>
+            <li>• Atomic BigInt ledger (reserve/claim/settle) + OpenRouter ZDR + 1 backup + V1 verifier.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-dot amber"></div>
+            <h3>Built &amp; Tested (V8.3 Staged, Not Yet Wired)</h3>
+          </div>
+          <ul>
+            <li>• 22-op pre-prompt registry &amp; resolveOperationExecutionPlan (5 profiles, 13 deciders).</li>
+            <li>• Independent V2 / Visual / V3 critics (Qwen4 35B + DeepSeek V4.1 Flash + Gemini 4 Hydrogen).</li>
+            <li>• Isolated networkless SymPy/SciPy scientific sandbox container.</li>
+            <li>• Per-owner SHA dedup, prefix cache math, deterministic fact reuse &amp; load-fairness caps.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-dot rose"></div>
+            <h3>Key Operational &amp; Cost Controls</h3>
+          </div>
+          <ul>
+            <li>• Private generated answers are hard-locked OFF forever (zero cross-user cache).</li>
+            <li>• Synchronous privacy_epoch++ + opaque tombstones prevent deleted memory resurrection.</li>
+            <li>• Prefix caching always reserves worst-case cold BigInt cost before network egress.</li>
+            <li>• Reconciler scheduled in vercel.json (Hobby */15m, jitter 15, outcome="ok" metric); hosted staging &amp; ONNX cutover remain P0 (NO_GO).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <p class="footer">
+      GetStudy AI Assistant Architecture • Full Spec: docs/design/getstudy-ai-assistant-full-map.md • Generated directly from repository source
+    </p>
+  </div>
+
+  <script>
+    async function copyAsImage(btn) {
+      const orig = btn.textContent;
+      try {
+        const el = document.getElementById('report-container');
+        const r = el.getBoundingClientRect();
+        const pad = 32;
+        const canvas = await html2canvas(document.body, { backgroundColor: '#020617', scale: 2, useCORS: true, ignoreElements: (e) => e.classList && e.classList.contains('toolbar'), x: r.left + window.scrollX - pad, y: r.top + window.scrollY - pad, width: r.width + pad * 2, height: r.height + pad * 2 });
+        const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        btn.textContent = 'Copied!';
+      } catch (e) {
+        btn.textContent = 'Failed';
+      }
+      setTimeout(() => btn.textContent = orig, 2000);
+    }
+
+    async function downloadPNG(btn) {
+      const orig = btn.textContent;
+      btn.textContent = '...';
+      try {
+        const el = document.getElementById('report-container');
+        const r = el.getBoundingClientRect();
+        const pad = 32;
+        const canvas = await html2canvas(document.body, { backgroundColor: '#020617', scale: 2, useCORS: true, ignoreElements: (e) => e.classList && e.classList.contains('toolbar'), x: r.left + window.scrollX - pad, y: r.top + window.scrollY - pad, width: r.width + pad * 2, height: r.height + pad * 2 });
+        const link = document.createElement('a');
+        link.download = 'getstudy-ai-assistant-architecture.png';
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+        btn.textContent = 'Done!';
+      } catch (e) {
+        btn.textContent = 'Failed';
+      }
+      setTimeout(() => btn.textContent = orig, 2000);
+    }
+
+    async function downloadPDF(btn) {
+      const orig = btn.textContent;
+      btn.textContent = '...';
+      try {
+        const el = document.getElementById('report-container');
+        const r = el.getBoundingClientRect();
+        const pad = 32;
+        const canvas = await html2canvas(document.body, { backgroundColor: '#020617', scale: 2, useCORS: true, ignoreElements: (e) => e.classList && e.classList.contains('toolbar'), x: r.left + window.scrollX - pad, y: r.top + window.scrollY - pad, width: r.width + pad * 2, height: r.height + pad * 2 });
+        const imgData = canvas.toDataURL('image/png');
+        const { jsPDF } = window.jspdf;
+        const orientation = canvas.width > canvas.height ? 'landscape' : 'portrait';
+        const pdf = new jsPDF({ orientation, unit: 'px', format: [canvas.width, canvas.height], hotfixes: ['px_scaling'] });
+        pdf.addImage(imgData, 'PNG', 0, 0, canvas.width, canvas.height);
+        pdf.save('getstudy-ai-assistant-architecture.pdf');
+        btn.textContent = 'Done!';
+      } catch (e) {
+        btn.textContent = 'Failed';
+      }
+      setTimeout(() => btn.textContent = orig, 2000);
+    }
+  </script>
+</body>
+</html>
