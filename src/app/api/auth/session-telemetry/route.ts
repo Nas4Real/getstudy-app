@@ -2,9 +2,10 @@ import { createHmac } from 'node:crypto';
 import { isIP } from 'node:net';
 import { NextResponse } from 'next/server';
 import { serverSupabase } from '@/lib/supabase/server';
+import { requireVerifiedSession } from '@/lib/auth/session-assurance';
 import { getServiceRoleSupabase } from '@/lib/supabase/service';
 import { withApiTelemetry } from '@/lib/observability';
-import { UUID_PARAM_RE, verifySameOriginMutation } from '@/lib/ai/assistant-tools-http';
+import { verifySameOriginMutation } from '@/lib/ai/assistant-tools-http';
 
 export const dynamic = 'force-dynamic';
 
@@ -76,25 +77,17 @@ export const POST = withApiTelemetry('auth.telemetry', 'record_session', async (
     }
 
     const supabase = await serverSupabase(signal);
-    const [{ data: authData, error: authError }, { data: claimsData, error: claimsError }] = await Promise.all([
-      supabase.auth.getUser(),
-      supabase.auth.getClaims(),
-    ]);
-
-    if (authError || !authData.user || authData.user.is_anonymous) {
-      return NextResponse.json({ error: 'sign_in_required' }, { status: 401, headers: NO_STORE_HEADERS });
+    // Enforce live non-anonymous session + MFA aal2 assurance BEFORE any service_role RPC (#21).
+    const session = await requireVerifiedSession(supabase, { signal });
+    if (!session.ok) {
+      const code = session.reason === 'mfa_aal2_required' ? 'mfa_aal2_required' : 'sign_in_required';
+      telemetry.setErrorCode(code);
+      return NextResponse.json({ error: code }, { status: session.status, headers: NO_STORE_HEADERS });
     }
 
-    const sessionId =
-      !claimsError &&
-      claimsData?.claims &&
-      claimsData.claims.sub === authData.user.id &&
-      typeof claimsData.claims.session_id === 'string' &&
-      UUID_PARAM_RE.test(claimsData.claims.session_id)
-        ? claimsData.claims.session_id
-        : null;
-
-    if (!sessionId) {
+    const userId = session.user.id;
+    const sessionId = session.sessionId;
+    if (!userId || !sessionId) {
       return NextResponse.json({ ok: false, skipped: true }, { status: 200, headers: NO_STORE_HEADERS });
     }
 
@@ -118,12 +111,12 @@ export const POST = withApiTelemetry('auth.telemetry', 'record_session', async (
 
     const pepper = configuredPepper || 'getstudy-local-advisory-pepper';
     const fingerprintHmac = `fp_${createHmac('sha256', pepper)
-      .update(`${authData.user.id}|${browser}|${os}|${deviceType}`)
+      .update(`${userId}|${browser}|${os}|${deviceType}`)
       .digest('hex')
       .slice(0, 24)}`;
 
     const { data, error } = await serviceClient.rpc('record_session_telemetry', {
-      p_user_id: authData.user.id,
+      p_user_id: userId,
       p_session_id: sessionId,
       p_fingerprint_hmac: fingerprintHmac,
       p_browser: browser,

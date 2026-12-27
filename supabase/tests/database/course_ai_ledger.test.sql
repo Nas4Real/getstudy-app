@@ -280,8 +280,8 @@ select is((select val->>'state' from _t_res where k = 's3'), 'uncertain_quaranti
 select is(course_ai.current_exposure_micro_usd(to_char(clock_timestamp() at time zone 'UTC','YYYY-MM'), '22222222-2222-4222-8222-222222222222'), 200::bigint, 'uncertain attempt preserves reserved exposure pending proof');
 select is(
   (select approval_status from course_ai.endpoint_approvals where endpoint_id = 'ep-tutor-eu'),
-  'quarantined',
-  'uncertain remote execution quarantines affected endpoint'
+  'approved',
+  'uncertain remote execution preserves shared endpoint availability for other tenants (Security v2 #1/#2 requirement change)'
 );
 select is(
   (course_ai.reconcile_uncertain_attempt(

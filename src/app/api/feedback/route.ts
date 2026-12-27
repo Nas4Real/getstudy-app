@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { serverSupabase } from '@/lib/supabase/server';
+import { requireVerifiedSession } from '@/lib/auth/session-assurance';
 import { withApiTelemetry } from '@/lib/observability';
 import { readBoundedJsonBody, UUID_PARAM_RE, verifySameOriginMutation } from '@/lib/ai/assistant-tools-http';
 
@@ -37,11 +38,11 @@ export const POST = withApiTelemetry('student.feedback', 'submit_feedback', asyn
     }
 
     const supabase = await serverSupabase(signal);
-    // Fast-path JWT check; submit_student_feedback enforces course_ai.live_account_actor() against auth.sessions in Postgres.
-    const { data: claimsData, error: claimsError } = await supabase.auth.getClaims();
-    if (claimsError || !claimsData?.claims?.sub || claimsData.claims.is_anonymous === true) {
-      telemetry.setErrorCode('sign_in_required');
-      return NextResponse.json({ error: 'sign_in_required' }, { status: 401, headers: NO_STORE_HEADERS });
+    const session = await requireVerifiedSession(supabase, { signal });
+    if (!session.ok) {
+      const code = session.reason === 'mfa_aal2_required' ? 'mfa_aal2_required' : 'sign_in_required';
+      telemetry.setErrorCode(code);
+      return NextResponse.json({ error: code }, { status: session.status, headers: NO_STORE_HEADERS });
     }
 
     const body = parsed.value as Record<string, unknown>;

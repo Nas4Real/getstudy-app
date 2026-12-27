@@ -1,5 +1,6 @@
 import { Dialog } from '../../common/Dialog';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   X,
   Eye,
@@ -53,6 +54,7 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   onClose,
   onSuccess,
 }) => {
+  const router = useRouter();
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -182,6 +184,11 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
       } else {
         const result = await auth.signInWithPassword({email:address,password});
         if (result.error || !result.data.session) { setError('Check your email and password, and confirm your email before signing in.'); return; }
+        const { data: aalData } = await auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({ data: null }));
+        if (aalData?.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2') {
+          router.push('/auth/mfa?next=%2Fdashboard');
+          return;
+        }
         onSuccess('signin');
       }
     } catch {

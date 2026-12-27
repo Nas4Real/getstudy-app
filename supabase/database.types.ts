@@ -940,6 +940,7 @@ export type Database = {
         Args: { p_proposal_id: string }
         Returns: Json
       }
+      check_ai_runtime_gate: { Args: never; Returns: Json }
       claim_pdf_index_job: {
         Args: never
         Returns: {
@@ -2131,6 +2132,7 @@ export type Database = {
           title: string
         }[]
       }
+      session_assurance_valid: { Args: never; Returns: boolean }
       set_student_memory_enabled: {
         Args: { p_enabled: boolean }
         Returns: Json

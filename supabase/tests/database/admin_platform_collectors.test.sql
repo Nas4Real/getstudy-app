@@ -68,6 +68,9 @@ insert into auth.sessions (id, user_id, not_after) values
   ('bb210000-0000-4000-8000-bbbbbbbbbbbb', 'bb210000-0000-4000-8000-000000000002', now() + interval '1 hour'),
   ('cc210000-0000-4000-8000-cccccccccccc', 'cc210000-0000-4000-8000-000000000003', now() + interval '1 hour');
 
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('aa210000-0000-4000-8000-ffff00000001', 'aa210000-0000-4000-8000-000000000001', 'totp', 'verified', now(), now(), 'test-totp-secret');
+
 insert into course_ai.admin_roles (user_id, role, active, granted_by) values
   ('aa210000-0000-4000-8000-000000000001', 'owner', true, 'test-bootstrap'),
   ('bb210000-0000-4000-8000-000000000002', 'observer', true, 'test-bootstrap');

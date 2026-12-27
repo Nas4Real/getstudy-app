@@ -468,7 +468,7 @@ export async function runLiveRoutedTutorForAsk(input: {
       ? Math.min(5_000, Math.floor(input.reserveSettlementBudgetMs))
       : 0;
   const providerBudgetMs = remainingMs - settleReserveMs;
-  if (providerBudgetMs < 1_000) {
+  if (providerBudgetMs < 4_000) {
     return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
   }
   const timeoutMs = Math.min(settleReserveMs > 0 ? 11_500 : 14_000, providerBudgetMs);

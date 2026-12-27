@@ -115,6 +115,9 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
         setTotpNotice(unenrollErr.message);
         return;
       }
+      // Invalidate sibling sessions and refresh current JWT so pre-unenrollment aal2 tokens cannot linger (Q06).
+      await browserSupabase().auth.signOut({ scope: 'others' }).catch(() => undefined);
+      await browserSupabase().auth.refreshSession().catch(() => undefined);
       setTotpFactorId(null);
       notify('Two-factor authentication disabled.');
     });

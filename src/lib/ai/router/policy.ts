@@ -387,10 +387,15 @@ export function evaluateBackupFailoverDecision(
     return { allowed: false, reason: 'backup_route_deadline_exceeded' };
   }
   const safeBackupBudgetMs = Math.max(1_000, remainingBackupBudgetMs - 500);
-  const backupTimeoutMs =
-    typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
-      ? Math.min(input.timeoutMs, safeBackupBudgetMs)
-      : safeBackupBudgetMs;
+  const primaryElapsedMs = Math.max(0, input.nowBackup.getTime() - input.startMs);
+  let backupTimeoutMs = safeBackupBudgetMs;
+  if (typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0) {
+    const remainingCallerTimeoutMs = Math.floor(input.timeoutMs - primaryElapsedMs);
+    if (remainingCallerTimeoutMs < 1_500) {
+      return { allowed: false, reason: 'backup_route_deadline_exceeded' };
+    }
+    backupTimeoutMs = Math.min(remainingCallerTimeoutMs, safeBackupBudgetMs);
+  }
 
   return { allowed: true, backupEndpoint, backupElapsedSec, backupTimeoutMs };
 }

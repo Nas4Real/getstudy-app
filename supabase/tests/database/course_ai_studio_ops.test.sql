@@ -45,7 +45,11 @@ select is((public.course_ai_admin_upsert_endpoint('ep-onl','openrouter','deepsee
 select is((public.course_ai_admin_upsert_endpoint('ep-auto','openrouter','openrouter/auto','text','routine_tutor','eu','zdr_0d',true,100,200,10,1000,2,'draft',now()+interval '30 days',true,'auto'))->>'error', 'validation_failed', 'rejects openrouter/auto slug');
 select is((public.course_ai_admin_upsert_endpoint('ep-eu','approved-eu','deepseek/v4-flash','text','routine_tutor','eu-west','zdr_0d',true,180,800,60,120000,4,'approved',now()+interval '30 days',true,'need aal2'))->>'error', 'step_up_required', 'approving endpoint requires live aal2 session');
 
--- Upgrade owner session to aal2
+-- Upgrade owner session to aal2 with a verified MFA factor
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('1a111111-1111-4111-8111-ffff00000001', '1a111111-1111-4111-8111-111111111111', 'totp', 'verified', now(), now(), 'test-totp-secret');
+set local role authenticated;
 set local request.jwt.claims = '{"sub":"1a111111-1111-4111-8111-111111111111","session_id":"1a111111-1111-4111-8111-aaaaaaaaaaaa","role":"authenticated","aal":"aal2"}';
 select is((public.course_ai_admin_upsert_endpoint('ep-unpaid','approved-eu','deepseek/v4-flash','text','routine_tutor','eu-west','zdr_0d',true,0,0,60,120000,4,'approved',now()+interval '30 days',true,'zero price'))->>'error', 'validation_failed', 'approving zero-priced endpoint fails closed');
 select is((public.course_ai_admin_upsert_endpoint('ep-nopriv','approved-eu','deepseek/v4-flash','text','routine_tutor','eu-west','zdr_0d',false,180,800,60,120000,4,'approved',now()+interval '30 days',true,'no priv'))->>'error', 'validation_failed', 'approving non-private-approved endpoint fails closed');

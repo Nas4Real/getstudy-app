@@ -27,6 +27,9 @@ values
   ('ee444444-4444-4444-8444-dddddddddddd', 'ee444444-4444-4444-8444-444444444444', now(), now(), now() + interval '1 hour'),
   ('ee555555-5555-4555-8555-eeeeeeeeeeee', 'ee555555-5555-4555-8555-555555555555', now(), now(), now() + interval '1 hour');
 
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('ee111111-1111-4111-8111-ffff00000001', 'ee111111-1111-4111-8111-111111111111', 'totp', 'verified', now(), now(), 'test-totp-secret');
+
 insert into course_ai.admin_roles (user_id, role, active, granted_by) values
   ('ee111111-1111-4111-8111-111111111111', 'owner', true, 'test-bootstrap'),
   ('ee222222-2222-4222-8222-222222222222', 'config_editor', true, 'test-bootstrap'),
@@ -152,6 +155,12 @@ select is(
   'evaluator evaluation recording requires MFA aal2 step-up'
 );
 
+-- Upgrade evaluator to aal2 with a verified MFA factor
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('ee333333-3333-4333-8333-ffff00000003', 'ee333333-3333-4333-8333-333333333333', 'totp', 'verified', now(), now(), 'test-totp-secret')
+  on conflict (id) do nothing;
+set local role authenticated;
 set local request.jwt.claims = '{"sub":"ee333333-3333-4333-8333-333333333333","session_id":"ee333333-3333-4333-8333-cccccccccccc","role":"authenticated","aal":"aal2"}';
 select is(
   (public.course_ai_admin_record_evaluation_run(
@@ -254,6 +263,12 @@ select is(
   'owner cannot publish on passing eval alone without explicit four-eyes approval'
 );
 
+-- Upgrade evaluator to aal2 with a verified MFA factor
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('ee333333-3333-4333-8333-ffff00000003', 'ee333333-3333-4333-8333-333333333333', 'totp', 'verified', now(), now(), 'test-totp-secret')
+  on conflict (id) do nothing;
+set local role authenticated;
 set local request.jwt.claims = '{"sub":"ee333333-3333-4333-8333-333333333333","session_id":"ee333333-3333-4333-8333-cccccccccccc","role":"authenticated","aal":"aal2"}';
 insert into _eval_t values ('appr_ok', public.course_ai_admin_record_release_approval(
   ((select val->>'revisionId' from _eval_t where k='draft'))::uuid,
@@ -283,6 +298,12 @@ select is(
 );
 
 -- Fresh passing eval alone still requires a fresh explicit approval before owner can publish
+-- Upgrade evaluator to aal2 with a verified MFA factor
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('ee333333-3333-4333-8333-ffff00000003', 'ee333333-3333-4333-8333-333333333333', 'totp', 'verified', now(), now(), 'test-totp-secret')
+  on conflict (id) do nothing;
+set local role authenticated;
 set local request.jwt.claims = '{"sub":"ee333333-3333-4333-8333-333333333333","session_id":"ee333333-3333-4333-8333-cccccccccccc","role":"authenticated","aal":"aal2"}';
 insert into _eval_t values ('eval_pass2', public.course_ai_admin_record_evaluation_run(
   ((select val->>'revisionId' from _eval_t where k='draft'))::uuid,
@@ -303,6 +324,12 @@ select is(
   'owner still cannot publish after rejection + fresh eval without fresh approval'
 );
 
+-- Upgrade evaluator to aal2 with a verified MFA factor
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('ee333333-3333-4333-8333-ffff00000003', 'ee333333-3333-4333-8333-333333333333', 'totp', 'verified', now(), now(), 'test-totp-secret')
+  on conflict (id) do nothing;
+set local role authenticated;
 set local request.jwt.claims = '{"sub":"ee333333-3333-4333-8333-333333333333","session_id":"ee333333-3333-4333-8333-cccccccccccc","role":"authenticated","aal":"aal2"}';
 insert into _eval_t values ('appr_ok2', public.course_ai_admin_record_release_approval(
   ((select val->>'revisionId' from _eval_t where k='draft'))::uuid,
@@ -337,6 +364,12 @@ insert into _eval_t values ('self_rev', (
   ) from course_ai.config_revisions r where r.environment = 'local' and r.version_number = 99
 ));
 
+set local role authenticated;
+-- Upgrade evaluator to aal2 with a verified MFA factor
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('ee333333-3333-4333-8333-ffff00000003', 'ee333333-3333-4333-8333-333333333333', 'totp', 'verified', now(), now(), 'test-totp-secret')
+  on conflict (id) do nothing;
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"ee333333-3333-4333-8333-333333333333","session_id":"ee333333-3333-4333-8333-cccccccccccc","role":"authenticated","aal":"aal2"}';
 select is(

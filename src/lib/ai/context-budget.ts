@@ -103,14 +103,14 @@ function isPosSafeInt(v: unknown): v is number {
 }
 
 /**
- * Deterministic prose-oriented fallback unit estimator (UTF-8 bytes / 3.5 rounded up)
- * used only when an exact provider tokenizer is not injected. Dense LaTeX/JSON can
- * approach ~1.5-2 bytes/token; production callers should inject the exact endpoint tokenizer.
+ * Deterministic worst-case fallback unit estimator (1 unit per UTF-8 byte)
+ * used when an exact provider tokenizer is not injected. Byte-level BPE tokenizers
+ * emit at most 1 token per UTF-8 byte, so this upper bound fails closed even on
+ * dense alternating symbols/digits or multi-byte UTF-8 payloads (#23, F-0f4f89d8a0).
  */
 export function estimateConservativeTextUnits(text: string): number {
   if (!text) return 0;
-  const bytes = new TextEncoder().encode(text).length;
-  return Math.ceil(bytes / 3.5);
+  return new TextEncoder().encode(text).length;
 }
 
 /**

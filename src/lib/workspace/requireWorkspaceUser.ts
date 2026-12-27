@@ -1,21 +1,27 @@
 import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { serverSupabase } from '@/lib/supabase/server';
+import { requireVerifiedSession } from '@/lib/auth/session-assurance';
 import { readWorkspaceSubjects } from '@/lib/workspace/curriculum';
 
 // Layouts can be reused across navigations. Pages also verify the session.
-// Keep server-verified `getUser()` (not local-only `getClaims()`) so revoked sessions
-// are denied immediately, while deduplicating the Supabase client per request.
+// Enforce live getUser() + non-anonymous + MFA aal2 assurance (#3, #36).
 export const getAuthenticatedWorkspaceContext = cache(async () => {
   const client = await serverSupabase();
-  const { data: { user } } = await client.auth.getUser();
-  if (!user) redirect('/login');
+  const session = await requireVerifiedSession(client);
+  if (!session.ok) {
+    if (session.reason === 'mfa_aal2_required') {
+      redirect('/auth/mfa');
+    }
+    redirect('/login');
+  }
+  const user = session.user;
   return {
     client,
     user: {
-      id: user.id,
+      id: user.id ?? '',
       email: user.email ?? '',
-      name: typeof user.user_metadata.full_name === 'string'
+      name: typeof user.user_metadata?.full_name === 'string'
         ? user.user_metadata.full_name
         : user.email?.split('@')[0] ?? 'Student',
     },

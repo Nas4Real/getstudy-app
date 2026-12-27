@@ -15,7 +15,7 @@ GetStudy is a multi-tenant academic study workspace and course-grounded AI tutor
 - A1 Student private study data: Uploaded course PDFs (`study-documents` bucket), tasks, calendar sessions, flashcards, notes, and AI tutor memories (cross-tenant disclosure or unauthorized mutation).
 - A2 Operator LLM & compute spend: OpenRouter API budget, monthly account/global/pool micro-USD caps, and PDF/scientific sandbox CPU/RAM capacity.
 - A3 Admin control plane & RBAC integrity: AI routing policy revisions, kill switches, admin role grants, and zero-oracle route confidentiality (`ADM-01`).
-- A4 User session & account integrity: `httpOnly` Supabase auth cookies, refresh tokens, MFA factors, and shared-device browser storage.
+- A4 User session & account integrity: Supabase auth session cookies (`Secure` in production, `SameSite=Lax`; non-`httpOnly` per `@supabase/ssr` browser client design, mitigated by strict per-request nonce CSP without `'unsafe-inline'`), refresh tokens, TOTP MFA (`aal2`) factors, and shared-device browser storage.
 - A5 Zero-PII observability boundary: Sentry events, structured server logs, and admin audit trails (must never leak prompts, student PII, or secrets).
 
 ## Wanted

@@ -26,6 +26,7 @@ export const WORKSPACE_ROUTE_PREFIXES = WORKSPACE_PAGES.map(
 /** Non-workspace authenticated or security-sensitive route prefixes. */
 export const AUTH_AND_ADMIN_PREFIXES = [
   '/login',
+  '/auth/mfa',
   '/reset-password',
   '/onboarding',
   '/splash',

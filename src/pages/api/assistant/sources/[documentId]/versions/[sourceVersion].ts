@@ -5,6 +5,7 @@ import { createServerClient, parseCookieHeader, serializeCookieHeader } from '@s
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type { Database } from '@backend/database.types';
 import { handleEvidence } from '@/lib/ai/evidence';
+import { getSupabaseServerCookieOptions } from '@/lib/auth/session-assurance';
 import { logServerEvent } from '@/lib/observability';
 import { supabaseConfig } from '@/lib/supabase/config';
 
@@ -44,6 +45,7 @@ export default async function sourceFile(req: NextApiRequest, res: NextApiRespon
       async (signal) => {
         const { url, key } = supabaseConfig();
         return createServerClient<Database>(url, key, {
+          cookieOptions: getSupabaseServerCookieOptions(),
           global: {
             fetch: (input, init) =>
               fetch(input, {

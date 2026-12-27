@@ -182,10 +182,10 @@ export async function executeRoutedTutorTurn(
     return makeFallbackResult(mvpRoute, 'prompt_compilation_failed', canonicalSpans, []);
   }
 
-  // 5. Reconcile compiled characters with operation/model token budgets and evaluate route envelope before egress.
-  const compiledText = compiledPrompt.sections.map((s) => s.content).join('\n');
+  // 5. Reconcile complete serialized prompt payload with operation/model token budgets and evaluate route envelope before egress.
+  const serializedPromptPayload = JSON.stringify(compiledPrompt.sections);
   const tokenCheck = reconcilePromptTokenBudget({
-    promptText: compiledText,
+    promptText: serializedPromptPayload,
     operationId: input.operationId,
     maxOutputTokens,
     modelContextWindowTokens: input.modelContextWindowTokens,

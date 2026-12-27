@@ -179,6 +179,10 @@ select is(
   'set_account_quota requires MFA aal2 step-up'
 );
 
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('a1000000-0000-4000-8000-ffff00000001', 'a1000000-0000-4000-8000-000000000001', 'totp', 'verified', now(), now(), 'test-totp-secret');
+set local role authenticated;
 set local request.jwt.claims = '{"sub":"a1000000-0000-4000-8000-000000000001","session_id":"a2000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal2"}';
 
 select is(

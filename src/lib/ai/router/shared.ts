@@ -130,7 +130,7 @@ export const DEFAULT_MAX_OUTPUT_TOKENS = 800;
 export const MAX_ALLOWED_OUTPUT_TOKENS = 1200;
 export const MVP_GENERATION_ROUTES = new Set<string>(['discovery', 'standard']);
 export const FORBIDDEN_MODEL_SLUG_RE =
-  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended)(?::|$)/i;
+  /\s|^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended|batch|tee)(?::|$)/i;
 export const VISIBLE_ASCII_KEY_RE = /^[\x21-\x7e]{1,512}$/;
 
 export function estimatePromptTokens(totalChars: number): number {
@@ -158,12 +158,13 @@ export interface TokenBudgetReconciliationResult {
   readonly charsPerTokenUsed: number;
 }
 
-const NON_ASCII_OR_SYMBOL_RE = /[\u0600-\u06FF\\{}[\]"'<>^_=+\-*/]/g;
+const UTF8_ENCODER = new TextEncoder();
 
 /**
- * Estimates prompt tokens conservatively based on actual script/symbol density:
- * Arabic, LaTeX, and escaped JSON tokenize much more densely (~2.2 chars/token)
- * than plain Latin prose (~3.0 chars/token).
+ * Estimates prompt tokens conservatively based on UTF-8 byte length, all non-ASCII
+ * scripts (CJK, emoji, Arabic, Cyrillic, Greek, Unicode math), and ASCII punctuation/symbols.
+ * Plain Latin prose stays near ~3.0 chars/token while dense non-Latin/symbol/LaTeX/JSON
+ * payloads are strictly bounded at >= ceil(utf8Bytes / 2) to prevent BPE underestimation (#29).
  */
 export function estimateMultilingualPromptTokens(promptText: string): {
   readonly tokens: number;
@@ -171,12 +172,40 @@ export function estimateMultilingualPromptTokens(promptText: string): {
 } {
   const len = promptText.length;
   if (len === 0) return { tokens: 0, charsPerToken: 3.0 };
-  const denseCount = promptText.match(NON_ASCII_OR_SYMBOL_RE)?.length ?? 0;
-  const denseRatio = denseCount / len;
-  // Linearly interpolate conservative chars/token between 3.0 (plain prose) and 2.1 (dense Arabic/LaTeX/JSON).
-  const charsPerToken = Math.max(2.1, Number((3.0 - Math.min(1, denseRatio * 2.5) * 0.9).toFixed(2)));
+
+  let asciiAlphaNumSpace = 0;
+  let asciiSymbols = 0;
+  let nonAsciiChars = 0;
+  for (let i = 0; i < len; i += 1) {
+    const code = promptText.charCodeAt(i);
+    if (code > 0x7f) {
+      nonAsciiChars += 1;
+    } else if (
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      code === 0x20 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x09
+    ) {
+      asciiAlphaNumSpace += 1;
+    } else {
+      asciiSymbols += 1;
+    }
+  }
+
+  const utf8Bytes = UTF8_ENCODER.encode(promptText).length;
+  const nonAsciiUtf8Bytes = Math.max(0, utf8Bytes - (asciiAlphaNumSpace + asciiSymbols));
+  const weightedTokens = Math.ceil(
+    asciiAlphaNumSpace / 3.0 + asciiSymbols / 1.5 + nonAsciiUtf8Bytes / 2.0,
+  );
+  const denseRatio = (nonAsciiChars + asciiSymbols) / len;
+  const byteFloorTokens = denseRatio >= 0.15 ? Math.ceil(utf8Bytes / 2) : 0;
+  const tokens = Math.min(200_000, Math.max(weightedTokens, byteFloorTokens));
+  const charsPerToken = Math.max(0.5, Number((len / Math.max(1, tokens)).toFixed(2)));
   return {
-    tokens: Math.min(200_000, Math.ceil(len / charsPerToken)),
+    tokens,
     charsPerToken,
   };
 }

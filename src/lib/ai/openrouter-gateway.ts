@@ -1,5 +1,6 @@
 import { computeReserveMicroUsd, validateRouteEnvelope } from './gateway-policy.ts';
 import { validateSpan, type CanonicalEvidenceSpan } from './packing.ts';
+import { logServerEvent } from '../observability.ts';
 import {
   API_KEY_VISIBLE_ASCII_RE,
   DEFAULT_MAX_RESPONSE_BYTES,
@@ -167,6 +168,17 @@ async function settleInterpretedOutcome(
   canonicalSpans: readonly CanonicalEvidenceSpan[],
 ): Promise<DispatchTutorResult> {
   if (interpreted.kind === 'uncertain') {
+    if (interpreted.httpStatus === 200) {
+      logServerEvent({
+        level: 'error',
+        scope: 'ai.gateway',
+        event: 'provider_billing_corrupt',
+        status: 200,
+        outcome: 'error',
+        errorCode: interpreted.reason,
+        correlationId: attemptId,
+      });
+    }
     const settled = await settleLedgerOrFail(ledger, {
       attemptId,
       receiptId: null,
@@ -306,9 +318,10 @@ export async function dispatchTutorViaOpenRouter(
     return { ...cancelled, timings: { reserveMs, claimMs, settleMs } };
   }
 
-  // 3. Execute transport with bounded timeout/body, then interpret & settle in one place.
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
+  // 3. Execute transport with bounded server timeout/body, then interpret & settle in one place.
+  // Never propagate untrusted client request.signal into an already-claimed outbound provider call (#2):
+  // once claimed, the provider call is bounded strictly by server timeoutMs so disconnects settle accurately.
+  const signal = AbortSignal.timeout(timeoutMs);
   const transport = input.transport ?? fetchOpenRouterTransport;
   const providerStart = performance.now();
   let transportOutcome: OpenRouterTransportOutcome;

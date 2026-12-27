@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { after } from 'next/server';
 import { serverSupabase } from '@/lib/supabase/server';
+import { requireVerifiedSession } from '@/lib/auth/session-assurance';
 import { getServiceRoleSupabase } from '@/lib/supabase/service';
 import {
   getLocalAssistantEmbeddingDetailed,
@@ -142,7 +143,7 @@ export async function POST(request: Request) {
   if (rawHeaderIdemKey !== null && !IDEMPOTENCY_KEY_RE.test(rawHeaderIdemKey.trim())) {
     return problem('invalid_idempotency_key', 400);
   }
-  const readSignal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
+  const readSignal = AbortSignal.any([request.signal, AbortSignal.timeout(2500)]);
   const logAbortOrTimeout = (sig: AbortSignal) => {
     const classified = classifyErrorOutcome(undefined, sig);
     const durationMs = Math.max(0, Date.now() - startedAtMs);
@@ -180,9 +181,12 @@ export async function POST(request: Request) {
   const idempotencyKey = rawHeaderIdemKey?.trim() || input.clientRequestId || null;
 
   const isAutoMode = input.mode === 'auto';
+  // Start the server route & generation budget clock strictly AFTER readBody completes
+  // so client-paced slow POST body trickling cannot shrink provider timeoutMs (#1).
+  const routeStartMs = Date.now();
   // Single monotonic route deadline shared across auth, retrieval, Supabase retries, and generation (C10, C43).
   const routeBudgetMs = input.generate === true || isAutoMode ? STANDARD_ROUTE_DEADLINE_MS : SEARCH_ROUTE_DEADLINE_MS;
-  const routeDeadlineAtMs = startedAtMs + routeBudgetMs;
+  const routeDeadlineAtMs = routeStartMs + routeBudgetMs;
   const remainingRouteMs = () => Math.max(0, routeDeadlineAtMs - Date.now());
   if (remainingRouteMs() < 250) return logAbortOrTimeout(AbortSignal.timeout(1));
   const signal = AbortSignal.any([
@@ -193,10 +197,10 @@ export async function POST(request: Request) {
   try {
     const authStart = performance.now();
     const client = await serverSupabase(signal);
-    const { data, error } = await client.auth.getUser();
+    const session = await requireVerifiedSession(client, { signal });
     const authMs = Math.max(0, Math.round((performance.now() - authStart) * 100) / 100);
-    if (signal.aborted) return logAbortOrTimeout(signal);
-    if (error && error.name !== 'AuthSessionMissingError' && ![400, 401, 403].includes(error.status ?? 0)) {
+    if (signal.aborted || (!session.ok && session.reason === 'aborted')) return logAbortOrTimeout(signal);
+    if (!session.ok && session.reason === 'unavailable') {
       const durationMs = Math.max(0, Date.now() - startedAtMs);
       logServerEvent({
         level: 'error',
@@ -218,16 +222,19 @@ export async function POST(request: Request) {
       });
       return problem('temporarily_unavailable', 503, { 'X-Request-Id': requestId });
     }
-    if (!data.user || data.user.is_anonymous) {
+    if (!session.ok) {
       const durationMs = Math.max(0, Date.now() - startedAtMs);
+      const isMfa = session.reason === 'mfa_aal2_required';
+      const errCode = isMfa ? 'mfa_aal2_required' : 'sign_in_required';
+      const errStatus = isMfa ? 403 : 401;
       logServerEvent({
         level: 'warn',
         scope: 'assistant.ask',
         event: 'ask_request',
-        status: 401,
+        status: errStatus,
         durationMs,
         outcome: 'denied',
-        errorCode: 'sign_in_required',
+        errorCode: errCode,
         correlationId: requestId,
         entryPoint: 'http',
         stages: { authMs },
@@ -238,12 +245,16 @@ export async function POST(request: Request) {
         status_class: '4xx',
         outcome: 'denied',
       });
-      return problem('sign_in_required', 401, { 'X-Request-Id': requestId });
+      return problem(errCode, errStatus, { 'X-Request-Id': requestId });
     }
+    const data = { user: { ...session.user, id: session.user.id ?? '' } };
 
     const rateLimitStart = performance.now();
     const { data: wait } = await client.rpc('consume_assistant_query').throwOnError();
     const rateLimitMs = Math.max(0, Math.round((performance.now() - rateLimitStart) * 100) / 100);
+    if (typeof wait !== 'number' || !Number.isFinite(wait) || wait < 0) {
+      return problem('temporarily_unavailable', 503, { 'X-Request-Id': requestId });
+    }
     if (wait > 0) {
       // Non-blocking zero-PII safety telemetry via service_role inside after() (no-op when service key unset)
       scheduleAfterResponse(async () => {
@@ -274,6 +285,37 @@ export async function POST(request: Request) {
         outcome: 'denied',
       });
       return problem('rate_limited', 429, { 'Retry-After': String(wait), 'X-Request-Id': requestId });
+    }
+
+    // Stage 2 (#6): Authoritative global_ai_disabled / account_ai_paused kill switch
+    // immediately after auth + rate-limit, BEFORE intent routing, workflows, embeddings, retrieval, or memory writes.
+    const dynGateRpc = client as unknown as {
+      rpc: (
+        fn: string,
+        args?: Record<string, unknown>,
+      ) => Promise<{ data: unknown; error: { code?: string; message?: string } | null }>;
+    };
+    const { data: runtimeGateData, error: runtimeGateErr } = await dynGateRpc.rpc('check_ai_runtime_gate');
+    if (signal.aborted) return logAbortOrTimeout(signal);
+    if (runtimeGateErr) {
+      const missingGate =
+        runtimeGateErr.code === '42883' ||
+        runtimeGateErr.code === 'PGRST202' ||
+        Boolean(runtimeGateErr.message && /could not find the function|does not exist/i.test(runtimeGateErr.message));
+      if (!missingGate || process.env.VERCEL_ENV === 'production') {
+        return problem('temporarily_unavailable', 503, { 'X-Request-Id': requestId });
+      }
+    } else if (!runtimeGateData || typeof runtimeGateData !== 'object' || Array.isArray(runtimeGateData)) {
+      return problem('temporarily_unavailable', 503, { 'X-Request-Id': requestId });
+    } else if ((runtimeGateData as { allowed?: unknown }).allowed !== true) {
+      const gateReason =
+        typeof (runtimeGateData as { reason?: unknown }).reason === 'string'
+          ? (runtimeGateData as { reason: string }).reason
+          : 'ai_disabled';
+      const gateStatus = gateReason === 'sign_in_required' ? 401 : gateReason === 'account_ai_paused' ? 403 : 503;
+      return problem(gateReason === 'global_ai_disabled' ? 'ai_disabled' : gateReason, gateStatus, {
+        'X-Request-Id': requestId,
+      });
     }
 
     const detectedLanguage = detectPromptLanguage(input.question);
@@ -631,7 +673,7 @@ export async function POST(request: Request) {
     // Invoke the fail-closed ledger + ZDR OpenRouter + academic verifier router when tutoring is needed.
     if (shouldGenerate && response.status === 'evidence') {
       const generationStartedAtMs = Date.now();
-      const elapsedSecondsBeforeGeneration = Math.max(0, (generationStartedAtMs - startedAtMs) / 1000);
+      const elapsedSecondsBeforeGeneration = Math.max(0, (generationStartedAtMs - routeStartMs) / 1000);
       const activeSkill = isAutoMode
         ? resolveSkillForTurn(input.skillOverride, autoSuggestedSkill, studentMemory)
         : undefined;
@@ -686,10 +728,14 @@ export async function POST(request: Request) {
 
       // Capture the complete immutable input manifest covering ALL citations supplied to the model
       // and returned in response.citations (bounded at <= 10, within the RPC's 20-doc limit),
-      // plus privacy epoch and memory usage so no returned excerpt can bypass Fence 2 (C44).
+      // plus privacy epoch and ANY memory field (scoped notes, studyGoal, studyNotes) entering the prompt (C44, Q09).
       const manifestCitations = response.citations;
       const manifestPrivacyEpoch = studentMemory.privacyEpoch ?? 0;
-      const manifestRequireMemory = Boolean(scopedMemoryNotes.length > 0);
+      const manifestRequireMemory = Boolean(
+        scopedMemoryNotes.length > 0 ||
+          (typeof effectivePrefs.studyGoal === 'string' && effectivePrefs.studyGoal.trim().length > 0) ||
+          (typeof effectivePrefs.studyNotes === 'string' && effectivePrefs.studyNotes.trim().length > 0),
+      );
 
       // Slice 3B.2 (C06, H08, H26): Opt-in Progress & Citation SSE with atomic verified answer delivery.
       // Emits stage indicators and Fence-1-authorized citations early while withholding answer prose
@@ -883,7 +929,7 @@ export async function POST(request: Request) {
       let preReleaseFenceChecked = false;
 
       let serverTutorTelemetry: LiveTutorServerTelemetry | null = null;
-      let generation = await runLiveRoutedTutorForAsk({
+      const nonSseGenerationPromise = runLiveRoutedTutorForAsk({
         question: input.question,
         userId: data.user.id,
         citations: response.citations,
@@ -909,6 +955,9 @@ export async function POST(request: Request) {
           serverTutorTelemetry = t;
         },
       });
+      // Mirror the SSE branch: keep the settlement lifecycle alive via after() if the client disconnects mid-generation.
+      scheduleAfterResponse(() => nonSseGenerationPromise.then(() => undefined, () => undefined));
+      let generation = await nonSseGenerationPromise;
       // Enforce Fence 2 even when runLiveRoutedTutorForAsk exited early (e.g., ai_disabled / missing key)
       // before reaching its internal pre_release check, so excerpt fallbacks can never leak revoked sources (C44).
       if (!preReleaseFenceChecked && !(generation.mode === 'fallback_excerpts_only' && generation.authorizationRevoked)) {

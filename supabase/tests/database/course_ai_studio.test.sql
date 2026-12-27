@@ -166,6 +166,10 @@ select is(
   'step_up_required',
   'client-asserted confirmation without an MFA aal2 session fails closed'
 );
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('aa111111-1111-4111-8111-ffff00000001', 'aa111111-1111-4111-8111-111111111111', 'totp', 'verified', now(), now(), 'test-totp-secret');
+set local role authenticated;
 set local request.jwt.claims = '{"sub":"aa111111-1111-4111-8111-111111111111","session_id":"aa111111-1111-4111-8111-aaaaaaaaaaaa","role":"authenticated","aal":"aal2"}';
 select is(course_ai.admin_publish_revision(((select val->>'revisionId' from _studio_t where k='d1'))::uuid,
   0,true,'missing evaluation',repeat('0',64))->>'error','review_required','owner cannot self-attest a passing evaluation');
