@@ -827,6 +827,8 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
         fake_child.__exit__ = Mock(return_value=False)
         fake_child.stdout.read.return_value = b""
         fake_child.wait.return_value = 137
+        fake_child.communicate.return_value = (b"", b"")
+        fake_child.poll.return_value = 0
         parser = DockerDocumentParser("test-parser")
         with patch("parser_sandbox.subprocess.Popen", return_value=fake_child):
             with self.assertRaises(PdfContentError):
@@ -1209,6 +1211,8 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
         indexer = SupabaseIndexer("http://127.0.0.1:55421", "test-key")
 
         def fake_v3_claim(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            if path == "/rest/v1/rpc/is_pdf_ingestion_enabled":
+                return b"true"
             v3_calls.append((path, payload))
             return json.dumps([{
                 "job_id": 42,
@@ -1227,6 +1231,8 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
 
         fallback_paths = []
         def fake_v3_404(path, *, payload=None, max_bytes=65536, max_payload=2_000_000):
+            if path == "/rest/v1/rpc/is_pdf_ingestion_enabled":
+                return b"true"
             fallback_paths.append(path)
             if path.endswith("claim_pdf_index_job_v3"):
                 raise SupabaseHttpError(404, "Not Found")

@@ -209,9 +209,9 @@ def _strip_pdf_comments_and_strings(window):
     return bytes(out)
 
 
-def _extract_enclosing_stream_dict(file_bytes, stream_start):
+def _extract_enclosing_stream_dict(file_bytes, stream_start, min_start=0):
     """Locate and canonicalize the enclosing object dictionary immediately preceding `stream`."""
-    lookback = max(0, stream_start - MAX_STREAM_HEADER_LOOKBACK)
+    lookback = max(min_start, stream_start - MAX_STREAM_HEADER_LOOKBACK)
     window = _strip_pdf_comments_and_strings(file_bytes[lookback:stream_start])
     last_endobj = window.rfind(b"endobj")
     if last_endobj != -1:
@@ -259,6 +259,7 @@ def check_pdf_decompression_bounds(
     total_decompressed = 0
     stream_count = 0
     pos = 0
+    prev_stream_end = 0
     total_len = len(file_bytes)
     while pos < total_len:
         idx = file_bytes.find(b"stream", pos)
@@ -287,7 +288,8 @@ def check_pdf_decompression_bounds(
             break
         pos = end_idx + 9
 
-        header = _extract_enclosing_stream_dict(file_bytes, idx)
+        header = _extract_enclosing_stream_dict(file_bytes, idx, min_start=prev_stream_end)
+        prev_stream_end = pos
         filter_spec = header
         indirect_ref = PDF_INDIRECT_FILTER_RE.search(header)
         if indirect_ref is not None:
