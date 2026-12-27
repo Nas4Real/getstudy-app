@@ -1004,6 +1004,20 @@ export type Database = {
         }
         Returns: number
       }
+      commit_staged_pdf_evidence_lease_v2: {
+        Args: {
+          p_attempt: number
+          p_embedding_config_key?: string
+          p_job_id: number
+          p_lease_token: string
+          p_ocr_artifacts?: Json
+          p_ocr_config_key?: string
+          p_pages: Json
+          p_reused_sources?: Json
+          p_source_sha256: string
+        }
+        Returns: Json
+      }
       complete_onboarding: { Args: never; Returns: string }
       confirm_ai_action_proposal: {
         Args: { p_expected_payload_sha256: string; p_proposal_id: string }
@@ -1735,6 +1749,39 @@ export type Database = {
         }
         Returns: Json
       }
+      lookup_pdf_embedding_reuse_lease: {
+        Args: {
+          p_attempt: number
+          p_embedding_config_key: string
+          p_job_id: number
+          p_lease_token: string
+          p_max_response_bytes?: number
+          p_passage_sha256s: string[]
+        }
+        Returns: {
+          embedding_json: string
+          passage_sha256: string
+          source_artifact_generation: string
+          source_document_id: string
+        }[]
+      }
+      lookup_pdf_ocr_reuse_lease: {
+        Args: {
+          p_attempt: number
+          p_job_id: number
+          p_lease_token: string
+          p_max_response_bytes?: number
+          p_ocr_config_key: string
+          p_ocr_input_sha256s: string[]
+        }
+        Returns: {
+          is_empty: boolean
+          ocr_input_sha256: string
+          ocr_text: string
+          source_artifact_generation: string
+          source_document_id: string
+        }[]
+      }
       prune_expired_telemetry: {
         Args: { p_batch_size?: number; p_max_batches?: number }
         Returns: Json
@@ -1765,6 +1812,22 @@ export type Database = {
           p_source_sha256: string
         }
         Returns: number
+      }
+      publish_pdf_evidence_lease_v2: {
+        Args: {
+          p_attempt: number
+          p_embedding_config_key?: string
+          p_embeddings: Json
+          p_job_id: number
+          p_lease_token: string
+          p_ocr_artifacts?: Json
+          p_ocr_config_key?: string
+          p_pages: Json
+          p_passages: Json
+          p_reused_sources?: Json
+          p_source_sha256: string
+        }
+        Returns: Json
       }
       publish_pdf_index_job: {
         Args: {

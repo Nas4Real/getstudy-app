@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import io
 import json
@@ -56,6 +57,8 @@ MAX_HIGH_RISK_STREAM_BYTES = 1_048_576
 MAX_STREAM_HEADER_LOOKBACK = 65_536
 MAX_OCR_PAGES = 60
 MAX_TOTAL_OCR_SECONDS = 75.0
+MAX_OCR_CACHE_FILE_BYTES = 2_000_000
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 CAPTION_PATTERN = re.compile(
     r"^\s*((?:fig(?:ure)?\.?|graphique|graph|tableau|table|[ée]quation)\s+"
     r"[0-9]{1,4}(?:[.\-][0-9]{1,4}){0,2})(?:\s*$|\s*[:–—]|\s+-(?=\s))",
@@ -120,20 +123,67 @@ def normalize_image_orientation_upright(image_bytes):
     }
 
 
+@functools.lru_cache(maxsize=1)
+def get_tesseract_version():
+    try:
+        res = subprocess.run(
+            ["tesseract", "--version"],
+            capture_output=True,
+            timeout=5,
+            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+        )
+        raw = (res.stdout or res.stderr or b"").decode("utf-8", errors="replace")
+        first_line = next((line.strip() for line in raw.splitlines() if line.strip()), "")
+        normalized = re.sub(r"[^A-Za-z0-9._-]+", "-", first_line).strip("-")[:64]
+        return normalized or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def build_ocr_config_key(languages=None):
+    langs = os.environ.get("GETSTUDY_OCR_LANGS", "eng+fra") if languages is None else languages
+    if not re.fullmatch(r"[a-z]{3}(?:\+[a-z]{3}){0,4}", langs):
+        raise RuntimeError("Invalid OCR language configuration")
+    return f"{PARSER_REVISION}|langs={langs}|psm=3|edge={OCR_MAX_EDGE}|dpi=200|tess={get_tesseract_version()}"
+
+
+def ocr_input_png_bytes(image):
+    with io.BytesIO() as pixels:
+        image.save(pixels, format="PNG")
+        return pixels.getvalue()
+
+
+def load_ocr_cache_file(path):
+    with open(path, "rb") as handle:
+        raw = handle.read(MAX_OCR_CACHE_FILE_BYTES + 1)
+    if len(raw) > MAX_OCR_CACHE_FILE_BYTES:
+        raise ValueError("OCR cache file exceeds size limit")
+    parsed = json.loads(raw.decode("utf-8"))
+    if not isinstance(parsed, dict) or len(parsed) > MAX_OCR_PAGES:
+        raise ValueError("Invalid OCR cache payload")
+    validated = {}
+    for key, val in parsed.items():
+        if not isinstance(key, str) or not _SHA256_HEX_RE.match(key):
+            raise ValueError("Invalid OCR cache key")
+        if not isinstance(val, str) or len(val) > MAX_PAGE_CHARACTERS or "\x00" in val:
+            raise ValueError("Invalid OCR cache text")
+        validated[key] = val
+    return validated
+
+
 def recognize_text(image):
     languages = os.environ.get("GETSTUDY_OCR_LANGS", "eng+fra")
     if not re.fullmatch(r"[a-z]{3}(?:\+[a-z]{3}){0,4}", languages):
         raise RuntimeError("Invalid OCR language configuration")
 
-    with io.BytesIO() as pixels:
-        image.save(pixels, format="PNG")
-        result = subprocess.run(
-            ["tesseract", "stdin", "stdout", "-l", languages, "--psm", "3"],
-            input=pixels.getvalue(),
-            capture_output=True,
-            timeout=OCR_TIMEOUT_SECONDS,
-            env={**os.environ, "OMP_THREAD_LIMIT": "1"},
-        )
+    png_bytes = ocr_input_png_bytes(image)
+    result = subprocess.run(
+        ["tesseract", "stdin", "stdout", "-l", languages, "--psm", "3"],
+        input=png_bytes,
+        capture_output=True,
+        timeout=OCR_TIMEOUT_SECONDS,
+        env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+    )
     if result.returncode in (-9, 137):
         raise OomKilledError("Tesseract child process killed by cgroup OOM killer")
     if result.returncode != 0:
@@ -141,7 +191,17 @@ def recognize_text(image):
     return result.stdout.decode("utf-8").strip()
 
 
-def image_text(file_bytes, mime_type, geometry=None, profiles=None, *, source_sha256=None):
+def image_text(
+    file_bytes,
+    mime_type,
+    geometry=None,
+    profiles=None,
+    *,
+    source_sha256=None,
+    ocr_cache=None,
+    ocr_artifacts=None,
+    ocr_probes=None,
+):
     with Image.open(io.BytesIO(file_bytes), formats=[IMAGE_FORMATS[mime_type]]) as source:
         if source.width * source.height > MAX_IMAGE_PIXELS:
             raise ValueError("Image exceeds the 20-megapixel OCR limit")
@@ -153,7 +213,27 @@ def image_text(file_bytes, mime_type, geometry=None, profiles=None, *, source_sh
             with Image.new("RGBA", image.size, "white") as background:
                 background.alpha_composite(image)
                 with background.convert("L") as gray:
-                    recognized = recognize_text(gray)
+                    if ocr_probes is not None:
+                        input_sha = hashlib.sha256(ocr_input_png_bytes(gray)).hexdigest()
+                        ocr_probes.append({"page": 1, "ocr_input_sha256": input_sha})
+                        return ""
+                    if ocr_cache is not None or ocr_artifacts is not None:
+                        input_sha = hashlib.sha256(ocr_input_png_bytes(gray)).hexdigest()
+                        if ocr_cache is not None and input_sha in ocr_cache:
+                            recognized = ocr_cache[input_sha]
+                        else:
+                            recognized = recognize_text(gray)
+                        if ocr_artifacts is not None:
+                            clean_rec = recognized.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+                            is_empty = len(clean_rec.strip()) == 0
+                            ocr_artifacts.append({
+                                "page_number": 1,
+                                "ocr_input_sha256": input_sha,
+                                "is_empty": is_empty,
+                                "ocr_text": "" if is_empty else clean_rec,
+                            })
+                    else:
+                        recognized = recognize_text(gray)
             if profiles is not None:
                 digest = source_sha256 or hashlib.sha256(file_bytes).hexdigest()
                 profiles.append(
@@ -529,7 +609,16 @@ def pdf_figure_regions(page, text_page, rotation):
     return regions
 
 
-def pdf_pages(file_bytes, geometry=None, profiles=None, *, source_sha256=None):
+def pdf_pages(
+    file_bytes,
+    geometry=None,
+    profiles=None,
+    *,
+    source_sha256=None,
+    ocr_cache=None,
+    ocr_artifacts=None,
+    ocr_probes=None,
+):
     check_pdf_decompression_bounds(file_bytes)
     digest = source_sha256 or hashlib.sha256(file_bytes).hexdigest()
     total_chars = 0
@@ -588,13 +677,35 @@ def pdf_pages(file_bytes, geometry=None, profiles=None, *, source_sha256=None):
                     total_render_pixels += est_pixels
                     if total_render_pixels > MAX_TOTAL_PAGE_PIXELS:
                         raise ValueError("PDF exceeds cumulative rendered pixel limit")
-                    ocr_started = time.monotonic()
                     with closing(page.render(scale=scale, grayscale=True)) as bitmap, bitmap.to_pil() as image:
-                        recognized = recognize_text(image)
-                    ocr_elapsed_seconds += max(0.0, time.monotonic() - ocr_started)
+                        if ocr_probes is not None:
+                            input_sha = hashlib.sha256(ocr_input_png_bytes(image)).hexdigest()
+                            ocr_probes.append({"page": index + 1, "ocr_input_sha256": input_sha})
+                            recognized = ""
+                        elif ocr_cache is not None or ocr_artifacts is not None:
+                            input_sha = hashlib.sha256(ocr_input_png_bytes(image)).hexdigest()
+                            if ocr_cache is not None and input_sha in ocr_cache:
+                                recognized = ocr_cache[input_sha]
+                            else:
+                                ocr_started = time.monotonic()
+                                recognized = recognize_text(image)
+                                ocr_elapsed_seconds += max(0.0, time.monotonic() - ocr_started)
+                            if ocr_artifacts is not None:
+                                clean_rec = recognized.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+                                is_empty = len(clean_rec.strip()) == 0
+                                ocr_artifacts.append({
+                                    "page_number": index + 1,
+                                    "ocr_input_sha256": input_sha,
+                                    "is_empty": is_empty,
+                                    "ocr_text": "" if is_empty else clean_rec,
+                                })
+                        else:
+                            ocr_started = time.monotonic()
+                            recognized = recognize_text(image)
+                            ocr_elapsed_seconds += max(0.0, time.monotonic() - ocr_started)
                     if ocr_elapsed_seconds > MAX_TOTAL_OCR_SECONDS:
                         raise ValueError("PDF exceeds the cumulative OCR time budget")
-                    if sum(character.isalnum() for character in recognized) > embedded_count:
+                    if ocr_probes is None and sum(character.isalnum() for character in recognized) > embedded_count:
                         text, method = recognized, "ocr"
                 if profiles is not None:
                     profiles.append(
@@ -613,15 +724,42 @@ def pdf_pages(file_bytes, geometry=None, profiles=None, *, source_sha256=None):
                 yield index + 1, text, method
 
 
-def extract_passages(file_bytes, mime_type=PDF_MIME, *, geometry=None, profiles=None):
+def extract_passages(
+    file_bytes,
+    mime_type=PDF_MIME,
+    *,
+    geometry=None,
+    profiles=None,
+    ocr_cache=None,
+    ocr_artifacts=None,
+):
     if len(file_bytes) > MAX_FILE_BYTES:
         raise ValueError("Document exceeds the upload size limit")
 
     source_sha256 = hashlib.sha256(file_bytes).hexdigest() if profiles is not None else None
     if mime_type == PDF_MIME:
-        pages = pdf_pages(file_bytes, geometry, profiles, source_sha256=source_sha256)
+        pages = pdf_pages(
+            file_bytes,
+            geometry,
+            profiles,
+            source_sha256=source_sha256,
+            ocr_cache=ocr_cache,
+            ocr_artifacts=ocr_artifacts,
+        )
     elif mime_type in IMAGE_FORMATS:
-        pages = [(1, image_text(file_bytes, mime_type, geometry, profiles, source_sha256=source_sha256), "ocr")]
+        pages = [(
+            1,
+            image_text(
+                file_bytes,
+                mime_type,
+                geometry,
+                profiles,
+                source_sha256=source_sha256,
+                ocr_cache=ocr_cache,
+                ocr_artifacts=ocr_artifacts,
+            ),
+            "ocr",
+        )]
     else:
         raise ValueError("Document type is unsupported for indexing")
 
@@ -640,13 +778,77 @@ def extract_passages(file_bytes, mime_type=PDF_MIME, *, geometry=None, profiles=
     return passages
 
 
+def probe_ocr_or_extract(file_bytes, mime_type=PDF_MIME):
+    """Single-pass probe: digital PDFs complete immediately without a second pass; scanned PDFs emit OCR input hashes."""
+    if len(file_bytes) > MAX_FILE_BYTES:
+        raise ValueError("Document exceeds the upload size limit")
+    geometry = []
+    ocr_probes = []
+    if mime_type == PDF_MIME:
+        collected_pages = list(pdf_pages(file_bytes, geometry, None, ocr_probes=ocr_probes))
+    elif mime_type in IMAGE_FORMATS:
+        image_text(file_bytes, mime_type, geometry, None, ocr_probes=ocr_probes)
+        collected_pages = []
+    else:
+        raise ValueError("Document type is unsupported for indexing")
+
+    ocr_config_key = build_ocr_config_key()
+    if ocr_probes:
+        return {
+            "mode": "needs_ocr",
+            "ocr_config_key": ocr_config_key,
+            "ocr_pages": ocr_probes,
+        }
+
+    passages = []
+    for page_number, text, method in collected_pages:
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+        for number, passage in enumerate(split_passages(text), start=1):
+            if len(passages) >= MAX_PASSAGES:
+                raise ValueError("Document exceeds the 1000-passage indexing limit")
+            item = {"page_number": page_number, "passage_number": number, "passage": passage}
+            if method == "ocr":
+                item["extraction_method"] = method
+            passages.append(item)
+    if not passages:
+        raise ValueError("Document contains no extractable text")
+    return {
+        "mode": "complete",
+        "passages": passages,
+        "pages": geometry,
+        "ocr_config_key": ocr_config_key,
+        "ocr_artifacts": [],
+    }
+
+
 def main():
     try:
         document = sys.stdin.buffer.read(MAX_FILE_BYTES + 1)
         extra_args = sys.argv[2:]
+        if "--ocr-probe" in extra_args:
+            result = probe_ocr_or_extract(document, sys.argv[1])
+            sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            return 0
+
         geometry = [] if "--with-pages" in extra_args else None
         profiles = [] if "--with-profiles" in extra_args else None
-        passages = extract_passages(document, sys.argv[1], geometry=geometry, profiles=profiles)
+        with_ocr_artifacts = "--with-ocr-artifacts" in extra_args
+        ocr_artifacts = [] if with_ocr_artifacts else None
+        ocr_cache = None
+        if "--ocr-cache-file" in extra_args:
+            idx = extra_args.index("--ocr-cache-file")
+            if idx + 1 >= len(extra_args):
+                raise ValueError("Missing path for --ocr-cache-file")
+            ocr_cache = load_ocr_cache_file(extra_args[idx + 1])
+
+        passages = extract_passages(
+            document,
+            sys.argv[1],
+            geometry=geometry,
+            profiles=profiles,
+            ocr_cache=ocr_cache,
+            ocr_artifacts=ocr_artifacts,
+        )
     except OomKilledError as exc:
         sys.stderr.buffer.write(str(exc).encode("utf-8", errors="replace"))
         return 137
@@ -656,7 +858,7 @@ def main():
     except (RuntimeError, OSError) as exc:
         sys.stderr.buffer.write(str(exc).encode("utf-8", errors="replace"))
         return 1
-    if geometry is None and profiles is None:
+    if geometry is None and profiles is None and not with_ocr_artifacts:
         result = passages
     else:
         result = {"passages": passages}
@@ -664,6 +866,9 @@ def main():
             result["pages"] = geometry
         if profiles is not None:
             result["profiles"] = profiles
+        if with_ocr_artifacts:
+            result["ocr_config_key"] = build_ocr_config_key()
+            result["ocr_artifacts"] = ocr_artifacts
     sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
     return 0
 

@@ -119,6 +119,9 @@ jobs:
       - name: Verify per-owner document SHA-256 deduplication security, immutability, MFA, and isolation
         run: node --test scripts/test-document-dedup-db.mjs
 
+      - name: Verify PR B incremental page OCR/embedding reuse security, provenance, invalidation, and rollback
+        run: node --test scripts/test-incremental-page-reuse-db.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
 

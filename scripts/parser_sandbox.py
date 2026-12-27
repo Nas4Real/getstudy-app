@@ -3,6 +3,7 @@
 import json
 import os
 from queue import Empty, Queue
+import re
 import subprocess
 import tempfile
 from threading import Thread
@@ -22,6 +23,10 @@ MINIMAL_DOCKER_ENV = {
 }
 PASSAGE_FIELDS = {"page_number", "passage_number", "passage", "extraction_method"}
 REGION_COORDINATES = ("x0", "y0", "x1", "y1")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+OCR_ARTIFACT_FIELDS = {"page_number", "ocr_input_sha256", "is_empty", "ocr_text"}
+MAX_OCR_ARTIFACT_TEXT = 100_000
 
 
 class PdfContentError(ValueError):
@@ -41,12 +46,46 @@ def validate_regions(regions):
                 raise ValueError("page region label")
 
 
-def read_passages(output, mime_type, *, include_pages=False):
+def validate_ocr_artifacts(ocr_config_key, ocr_artifacts, page_limit):
+    if (
+        not isinstance(ocr_config_key, str)
+        or not 1 <= len(ocr_config_key) <= 256
+        or _CONTROL_CHAR_RE.search(ocr_config_key)
+    ):
+        raise ValueError("ocr config key")
+    if not isinstance(ocr_artifacts, list) or len(ocr_artifacts) > page_limit:
+        raise ValueError("ocr artifacts list")
+    seen_pages = set()
+    for item in ocr_artifacts:
+        if not isinstance(item, dict) or item.keys() - OCR_ARTIFACT_FIELDS:
+            raise ValueError("ocr artifact fields")
+        page = item.get("page_number")
+        sha = item.get("ocr_input_sha256")
+        is_empty = item.get("is_empty")
+        text = item.get("ocr_text")
+        if type(page) is not int or not 1 <= page <= page_limit or page in seen_pages:
+            raise ValueError("ocr artifact page")
+        if not isinstance(sha, str) or not _SHA256_HEX_RE.match(sha):
+            raise ValueError("ocr artifact sha256")
+        if type(is_empty) is not bool:
+            raise ValueError("ocr artifact is_empty")
+        if not isinstance(text, str) or len(text) > MAX_OCR_ARTIFACT_TEXT or "\x00" in text:
+            raise ValueError("ocr artifact text")
+        if is_empty and text != "":
+            raise ValueError("empty ocr artifact text")
+        if not is_empty and not text.strip():
+            raise ValueError("non-empty ocr artifact blank")
+        seen_pages.add(page)
+
+
+def read_passages(output, mime_type, *, include_pages=False, include_ocr_artifacts=False):
     # Treat the isolated parser's output as data from an untrusted boundary.
     try:
         result = json.loads(output)
+        if (include_pages or include_ocr_artifacts) and not isinstance(result, dict):
+            raise ValueError("parser envelope")
         if include_pages and (
-            not isinstance(result, dict) or not isinstance(result.get("pages"), list)
+            not isinstance(result.get("pages"), list)
             or not 1 <= len(result["pages"]) <= MAX_PAGES
         ):
             raise ValueError("page manifest")
@@ -67,7 +106,7 @@ def read_passages(output, mime_type, *, include_pages=False):
                         raise ValueError("page dimensions")
                 validate_regions(item.get("regions"))
             page_limit = len(pages)
-        passages = result.get("passages") if include_pages else result
+        passages = result.get("passages") if (include_pages or include_ocr_artifacts) else result
         if not isinstance(passages, list) or not 1 <= len(passages) <= MAX_PASSAGES:
             raise ValueError("passage count")
         references = set()
@@ -87,9 +126,49 @@ def read_passages(output, mime_type, *, include_pages=False):
             if row.get("extraction_method", "embedded_text") not in ("embedded_text", "ocr"):
                 raise ValueError("extraction method")
             references.add((page, ordinal))
+        if include_ocr_artifacts:
+            validate_ocr_artifacts(result.get("ocr_config_key"), result.get("ocr_artifacts"), page_limit)
     except (ValueError, RecursionError) as exc:
         raise RuntimeError("Invalid sandbox output") from exc
     return result
+
+
+def read_ocr_probe(output, mime_type):
+    try:
+        result = json.loads(output)
+        if not isinstance(result, dict):
+            raise ValueError("probe envelope")
+        mode = result.get("mode")
+        if mode == "complete":
+            validated = read_passages(output, mime_type, include_pages=True, include_ocr_artifacts=True)
+            return validated
+        if mode != "needs_ocr":
+            raise ValueError("probe mode")
+        ocr_config_key = result.get("ocr_config_key")
+        if (
+            not isinstance(ocr_config_key, str)
+            or not 1 <= len(ocr_config_key) <= 256
+            or _CONTROL_CHAR_RE.search(ocr_config_key)
+        ):
+            raise ValueError("probe ocr_config_key")
+        ocr_pages = result.get("ocr_pages")
+        page_limit = MAX_PAGES if mime_type == PDF_MIME else 1
+        if not isinstance(ocr_pages, list) or not 1 <= len(ocr_pages) <= page_limit:
+            raise ValueError("probe ocr_pages")
+        seen = set()
+        for item in ocr_pages:
+            if not isinstance(item, dict) or set(item.keys()) != {"page", "ocr_input_sha256"}:
+                raise ValueError("probe page fields")
+            page = item["page"]
+            sha = item["ocr_input_sha256"]
+            if type(page) is not int or not 1 <= page <= page_limit or page in seen:
+                raise ValueError("probe page number")
+            if not isinstance(sha, str) or not _SHA256_HEX_RE.match(sha):
+                raise ValueError("probe sha256")
+            seen.add(page)
+        return result
+    except (ValueError, RecursionError) as exc:
+        raise RuntimeError("Invalid sandbox probe output") from exc
 
 
 def resolve_docker_host(env=None):
@@ -132,7 +211,7 @@ class DockerDocumentSandbox:
         self.docker = ["docker", "--host", host]
         self.env = {name: value for name, value in os.environ.items() if name.upper() in MINIMAL_DOCKER_ENV}
 
-    def execute(self, file_bytes, script, arguments, *, env_args=(), cancel_event=None):
+    def execute(self, file_bytes, script, arguments, *, env_args=(), mount_args=(), cancel_event=None):
         if len(file_bytes) > MAX_FILE_BYTES:
             raise PdfContentError("Document exceeds the upload size limit")
 
@@ -144,6 +223,7 @@ class DockerDocumentSandbox:
             "--user=65532:65532", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--memory=768m", "--memory-swap=768m", "--cpus=2", "--pids-limit=48",
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
+            *mount_args,
             *env_args,
             "--entrypoint", "/usr/bin/timeout", self.image, "--kill-after=2s", f"{self.timeout}s",
             "python", "-E", "-s", "-B", script, *arguments,
@@ -231,13 +311,60 @@ class DockerDocumentParser(DockerDocumentSandbox):
         super().__init__(image, timeout=timeout)
         self.include_pages = include_pages
 
-    def __call__(self, file_bytes, mime_type=PDF_MIME, *, cancel_event=None):
+    def probe_ocr(self, file_bytes, mime_type=PDF_MIME, *, cancel_event=None):
+        if mime_type != PDF_MIME and mime_type not in IMAGE_FORMATS:
+            raise PdfContentError("Unsupported document type")
+        output = self.execute(
+            file_bytes,
+            "/app/extract_document.py",
+            [mime_type, "--ocr-probe"],
+            env_args=("--env", "GETSTUDY_OCR_LANGS=fra+eng+ara"),
+            cancel_event=cancel_event,
+        )
+        return read_ocr_probe(output, mime_type)
+
+    def __call__(
+        self,
+        file_bytes,
+        mime_type=PDF_MIME,
+        *,
+        cancel_event=None,
+        include_ocr_artifacts=False,
+        ocr_cache=None,
+    ):
         if mime_type != PDF_MIME and mime_type not in IMAGE_FORMATS:
             raise PdfContentError("Unsupported document type")
         arguments = [mime_type]
         if self.include_pages:
             arguments.append("--with-pages")
-        output = self.execute(file_bytes, "/app/extract_document.py", arguments,
-                              env_args=("--env", "GETSTUDY_OCR_LANGS=fra+eng+ara"),
-                              cancel_event=cancel_event)
-        return read_passages(output, mime_type, include_pages=self.include_pages)
+        if include_ocr_artifacts:
+            arguments.append("--with-ocr-artifacts")
+        if ocr_cache:
+            with tempfile.TemporaryDirectory() as cache_dir:
+                cache_path = os.path.join(cache_dir, "ocr_cache.json")
+                with open(cache_path, "wb") as handle:
+                    handle.write(json.dumps(ocr_cache, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                os.chmod(cache_path, 0o644)
+                arguments.extend(["--ocr-cache-file", "/run/ocr_cache.json"])
+                output = self.execute(
+                    file_bytes,
+                    "/app/extract_document.py",
+                    arguments,
+                    env_args=("--env", "GETSTUDY_OCR_LANGS=fra+eng+ara"),
+                    mount_args=("--mount", f"type=bind,source={cache_path},target=/run/ocr_cache.json,readonly"),
+                    cancel_event=cancel_event,
+                )
+        else:
+            output = self.execute(
+                file_bytes,
+                "/app/extract_document.py",
+                arguments,
+                env_args=("--env", "GETSTUDY_OCR_LANGS=fra+eng+ara"),
+                cancel_event=cancel_event,
+            )
+        return read_passages(
+            output,
+            mime_type,
+            include_pages=self.include_pages,
+            include_ocr_artifacts=include_ocr_artifacts,
+        )
