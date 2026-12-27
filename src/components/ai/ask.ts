@@ -1,13 +1,12 @@
-import type {
-  AskHistoryTurn,
-  AskInput,
-  AskResult,
-  AskSkillOverride,
-  Citation,
-} from '@/lib/workspace/assistant';
+import type { AskResult, Citation } from '@/lib/workspace/assistant';
+import {
+  classifyAskFailure,
+  executeAskWireCall,
+  type ImmutableAskRetryPayload,
+} from '@/lib/ai/ask-client-contract';
 import { browserSupabase } from '@/lib/supabase/client';
 import { downloadDocument } from '@/lib/workspace/documents';
-import type { Message, Source } from './ChatProvider';
+import type { Message } from './ChatProvider';
 
 const statusText: Record<
   'needs_scope' | 'not_found' | 'not_indexed' | 'indexing' | 'index_failed' | 'no_evidence',
@@ -22,163 +21,58 @@ const statusText: Record<
 };
 
 export interface AskOptions {
-  readonly skillOverride?: AskSkillOverride;
-  readonly history?: readonly AskHistoryTurn[];
-  readonly idempotencyKey?: string;
-  readonly timeZone?: string;
+  readonly userAbortSignal?: AbortSignal;
+  readonly timeoutSignal?: AbortSignal;
   readonly stream?: boolean;
   readonly onProgress?: (stage: string) => void;
-  readonly onCitations?: (citations: Citation[]) => void;
+  readonly onCitations?: (citations: readonly Citation[]) => void;
 }
 
-async function readAskSseResult(
-  body: ReadableStream<Uint8Array>,
-  options: AskOptions,
-): Promise<AskResult> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-  let currentEvent = 'message';
-  let dataLines: string[] = [];
-  let finalAnswer: AskResult | null = null;
-  let streamError: string | null = null;
-
-  const flush = () => {
-    if (dataLines.length === 0) {
-      currentEvent = 'message';
-      return;
-    }
-    const raw = dataLines.join('\n').trim();
-    const ev = currentEvent;
-    currentEvent = 'message';
-    dataLines = [];
-    if (!raw) return;
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (ev === 'stage' && typeof parsed.stage === 'string') {
-        options.onProgress?.(parsed.stage);
-      } else if (ev === 'citations' && Array.isArray(parsed.citations)) {
-        options.onCitations?.(parsed.citations as Citation[]);
-      } else if (ev === 'answer') {
-        finalAnswer = parsed as unknown as AskResult;
-      } else if (ev === 'error' && typeof parsed.code === 'string') {
-        streamError = parsed.code;
-      }
-    } catch {
-      // ignore malformed frame
-    }
-  };
-
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let nl = buffer.indexOf('\n');
-      while (nl !== -1) {
-        const line = buffer.slice(0, nl).replace(/\r$/, '');
-        buffer = buffer.slice(nl + 1);
-        if (line === '') {
-          flush();
-        } else if (line.startsWith('event:')) {
-          currentEvent = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).replace(/^ /, ''));
-        }
-        nl = buffer.indexOf('\n');
-      }
-    }
-    const tail = decoder.decode();
-    if (tail) buffer += tail;
-    if (buffer.trim()) {
-      for (const line of buffer.split('\n')) {
-        const clean = line.replace(/\r$/, '');
-        if (clean.startsWith('event:')) currentEvent = clean.slice(6).trim();
-        else if (clean.startsWith('data:')) dataLines.push(clean.slice(5).replace(/^ /, ''));
-      }
-    }
-    flush();
-  } finally {
-    reader.releaseLock();
-  }
-
-  if (streamError) {
-    throw new Error(streamError);
-  }
-  if (!finalAnswer) {
-    throw new Error('Assistant stream ended without final answer');
-  }
-  return finalAnswer;
-}
+export type AskReplyPatch = Pick<
+  Message,
+  | 'text'
+  | 'citations'
+  | 'generation'
+  | 'choices'
+  | 'workspaceSnapshot'
+  | 'actionProposal'
+  | 'actionProposals'
+  | 'proposalWarnings'
+  | 'followUpPrompt'
+  | 'practiceDrill'
+  | 'activeSkill'
+  | 'detectedLanguage'
+  | 'suggestedMemory'
+  | 'autoSavedMemory'
+  | 'retry'
+  | 'errorKind'
+>;
 
 export async function ask(
-  question: string,
-  source: Source | undefined,
-  signal: AbortSignal,
+  snapshot: ImmutableAskRetryPayload,
   options: AskOptions = {},
-): Promise<
-  Pick<
-    Message,
-    | 'text'
-    | 'citations'
-    | 'generation'
-    | 'choices'
-    | 'workspaceSnapshot'
-    | 'actionProposal'
-    | 'actionProposals'
-    | 'proposalWarnings'
-    | 'followUpPrompt'
-    | 'practiceDrill'
-    | 'activeSkill'
-    | 'detectedLanguage'
-    | 'suggestedMemory'
-    | 'autoSavedMemory'
-    | 'retry'
-  >
-> {
-  const reqId =
-    options.idempotencyKey ??
-    (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : undefined);
-  const timeZone =
-    options.timeZone?.trim() ||
-    (typeof Intl !== 'undefined'
-      ? Intl.DateTimeFormat().resolvedOptions().timeZone
-      : undefined);
-
-  const input: AskInput = {
-    question,
-    mode: 'auto',
-    ...(options.skillOverride && options.skillOverride !== 'auto'
-      ? { skillOverride: options.skillOverride }
-      : {}),
-    ...(options.history && options.history.length > 0 ? { history: [...options.history] } : {}),
-    ...(timeZone ? { timeZone } : {}),
-    ...(reqId ? { clientRequestId: reqId } : {}),
-  };
-  if (source?.kind === 'chapter') input.chapterId = source.id;
-  if (source?.kind === 'document') input.documentId = source.id;
-
-  const response = await fetch('/api/assistant/ask', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.stream ? { Accept: 'text/event-stream' } : {}),
-      ...(reqId ? { 'Idempotency-Key': reqId } : {}),
-    },
-    body: JSON.stringify(input),
-    signal,
-    cache: 'no-store',
+): Promise<AskReplyPatch> {
+  const outcome = await executeAskWireCall<AskResult, Citation>(snapshot, {
+    userAbortSignal: options.userAbortSignal,
+    timeoutSignal: options.timeoutSignal,
+    stream: options.stream,
+    onProgress: options.onProgress,
+    onCitations: options.onCitations,
   });
-  if (response.status === 401) return { text: 'Your session expired. Sign in again.' };
-  if (response.status === 429) return { text: 'Too many questions. Wait a moment and try again.', retry: true };
-  if (!response.ok) throw new Error('Assistant unavailable');
-  const contentType = response.headers.get('content-type') ?? '';
-  const result: AskResult =
-    contentType.includes('text/event-stream') && response.body
-      ? await readAskSseResult(response.body, options)
-      : await response.json();
+
+  if (!outcome.ok) {
+    return {
+      text: outcome.failure.text,
+      retry: outcome.failure.retry,
+      errorKind: outcome.failure.kind,
+    };
+  }
+
+  const result = outcome.result;
+  if (!result || typeof result !== 'object' || !('status' in result)) {
+    const fallback = classifyAskFailure({});
+    return { text: fallback.text, retry: fallback.retry, errorKind: fallback.kind };
+  }
 
   if (result.status === 'chat') {
     return {
@@ -255,7 +149,22 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
     };
   }
-  if (!Object.hasOwn(statusText, result.status)) throw new Error('Unknown assistant response');
+  if (
+    result.status === 'no_evidence' &&
+    'reason' in result &&
+    (result as { reason?: unknown }).reason === 'authorization_revoked'
+  ) {
+    const revoked = classifyAskFailure({ errorCode: 'authorization_revoked' });
+    return {
+      text: revoked.text,
+      retry: revoked.retry,
+      errorKind: revoked.kind,
+    };
+  }
+  if (!Object.hasOwn(statusText, result.status)) {
+    const fallback = classifyAskFailure({});
+    return { text: fallback.text, retry: fallback.retry, errorKind: fallback.kind };
+  }
   return {
     text: statusText[result.status],
     detectedLanguage: result.detectedLanguage,

@@ -92,7 +92,8 @@ async function ask(payload, cookie, status = 200) {
 try {
   assert.equal((await ask({ question: 'Joule ?' }, null, 401)).error.code, 'sign_in_required');
   assert.equal((await ask({ question: 'Joule ?', documentId: 'invalid' }, null, 400)).error.code, 'invalid_request');
-  assert.equal((await ask({ question: 'a'.repeat(5000) }, null, 413)).error.code, 'body_too_large');
+  assert.equal((await ask({ question: 'a'.repeat(1501) }, null, 400)).error.code, 'invalid_request');
+  assert.equal((await ask({ question: 'a'.repeat(17000) }, null, 413)).error.code, 'body_too_large');
 
   const student = await testAccount();
   const other = await testAccount();
@@ -117,6 +118,24 @@ try {
   assert.deepEqual(byChapter.citations[0], {
     documentId: lesson, title: title.normalize('NFD'), page: 2, passageNumber: 1, excerpt, mimeType: 'application/pdf', extractionMethod: 'embedded_text',
   });
+  // Multilingual UTF-8 regression: valid 1,499-char Arabic question + 4 Arabic history turns (~6 KB > legacy 4096 B)
+  // must pass the 16 KiB wire boundary and return 200 rather than 413 body_too_large.
+  const arabicTurn = 'نعم، في هذا الدرس وحدة الطاقة هي الجول ونستعملها في التمارين. '.repeat(7).slice(0, 395);
+  const arabicQuestion = `${'اشرح لي وحدة الطاقة الجول في هذا الدرس '.repeat(38)}Joule ?`.slice(0, 1499);
+  const arabicPayload = {
+    question: arabicQuestion,
+    chapterId: chapter.id,
+    history: [
+      { role: 'user', content: arabicTurn },
+      { role: 'assistant', content: arabicTurn },
+      { role: 'user', content: arabicTurn },
+      { role: 'assistant', content: arabicTurn },
+    ],
+  };
+  assert.ok(Buffer.byteLength(JSON.stringify(arabicPayload), 'utf8') > 4096, 'Arabic payload must exceed legacy 4096 B cap');
+  const arabicResponse = await ask(arabicPayload, student.cookie, 200);
+  assert.equal(arabicResponse.status, 'evidence');
+  assert.equal(arabicResponse.citations[0].documentId, lesson);
   const quoted = await ask({ question: 'Dans le document « cours.pdf », que mesure le joule ?' }, student.cookie);
   assert.equal(quoted.citations[0].documentId, lesson);
   const scopedTitle = await ask({ question: `Dans le document « ${title} », que mesure le joule ?`, chapterId: chapter.id }, student.cookie);

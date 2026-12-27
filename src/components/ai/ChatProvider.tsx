@@ -10,6 +10,10 @@ import type {
   WorkspaceSnapshotItem,
 } from '@/lib/workspace/assistant';
 import type { AskGenerationResult } from '@/lib/ai/tutor-types';
+import type {
+  AskFailureKind,
+  ImmutableAskRetryPayload,
+} from '@/lib/ai/ask-client-contract';
 
 export type { InlineActionProposal, PracticeDrillQuestion };
 
@@ -50,11 +54,20 @@ export type Message = {
   autoSavedMemory?: SuggestedMemoryChip | null;
   question?: string;
   retry?: boolean;
+  errorKind?: AskFailureKind;
+  retryPayload?: ImmutableAskRetryPayload;
   requestIdempotencyKey?: string;
   source?: Source;
 };
 
-export type Chat = { id: string; title: string; timestamp: string; messages: Message[]; source?: Source };
+export type Chat = {
+  id: string;
+  title: string;
+  timestamp: string;
+  createdAt?: number;
+  messages: Message[];
+  source?: Source;
+};
 
 function useChatState() {
   const [conversations, setConversations] = useState<Chat[]>([]);

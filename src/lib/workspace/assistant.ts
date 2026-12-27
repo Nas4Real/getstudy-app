@@ -19,6 +19,7 @@ import {
   type PassageContinuation,
 } from '../ai/corrective-retrieval.ts';
 import type { AskGenerationResult } from '../ai/tutor-types.ts';
+import { ASK_WIRE_LIMITS } from '../ai/ask-client-contract.ts';
 
 type Client = SupabaseClient<Database>;
 type Passage = Database['public']['Functions']['search_chapter_document_passages']['Returns'][number];
@@ -176,9 +177,9 @@ const ALLOWED_SKILL_OVERRIDES = new Set<string>([
   'concept_intuition_v1',
   'direct_v1',
 ]);
-const MAX_QUESTION_CHARS = 1500;
-const MAX_HISTORY_TURNS = 4;
-const MAX_HISTORY_TOTAL_CHARS = 1600;
+const MAX_QUESTION_CHARS = ASK_WIRE_LIMITS.maxQuestionChars;
+const MAX_HISTORY_TURNS = ASK_WIRE_LIMITS.maxHistoryTurns;
+const MAX_HISTORY_TOTAL_CHARS = ASK_WIRE_LIMITS.maxHistoryTotalChars;
 const namedReference = /\b(?:document|fichier|pdf|file|dans|in)\s+(?:(?:intitulée?|nommée?|called|named)\s+)?(?:«([^«»]+)»|“([^“”]+)”|"([^"]+)")/iu;
 const exerciseReference = /(?:^|[^\p{L}\p{N}])(exercice|exercise|exo|ex\.?|تمرين)\s+(?:(?:n[°ºo]\.?|numéro|number)\s*|#\s*)?(\d{1,8}(?:\.\d{1,8}){0,2}\p{L}{0,3})(?![\p{L}\p{M}\p{N}]|\.\d)/iu;
 const stopWords = new Set((
