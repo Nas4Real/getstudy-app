@@ -255,7 +255,9 @@ insert into course_ai.pages values(:'source',1,null,'Exercice 12','native');
   ) as post_dup_reserve \gset
 
   -- Pre-commit worker crash: reserve -> claim ('sending') -> duplicate delivery returns idempotent replay;
-  -- crash settlement transitions to 'uncertain_quarantined', blocks duplicate settle, and quarantines endpoint.
+  -- crash settlement transitions to 'uncertain_quarantined', blocks duplicate settle, preserves shared
+  -- endpoint availability for other tenants, and blocks the same account once its uncertain cap (<= 2)
+  -- is reached (Security v2 #1/#2 requirement change).
   select course_ai.reserve_attempt(
     :'owner'::uuid, :'drill_run_pre'::uuid, null::uuid, :'drill_ep', 'tutor', 'student_pool',
     :'drill_period', repeat('1', 64), 'drill-pre-crash', 1000, 500
@@ -268,10 +270,20 @@ insert into course_ai.pages values(:'source',1,null,'Exercice 12','native');
   ) as pre_dup_reserve \gset
   select course_ai.settle_attempt(:'pre_attempt'::uuid, null, 0, 0, 'uncertain', null, null) as pre_uncertain \gset
   select course_ai.settle_attempt(:'pre_attempt'::uuid, 'rcpt-pre-dup', 1000, 500, 'settled', 200, null) as pre_dup_settle \gset
+
+  -- Second uncertain attempt on the same account succeeds (shared endpoint stays approved),
+  -- then a third attempt is blocked by Layer 1 per-account uncertain cap (<= 2).
   select course_ai.reserve_attempt(
     :'owner'::uuid, gen_random_uuid(), null::uuid, :'drill_ep', 'tutor', 'student_pool',
-    :'drill_period', repeat('3', 64), 'drill-after-quarantine', 1000, 500
-  ) as post_quarantine_res \gset
+    :'drill_period', repeat('3', 64), 'drill-pre-crash-2', 1000, 500
+  ) as pre_res2 \gset
+  select :'pre_res2'::jsonb->>'attemptId' as pre_attempt2 \gset
+  select course_ai.claim_dispatch(:'pre_attempt2'::uuid, :'owner'::uuid) as pre_claim2 \gset
+  select course_ai.settle_attempt(:'pre_attempt2'::uuid, null, 0, 0, 'uncertain', null, null) as pre_uncertain2 \gset
+  select course_ai.reserve_attempt(
+    :'owner'::uuid, gen_random_uuid(), null::uuid, :'drill_ep', 'tutor', 'student_pool',
+    :'drill_period', repeat('4', 64), 'drill-after-account-cap', 1000, 500
+  ) as post_cap_res \gset
 
   select (:'post_claim'::jsonb->>'state' = 'sending')
     and (:'post_settle'::jsonb->>'state' = 'settled')
@@ -284,8 +296,12 @@ insert into course_ai.pages values(:'source',1,null,'Exercice 12','native');
     and (:'pre_dup_reserve'::jsonb->>'attemptId' = :'pre_attempt')
     and (:'pre_uncertain'::jsonb->>'state' = 'uncertain_quarantined')
     and (:'pre_dup_settle'::jsonb->>'error' = 'requires_reconciliation')
-    and (:'post_quarantine_res'::jsonb->>'error' = 'endpoint_quarantined')
-    and (select count(*) = 2 and sum(case when dispatch_state = 'settled' then 1 else 0 end) = 1
+    and (select approval_status = 'approved' from course_ai.endpoint_approvals where endpoint_id = :'drill_ep')
+    and (:'pre_claim2'::jsonb->>'state' = 'sending')
+    and (:'pre_uncertain2'::jsonb->>'state' = 'uncertain_quarantined')
+    and (:'post_cap_res'::jsonb->>'error' = 'account_uncertain_cap_reached')
+    and (select count(*) = 3 and sum(case when dispatch_state = 'settled' then 1 else 0 end) = 1
+           and sum(case when dispatch_state = 'uncertain_quarantined' then 1 else 0 end) = 2
            from course_ai.ledger_attempts where user_id = :'owner'::uuid and period_key = :'drill_period') as ledger_crash_safe \gset
 
   select :'exposed'::boolean and :'active'::boolean and :'rejected'::boolean

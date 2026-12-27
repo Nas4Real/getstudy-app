@@ -12,7 +12,7 @@ import { stripMarkdownJsonFence } from '../src/lib/ai/gateway/transport.ts';
 import { verifyArithmeticEqualities } from '../src/lib/ai/verifier/arithmetic.ts';
 import { extractStructuralRefs } from '../src/lib/ai/verifier/symbolic.ts';
 import { validateSafeLatexInput } from '../src/lib/security/math-render-safety.ts';
-import { runScientificSandbox } from '../src/lib/ai/scientific-tools.ts';
+import { runScientificSandbox, selectStaleOrphanContainerIds } from '../src/lib/ai/scientific-tools.ts';
 import { validateDisciplineSandboxRequest } from '../src/lib/ai/learning-and-sandbox.ts';
 
 const CTX = {
@@ -184,4 +184,18 @@ test('Stage 4 (#7, #11, F-05f2f204a1): unrestricted C17/ngspice/Python frozen fa
   assert.ok(toolsSrc.includes("'--pull=never'"));
   assert.ok(toolsSrc.includes("'--memory-swap', '256m'"));
   assert.ok(toolsSrc.includes('DOCKER_CONFIG'));
+});
+
+test('Stage 4 (Option 1 orphan reaper): reaps exited containers and stale running orphans while keeping healthy young siblings', () => {
+  const nowMs = Date.parse('2026-12-27T15:00:00.000Z');
+  const inspectOut = [
+    'aaaaaaaaaaaa false 2026-12-27T14:59:58.000Z', // stopped/exited -> REAP
+    'bbbbbbbbbbbb true 2026-12-27T14:59:20.000Z',  // running 40s >= 30s -> REAP
+    'cccccccccccc true 2026-12-27T14:59:55.000Z',  // running 5s < 30s -> KEEP
+    'dddddddddddd true invalid-timestamp',         // unparseable startedAt -> REAP fail-safe
+    'not-a-hex-id true 2026-12-27T14:00:00.000Z',  // invalid container id -> IGNORE
+  ].join('\n');
+
+  const stale = selectStaleOrphanContainerIds(inspectOut, nowMs, 30_000);
+  assert.deepEqual(stale, ['aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'dddddddddddd']);
 });

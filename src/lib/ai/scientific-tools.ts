@@ -110,16 +110,43 @@ function makeUnavailableReceipt(
 const DOCKER_SANDBOX_LABEL = 'getstudy.sandbox=scientific';
 
 /**
+ * Pure helper selecting container IDs from `docker inspect --format '{{.Id}} {{.State.Running}} {{.State.StartedAt}}'`
+ * that are either stopped/exited OR have been running for at least `maxAgeMs` milliseconds.
+ */
+export function selectStaleOrphanContainerIds(
+  inspectStdout: string,
+  nowMs: number,
+  maxAgeMs: number,
+): string[] {
+  const stale: string[] = [];
+  for (const line of inspectStdout.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 3) continue;
+    const [cid, runningStr, startedAt] = parts;
+    if (!/^[0-9a-f]{12,64}$/i.test(cid)) continue;
+    const running = runningStr === 'true';
+    const startedMs = Date.parse(startedAt);
+    if (!running || !Number.isFinite(startedMs) || nowMs - startedMs >= maxAgeMs) {
+      stale.push(cid);
+    }
+  }
+  return stale;
+}
+
+/**
  * Best-effort orphan container reaper for crashed Node parent processes (F-05f2f204a1).
- * Never throws; kills and removes containers labeled `getstudy.sandbox=scientific`.
+ * Never throws; kills and removes any `getstudy.sandbox=scientific` container that has
+ * exited/stopped OR has been running longer than `maxAgeSeconds` (default 30s > MAX_TIMEOUT_MS).
  */
 export function reapOrphanScientificSandboxContainers(
   env: Record<string, string | undefined> = pickAllowedEnv(DOCKER_ALLOW_ENV),
+  options: { readonly maxAgeSeconds?: number } = {},
 ): void {
+  const maxAgeMs = Math.max(0, options.maxAgeSeconds ?? 30) * 1000;
   try {
     const lister = spawn(
       'docker',
-      ['ps', '-aq', '--filter', `label=${DOCKER_SANDBOX_LABEL}`, '--filter', 'status=exited'],
+      ['ps', '-aq', '--filter', `label=${DOCKER_SANDBOX_LABEL}`],
       { env: env as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
     );
     const out: Buffer[] = [];
@@ -133,13 +160,41 @@ export function reapOrphanScientificSandboxContainers(
         .map((s) => s.trim())
         .filter((s) => /^[0-9a-f]{12,64}$/i.test(s));
       if (ids.length === 0) return;
-      const rm = spawn('docker', ['rm', '-f', ...ids], {
-        env: env as NodeJS.ProcessEnv,
-        stdio: 'ignore',
-        windowsHide: true,
+
+      const removeIds = (targetIds: string[]) => {
+        if (targetIds.length === 0) return;
+        const rm = spawn('docker', ['rm', '-f', ...targetIds], {
+          env: env as NodeJS.ProcessEnv,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        rm.on('error', () => {});
+        rm.unref();
+      };
+
+      if (maxAgeMs === 0) {
+        removeIds(ids);
+        return;
+      }
+
+      const inspector = spawn(
+        'docker',
+        ['inspect', '--format', '{{.Id}} {{.State.Running}} {{.State.StartedAt}}', ...ids],
+        { env: env as NodeJS.ProcessEnv, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
+      );
+      const inspOut: Buffer[] = [];
+      inspector.stdout?.on('data', (c: Buffer) => inspOut.push(c));
+      inspector.on('error', () => {});
+      inspector.on('close', (inspCode) => {
+        if (inspCode !== 0) return;
+        const stale = selectStaleOrphanContainerIds(
+          Buffer.concat(inspOut).toString('utf8'),
+          Date.now(),
+          maxAgeMs,
+        );
+        removeIds(stale);
       });
-      rm.on('error', () => {});
-      rm.unref();
+      inspector.unref();
     });
     lister.unref();
   } catch {
