@@ -17,6 +17,15 @@
 export const AI_PROFILE_IDS = ['lean', 'affordable', 'premium', 'adaptive', 'custom'] as const;
 export type AiProfileId = (typeof AI_PROFILE_IDS)[number];
 
+// Server-owned invariants (#25, X-888941900a): callers cannot strip verify.v2 from mandatory-V2
+// checked scientific operations or mark deferred/unsupported operations as implemented.
+const SERVER_MANDATORY_V2_OPERATIONS = new Set<string>(['study.solve', 'study.verify']);
+const SERVER_UNSUPPORTED_OPERATIONS = new Set<string>([
+  'workspace.revision_plan',
+  'memory.extract',
+  'learning.observe',
+]);
+
 export const DECIDER_IDS = [
   'intent',
   'scope',
@@ -442,8 +451,19 @@ export function validatePolicyGraph(rawGraph: unknown): GraphValidationResult {
       }
     }
 
-    // Invariant lock (S4-F3): if requiresIndependentV2 is true, 'verify.v2' MUST be in allOf (never merely oneOf).
-    if (node.requiresIndependentV2 === true) {
+    // Server-owned invariant lock (#25, X-888941900a):
+    // 1. Deferred unsupported operations can NEVER be marked implemented in config graphs.
+    if (SERVER_UNSUPPORTED_OPERATIONS.has(id) && node.implementationStatus === 'implemented') {
+      errors.push(`node ${id} is unsupported in server registry and cannot be marked implemented`);
+    }
+
+    // 2. Mandatory-V2 checked operations (study.solve, study.verify) CANNOT set requiresIndependentV2=false
+    //    and MUST list 'verify.v2' in dependencies.allOf.
+    const mustRequireV2 = node.requiresIndependentV2 === true || SERVER_MANDATORY_V2_OPERATIONS.has(id);
+    if (SERVER_MANDATORY_V2_OPERATIONS.has(id) && node.requiresIndependentV2 === false) {
+      errors.push(`node ${id} is mandatory-V2 and cannot set requiresIndependentV2=false`);
+    }
+    if (mustRequireV2) {
       if (!Object.prototype.hasOwnProperty.call(graph, 'verify.v2')) {
         errors.push(`node ${id} requiresIndependentV2 but graph lacks verify.v2`);
       } else if (!allOfDeps.includes('verify.v2')) {
@@ -572,7 +592,7 @@ export function compileEffectivePolicy(input: CompileEffectivePolicyInput): Comp
       intrinsicStatus.set(id, { ok: false, reason: 'emergency_stopped' });
       continue;
     }
-    if (node.implementationStatus !== 'implemented') {
+    if (node.implementationStatus !== 'implemented' || SERVER_UNSUPPORTED_OPERATIONS.has(id)) {
       intrinsicStatus.set(id, { ok: false, reason: 'unimplemented' });
       continue;
     }
@@ -669,8 +689,8 @@ export function compileEffectivePolicy(input: CompileEffectivePolicyInput): Comp
       }
     }
 
-    // Invariant lock: if requiresIndependentV2 is true, verify.v2 MUST be effectively available.
-    if (node.requiresIndependentV2 === true) {
+    // Server-owned invariant lock: mandatory-V2 operations ALWAYS require verify.v2 effectively available (#25).
+    if (node.requiresIndependentV2 === true || SERVER_MANDATORY_V2_OPERATIONS.has(id)) {
       const v2 = resolveNode('verify.v2', nextStack);
       if (v2.effectiveStatus !== 'available' && !blockers.includes('verify.v2')) {
         blockers.push('verify.v2');

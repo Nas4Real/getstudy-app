@@ -155,7 +155,7 @@ export function matchesAuthorizedContext(
  *      `requiresClarification: true`). Order-independent across all permutations of `records`.
  */
 export function resolveScopedPreference(input: ResolvePreferenceInput): PreferenceResolutionResult {
-  if (input.requiredPolicyValue !== undefined && input.requiredPolicyValue !== null) {
+  if (typeof input.requiredPolicyValue === 'string') {
     return {
       key: input.key,
       value: input.requiredPolicyValue,
@@ -166,7 +166,7 @@ export function resolveScopedPreference(input: ResolvePreferenceInput): Preferen
       whyUsed: `Mandatory policy enforced ${input.key}=${input.requiredPolicyValue}`,
     };
   }
-  if (input.currentExplicitDirective !== undefined && input.currentExplicitDirective !== null) {
+  if (typeof input.currentExplicitDirective === 'string') {
     return {
       key: input.key,
       value: input.currentExplicitDirective,
@@ -336,19 +336,29 @@ export function resolveActivePreferencesForTurn(params: {
   readonly inspector: readonly PreferenceResolutionResult[];
   readonly inferredDurableWritesEnabled: false;
 } {
-  const applied: Record<string, string> = {};
+  const applied: Record<string, string> = Object.create(null);
   const clarificationsNeeded: string[] = [];
   const inspector: PreferenceResolutionResult[] = [];
 
   for (const key of params.keys) {
+    const reqVal =
+      params.requiredPolicy && Object.hasOwn(params.requiredPolicy, key) && typeof params.requiredPolicy[key] === 'string'
+        ? params.requiredPolicy[key]
+        : null;
+    const dirVal =
+      params.currentDirectives &&
+      Object.hasOwn(params.currentDirectives, key) &&
+      typeof params.currentDirectives[key] === 'string'
+        ? params.currentDirectives[key]
+        : null;
     const res = resolveScopedPreference({
       owner: params.owner,
       key,
       now: params.now,
       context: params.context,
       records: params.records,
-      requiredPolicyValue: params.requiredPolicy?.[key] ?? null,
-      currentExplicitDirective: params.currentDirectives?.[key] ?? null,
+      requiredPolicyValue: reqVal,
+      currentExplicitDirective: dirVal,
       memoryEnabled: params.memoryEnabled,
       allowInferredRecords: params.allowInferredRecords ?? false,
     });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { filterAuthorizedVisionCrops } from './vision-crop-guard.ts';
 import type {
   AnswerRevision,
   CheckOutcome,
@@ -174,7 +175,6 @@ export interface RunCriticVerificationResult {
   readonly telemetry: CriticDispatchTelemetry | null;
 }
 
-const HEX64_RE = /^[0-9a-f]{64}$/;
 const ALLOWED_STATUSES = new Set<string>([
   'supported',
   'contradicted',
@@ -191,19 +191,31 @@ function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
+function sanitizeFramingMeta(value: string): string {
+  return String(value ?? '')
+    .replace(/[\x00-\x1f\x7f<>[\]"'`]/g, '')
+    .trim()
+    .slice(0, 128);
+}
+
 /**
- * Frames the untrusted solver draft cleanly so embedded JSON or prompt-injection payloads
- * inside a solver answer or quoted PDF cannot escape the draft boundary.
+ * Frames the untrusted solver draft cleanly as defense-in-depth (never a standalone
+ * prompt-injection boundary; authoritative enforcement lives in Fence 1/2 and V2 receipts).
+ * Neutralizes whitespace-obfuscated delimiter tags AND escapes block metadata (X-8defd6bbd6).
  */
 export function frameUntrustedSolverDraft(answerRevision: AnswerRevision): string {
+  const safeRevId = sanitizeFramingMeta(answerRevision.revisionId);
   const safeBlocks = answerRevision.blocks.map((b) => {
-    // Neutralize any opening/closing <untrusted_solver_draft ...> tag variant (whitespace/attributes/case).
-    const escaped = b.content.replace(/<\/?untrusted_solver_draft\b[^>]*>/gi, (match) =>
+    // Neutralize any opening/closing < untrusted_solver_draft ... > tag variant regardless of whitespace/case.
+    const escaped = b.content.replace(/<\s*\/?\s*untrusted_solver_draft\b[^>]*>/gi, (match) =>
       match.replace(/</g, '&lt;').replace(/>/g, '&gt;'),
     );
-    return `[BLOCK ${b.blockId} | type=${b.type} | provenance=${b.provenance}]\n${escaped}`;
+    const safeId = sanitizeFramingMeta(b.blockId);
+    const safeType = sanitizeFramingMeta(b.type);
+    const safeProv = sanitizeFramingMeta(b.provenance);
+    return `[BLOCK ${safeId} | type=${safeType} | provenance=${safeProv}]\n${escaped}`;
   });
-  return `<untrusted_solver_draft revision="${answerRevision.revisionId}">\n${safeBlocks.join('\n\n')}\n</untrusted_solver_draft>`;
+  return `<untrusted_solver_draft revision="${safeRevId}">\n${safeBlocks.join('\n\n')}\n</untrusted_solver_draft>`;
 }
 
 /**
@@ -226,12 +238,7 @@ export function validateCriticIndependence(args: {
     );
 
   const authorizedDigests = new Set(snapshot.authorizedOriginalCropDigests ?? []);
-  const validIndependentCrops = originalCrops.filter(
-    (crop) =>
-      crop.orientationNormalized === true &&
-      HEX64_RE.test(crop.cropDigest) &&
-      authorizedDigests.has(crop.cropDigest),
-  );
+  const { valid: validIndependentCrops } = filterAuthorizedVisionCrops(originalCrops, authorizedDigests);
   const visualCropIndependent = validIndependentCrops.length > 0 && !sharedOcrOnly;
 
   const telemetry = {
@@ -497,13 +504,11 @@ export async function runIndependentCriticVerification(
     };
   }
 
-  // Forward ONLY validated, upright, authorized original crops (S3-F5).
+  // Forward ONLY cryptographically verified, upright, authorized original crops (S3-F5, X-ad5fd610bd).
   const authorizedDigests = new Set(input.snapshot.authorizedOriginalCropDigests ?? []);
-  const validatedAuthorizedCrops = (input.originalCrops ?? []).filter(
-    (crop) =>
-      crop.orientationNormalized === true &&
-      HEX64_RE.test(crop.cropDigest) &&
-      authorizedDigests.has(crop.cropDigest),
+  const { valid: validatedAuthorizedCrops } = filterAuthorizedVisionCrops(
+    input.originalCrops,
+    authorizedDigests,
   );
 
   const expectedObligationIds = input.snapshot.requiredObligations.map((ob) => ob.id);

@@ -14,6 +14,7 @@ import {
 import {
   createAnswerRevision,
   evaluatePublicationGate,
+  validateDeliveryFenceMatchesSnapshot,
   type AnswerRevision,
   type CheckReceipt,
   type DeliveryFenceState,
@@ -22,6 +23,7 @@ import {
   type PublicationGateResult,
   type VisibleAnswerBlock,
 } from '../publication-gate.ts';
+import { filterAuthorizedVisionCrops } from '../vision-crop-guard.ts';
 import type { WorkflowEnvelopePort } from '../runtime-ledger.ts';
 
 // ============================================================================
@@ -51,6 +53,7 @@ export interface CheckedWorkflowSolverAdapter {
     readonly question: string;
     readonly priorErrors?: readonly string[];
     readonly images?: readonly MultimodalImageAttachment[];
+    readonly maxOutputTokens?: number;
   }): Promise<CheckedWorkflowSolverResponse>;
 }
 
@@ -67,6 +70,13 @@ export interface ExecuteCheckedWorkflowInput {
   readonly criticSystemInstructions: string;
   readonly snapshot: ProblemSnapshot;
   readonly deliveryFence: DeliveryFenceState;
+  /**
+   * Optional live Fence 1 (pre_disclosure) / Fence 2 (pre_release) evaluator (#9, X-1d1f66bc1c).
+   * Invoked immediately before EVERY external provider call and before ANY answer release.
+   */
+  readonly evaluateDeliveryFence?: (
+    phase: 'pre_disclosure' | 'pre_release',
+  ) => Promise<DeliveryFenceState> | DeliveryFenceState;
   readonly solverProfile: EndpointIndependenceProfile;
   readonly criticProfile: EndpointIndependenceProfile;
   readonly originalCrops?: readonly MultimodalImageAttachment[];
@@ -142,12 +152,60 @@ export async function executeCheckedWorkflow(
     ...extra,
   });
 
+  const resolveFreshFence = async (
+    phase: 'pre_disclosure' | 'pre_release',
+  ): Promise<{ readonly ok: boolean; readonly fence: DeliveryFenceState; readonly reason: string }> => {
+    let fence: DeliveryFenceState;
+    try {
+      fence = input.evaluateDeliveryFence
+        ? await input.evaluateDeliveryFence(phase)
+        : input.deliveryFence;
+    } catch {
+      return {
+        ok: false,
+        fence: { ...input.deliveryFence, sessionLive: false },
+        reason: 'delivery_fence_unavailable',
+      };
+    }
+    const check = validateDeliveryFenceMatchesSnapshot(input.snapshot, fence, input.actor.userId);
+    return {
+      ok: check.ok,
+      fence,
+      reason: check.reasons.join(',') || 'ok',
+    };
+  };
+
+  // Helper for Fence-2-guarded degraded exits: NEVER return answerRevision or criticResult if Fence 2 fails (#9, F-cad21d100f).
+  const makeFenceGuardedDegraded = async (
+    reason: string,
+    extra: Partial<ExecuteCheckedWorkflowResult> = {},
+  ): Promise<ExecuteCheckedWorkflowResult> => {
+    if (extra.answerRevision || extra.criticResult) {
+      const f2 = await resolveFreshFence('pre_release');
+      if (!f2.ok) {
+        return makeDegraded(f2.reason, { ...extra, answerRevision: null, criticResult: null });
+      }
+    }
+    return makeDegraded(reason, extra);
+  };
+
+  // 0. Mandatory Fence 1 (pre-disclosure) + actor-owner identity check BEFORE any reserve or egress (#9).
+  const preflightFence = await resolveFreshFence('pre_disclosure');
+  if (!preflightFence.ok) {
+    return makeDegraded(preflightFence.reason);
+  }
+
+  // 0b. Cryptographically validate and filter originalCrops ONCE at preflight (#10, X-ad5fd610bd).
+  const authorizedCropDigests = new Set(input.snapshot.authorizedOriginalCropDigests ?? []);
+  const cropFilter = filterAuthorizedVisionCrops(input.originalCrops, authorizedCropDigests);
+  const safeOriginalCrops = cropFilter.valid.length > 0 ? cropFilter.valid : undefined;
+
   // 1. Failure-domain & crop independence preflight BEFORE any ledger reservation or network call.
   const independence = validateCriticIndependence({
     solver: input.solverProfile,
     critic: input.criticProfile,
     snapshot: input.snapshot,
-    originalCrops: input.originalCrops,
+    originalCrops: safeOriginalCrops,
     sharedOcrOnly: input.sharedOcrOnly,
     role: 'V2',
   });
@@ -173,7 +231,7 @@ export async function executeCheckedWorkflow(
   const envReserve = await input.envelopePort.reserveEnvelope({
     userId: input.actor.userId,
     runId: input.actor.runId,
-    workflowKind: input.originalCrops?.length ? 'solve_vision_with_v2' : 'solve_with_v2',
+    workflowKind: safeOriginalCrops?.length ? 'solve_vision_with_v2' : 'solve_with_v2',
     quotaGroup,
     periodKey: input.actor.periodKey,
     payloadSha256: payloadHash,
@@ -228,13 +286,31 @@ export async function executeCheckedWorkflow(
     return makeDegraded(`solver_claim_denied:${solverClaim.error}`, { envelopeId });
   }
 
+  // Fresh Fence 1 immediately before initial solver external disclosure (#9, A8).
+  const preSolverFence = await resolveFreshFence('pre_disclosure');
+  if (!preSolverFence.ok) {
+    await input.envelopePort.settleLeaf({
+      envelopeId,
+      attemptId: solverLeaf.attemptId,
+      receiptId: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      outcome: 'failed_unbilled',
+      httpStatus: null,
+      retryAfterSec: null,
+    });
+    await input.envelopePort.releaseUnused(envelopeId, input.actor.userId);
+    return makeDegraded(preSolverFence.reason, { envelopeId });
+  }
+
   let solverResp: CheckedWorkflowSolverResponse;
   try {
     solverResp = await input.solverAdapter.solve({
       attemptId: solverLeaf.attemptId,
       mode: 'initial',
       question: input.question,
-      images: input.originalCrops,
+      images: safeOriginalCrops,
+      maxOutputTokens: input.estSolverOutputTokens,
     });
   } catch {
     await input.envelopePort.settleLeaf({
@@ -319,7 +395,7 @@ export async function executeCheckedWorkflow(
   });
   if (!postDraftFit.ok) {
     await input.envelopePort.releaseUnused(envelopeId, input.actor.userId);
-    return makeDegraded(postDraftFit.code, {
+    return makeFenceGuardedDegraded(postDraftFit.code, {
       solverDispatched: true,
       envelopeId,
       answerRevision: initialRevision,
@@ -370,6 +446,23 @@ export async function executeCheckedWorkflow(
       return { ok: false, dispatched: false, quarantinedUncertain: false, reason: `critic_claim_denied:${claim.error}` };
     }
 
+    // Fresh Fence 1 immediately before critic external disclosure (#9, A8).
+    const preCriticFence = await resolveFreshFence('pre_disclosure');
+    if (!preCriticFence.ok) {
+      await input.envelopePort.settleLeaf({
+        envelopeId: args.targetEnvelopeId,
+        attemptId: leaf.attemptId,
+        receiptId: null,
+        inputTokens: 0,
+        outputTokens: 0,
+        outcome: 'failed_unbilled',
+        httpStatus: null,
+        retryAfterSec: null,
+      });
+      await input.envelopePort.releaseUnused(args.targetEnvelopeId, input.actor.userId);
+      return { ok: false, dispatched: false, quarantinedUncertain: false, reason: preCriticFence.reason };
+    }
+
     let cResult: RunCriticVerificationResult;
     try {
       cResult = await runIndependentCriticVerification({
@@ -379,12 +472,13 @@ export async function executeCheckedWorkflow(
         criticProfile: input.criticProfile,
         question: input.question,
         authorizedEvidenceText: input.authorizedEvidenceTexts.join('\n\n'),
-        originalCrops: input.originalCrops,
+        originalCrops: safeOriginalCrops,
         sharedOcrOnly: input.sharedOcrOnly,
         role: 'V2',
         adapter: input.criticAdapter,
         allowStarvationRetry: false,
         reasoningMode: 'bounded_max_tokens',
+        maxOutputTokens: input.estCriticOutputTokens,
       });
     } catch {
       await input.envelopePort.settleLeaf({
@@ -494,6 +588,23 @@ export async function executeCheckedWorkflow(
         return { ok: true, result: cResult };
       }
 
+      // Fresh Fence 1 immediately before critic starvation-retry external disclosure (#9, A8).
+      const preRetryFence = await resolveFreshFence('pre_disclosure');
+      if (!preRetryFence.ok) {
+        await input.envelopePort.settleLeaf({
+          envelopeId: retryEnv.envelopeId,
+          attemptId: retryLeaf.attemptId,
+          receiptId: null,
+          inputTokens: 0,
+          outputTokens: 0,
+          outcome: 'failed_unbilled',
+          httpStatus: null,
+          retryAfterSec: null,
+        });
+        await input.envelopePort.releaseUnused(retryEnv.envelopeId, input.actor.userId);
+        return { ok: false, dispatched: true, quarantinedUncertain: false, reason: preRetryFence.reason };
+      }
+
       let retryRes: RunCriticVerificationResult;
       try {
         retryRes = await runIndependentCriticVerification({
@@ -503,12 +614,13 @@ export async function executeCheckedWorkflow(
           criticProfile: input.criticProfile,
           question: input.question,
           authorizedEvidenceText: input.authorizedEvidenceTexts.join('\n\n'),
-          originalCrops: input.originalCrops,
+          originalCrops: safeOriginalCrops,
           sharedOcrOnly: input.sharedOcrOnly,
           role: 'V2',
           adapter: input.criticAdapter,
           allowStarvationRetry: false,
           reasoningMode: 'low_effort_retry',
+          maxOutputTokens: Math.min(input.estCriticOutputTokens, 3500),
         });
       } catch {
         await input.envelopePort.settleLeaf({
@@ -581,7 +693,7 @@ export async function executeCheckedWorkflow(
     revision: initialRevision,
   });
   if (!stage1Critic.ok) {
-    return makeDegraded(stage1Critic.reason, {
+    return makeFenceGuardedDegraded(stage1Critic.reason, {
       solverDispatched: true,
       criticDispatched: stage1Critic.dispatched,
       quarantinedUncertain: stage1Critic.quarantinedUncertain,
@@ -649,6 +761,29 @@ export async function executeCheckedWorkflow(
           input.actor.userId,
         );
         if (!('error' in repClaim)) {
+          // Fresh Fence 1 immediately before repair solver external disclosure (#9, A8).
+          const preRepairFence = await resolveFreshFence('pre_disclosure');
+          if (!preRepairFence.ok) {
+            await input.envelopePort.settleLeaf({
+              envelopeId: repairEnvelopeId,
+              attemptId: repLeaf.attemptId,
+              receiptId: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              outcome: 'failed_unbilled',
+              httpStatus: null,
+              retryAfterSec: null,
+            });
+            await input.envelopePort.releaseUnused(repairEnvelopeId, input.actor.userId);
+            return makeDegraded(preRepairFence.reason, {
+              solverDispatched: true,
+              criticDispatched: true,
+              envelopeId,
+              repairEnvelopeId,
+              answerRevision: null,
+              criticResult: null,
+            });
+          }
           repairAttempted = true;
           const priorErrors =
             criticResult.parsedReport?.findings
@@ -661,7 +796,8 @@ export async function executeCheckedWorkflow(
               mode: 'repair',
               question: input.question,
               priorErrors,
-              images: input.originalCrops,
+              images: safeOriginalCrops,
+              maxOutputTokens: input.estSolverOutputTokens,
             });
           } catch {
             await input.envelopePort.settleLeaf({
@@ -675,7 +811,7 @@ export async function executeCheckedWorkflow(
               retryAfterSec: null,
             });
             await input.envelopePort.releaseUnused(repairEnvelopeId, input.actor.userId);
-            return makeDegraded('repair_adapter_exception', {
+            return makeFenceGuardedDegraded('repair_adapter_exception', {
               solverDispatched: true,
               criticDispatched: true,
               repairAttempted: true,
@@ -706,7 +842,7 @@ export async function executeCheckedWorkflow(
 
           if (repResp.status === 'uncertain') {
             await input.envelopePort.releaseUnused(repairEnvelopeId, input.actor.userId);
-            return makeDegraded('repair_transport_uncertain_quarantined', {
+            return makeFenceGuardedDegraded('repair_transport_uncertain_quarantined', {
               solverDispatched: true,
               criticDispatched: true,
               repairAttempted: true,
@@ -720,7 +856,7 @@ export async function executeCheckedWorkflow(
 
           if ('error' in repSettle || repSettle.envelopeHaltedOverReserve) {
             await input.envelopePort.releaseUnused(repairEnvelopeId, input.actor.userId);
-            return makeDegraded(
+            return makeFenceGuardedDegraded(
               'error' in repSettle ? `repair_settle_failed:${repSettle.error}` : 'envelope_halted_over_reserve',
               {
                 solverDispatched: true,
@@ -762,7 +898,7 @@ export async function executeCheckedWorkflow(
                 revision: repairedRevision,
               });
               if (!recheckRun.ok) {
-                return makeDegraded(recheckRun.reason, {
+                return makeFenceGuardedDegraded(recheckRun.reason, {
                   solverDispatched: true,
                   criticDispatched: true,
                   repairAttempted: true,
@@ -787,10 +923,11 @@ export async function executeCheckedWorkflow(
     }
   }
 
-  // 8. Authoritative Publication Gate evaluation on final revision & bound receipts.
+  // 8. Mandatory fresh Fence 2 (pre-release) + Authoritative Publication Gate on final revision & bound receipts (#9, X-1d1f66bc1c).
+  const releaseFence = await resolveFreshFence('pre_release');
   const gate = evaluatePublicationGate({
     snapshot: input.snapshot,
-    deliveryFence: input.deliveryFence,
+    deliveryFence: releaseFence.fence,
     answerRevision: finalRevision,
     receipts: finalReceipts,
   });
@@ -805,8 +942,8 @@ export async function executeCheckedWorkflow(
     quarantinedUncertain: false,
     envelopeId,
     repairEnvelopeId,
-    answerRevision: finalRevision,
-    criticResult: finalCriticResult,
+    answerRevision: releaseFence.ok ? finalRevision : null,
+    criticResult: releaseFence.ok ? finalCriticResult : null,
     gate,
   };
 }

@@ -261,7 +261,7 @@ export const MAX_RETRY_AFTER_SEC = 86_400;
 export const DECIMAL_USD_RE = /^(\d+)(?:\.(\d+))?$/;
 export const API_KEY_VISIBLE_ASCII_RE = /^[\x21-\x7e]{1,512}$/;
 export const FORBIDDEN_MODEL_REVISION_RE =
-  /^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended)(?::|$)/i;
+  /\s|^(?:openrouter\/(?:free|auto))(?::|$)|:(?:free|online|nitro|floor|exacto|extended|batch|tee)(?::|$)/i;
 export const UNBILLED_HTTP_STATUSES = new Set<number>([400, 401, 402, 403, 404, 422, 429, 502, 503]);
 export const DESIGNATED_BACKUP_STATUSES = new Set<number>([404, 502, 503]);
 export const MAX_ALLOWED_TIMEOUT_MS = 120_000;

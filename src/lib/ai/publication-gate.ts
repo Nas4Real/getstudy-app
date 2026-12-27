@@ -294,17 +294,16 @@ function isDraftScopedEligibleReason(reason: string): boolean {
  * answer/block digests, independent V2/visual/V3 receipts, original crop digests,
  * and complete critical obligation coverage ALL pass with zero gaps.
  */
-export function evaluatePublicationGate(input: {
-  readonly snapshot: ProblemSnapshot;
-  readonly deliveryFence: DeliveryFenceState;
-  readonly answerRevision: AnswerRevision;
-  readonly receipts: readonly CheckReceipt[];
-}): PublicationGateResult {
-  const { snapshot, deliveryFence, answerRevision, receipts } = input;
+export function validateDeliveryFenceMatchesSnapshot(
+  snapshot: ProblemSnapshot,
+  deliveryFence: DeliveryFenceState,
+  actorUserId?: string,
+): { readonly ok: boolean; readonly reasons: readonly string[] } {
   const reasons: string[] = [];
-
-  // 1. Complete 9 identity/epoch fields + live-session = 10 C04 delivery fence checks
-  if (!deliveryFence.sessionLive) {
+  if (actorUserId !== undefined && actorUserId !== snapshot.ownerId) {
+    reasons.push('publication_fence_actor_owner_mismatch');
+  }
+  if (!deliveryFence || deliveryFence.sessionLive !== true) {
     reasons.push('publication_fence_session_revoked');
   }
   if (typeof snapshot.questionDigest !== 'string' || !SHA256_HEX_RE.test(snapshot.questionDigest)) {
@@ -322,10 +321,25 @@ export function evaluatePublicationGate(input: {
     'leaseEpoch',
   ] as const;
   for (const field of fenceFields) {
-    if (snapshot[field] !== deliveryFence[field] || !snapshot[field]) {
+    if (!deliveryFence || snapshot[field] !== deliveryFence[field] || !snapshot[field]) {
       reasons.push(`publication_fence_stale:${field}`);
     }
   }
+  return { ok: reasons.length === 0, reasons };
+}
+
+export function evaluatePublicationGate(input: {
+  readonly snapshot: ProblemSnapshot;
+  readonly deliveryFence: DeliveryFenceState;
+  readonly answerRevision: AnswerRevision;
+  readonly receipts: readonly CheckReceipt[];
+}): PublicationGateResult {
+  const { snapshot, deliveryFence, answerRevision, receipts } = input;
+  const reasons: string[] = [];
+
+  // 1. Complete 9 identity/epoch fields + live-session = 10 C04 delivery fence checks
+  const fenceResult = validateDeliveryFenceMatchesSnapshot(snapshot, deliveryFence);
+  reasons.push(...fenceResult.reasons);
 
   // 2. Non-empty required obligations (V10)
   if (!Array.isArray(snapshot.requiredObligations) || snapshot.requiredObligations.length === 0) {
@@ -379,6 +393,7 @@ export function evaluatePublicationGate(input: {
   const seenReceiptIds = new Set<string>();
   const passingScopesByObligation = new Map<string, Set<CheckScope>>();
   const passingScopesByBlock = new Map<string, Set<CheckScope>>();
+  const independentPassingBlocks = new Set<string>();
   const passingV1ScopesByBlock = new Map<string, Set<CheckScope>>();
   const cropVerifiedObligations = new Set<string>();
   const solverFamily = normalizeFamily(answerRevision.solverModelFamily || '');
@@ -472,6 +487,7 @@ export function evaluatePublicationGate(input: {
     }
     if (INDEPENDENT_ROLES.has(r.role)) {
       hasAnyIndependentPass = true;
+      independentPassingBlocks.add(r.blockId);
     }
 
     if (!passingScopesByObligation.has(r.obligationId)) {
@@ -516,10 +532,11 @@ export function evaluatePublicationGate(input: {
     reasons.push('missing_independent_checker_receipt');
   }
 
-  // 8. Every visible answer block must be covered by at least one valid passing receipt (no unchecked extra blocks)
+  // 8. Every visible answer block must be covered by a genuine independent checker receipt (V2/visual/V3),
+  //    never allowing V0/V1 deterministic checks alone to grant published_checked on an unchecked block (X-f0216b1921).
   for (const b of answerRevision.blocks) {
     const scopes = passingScopesByBlock.get(b.blockId);
-    if (!scopes || scopes.size === 0) {
+    if (!scopes || scopes.size === 0 || !independentPassingBlocks.has(b.blockId)) {
       reasons.push(`unchecked_answer_block:${b.blockId}`);
     }
   }

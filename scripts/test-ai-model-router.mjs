@@ -1040,8 +1040,8 @@ function makeMockEnvelopePort(capMicroUsd = 100_000n) {
 }
 
 function makeCheckedWorkflowBaseInput(overrides = {}) {
-  const cropSha = 'a'.repeat(64);
   const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const cropSha = createHash('sha256').update(Buffer.from(tinyPng.split(',')[1], 'base64')).digest('hex');
   const repDigest = 'b'.repeat(64);
   return {
     actor: {
@@ -1601,7 +1601,8 @@ test('G3 pure routing decision table covers primary eligibility, budget/envelope
   const backupOk = evaluateBackupFailoverDecision(baseBackup);
   assert.equal(backupOk.allowed, true);
   assert.equal(backupOk.backupEndpoint.endpointId, backupEp.endpointId);
-  assert.equal(backupOk.backupTimeoutMs, 3000);
+  // Requirement change (#28): backupTimeoutMs deducts primaryElapsedMs (500ms) from caller timeoutMs (3000ms) -> 2500ms.
+  assert.equal(backupOk.backupTimeoutMs, 2500);
 
   const backupAborted = evaluateBackupFailoverDecision({ ...baseBackup, aborted: true });
   assert.deepEqual(backupAborted, { allowed: false, reason: 'aborted' });

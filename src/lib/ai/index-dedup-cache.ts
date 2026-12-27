@@ -518,19 +518,38 @@ export class DeterministicFactReuseStore {
     const cacheKey = buildDeterministicFactCacheKey(args.keyInput);
     const deps = [...new Set(args.dependsOnFactIds ?? [])];
 
-    // S7-R1-F7: Reject storing a fact depending on an invalidated or cross-owner parent
+    // S7-R1-F7 & X-4174171357: Reject storing a fact depending on an invalidated, cross-owner,
+    // or stale-privacy-epoch parent fact.
     for (const parentId of deps) {
       const parent = this.byId.get(parentId);
-      if (parent && (parent.invalidated || parent.ownerId !== args.keyInput.ownerId)) {
-        throw new Error(`Cannot depend on invalidated or cross-owner parent fact: ${parentId}`);
+      if (
+        parent &&
+        (parent.invalidated ||
+          parent.ownerId !== args.keyInput.ownerId ||
+          parent.privacyEpoch < args.keyInput.privacyEpoch)
+      ) {
+        throw new Error(`Cannot depend on invalidated, stale-epoch, or cross-owner parent fact: ${parentId}`);
       }
     }
 
-    // S7-R1-F7: Keep byId and byKey strictly synchronized (forbid cross-owner aliasing)
+    // S7-R1-F7 & X-4174171357: Keep byId, byKey, and transitive dependents strictly synchronized on overwrite.
     const existingById = this.byId.get(args.factId);
     if (existingById) {
       if (existingById.ownerId !== args.keyInput.ownerId) {
         throw new Error(`Cross-owner factId overwrite forbidden: ${args.factId}`);
+      }
+      // Invalidate any downstream dependents derived from the overwritten version BEFORE replacing.
+      const existingChildren = this.dependents.get(args.factId);
+      if (existingChildren && existingChildren.size > 0) {
+        for (const childId of [...existingChildren]) {
+          this.invalidateFactTransitive(childId);
+        }
+      }
+      // Remove stale reverse edges from prior parents no longer referenced.
+      for (const oldParent of existingById.dependsOnFactIds) {
+        if (!deps.includes(oldParent)) {
+          this.dependents.get(oldParent)?.delete(args.factId);
+        }
       }
       if (existingById.cacheKey !== cacheKey) {
         const keyOwner = this.byKey.get(existingById.cacheKey);
@@ -544,6 +563,7 @@ export class DeterministicFactReuseStore {
       if (existingByKey.ownerId !== args.keyInput.ownerId) {
         throw new Error(`Cross-owner cacheKey collision forbidden`);
       }
+      this.invalidateFactTransitive(existingByKey.factId);
       this.byId.delete(existingByKey.factId);
     }
 

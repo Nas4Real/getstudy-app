@@ -14,11 +14,11 @@ import {
 import { buildOpenRouterTutorRequest } from '../src/lib/ai/openrouter-gateway.ts';
 import { compileTutorPrompt } from '../src/lib/ai/tutor-context.ts';
 
-const CROP_SHA = 'a'.repeat(64);
 const SRC_VER = 'src-v1';
 const REP_DIGEST = 'b'.repeat(64);
 const ASSUMP_REV = 'assump-v1';
 const TINY_PNG_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const CROP_SHA = createHash('sha256').update(Buffer.from(TINY_PNG_URL.split(',')[1], 'base64')).digest('hex');
 
 const SOLVER_PROFILE = {
   endpointId: 'ep-qwen4-deepinfra',

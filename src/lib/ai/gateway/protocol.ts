@@ -3,6 +3,7 @@ import {
   validateEndpointApproval,
   type EndpointApprovalRecord,
 } from '../gateway-policy.ts';
+import { validateVisionCropAttachment } from '../vision-crop-guard.ts';
 import {
   DECIMAL_USD_RE,
   EXPECTED_LAYER_ORDER,
@@ -178,18 +179,16 @@ function buildUserMessageContent(
     | { readonly type: 'image_url'; readonly image_url: { readonly url: string } }
   )[] = [{ type: 'text', text: userText }];
   for (const img of images) {
-    if (!img || img.orientationNormalized !== true) {
-      throw new OpenRouterGatewayError(
-        'all image attachments must be upright orientation-normalized before vision dispatch',
-      );
+    const cropCheck = validateVisionCropAttachment(img);
+    if (!cropCheck.ok) {
+      if (cropCheck.reason === 'crop_not_orientation_normalized') {
+        throw new OpenRouterGatewayError(
+          'all image attachments must be upright orientation-normalized before vision dispatch',
+        );
+      }
+      throw new OpenRouterGatewayError(`invalid vision attachment: ${cropCheck.reason}`);
     }
-    if (!/^[0-9a-f]{64}$/.test(img.cropDigest)) {
-      throw new OpenRouterGatewayError('image attachment cropDigest must be a lowercase 64-hex SHA-256');
-    }
-    if (!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(img.dataUrl)) {
-      throw new OpenRouterGatewayError('image attachment dataUrl must be an inline png/jpeg/webp base64 data URL');
-    }
-    parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+    parts.push({ type: 'image_url', image_url: { url: cropCheck.crop.dataUrl } });
   }
   return parts;
 }

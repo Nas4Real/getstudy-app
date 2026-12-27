@@ -154,6 +154,18 @@ export function resolveOperationExecutionPlan(
     return deny(feature?.reasonCode ?? 'operation_not_in_policy', feature?.blockingDependencies ?? []);
   }
 
+  // Server-owned registry & mandatory-V2 enforcement (X-62cc98ced7, #25).
+  const opSpec = V83_PREPROMPT_REGISTRY[input.operationId];
+  if (!opSpec || !opSpec.supported) {
+    return deny('operation_unsupported_in_registry', [input.operationId]);
+  }
+  if (opSpec.requiresIndependentV2) {
+    const v2Feature = compiled.features['verify.v2'];
+    if (!v2Feature || v2Feature.effectiveStatus !== 'available') {
+      return deny(v2Feature?.reasonCode ?? 'verify_v2_unavailable', ['verify.v2']);
+    }
+  }
+
   // 6. Merge operation base binding with profile-specific override
   const baseOpBinding = input.publishedConfig.operations[input.operationId];
   if (!baseOpBinding) {
@@ -198,14 +210,16 @@ export function resolveOperationExecutionPlan(
       return deny('primary_vision_qualification_required', [effectiveOp.endpointId]);
     }
 
+    let backupTpl: typeof primaryTpl | null = null;
     if (effectiveOp.backupEndpointId !== null) {
       if (effectiveOp.backupEndpointId === effectiveOp.endpointId) {
         return deny('duplicate_backup_endpoint_forbidden', [effectiveOp.backupEndpointId]);
       }
-      const backupTpl = input.registeredEndpoints.get(effectiveOp.backupEndpointId);
-      if (!backupTpl) {
+      const resolvedBackup = input.registeredEndpoints.get(effectiveOp.backupEndpointId);
+      if (!resolvedBackup) {
         return deny('backup_endpoint_not_registered', [effectiveOp.backupEndpointId]);
       }
+      backupTpl = resolvedBackup;
       const backupGate = evaluateModelVerificationGate(backupTpl, input.nowIsoUtc, {
         allowPilotOnly: input.allowPilotOnly,
       });
@@ -228,8 +242,7 @@ export function resolveOperationExecutionPlan(
       }
     }
 
-    // Checked operations MUST bind an independent verified V2 critic endpoint!
-    const opSpec = V83_PREPROMPT_REGISTRY[input.operationId];
+    // Checked operations MUST bind an independent verified V2 critic endpoint (for BOTH primary AND backup; #27)!
     if (opSpec.requiresIndependentV2) {
       const criticOpBase = input.publishedConfig.operations['verify.v2'];
       const criticOverride =
@@ -260,6 +273,16 @@ export function resolveOperationExecutionPlan(
       );
       if (!pairCheck.ok) {
         return deny('critic_independence_failed', pairCheck.reasons);
+      }
+      if (backupTpl) {
+        const backupPairCheck = validateCriticEndpointPairing(
+          backupTpl,
+          criticTpl,
+          input.requiresVision === true,
+        );
+        if (!backupPairCheck.ok) {
+          return deny('backup_critic_independence_failed', backupPairCheck.reasons);
+        }
       }
       criticEndpointId = v2EndpointId;
     }

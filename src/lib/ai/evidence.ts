@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from '@backend/database.types';
+import { requireVerifiedSession } from '../auth/session-assurance.ts';
 import { readRunRequest, RequestError, requireEmptyBody } from './request.ts';
 import { projectFixtureTurn } from './fixture-turn.ts';
 import { classifyTutorRequest } from './tutor-context.ts';
@@ -74,12 +75,14 @@ export async function handleEvidence(
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(action.kind === 'events' ? 20000 : 3000)]);
   try {
     const client = await getClient(signal);
-    const {data, error} = await client.auth.getUser();
-    if (signal.aborted) return timeout();
-    if (error && error.name !== 'AuthSessionMissingError' && ![400,401,403].includes(error.status ?? 0)) {
-      return unavailable();
+    const session = await requireVerifiedSession(client, { signal });
+    if (signal.aborted || (!session.ok && session.reason === 'aborted')) return timeout();
+    if (!session.ok && session.reason === 'unavailable') return unavailable();
+    if (!session.ok) {
+      return session.reason === 'mfa_aal2_required'
+        ? reply(403, { error: 'mfa_aal2_required' })
+        : reply(401, { error: 'sign_in_required' });
     }
-    if (error || !data.user || data.user.is_anonymous) return reply(401, {error:'sign_in_required'});
     if (action.kind === 'account-read') {
       if (!['tasks','schedule'].includes(action.resource)) return missing();
       await requireEmptyBody(request,signal);
