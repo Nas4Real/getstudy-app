@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
-import { Dialog } from '../common/Dialog';
+import { useEffect, useMemo, useState } from 'react';
+import { Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ModalShell } from '../common/ModalShell';
 import { ObsidianSelect } from '../common/ObsidianSelect';
-import { DESTRUCTIVE_PILL, FOCUS_RING, SANS_STYLE, SECONDARY_PILL } from '../common/uiTokens';
+import { CLOSE_ICON_BUTTON, FOCUS_RING, NUMERAL_STYLE, PRIMARY_PILL } from '../common/uiTokens';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { useChats } from './ChatProvider';
 
@@ -26,18 +26,6 @@ interface ProfileState {
   rigorHabits: RigorHabit[];
   autoLearn: boolean;
   memoryEnabled: boolean;
-}
-
-function formatProvenanceBadge(source: AcademicLevelSource, detectedSource: string): string {
-  if (source === 'user_override') return 'Manual override';
-  if (source === 'auto_detected') {
-    if (detectedSource === 'timetable') return 'Auto-detected from timetable';
-    if (detectedSource === 'chat') return 'Auto-detected from chat';
-    if (detectedSource === 'documents') return 'Auto-detected from documents';
-    if (detectedSource === 'subjects') return 'Auto-detected from subjects';
-    return 'Auto-detected';
-  }
-  return 'Auto-detects from your activity';
 }
 
 interface ScopedMemoryItem {
@@ -70,25 +58,34 @@ const ACADEMIC_LEVELS: readonly { value: AcademicLevel; label: string }[] = [
   { value: 'lycee', label: 'Lycée' },
   { value: 'bac', label: 'Bac' },
   { value: 'prepa', label: 'Prépa / CPGE' },
-  { value: 'licence', label: 'Licence / Undergrad' },
+  { value: 'licence', label: 'Licence' },
   { value: 'master', label: 'Master' },
   { value: 'ingenieur', label: 'Cycle Ingénieur' },
 ];
 
-export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
+function formatStudyContextLine(profile: ProfileState): string {
+  const levelLabel =
+    ACADEMIC_LEVELS.find((item) => item.value === profile.academicLevel)?.label ?? 'Licence';
+  if (profile.detectedTrack && profile.academicLevelSource === 'auto_detected') {
+    return `${levelLabel} · ${profile.detectedTrack}`;
+  }
+  return levelLabel;
+}
+
+export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void }) {
   const { notify, subjects } = useWorkspace();
   const { conversations } = useChats();
   const [profile, setProfile] = useState<ProfileState>(DEFAULT_PROFILE);
   const [scopedItems, setScopedItems] = useState<ScopedMemoryItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [editingContext, setEditingContext] = useState(false);
   const [savingLevel, setSavingLevel] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
-  const [clearing, setClearing] = useState(false);
   const [togglingPause, setTogglingPause] = useState(false);
   const [proactiveEnabled, setProactiveEnabled] = useState(true);
   const [togglingProactive, setTogglingProactive] = useState(false);
   const [newNoteText, setNewNoteText] = useState('');
-  const [newNoteSubjectId, setNewNoteSubjectId] = useState('');
+  const [selectedFilterId, setSelectedFilterId] = useState<string>('all');
+  const [noteSubjectId, setNoteSubjectId] = useState<string>('');
   const [addingNote, setAddingNote] = useState(false);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -119,7 +116,8 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
           detectedTrack: typeof p.detectedTrack === 'string' ? p.detectedTrack : '',
           detectedSource: typeof p.detectedSource === 'string' ? p.detectedSource : '',
           teachingMode: p.teachingMode ?? DEFAULT_PROFILE.teachingMode,
-          rigorHabits: Array.isArray(p.rigorHabits) && p.rigorHabits.length > 0 ? p.rigorHabits : ALL_RIGOR_HABITS,
+          rigorHabits:
+            Array.isArray(p.rigorHabits) && p.rigorHabits.length > 0 ? p.rigorHabits : ALL_RIGOR_HABITS,
           autoLearn: p.autoLearn !== false,
           memoryEnabled: memJson.memoryEnabled !== false && p.memoryEnabled !== false,
         });
@@ -135,6 +133,37 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
       });
     return () => controller.abort();
   }, []);
+
+  const visibleItems = useMemo(() => {
+    if (selectedFilterId === 'all') return scopedItems;
+    if (selectedFilterId === 'general') {
+      return scopedItems.filter((item) => !item.subjectId && !item.subjectLabel);
+    }
+    const targetSubject = subjects.find((s) => s.id === selectedFilterId);
+    return scopedItems.filter(
+      (item) =>
+        item.subjectId === selectedFilterId ||
+        (targetSubject &&
+          item.subjectLabel?.toLowerCase() === targetSubject.name.toLowerCase()),
+    );
+  }, [scopedItems, selectedFilterId, subjects]);
+
+  const filterSelectOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All' },
+      { value: 'general', label: 'General' },
+      ...subjects.map((s) => ({ value: s.id, label: s.name })),
+    ],
+    [subjects],
+  );
+
+  const noteScopeSelectOptions = useMemo(
+    () => [
+      { value: '', label: 'General' },
+      ...subjects.map((s) => ({ value: s.id, label: s.name })),
+    ],
+    [subjects],
+  );
 
   async function handleAcademicLevelChange(nextLevel: AcademicLevel, resetToAuto = false) {
     if (!profile.memoryEnabled || savingLevel) return;
@@ -175,7 +204,7 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
       };
       if (!res.ok) {
         setProfile(previous);
-        throw new Error(body.error?.code ? `Unable to save (${body.error.code}).` : 'Unable to update academic level.');
+        throw new Error(body.error?.code ? `Unable to save (${body.error.code}).` : 'Unable to update study context.');
       }
       if (body.preferences) {
         const p = body.preferences;
@@ -187,11 +216,43 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
           detectedSource: typeof p.detectedSource === 'string' ? p.detectedSource : '',
         }));
       }
-      notify(resetToAuto ? 'Academic level reset to automatic detection.' : 'Academic level updated.');
+      setEditingContext(false);
+      const chosenLabel =
+        ACADEMIC_LEVELS.find((l) => l.value === nextLevel)?.label ?? nextLevel;
+      notify(resetToAuto ? 'Study context set to auto' : 'Study context updated', {
+        kind: 'modify',
+        subtitle: resetToAuto ? 'Auto-detected' : chosenLabel,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update academic level.');
+      setError(err instanceof Error ? err.message : 'Unable to update study context.');
     } finally {
       setSavingLevel(false);
+    }
+  }
+
+  async function handleToggleProactiveSuggestions() {
+    if (togglingProactive) return;
+    const nextEnabled = !proactiveEnabled;
+    setTogglingProactive(true);
+    setError('');
+    try {
+      const res = await fetch('/api/assistant/proactive/preferences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      if (!res.ok) {
+        throw new Error('Could not update proactive suggestions setting.');
+      }
+      setProactiveEnabled(nextEnabled);
+      notify(nextEnabled ? 'Proactive study suggestions enabled' : 'Proactive study suggestions paused', {
+        kind: 'modify',
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update proactive suggestions setting.');
+    } finally {
+      setTogglingProactive(false);
     }
   }
 
@@ -214,6 +275,7 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
       if (!nextEnabled) {
         setProfile({ ...DEFAULT_PROFILE, memoryEnabled: false });
         setScopedItems([]);
+        setEditingContext(false);
       } else {
         setProfile({ ...DEFAULT_PROFILE, memoryEnabled: true });
         try {
@@ -236,7 +298,9 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
           // Keep defaults on resume
         }
       }
-      notify(nextEnabled ? 'Memory resumed.' : 'Memory paused and cleared.');
+      notify(nextEnabled ? 'Memory resumed' : 'Memory paused', {
+        kind: nextEnabled ? 'complete' : 'modify',
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update memory status.');
     } finally {
@@ -249,7 +313,7 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
     if (trimmed.length < 2 || addingNote || !profile.memoryEnabled) return;
     setAddingNote(true);
     setError('');
-    const chosenSubject = subjects.find((s) => s.id === newNoteSubjectId) ?? null;
+    const chosenSubject = subjects.find((s) => s.id === noteSubjectId) ?? null;
     const slug =
       trimmed
         .toLowerCase()
@@ -276,9 +340,24 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
       if (!res.ok || !body.item) {
         throw new Error(body.error?.code ? `Unable to save (${body.error.code}).` : 'Unable to save note.');
       }
-      setScopedItems((prev) => [body.item!, ...prev.filter((i) => i.prefKey !== body.item!.prefKey)]);
+      const created = body.item;
+      setScopedItems((prev) => [created, ...prev.filter((i) => i.prefKey !== created.prefKey)]);
       setNewNoteText('');
-      notify('Memory note saved.');
+      notify('Memory note saved', {
+        kind: 'create',
+        subtitle: created.summary,
+        undo: {
+          restoredMessage: 'Memory note removed',
+          onUndo: async () => {
+            const delRes = await fetch(
+              `/api/assistant/memory?prefKey=${encodeURIComponent(created.prefKey)}`,
+              { method: 'DELETE', cache: 'no-store' },
+            );
+            if (!delRes.ok) throw new Error('Could not remove note.');
+            setScopedItems((prev) => prev.filter((item) => item.prefKey !== created.prefKey));
+          },
+        },
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save note.');
     } finally {
@@ -286,18 +365,48 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function handleDeleteScopedNote(prefKey: string) {
+  async function handleDeleteScopedNote(target: ScopedMemoryItem) {
     if (deletingKey) return;
-    setDeletingKey(prefKey);
+    setDeletingKey(target.prefKey);
     setError('');
     try {
-      const res = await fetch(`/api/assistant/memory?prefKey=${encodeURIComponent(prefKey)}`, {
+      const res = await fetch(`/api/assistant/memory?prefKey=${encodeURIComponent(target.prefKey)}`, {
         method: 'DELETE',
         cache: 'no-store',
       });
       if (!res.ok) throw new Error('Could not remove note.');
-      setScopedItems((prev) => prev.filter((item) => item.prefKey !== prefKey));
-      notify('Memory note removed.');
+      setScopedItems((prev) => prev.filter((item) => item.prefKey !== target.prefKey));
+      notify('Memory note removed', {
+        kind: 'delete',
+        subtitle: target.summary,
+        undo: {
+          restoredMessage: 'Memory note restored',
+          onUndo: async () => {
+            const restoreRes = await fetch('/api/assistant/memory', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify({
+                prefKey: target.prefKey,
+                summary: target.summary,
+                subjectId: target.subjectId,
+                subjectLabel: target.subjectLabel,
+              }),
+            });
+            const restoreBody = (await restoreRes.json().catch(() => ({}))) as {
+              item?: ScopedMemoryItem;
+            };
+            if (!restoreRes.ok || !restoreBody.item) {
+              throw new Error('Could not restore note.');
+            }
+            const restoredItem = restoreBody.item;
+            setScopedItems((prev) => [
+              restoredItem,
+              ...prev.filter((i) => i.prefKey !== restoredItem.prefKey),
+            ]);
+          },
+        },
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not remove note.');
     } finally {
@@ -305,332 +414,290 @@ export function TutorMemoryDrawer({ onClose }: { onClose: () => void }) {
     }
   }
 
-  async function handleToggleProactiveSuggestions() {
-    if (togglingProactive) return;
-    const nextEnabled = !proactiveEnabled;
-    setTogglingProactive(true);
-    setError('');
-    try {
-      const res = await fetch('/api/assistant/proactive/preferences', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        cache: 'no-store',
-        body: JSON.stringify({ enabled: nextEnabled }),
-      });
-      if (!res.ok) {
-        throw new Error('Could not update proactive suggestions setting.');
-      }
-      setProactiveEnabled(nextEnabled);
-      notify(nextEnabled ? 'Proactive study suggestions enabled.' : 'Proactive study suggestions paused.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update proactive suggestions setting.');
-    } finally {
-      setTogglingProactive(false);
-    }
-  }
-
-  async function handleClearAll() {
-    setClearing(true);
-    setError('');
-    try {
-      const res = await fetch('/api/assistant/preferences', {
-        method: 'DELETE',
-        cache: 'no-store',
-      });
-      if (!res.ok) throw new Error('Unable to clear memory.');
-      setProfile({ ...DEFAULT_PROFILE, memoryEnabled: profile.memoryEnabled });
-      setScopedItems([]);
-      setConfirmClear(false);
-      notify('All saved memory cleared.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to clear memory.');
-    } finally {
-      setClearing(false);
-    }
-  }
+  const canSaveNote =
+    profile.memoryEnabled && !addingNote && newNoteText.trim().length >= 2;
 
   return (
-    <Dialog modal label="Memory" onClose={onClose}>
-      <div
-        style={SANS_STYLE}
-        className="fixed inset-0 bg-black/85 z-[120] flex justify-end font-jakarta"
-        onClick={onClose}
-      >
-        <aside
-          aria-label="Memory"
-          onClick={(e) => e.stopPropagation()}
-          className="w-[92vw] max-w-[500px] h-[calc(100vh-24px)] m-3 rounded-2xl border border-white/[0.14] bg-[#050507] flex flex-col overflow-hidden"
-        >
-          {/* Header */}
-          <div className="px-6 py-5 bg-black border-b border-white/[0.10] flex items-start justify-between gap-4 shrink-0">
-            <div>
-              <h2 className="text-[22px] font-extrabold text-white tracking-[-0.025em]">
-                Memory
-              </h2>
-              <p className="text-[14.5px] font-medium text-zinc-300 mt-1 leading-snug">
-                Auto-detected from your activity. Override or add notes anytime.
-              </p>
-            </div>
+    <ModalShell
+      label="Memory"
+      titleId="tutor-memory-heading"
+      onClose={onClose}
+      maxWidthClass="max-w-[620px]"
+      header={
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <h2
+              id="tutor-memory-heading"
+              className="text-[23px] font-extrabold leading-none tracking-[-0.025em] text-white"
+            >
+              Memory
+            </h2>
+            <p className="mt-1.5 text-[15px] font-medium text-zinc-300">
+              Personal study context used across conversations.
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-3">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={profile.memoryEnabled}
+              aria-label="Enable tutor memory"
+              disabled={togglingPause || loading}
+              onClick={() => void handleTogglePauseMemory()}
+              className={`flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors cursor-pointer disabled:opacity-40 ${FOCUS_RING} ${
+                profile.memoryEnabled
+                  ? 'justify-end border-white bg-white'
+                  : 'justify-start border-white/[0.20] bg-[#050507]'
+              }`}
+            >
+              <span
+                className={`h-5 w-5 rounded-full transition-colors ${
+                  profile.memoryEnabled ? 'bg-black' : 'bg-white/55'
+                }`}
+              />
+            </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close memory settings"
-              className={`w-10 h-10 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer shrink-0 ${FOCUS_RING}`}
+              title="Close (Esc)"
+              className={CLOSE_ICON_BUTTON}
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              <X className="h-[18px] w-[18px]" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      }
+      bodyClassName="flex-1 overflow-y-auto overscroll-contain scrollbar-hide px-6 py-5 space-y-6"
+    >
+      {loading ? (
+        <div className="py-8 text-[16px] text-zinc-300" role="status">
+          Loading memory…
+        </div>
+      ) : (
+        <>
+          {error && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-[15px] font-medium text-red-200"
+            >
+              {error}
+            </div>
+          )}
+
+          {!profile.memoryEnabled && (
+            <div className="rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-3.5 text-[15px] font-medium text-zinc-200">
+              Memory is paused. Turn the switch on above to resume saving context.
+            </div>
+          )}
+
+          {/* Study Context — inline card, NO dropdown <select> */}
+          <div className="space-y-4 rounded-2xl border border-white/[0.12] bg-[#000000] px-5 py-4">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <span className="block text-[12.5px] font-bold uppercase tracking-[0.09em] text-zinc-400">
+                  Study Context
+                </span>
+                <div className="mt-1 truncate text-[17px] font-bold text-white">
+                  {savingLevel ? 'Saving…' : formatStudyContextLine(profile)}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={!profile.memoryEnabled || savingLevel}
+                onClick={() => setEditingContext((v) => !v)}
+                className={`inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-white/[0.14] bg-[#050507] px-4 text-[14.5px] font-semibold text-white transition-colors hover:border-white/30 cursor-pointer disabled:opacity-40 ${FOCUS_RING}`}
+              >
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+                <span>{editingContext ? 'Close' : 'Edit'}</span>
+              </button>
+            </div>
+
+            {editingContext && profile.memoryEnabled && (
+              <div className="space-y-2.5 border-t border-white/[0.08] pt-3.5">
+                <div
+                  role="radiogroup"
+                  aria-label="Academic level"
+                  className="grid grid-cols-3 gap-1.5"
+                >
+                  {ACADEMIC_LEVELS.map((item) => {
+                    const selected = profile.academicLevel === item.value;
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={savingLevel}
+                        onClick={() => void handleAcademicLevelChange(item.value, false)}
+                        className={`h-10 rounded-xl border px-2 text-[14px] font-bold transition-colors cursor-pointer disabled:opacity-40 ${FOCUS_RING} ${
+                          selected
+                            ? 'border-white bg-white text-black'
+                            : 'border-white/[0.12] bg-[#050507] text-zinc-200 hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {profile.academicLevelSource === 'user_override' && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={savingLevel}
+                      onClick={() => void handleAcademicLevelChange('licence', true)}
+                      className="text-[13.5px] font-semibold text-zinc-300 underline underline-offset-4 hover:text-white cursor-pointer disabled:opacity-40"
+                    >
+                      Reset to automatic detection
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Proactive Study Suggestions Toggle */}
+          <div className="flex items-center justify-between gap-4 rounded-2xl border border-white/[0.12] bg-[#000000] px-5 py-4">
+            <div className="min-w-0 flex-1">
+              <span className="block text-[12.5px] font-bold uppercase tracking-[0.09em] text-zinc-400">
+                Study Coach
+              </span>
+              <div className="mt-1 text-[15.5px] font-bold text-white">
+                Proactive study suggestions
+              </div>
+              <p className="mt-0.5 text-[13.5px] text-zinc-400">
+                Quietly suggest study slots, checklist steps, or flashcards when helpful.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={proactiveEnabled}
+              disabled={togglingProactive}
+              data-testid="toggle-proactive-suggestions"
+              onClick={() => void handleToggleProactiveSuggestions()}
+              className={`inline-flex h-10 shrink-0 items-center justify-center rounded-xl px-4 text-[14px] font-bold transition-colors cursor-pointer disabled:opacity-40 ${
+                proactiveEnabled
+                  ? 'bg-white text-black hover:bg-zinc-200'
+                  : 'border border-white/[0.14] bg-[#050507] text-zinc-200 hover:border-white/30'
+              } ${FOCUS_RING}`}
+            >
+              {togglingProactive ? 'Saving…' : proactiveEnabled ? 'On' : 'Off'}
             </button>
           </div>
 
-          {loading ? (
-            <div className="p-6 text-[15.5px] text-zinc-200" role="status">
-              Loading memory…
+          {/* Generous Textarea Note Composer with Inline Subject Select */}
+          <div className="rounded-2xl border border-white/[0.14] bg-[#000000] p-4 transition-colors focus-within:border-white/40">
+            <textarea
+              rows={3}
+              maxLength={140}
+              disabled={!profile.memoryEnabled}
+              value={newNoteText}
+              onChange={(e) => setNewNoteText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  void handleAddScopedNote();
+                }
+              }}
+              placeholder="Write a study preference, notation rule, or personal note GetStudy should remember…"
+              aria-label="Add memory note"
+              className="min-h-[84px] w-full resize-none bg-transparent text-[16px] font-medium leading-relaxed text-white placeholder:text-zinc-500 focus:outline-none disabled:opacity-40 caret-white"
+            />
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] pt-3">
+              <ObsidianSelect
+                ariaLabel="Subject scope for new memory note"
+                disabled={!profile.memoryEnabled}
+                value={noteSubjectId}
+                options={noteScopeSelectOptions}
+                onChange={(nextId) => setNoteSubjectId(nextId)}
+                placement="top"
+                className="min-w-[160px]"
+                triggerClassName="h-10 rounded-xl bg-[#050507] border-white/[0.14] px-3.5 text-[14.5px] font-semibold text-white"
+                menuClassName="min-w-[200px]"
+              />
+
+              <div className="ml-auto flex items-center gap-3">
+                <span
+                  style={NUMERAL_STYLE}
+                  className="text-[13px] font-semibold tabular-nums text-zinc-500"
+                >
+                  {newNoteText.length}/140
+                </span>
+                <button
+                  type="button"
+                  disabled={!canSaveNote}
+                  onClick={() => void handleAddScopedNote()}
+                  aria-label="Save memory note"
+                  className={`${PRIMARY_PILL} h-10 px-5 text-[14.5px]`}
+                >
+                  <Plus className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+                  <span>Add Note</span>
+                </button>
+              </div>
             </div>
-          ) : (
-            <div className="flex-1 flex flex-col min-h-0">
-              <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6 scrollbar-hide">
-                {error && (
-                  <div role="alert" className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-[14.5px] font-medium text-red-200">
-                    {error}
-                  </div>
-                )}
+          </div>
 
-                {!profile.memoryEnabled && (
-                  <div className="rounded-xl border border-amber-400/35 bg-amber-400/[0.08] px-4 py-3.5 text-[14.5px] font-medium text-amber-200 flex items-center justify-between gap-3">
-                    <span>Memory is paused. Nothing new is saved.</span>
-                    <button
-                      type="button"
-                      disabled={togglingPause}
-                      onClick={() => void handleTogglePauseMemory()}
-                      className="px-4 py-1.5 rounded-full bg-white text-black font-bold text-[13.5px] shrink-0 cursor-pointer"
-                    >
-                      Resume
-                    </button>
-                  </div>
-                )}
+          {/* Saved Notes with Inline Subject Filter */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-[13px] font-bold uppercase tracking-[0.09em] text-zinc-400">
+                Saved Notes ({visibleItems.length})
+              </h3>
 
-                {/* Section 1: Auto-Detected Level Override */}
-                <section className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-[13px] font-bold uppercase tracking-[0.08em] text-zinc-300">
-                      Detected Context
-                    </h3>
-                    <button
-                      type="button"
-                      disabled={togglingPause}
-                      onClick={() => void handleTogglePauseMemory()}
-                      className="text-[14px] font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer"
-                    >
-                      {profile.memoryEnabled ? 'Pause Memory' : 'Resume Memory'}
-                    </button>
-                  </div>
+              <ObsidianSelect
+                ariaLabel="Filter saved notes by subject"
+                value={selectedFilterId}
+                options={filterSelectOptions}
+                onChange={(next) => setSelectedFilterId(next)}
+                placement="top"
+                align="right"
+                triggerClassName="h-9 rounded-xl bg-[#000000] border-white/[0.14] px-3.5 text-[13.5px] font-semibold text-zinc-200"
+                menuClassName="min-w-[180px]"
+              />
+            </div>
 
-                  <div className="rounded-2xl border border-white/[0.12] bg-black p-5 space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span id="tutor-academic-level-label" className="text-[15.5px] font-bold text-white">
-                        Academic Level
-                      </span>
-                      <span
-                        className={`text-[12.5px] font-bold px-3 py-1 rounded-full border ${
-                          profile.academicLevelSource === 'auto_detected'
-                            ? 'border-emerald-500/35 text-emerald-300 bg-emerald-500/[0.10]'
-                            : profile.academicLevelSource === 'user_override'
-                              ? 'border-white/[0.18] text-zinc-100 bg-white/[0.06]'
-                              : 'border-white/[0.12] text-zinc-300 bg-[#050507]'
-                        }`}
-                      >
-                        {savingLevel ? 'Saving…' : formatProvenanceBadge(profile.academicLevelSource, profile.detectedSource)}
-                      </span>
-                    </div>
-                    {profile.detectedTrack && profile.academicLevelSource === 'auto_detected' && (
-                      <div className="flex items-center gap-2">
-                        <span className="text-[13px] font-semibold text-zinc-200 bg-white/[0.06] border border-white/[0.12] px-3 py-1 rounded-lg">
-                          Detected track: {profile.detectedTrack}
-                        </span>
-                      </div>
-                    )}
-                    <ObsidianSelect
-                      id="tutor-academic-level"
-                      ariaLabelledBy="tutor-academic-level-label"
-                      disabled={!profile.memoryEnabled || savingLevel}
-                      value={profile.academicLevel}
-                      options={ACADEMIC_LEVELS}
-                      onChange={(nextLevel) => void handleAcademicLevelChange(nextLevel, false)}
-                      placement="bottom"
-                      matchTriggerWidth
-                      className="w-full"
-                      triggerClassName="w-full h-12 rounded-xl bg-[#050507] px-4 text-[15px] font-semibold text-white"
-                    />
-                    {profile.academicLevelSource === 'user_override' && profile.memoryEnabled && (
-                      <div className="flex justify-end pt-1">
-                        <button
-                          type="button"
-                          disabled={savingLevel}
-                          onClick={() => void handleAcademicLevelChange('licence', true)}
-                          className="text-[13.5px] font-semibold text-zinc-200 hover:text-white underline underline-offset-4 cursor-pointer disabled:opacity-50"
-                        >
-                          Reset to Auto
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </section>
-
-                {/* Section 1b: Proactive Study Suggestions Toggle */}
-                <section className="space-y-3 pt-3 border-t border-white/[0.08]">
-                  <div className="rounded-2xl border border-white/[0.12] bg-black p-4 flex items-center justify-between gap-4">
+            {visibleItems.length === 0 ? (
+              <div className="rounded-2xl border border-white/[0.10] bg-[#000000] px-5 py-8 text-center text-[15.5px] text-zinc-400">
+                {scopedItems.length === 0
+                  ? 'No saved notes yet.'
+                  : 'No notes saved under this subject yet.'}
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-2xl border border-white/[0.12] bg-[#000000] divide-y divide-white/[0.07]">
+                {visibleItems.map((item) => (
+                  <div
+                    key={item.prefKey}
+                    className="group flex items-start justify-between gap-3 px-5 py-4"
+                  >
                     <div className="min-w-0">
-                      <h3 className="text-[15px] font-bold text-white">Proactive study suggestions</h3>
-                      <p className="text-[13.5px] text-zinc-300 mt-0.5 leading-snug">
-                        Quietly suggest study slots, checklist steps, or flashcards when helpful.
+                      <span className="block text-[13.5px] font-bold text-zinc-400">
+                        {item.subjectLabel || 'General'}
+                      </span>
+                      <p className="mt-1 break-words text-[16.5px] font-medium leading-relaxed text-white">
+                        {item.summary}
                       </p>
                     </div>
                     <button
                       type="button"
-                      role="switch"
-                      aria-checked={proactiveEnabled}
-                      disabled={togglingProactive}
-                      data-testid="toggle-proactive-suggestions"
-                      onClick={() => void handleToggleProactiveSuggestions()}
-                      className={`min-h-[40px] px-4 rounded-xl font-bold text-[13.5px] shrink-0 transition-colors cursor-pointer disabled:opacity-50 ${
-                        proactiveEnabled
-                          ? 'bg-white text-black hover:bg-zinc-200'
-                          : 'bg-white/[0.08] text-zinc-200 border border-white/[0.14] hover:bg-white/[0.14]'
-                      } ${FOCUS_RING}`}
+                      disabled={deletingKey === item.prefKey}
+                      onClick={() => void handleDeleteScopedNote(item)}
+                      aria-label={`Remove memory: ${item.summary}`}
+                      className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-400 opacity-75 transition-all hover:bg-red-500/15 hover:text-red-400 group-hover:opacity-100 focus:opacity-100 ${FOCUS_RING}`}
+                      title="Remove"
                     >
-                      {togglingProactive ? 'Saving…' : proactiveEnabled ? 'On' : 'Off'}
+                      <Trash2 className="h-[18px] w-[18px]" aria-hidden="true" />
                     </button>
                   </div>
-                </section>
-
-                {/* Section 2: What GetStudy Knows + Additional Info */}
-                <section className="space-y-4 pt-3 border-t border-white/[0.08]">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-[13px] font-bold uppercase tracking-[0.08em] text-zinc-300">
-                      What GetStudy Knows ({scopedItems.length})
-                    </h3>
-                  </div>
-
-                  <div className="flex gap-2">
-                    <ObsidianSelect
-                      ariaLabel="Subject scope for new memory note"
-                      disabled={!profile.memoryEnabled}
-                      value={newNoteSubjectId}
-                      options={[
-                        { value: '', label: 'General' },
-                        ...subjects.map((s) => ({ value: s.id, label: s.name })),
-                      ]}
-                      onChange={(nextId) => setNewNoteSubjectId(nextId)}
-                      placement="bottom"
-                      className="w-[144px] shrink-0"
-                      triggerClassName="w-full h-12 rounded-xl bg-black px-3.5 text-[14.5px] font-semibold text-zinc-100"
-                      menuClassName="min-w-[190px]"
-                    />
-                    <input
-                      type="text"
-                      maxLength={140}
-                      disabled={!profile.memoryEnabled}
-                      value={newNoteText}
-                      onChange={(e) => setNewNoteText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleAddScopedNote();
-                        }
-                      }}
-                      placeholder="Add personal info or note..."
-                      aria-label="Add memory note"
-                      className="flex-1 min-w-0 h-12 rounded-xl bg-black border border-white/[0.14] px-4 text-[15px] text-white placeholder:text-zinc-400 focus:border-white/35 disabled:opacity-50"
-                    />
-                    <button
-                      type="button"
-                      disabled={!profile.memoryEnabled || addingNote || newNoteText.trim().length < 2}
-                      onClick={() => void handleAddScopedNote()}
-                      aria-label="Save memory note"
-                      className={`h-12 w-12 rounded-xl bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.14] text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${FOCUS_RING}`}
-                    >
-                      <Plus className="w-[18px] h-[18px]" aria-hidden="true" />
-                    </button>
-                  </div>
-
-                  {scopedItems.length === 0 ? (
-                    <div className="rounded-2xl border border-white/[0.10] bg-black px-4 py-4 text-[14.5px] text-zinc-300 leading-relaxed">
-                      No saved notes yet. GetStudy picks up your habits as you chat, or add notes above anytime.
-                    </div>
-                  ) : (
-                    <ul className="space-y-3">
-                      {scopedItems.map((item) => (
-                        <li
-                          key={item.prefKey}
-                          className="rounded-2xl border border-white/[0.12] bg-black px-4 py-3.5 flex items-start justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <span className="inline-block text-[12px] font-bold uppercase tracking-[0.07em] text-zinc-400 mb-1">
-                              {item.subjectLabel || 'General'}
-                            </span>
-                            <p className="text-[15px] font-medium text-white leading-relaxed break-words">
-                              {item.summary}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={deletingKey === item.prefKey}
-                            onClick={() => void handleDeleteScopedNote(item.prefKey)}
-                            aria-label={`Remove memory: ${item.summary}`}
-                            className={`w-9 h-9 rounded-lg hover:bg-red-500/15 text-zinc-400 hover:text-red-400 flex items-center justify-center shrink-0 transition-colors cursor-pointer ${FOCUS_RING}`}
-                            title="Remove"
-                          >
-                            <Trash2 className="w-4 h-4" aria-hidden="true" />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </section>
+                ))}
               </div>
-
-              {/* Footer */}
-              <div className="px-6 py-4 bg-black border-t border-white/[0.10] flex items-center justify-between gap-3 shrink-0">
-                {confirmClear ? (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={clearing}
-                      onClick={() => void handleClearAll()}
-                      className={`${DESTRUCTIVE_PILL} h-11 px-4 text-[14px]`}
-                    >
-                      {clearing ? 'Clearing…' : 'Confirm Clear All'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClear(false)}
-                      className="px-3 py-2 text-[14px] font-semibold text-zinc-300 hover:text-white cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={clearing}
-                    onClick={() => setConfirmClear(true)}
-                    className={`${DESTRUCTIVE_PILL} h-11 px-4 text-[14px]`}
-                  >
-                    Clear All Memory
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className={`${SECONDARY_PILL} h-11 px-5 text-[14.5px] font-bold`}
-                >
-                  Done
-                </button>
-              </div>
-            </div>
-          )}
-        </aside>
-      </div>
-    </Dialog>
+            )}
+          </div>
+        </>
+      )}
+    </ModalShell>
   );
 }

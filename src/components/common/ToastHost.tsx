@@ -27,5 +27,5 @@ export function ToastHost({ layer }: { readonly layer: ToastHostLayer }) {
 
   if (snapshot.activeHostId !== hostId) return null;
 
-  return <Toast message={snapshot.toast?.message ?? null} tone={snapshot.toast?.tone} />;
+  return <Toast toast={snapshot.toast} />;
 }

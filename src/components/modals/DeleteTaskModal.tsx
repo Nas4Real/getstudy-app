@@ -91,7 +91,7 @@ export const DeleteTaskModal: React.FC<DeleteTaskModalProps> = ({
       </div>
 
       <p className="text-[15.5px] sm:text-[16px] text-zinc-200 leading-relaxed">
-        Remove <strong className="text-white font-bold">&ldquo;{task.title}&rdquo;</strong>? This action cannot be undone.
+        Remove <strong className="text-white font-bold">&ldquo;{task.title}&rdquo;</strong>? You can undo this right after deleting.
       </p>
 
       {error && (

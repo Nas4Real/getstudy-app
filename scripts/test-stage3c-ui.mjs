@@ -109,6 +109,122 @@ test('H14: toastStore enforces strictly one active host across root + nested dia
   unsub();
 });
 
+test('Perimeter Trace toastStore: pause/resume, single-flight undo, restored morph, error fallback, and session-clear isolation', async () => {
+  const { createToastStore, UNDO_TOAST_DURATION_MS, RESTORED_TOAST_DURATION_MS } = await import(
+    '../src/components/common/toastStore.ts'
+  );
+
+  let currentTime = 10_000;
+  let scheduled = [];
+  let cancelled = [];
+  let nextHandle = 1;
+
+  const store = createToastStore({
+    now: () => currentTime,
+    schedule: (fn, ms) => {
+      const handle = nextHandle++;
+      scheduled.push({ handle, fn, ms });
+      return handle;
+    },
+    cancel: (handle) => {
+      cancelled.push(handle);
+    },
+  });
+
+  // 1. Undo toast defaults to 6000ms and preserves kind + subtitle
+  let resolveUndo;
+  let undoCalls = 0;
+  const id1 = store.show('Task deleted', {
+    kind: 'delete',
+    subtitle: 'Linear Algebra Review',
+    undo: {
+      restoredMessage: 'Task restored',
+      onUndo: () => {
+        undoCalls += 1;
+        return new Promise((resolve) => {
+          resolveUndo = resolve;
+        });
+      },
+    },
+  });
+
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].ms, UNDO_TOAST_DURATION_MS);
+  assert.equal(store.getSnapshot().toast?.kind, 'delete');
+  assert.equal(store.getSnapshot().toast?.subtitle, 'Linear Algebra Review');
+  assert.equal(store.getSnapshot().toast?.phase, 'active');
+
+  // 2. Pause after 1800ms clears timer and stores remaining 4200ms; resume re-arms for 4200ms
+  currentTime += 1800;
+  store.pause(id1);
+  assert.deepEqual(cancelled, [1]);
+  assert.equal(store.getSnapshot().toast?.paused, true);
+  assert.equal(store.getSnapshot().toast?.remainingMs, 4200);
+
+  currentTime += 5000; // wall-clock time spent paused does not consume remainingMs
+  store.resume(id1);
+  assert.equal(scheduled.length, 2);
+  assert.equal(scheduled[1].ms, 4200);
+  assert.equal(store.getSnapshot().toast?.paused, false);
+
+  // 3. Single-flight triggerUndo prevents double execution on double-click
+  const p1 = store.triggerUndo(id1);
+  const p2 = store.triggerUndo(id1);
+  assert.equal(undoCalls, 1);
+  assert.equal(store.getSnapshot().toast?.phase, 'undoing');
+  assert.equal(await p2, false);
+
+  // Resolve undo -> transitions to restored state with emerald confirmation timer
+  resolveUndo();
+  assert.equal(await p1, true);
+  assert.equal(store.getSnapshot().toast?.phase, 'restored');
+  assert.equal(store.getSnapshot().toast?.message, 'Task restored');
+  assert.equal(store.getSnapshot().toast?.subtitle, 'Linear Algebra Review');
+  assert.equal(store.getSnapshot().toast?.undo, undefined);
+  assert.equal(scheduled.at(-1)?.ms, RESTORED_TOAST_DURATION_MS);
+
+  // Restored timer clears toast
+  scheduled.at(-1).fn();
+  assert.equal(store.getSnapshot().toast, null);
+
+  // 4. Undo failure surfaces an error toast without losing subtitle
+  const id2 = store.show('Chapter deleted', {
+    kind: 'delete',
+    subtitle: 'Eigenvalues',
+    undo: {
+      onUndo: async () => {
+        throw new Error('Could not restore chapter.');
+      },
+    },
+  });
+  const ok = await store.triggerUndo(id2);
+  assert.equal(ok, false);
+  assert.equal(store.getSnapshot().toast?.tone, 'error');
+  assert.equal(store.getSnapshot().toast?.kind, 'error');
+  assert.equal(store.getSnapshot().toast?.message, 'Could not restore chapter.');
+  assert.equal(store.getSnapshot().toast?.subtitle, 'Eigenvalues');
+
+  // 5. Replacing a toast mid-undo prevents stale undo from overwriting the newer toast
+  let resolveStale;
+  const id3 = store.show('Session deleted', {
+    kind: 'delete',
+    undo: {
+      restoredMessage: 'Session restored',
+      onUndo: () => new Promise((resolve) => { resolveStale = resolve; }),
+    },
+  });
+  const stalePromise = store.triggerUndo(id3);
+  const id4 = store.show('Subject created', { kind: 'create', subtitle: 'Physics' });
+  resolveStale();
+  assert.equal(await stalePromise, false);
+  assert.equal(store.getSnapshot().toast?.id, id4);
+  assert.equal(store.getSnapshot().toast?.message, 'Subject created');
+
+  // 6. WorkspaceApp clears active toast/undo closures on signOut and auth change
+  const workspaceApp = readRepo('src/components/workspace/WorkspaceApp.tsx');
+  assert.match(workspaceApp, /dismissToast\(\)/);
+});
+
 test('Slice 3C.1: Sentry bundle tree-shaking, named capture, unused deps and dead admin shell removed', () => {
   const nextConfig = readRepo('next.config.ts');
   for (const flag of [
@@ -180,7 +296,7 @@ test('Slice 3C.3: Single ToastHost, portaled fixed ObsidianSelect, and isolated 
   assert.match(select, /normalizePortaledMenuClassName/);
 
   const drawer = readRepo('src/components/ai/TutorMemoryDrawer.tsx');
-  assert.match(drawer, /matchTriggerWidth/);
+  assert.match(drawer, /ModalShell/);
   assert.doesNotMatch(drawer, /menuClassName="w-full"/);
 
   const composer = readRepo('src/components/ai/AiChatComposer.tsx');

@@ -403,22 +403,55 @@ export function DocumentsView({ initialData }: { readonly initialData?: InitialD
     try {
       const client = browserSupabase();
       if (folderAction === 'create') {
-        const { error } = await client
+        const targetParentId = selectedTargetFolder.id;
+        const { data: created, error } = await client
           .from('document_folders')
-          .insert({ name, parent_id: selectedTargetFolder.id });
+          .insert({ name, parent_id: targetParentId })
+          .select('id')
+          .single();
         if (error?.code === '23505') throw new Error('A folder with that name already exists in this path.');
         if (error) throw new Error('Could not create this folder. Try again.');
-        onShowToast(
-          selectedTargetFolder.id === folderId
-            ? 'Folder created.'
-            : `Folder created in ${selectedTargetFolder.path}.`,
-        );
+        onShowToast('Folder created', {
+          kind: 'create',
+          subtitle: name,
+          undo: created
+            ? {
+                restoredMessage: 'Folder removed',
+                onUndo: async () => {
+                  const { error: delError } = await browserSupabase()
+                    .from('document_folders')
+                    .delete()
+                    .eq('id', created.id);
+                  if (delError?.code === '23503') throw new Error('Folder is no longer empty.');
+                  if (delError) throw new Error('Could not remove folder.');
+                  invalidateCache(['documents:']);
+                  folderPage.refresh();
+                },
+              }
+            : undefined,
+        });
       } else if (activeFolder) {
-        const { error } = await client.from('document_folders').delete().eq('id', activeFolder.id);
+        const deletedFolder = activeFolder;
+        const deletedParentId = path.at(-2)?.id ?? null;
+        const { error } = await client.from('document_folders').delete().eq('id', deletedFolder.id);
         if (error?.code === '23503') throw new Error('Empty the folder before deleting it.');
         if (error) throw new Error('Could not delete this folder. Try again.');
         navigate(path.slice(0, -1));
-        onShowToast('Folder deleted.');
+        onShowToast('Folder deleted', {
+          kind: 'delete',
+          subtitle: deletedFolder.name,
+          undo: {
+            restoredMessage: 'Folder restored',
+            onUndo: async () => {
+              const { error: insError } = await browserSupabase()
+                .from('document_folders')
+                .insert({ name: deletedFolder.name, parent_id: deletedParentId });
+              if (insError) throw new Error('Could not restore folder.');
+              invalidateCache(['documents:']);
+              folderPage.refresh();
+            },
+          },
+        });
       }
       setFolderAction(undefined);
       setPathMenuOpen(false);
@@ -985,7 +1018,7 @@ export function DocumentsView({ initialData }: { readonly initialData?: InitialD
           });
           filePage.goTo(0);
           refreshAllDocuments();
-          onShowToast('Document uploaded.');
+          onShowToast('Document uploaded', { kind: 'create', subtitle: input.title });
         }}
         onDiscard={async (reservation) => {
           const discarded = await discardPendingDocument(browserSupabase(), reservation.id);
@@ -1004,9 +1037,10 @@ export function DocumentsView({ initialData }: { readonly initialData?: InitialD
         onRetryIndex={() => handleRetryDocumentIndex(selectedDoc.id)}
         onAskAi={handleAskAiDocument}
         onDelete={async () => {
+          const deletedTitle = selectedDoc.title;
           await removeDocument(browserSupabase(), selectedDoc);
           refreshAllDocuments();
-          onShowToast('Document deleted.');
+          onShowToast('Document deleted', { kind: 'delete', subtitle: deletedTitle });
         }} />}
       </Suspense>
       {folderAction === 'create' && (

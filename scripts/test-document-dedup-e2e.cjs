@@ -133,9 +133,8 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
       await uploadQuickBtn.click();
     } else {
       await page.getByRole('button', { name: /Attach/i }).first().click();
-      await page.getByRole('button', { name: 'Upload', exact: true }).click();
     }
-    const dialog = page.getByRole('dialog', { name: 'Upload Documents' });
+    const dialog = page.getByRole('dialog', { name: 'Upload documents' });
     await expect(dialog).toBeVisible();
     return dialog;
   };
@@ -150,8 +149,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
     buffer: pdfABytes,
   });
   await expect(dialog.getByText('Checking library…')).toHaveCount(0);
-  await dialog.getByLabel('Title for cours-suites.pdf').fill('Suites Numériques');
-  await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Upload & attach', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   const initialDocs = data(
@@ -179,13 +177,13 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
     buffer: pdfABytes,
   });
   await expect(
-    dialog.getByText('Already indexed · Ready to use: Suites Numériques'),
+    dialog.getByText('Already indexed · Ready to use: cours suites'),
   ).toBeVisible();
-  const attachBtn = dialog.getByRole('button', { name: 'Attach existing', exact: true });
+  const attachBtn = dialog.getByRole('button', { name: 'Attach existing', exact: true }).first();
   await expect(attachBtn).toBeVisible();
   await attachBtn.click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText('Suites Numériques').first()).toBeVisible();
+  await expect(page.getByText('cours suites').first()).toBeVisible();
 
   const docsAfterAttach = data(
     await admin.from('documents').select('id').eq('owner_id', user.id),
@@ -204,8 +202,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
   await expect(dialog.getByText('Checking library…')).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: 'Attach existing', exact: true })).toHaveCount(0);
   await expect(dialog.getByText(/Already indexed|Possible duplicate/)).toHaveCount(0);
-  await dialog.getByLabel('Title for cours-suites.pdf').fill('Suites V2');
-  await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Upload & attach', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   const docsAfterDistinct = data(
@@ -248,7 +245,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
   await expect(dialog.getByRole('button', { name: 'Attach existing', exact: true })).toHaveCount(0);
   await expect(dialog.getByText(/Already indexed|Possible duplicate/)).toHaveCount(0);
   await page.unroute('**/rest/v1/rpc/find_owner_document_by_sha256', delayRoute);
-  await dialog.getByRole('button', { name: 'Close upload popup' }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   // --- 5. Mobile 375x812 layout & keyboard-only Enter activation on Attach existing ---
@@ -259,7 +256,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
     mimeType: 'application/pdf',
     buffer: pdfABytes,
   });
-  const mobileAttachBtn = dialog.getByRole('button', { name: 'Attach existing', exact: true });
+  const mobileAttachBtn = dialog.getByRole('button', { name: 'Attach existing', exact: true }).first();
   await expect(mobileAttachBtn).toBeVisible();
   const box = await mobileAttachBtn.boundingBox();
   assert.ok(box && box.x >= 0 && box.x + box.width <= 375, `Attach existing overflowed 375px viewport: ${JSON.stringify(box)}`);
@@ -268,7 +265,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
   await mobileAttachBtn.focus();
   await page.keyboard.press('Enter');
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByText('Suites Numériques').first()).toBeVisible();
+  await expect(page.getByText('cours suites').first()).toBeVisible();
 
   // Restore desktop viewport for remaining checks
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -281,7 +278,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
     mimeType: 'application/pdf',
     buffer: pdfABytes,
   });
-  const staleAttachBtn = dialog.getByRole('button', { name: 'Attach existing', exact: true });
+  const staleAttachBtn = dialog.getByRole('button', { name: 'Attach existing', exact: true }).first();
   await expect(staleAttachBtn).toBeVisible();
 
   // Simulate another tab deleting docA before student clicks Attach existing
@@ -295,7 +292,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
   ).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Attach existing', exact: true })).toHaveCount(0);
   // Ordinary upload still works right after stale suggestion is cleared
-  await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Upload & attach', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   // --- 7. Retry & attach failure (retry_limit_reached) stays open with alert and does not silently attach ---
@@ -337,7 +334,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
   ).toBeVisible();
   await page.unroute('**/rest/v1/rpc/find_owner_document_by_sha256', failedRetryMatchRoute);
   await page.unroute('**/rest/v1/rpc/retry_document_index', retryLimitRoute);
-  await dialog.getByRole('button', { name: 'Close upload popup' }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   // --- 8. Duplicate-check RPC 500 failure -> fails open cleanly and allows normal upload ---
@@ -353,7 +350,7 @@ test('PR A E2E: renamed identical PDF attach, same-name distinct PDF upload, can
   });
   await expect(dialog.getByText('Checking library…')).toHaveCount(0);
   await expect(dialog.getByRole('alert')).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Upload & attach', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await page.unroute('**/rest/v1/rpc/find_owner_document_by_sha256', fail500);
 

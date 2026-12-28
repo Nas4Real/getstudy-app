@@ -263,13 +263,14 @@ html {
 
 .session-toast {
   opacity: 0;
-  transform: translate(-50%, 8px);
+  transform: translate(-50%, 10px) scale(0.98);
   pointer-events: none;
-  transition: opacity 180ms ease, transform 180ms ease;
+  transition: opacity 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .session-toast.is-visible {
   opacity: 1;
-  transform: translate(-50%, 0);
+  transform: translate(-50%, 0) scale(1);
+  pointer-events: auto;
 }
 
 /* KaTeX math font scaling, bold weight, and dark-surface optical clarity */
@@ -536,4 +537,184 @@ select:focus-visible {
 .ob-conic-border {
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: #000000;
+}
+
+/* Undo Alert Variants — Smooth Spring Enter/Exit & Restored Micro-Animations */
+@keyframes undo-dock-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes undo-dock-exit {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+}
+
+@keyframes undo-pill-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.94);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes undo-pill-exit {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.96);
+    filter: blur(2px);
+  }
+}
+
+@keyframes undo-card-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(20px) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes undo-card-exit {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.985);
+  }
+}
+
+@keyframes undo-corner-enter {
+  0% {
+    opacity: 0;
+    transform: translateX(32px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes undo-corner-exit {
+  0% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(24px) scale(0.98);
+  }
+}
+
+@keyframes undo-drawer-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes undo-drawer-exit {
+  0% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+@keyframes undo-restored-pop {
+  0% {
+    transform: scale(0.8);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.undo-v1-enter {
+  animation: undo-dock-enter 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.undo-v1-exit {
+  animation: undo-dock-exit 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+.undo-v2-enter {
+  animation: undo-pill-enter 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.undo-v2-exit {
+  animation: undo-pill-exit 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+.undo-v3-enter {
+  animation: undo-card-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.undo-v3-exit {
+  animation: undo-card-exit 200ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+.undo-corner-enter {
+  animation: undo-corner-enter 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.undo-corner-exit {
+  animation: undo-corner-exit 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+.undo-drawer-enter {
+  animation: undo-drawer-enter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.undo-drawer-exit {
+  animation: undo-drawer-exit 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+.undo-restored-pop {
+  animation: undo-restored-pop 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .undo-v1-enter,
+  .undo-v1-exit,
+  .undo-v2-enter,
+  .undo-v2-exit,
+  .undo-v3-enter,
+  .undo-v3-exit,
+  .undo-corner-enter,
+  .undo-corner-exit,
+  .undo-drawer-enter,
+  .undo-drawer-exit,
+  .undo-restored-pop {
+    animation: none !important;
+  }
 }

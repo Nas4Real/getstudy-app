@@ -65,9 +65,23 @@ export function DashboardPanel({
 
   async function toggle(task: TaskData) {
     if (!task.id) return;
-    await setTaskCompleted(browserSupabase(), task.id, !task.completed);
+    const taskId = task.id;
+    const previousCompleted = Boolean(task.completed);
+    const nextCompleted = !previousCompleted;
+    await setTaskCompleted(browserSupabase(), taskId, nextCompleted);
     setSelectedTask(undefined);
     refresh();
+    notify(nextCompleted ? 'Task completed' : 'Task reopened', {
+      kind: nextCompleted ? 'complete' : 'modify',
+      subtitle: task.title,
+      undo: {
+        restoredMessage: previousCompleted ? 'Task marked completed' : 'Task reopened',
+        onUndo: async () => {
+          await setTaskCompleted(browserSupabase(), taskId, previousCompleted);
+          refresh();
+        },
+      },
+    });
   }
 
   return (
@@ -90,9 +104,20 @@ export function DashboardPanel({
       <Suspense fallback={null}>
         {newTask && data.value && <NewTaskModal isOpen subjects={subjects} initialDate={data.value.date}
           onClose={() => setNewTask(false)} onSubmit={async (task) => {
-            await saveTask(browserSupabase(), task);
+            const savedId = await saveTask(browserSupabase(), task);
             refresh();
-            notify('Task created.');
+            notify('Task created', {
+              kind: 'create',
+              subtitle: task.title,
+              undo: {
+                restoredMessage: 'Task removed',
+                onUndo: async () => {
+                  const removed = check(await browserSupabase().from('tasks').delete().eq('id', savedId).select('id').maybeSingle());
+                  if (!removed) throw new Error('That task is no longer available.');
+                  refresh();
+                },
+              },
+            });
           }} />}
         {selectedTask && <TaskDetailsModal isOpen task={selectedTask} onClose={() => setSelectedTask(undefined)}
           onComplete={() => void perform(() => toggle(selectedTask))}

@@ -89,14 +89,33 @@ export function TasksPanel({
 
   const toggle = useCallback(async (task: TaskData) => {
     if (!task.id) return;
-    await setTaskCompleted(browserSupabase(), task.id, !task.completed);
+    const taskId = task.id;
+    const previousCompleted = Boolean(task.completed);
+    const nextCompleted = !previousCompleted;
+    await setTaskCompleted(browserSupabase(), taskId, nextCompleted);
     setSelected((current) =>
-      current && current.id === task.id
-        ? { ...current, id: task.id, completed: !task.completed }
+      current && current.id === taskId
+        ? { ...current, id: taskId, completed: nextCompleted }
         : current,
     );
     reload();
-  }, [reload]);
+    notify(nextCompleted ? 'Task completed' : 'Task reopened', {
+      kind: nextCompleted ? 'complete' : 'modify',
+      subtitle: task.title,
+      undo: {
+        restoredMessage: previousCompleted ? 'Task marked completed' : 'Task reopened',
+        onUndo: async () => {
+          await setTaskCompleted(browserSupabase(), taskId, previousCompleted);
+          setSelected((current) =>
+            current && current.id === taskId
+              ? { ...current, id: taskId, completed: previousCompleted }
+              : current,
+          );
+          reload();
+        },
+      },
+    });
+  }, [notify, reload]);
 
   const open = useCallback((task: TaskData, editing: boolean) => {
     const id = task.id;
@@ -164,9 +183,35 @@ export function TasksPanel({
       <Suspense fallback={null}>
         {taskEditor && initial.value && <NewTaskModal isOpen task={taskEditor.task} subjects={subjects} initialDate={initial.value.workspaceDate}
           onClose={() => setTaskEditor(undefined)} onSubmit={async (task) => {
-            await saveTask(browserSupabase(), task);
+            const previousTask = taskEditor.task;
+            const savedId = await saveTask(browserSupabase(), task);
             reload();
-            notify(taskEditor.task ? 'Task updated.' : 'Task created.');
+            if (previousTask) {
+              notify('Task updated', {
+                kind: 'modify',
+                subtitle: task.title,
+                undo: {
+                  restoredMessage: 'Task restored',
+                  onUndo: async () => {
+                    await saveTask(browserSupabase(), previousTask);
+                    reload();
+                  },
+                },
+              });
+            } else {
+              notify('Task created', {
+                kind: 'create',
+                subtitle: task.title,
+                undo: {
+                  restoredMessage: 'Task removed',
+                  onUndo: async () => {
+                    const removed = check(await browserSupabase().from('tasks').delete().eq('id', savedId).select('id').maybeSingle());
+                    if (!removed) throw new Error('That task is no longer available.');
+                    reload();
+                  },
+                },
+              });
+            }
           }} />}
         {selected && <TaskDetailsModal isOpen task={selected} onClose={() => setSelected(undefined)}
           onComplete={() => void perform(() => toggle(selected))}
@@ -182,10 +227,29 @@ export function TasksPanel({
         {deleting && <DeleteTaskModal isOpen task={deleting} onClose={() => setDeleting(undefined)}
           onConfirm={async (task) => {
             if (!task.id) throw new Error('That task is no longer available.');
-            const changed = check(await browserSupabase().from('tasks').delete().eq('id', task.id).select('id').maybeSingle());
+            const client = browserSupabase();
+            const snapshot = await getTask(client, task.id, subjects);
+            const changed = check(await client.from('tasks').delete().eq('id', task.id).select('id').maybeSingle());
             if (!changed) throw new Error('That task is no longer available.');
             reload();
-            notify('Task deleted.');
+            notify('Task deleted', {
+              kind: 'delete',
+              subtitle: snapshot.title,
+              undo: {
+                restoredMessage: 'Task restored',
+                onUndo: async () => {
+                  const recreatedId = await saveTask(browserSupabase(), {
+                    ...snapshot,
+                    id: undefined,
+                    subtasks: snapshot.subtasks?.map(({ text, completed }) => ({ id: '', text, completed })),
+                  });
+                  if (snapshot.completed) {
+                    await setTaskCompleted(browserSupabase(), recreatedId, true);
+                  }
+                  reload();
+                },
+              },
+            });
           }} />}
       </Suspense>
     </div>

@@ -5,20 +5,18 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  BookOpen,
+  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   Copy,
   FileText,
   Flag,
-  GraduationCap,
   History,
   Plus,
-  Search,
   SlidersHorizontal,
-  Trash2,
-  Upload,
-  X,
 } from 'lucide-react';
 import { formatScopedVerificationLabel } from '@/lib/ai/tutor-types';
 import {
@@ -38,13 +36,13 @@ import type {
   SuggestedMemoryChip,
 } from '@/lib/workspace/assistant';
 import { shiftDate, workspaceToday, zonedDateTimeToIso } from '@/lib/workspace/dates';
-import { Dialog } from '../common/Dialog';
 import { FOCUS_RING } from '../common/uiTokens';
 import { NotificationBell } from '../notifications/NotificationBell';
 import { LatexMath, RichMathText } from '../common/LatexMath';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { useChats, type Message, type Source } from './ChatProvider';
 import { AiChatComposer, type AiChatComposerHandle } from './AiChatComposer';
+import { AiHistorySidebar } from './AiHistorySidebar';
 import { ask, openCitation } from './ask';
 import { InlineProposalGroup, type ProposalOutcome } from './InlineProposalGroup';
 import { InlinePracticeDrill } from './InlinePracticeDrill';
@@ -59,31 +57,19 @@ import {
 const SourcePicker = lazy(() => import('./SourcePicker').then(m => ({ default: m.SourcePicker })));
 const TutorMemoryDrawer = lazy(() => import('./TutorMemoryDrawer').then(m => ({ default: m.TutorMemoryDrawer })));
 
-const quickActions = [
-  {
-    title: 'Search Documents',
-    description: 'Query your indexed PDFs and lecture notes',
-    Icon: FileText,
-    kind: 'document',
-  },
-  {
-    title: 'Browse Chapters',
-    description: 'Scope answers directly to a course chapter',
-    Icon: GraduationCap,
-    kind: 'chapter',
-  },
-  {
-    title: 'Upload PDF',
-    description: 'Index a new course file into your library',
-    Icon: Upload,
-    kind: 'upload',
-  },
-] as const;
-
 const STARTER_PROMPTS = [
-  "What's on my schedule this week?",
-  'Summarize the key formulas from my latest chapter',
-  'Schedule a 90-minute revision session tonight',
+  {
+    prompt: "What's on my schedule this week?",
+    Icon: Calendar,
+  },
+  {
+    prompt: 'Summarize the key formulas from my latest chapter',
+    Icon: BookOpen,
+  },
+  {
+    prompt: 'Schedule a 90-minute revision session tonight',
+    Icon: Clock,
+  },
 ] as const;
 
 function time() {
@@ -189,7 +175,6 @@ export function AiAssistantView() {
   const [pendingRestoredProposals, setPendingRestoredProposals] = useState<InlineActionProposal[]>([]);
   const [pendingStripExpanded, setPendingStripExpanded] = useState(false);
   const [memoryChipStateById, setMemoryChipStateById] = useState<Readonly<Record<string, 'saved' | 'dismissed' | 'undone'>>>({});
-  const [searchHistory, setSearchHistory] = useState('');
   const [picker, setPicker] = useState<Source['kind'] | 'upload'>();
   const [draftSource, setDraftSource] = useState<Source>();
   const [copiedMessageId, setCopiedMessageId] = useState('');
@@ -219,9 +204,6 @@ export function AiAssistantView() {
   const visibleMessages = active?.messages ?? [];
   const isStarterState = !active;
   const source = active ? active.source : draftSource;
-  const filter = searchHistory.trim().toLowerCase();
-  const filteredConversations = !filter ? conversations : conversations.filter(chat =>
-    chat.messages.some(m => m.text.toLowerCase().includes(filter)));
 
   const visibleThreadProposalIds = new Set<string>();
   for (const m of visibleMessages) {
@@ -282,7 +264,6 @@ export function AiAssistantView() {
     setIsThinking(false);
     composerRef.current?.clear();
     setDraftSource(undefined);
-    setSearchHistory('');
     activeConvIdRef.current = id;
     setActiveConvId(id);
     setIsHistorySidebarOpen(false);
@@ -291,8 +272,27 @@ export function AiAssistantView() {
   function handleCreateNewChat() { selectChat(''); }
 
   function handleDeleteConversation(id: string) {
+    const targetIndex = conversations.findIndex((chat) => chat.id === id);
+    const targetChat = targetIndex >= 0 ? conversations[targetIndex] : null;
     if (id === activeConvId) selectChat('');
     setConversations(list => list.filter(chat => chat.id !== id));
+    if (targetChat) {
+      notify('Conversation deleted', {
+        kind: 'delete',
+        subtitle: targetChat.title,
+        undo: {
+          restoredMessage: 'Conversation restored',
+          onUndo: () => {
+            setConversations((list) => {
+              if (list.some((c) => c.id === targetChat.id)) return list;
+              const next = [...list];
+              next.splice(Math.min(targetIndex, next.length), 0, targetChat);
+              return next;
+            });
+          },
+        },
+      });
+    }
   }
 
   async function handleSubmitFeedback(msg: Message) {
@@ -853,6 +853,7 @@ export function AiAssistantView() {
       id,
       title: active?.title ?? question.slice(0, 80),
       timestamp: time(),
+      createdAt: active?.createdAt ?? Date.now(),
       messages: [...visibleMessages, message],
       source: effectiveScope,
     };
@@ -924,7 +925,7 @@ export function AiAssistantView() {
   }, [clearActiveStreamGuard]);
 
   const handleOpenAttach = useCallback(() => {
-    setPicker('document');
+    setPicker((cur) => (cur ? undefined : 'document'));
   }, []);
 
   const handleRemoveAttachment = useCallback(() => {
@@ -1005,42 +1006,47 @@ export function AiAssistantView() {
       className="flex h-full w-full overflow-hidden relative bg-black text-white font-jakarta"
     >
       <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden">
-        <header className="px-5 sm:px-8 py-4 sm:py-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.07] bg-black/95 sticky top-0 z-30">
+        <header className="px-5 sm:px-8 py-4 sm:py-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.08] bg-black/95 sticky top-0 z-30">
           <div className="min-w-0">
-            <h1 className="text-[26px] sm:text-[28px] font-extrabold tracking-[-0.03em] text-white leading-tight">
+            <h1 className="text-[28px] sm:text-[32px] font-extrabold tracking-[-0.03em] text-white leading-tight">
               AI Assistant
             </h1>
-            <p className="text-[14.5px] font-medium text-zinc-400 leading-snug mt-0.5">
+            <p className="text-[15.5px] font-medium text-zinc-300 leading-snug mt-0.5">
               Course tutor, workspace lookup, and study actions.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <NotificationBell />
             <button
               type="button"
-              onClick={() => setIsMemoryDrawerOpen(true)}
-              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border bg-[#07070A] hover:bg-white/[0.07] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/[0.24] text-[14px] font-semibold transition-colors cursor-pointer ${FOCUS_RING}`}
+              onClick={() => setIsMemoryDrawerOpen((prev) => !prev)}
+              className={`h-11 inline-flex items-center gap-2 px-5 rounded-full border text-[15px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                isMemoryDrawerOpen
+                  ? 'bg-white/[0.10] text-white border-white/35'
+                  : 'bg-[#000000] hover:bg-white/[0.06] text-white border-white/[0.16] hover:border-white/30'
+              }`}
               aria-label="Open tutor memory and preferences"
+              aria-expanded={isMemoryDrawerOpen}
             >
-              <SlidersHorizontal className="w-4 h-4 text-zinc-400" aria-hidden="true" />
+              <SlidersHorizontal className="w-[18px] h-[18px] text-zinc-300" aria-hidden="true" />
               <span>Memory</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsHistorySidebarOpen((prev) => !prev)}
-              className={`h-10 inline-flex items-center gap-2 px-4 rounded-full border text-[14px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+              className={`h-11 inline-flex items-center gap-2 px-5 rounded-full border text-[15px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
                 isHistorySidebarOpen
-                  ? 'bg-white/[0.10] text-white border-white/30'
-                  : 'bg-[#07070A] hover:bg-white/[0.07] text-zinc-200 hover:text-white border-white/[0.12] hover:border-white/[0.24]'
+                  ? 'bg-white/[0.10] text-white border-white/35'
+                  : 'bg-[#000000] hover:bg-white/[0.06] text-white border-white/[0.16] hover:border-white/30'
               }`}
               aria-label={isHistorySidebarOpen ? 'Hide conversation history' : 'Open conversation history'}
               aria-expanded={isHistorySidebarOpen}
             >
-              <History className="w-4 h-4 text-zinc-400" aria-hidden="true" />
+              <History className="w-[18px] h-[18px] text-zinc-300" aria-hidden="true" />
               <span>History</span>
-              <span className="text-[13px] font-space font-bold text-zinc-400 tabular-nums">
+              <span className="text-[14px] font-space font-bold text-zinc-300 tabular-nums">
                 {conversations.length}
               </span>
             </button>
@@ -1048,25 +1054,25 @@ export function AiAssistantView() {
             <button
               type="button"
               onClick={handleCreateNewChat}
-              className={`h-10 bg-white hover:bg-zinc-200 text-black px-5 rounded-full text-[14px] font-bold inline-flex items-center gap-1.5 transition-colors active:scale-95 cursor-pointer ${FOCUS_RING}`}
+              className={`h-11 bg-white hover:bg-zinc-200 text-black px-6 rounded-full text-[15px] font-bold inline-flex items-center gap-2 transition-all active:scale-95 cursor-pointer ${FOCUS_RING}`}
             >
-              <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+              <Plus className="w-[18px] h-[18px] stroke-[2.5]" aria-hidden="true" />
               <span>New Chat</span>
             </button>
           </div>
         </header>
 
         {isStarterState ? (
-          <div className="flex-1 flex flex-col items-center justify-center px-5 sm:px-8 pb-10 bg-[radial-gradient(ellipse_65%_40%_at_50%_0%,rgba(255,255,255,0.045),transparent_72%)] overflow-y-auto">
+          <div className="flex-1 flex flex-col items-center justify-center px-5 sm:px-8 pb-10 bg-black overflow-y-auto">
             <div className="w-full max-w-[780px] flex flex-col items-center">
               <div className="text-center mb-8 space-y-2.5">
-                <h2 className="text-[36px] sm:text-[46px] font-extrabold text-white tracking-[-0.035em] leading-[1.08]">
+                <h2 className="text-[38px] sm:text-[48px] font-extrabold text-white tracking-[-0.035em] leading-[1.08]">
                   Ask about your{' '}
-                  <span className="font-serif italic font-normal text-zinc-200 tracking-[-0.01em]">
+                  <span className="font-serif italic font-normal text-[#facc15] tracking-[-0.01em]">
                     courses
                   </span>
                 </h2>
-                <p className="text-[15.5px] sm:text-[16px] text-zinc-400 font-medium">
+                <p className="text-[16.5px] text-zinc-300 font-medium">
                   Grounded in your uploaded PDFs, synced with your calendar and tasks.
                 </p>
               </div>
@@ -1074,30 +1080,8 @@ export function AiAssistantView() {
               {renderPendingStrip('max-w-[780px]')}
               {renderComposer('max-w-[780px]', 'Ask a course question, add an exam or task, or plan your revision…')}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full mt-5">
-                {quickActions.map((qa) => (
-                  <button
-                    key={qa.kind}
-                    type="button"
-                    onClick={() => setPicker(qa.kind)}
-                    className={`group rounded-2xl border border-white/[0.10] bg-[#060609] hover:bg-[#0B0B10] hover:border-white/[0.22] p-4 text-left transition-all shadow-[inset_0_1px_0_0_rgba(255,255,255,0.04)] cursor-pointer ${FOCUS_RING}`}
-                  >
-                    <div className="flex items-center justify-between mb-2.5">
-                      <qa.Icon className="w-[18px] h-[18px] text-zinc-300 group-hover:text-white transition-colors" aria-hidden="true" />
-                      <ArrowUpRight className="w-4 h-4 text-zinc-600 group-hover:text-zinc-300 transition-colors" aria-hidden="true" />
-                    </div>
-                    <div className="text-[15px] font-bold text-white leading-snug">
-                      {qa.title}
-                    </div>
-                    <div className="text-[13.5px] text-zinc-400 mt-1 leading-snug">
-                      {qa.description}
-                    </div>
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-center gap-2 mt-6">
-                {STARTER_PROMPTS.map((prompt) => (
+              <div className="mt-7 flex w-full max-w-[780px] flex-wrap items-center justify-center gap-3">
+                {STARTER_PROMPTS.map(({ prompt, Icon }) => (
                   <button
                     key={prompt}
                     type="button"
@@ -1105,9 +1089,10 @@ export function AiAssistantView() {
                       composerRef.current?.setText(prompt);
                       composerRef.current?.focus();
                     }}
-                    className={`h-9 px-3.5 rounded-full border border-white/[0.09] hover:border-white/[0.20] bg-transparent hover:bg-white/[0.04] text-[13.5px] font-medium text-zinc-400 hover:text-zinc-100 transition-colors cursor-pointer ${FOCUS_RING}`}
+                    className={`group inline-flex h-12 items-center gap-2.5 rounded-full border border-white/[0.16] bg-[#000000] px-5 text-[15px] sm:text-[15.5px] font-semibold text-white transition-colors hover:border-white/35 hover:bg-white/[0.06] cursor-pointer ${FOCUS_RING}`}
                   >
-                    {prompt}
+                    <Icon className="h-[17px] w-[17px] shrink-0 text-zinc-300 transition-colors group-hover:text-white" aria-hidden="true" />
+                    <span>{prompt}</span>
                   </button>
                 ))}
               </div>
@@ -1647,129 +1632,27 @@ export function AiAssistantView() {
           </>
         )}
       </div>
+      <AiHistorySidebar
+        isOpen={isHistorySidebarOpen}
+        conversations={conversations}
+        activeConvId={activeConvId}
+        subjects={subjects}
+        onSelect={selectChat}
+        onDelete={handleDeleteConversation}
+        onCreateNew={handleCreateNewChat}
+        onMinimize={() => setIsHistorySidebarOpen(false)}
+      />
       {picker && <Suspense fallback={<p role="status" className="sr-only">Loading sources…</p>}>
-        <SourcePicker initial={picker} onPick={selectSource} close={() => setPicker(undefined)} />
+        <SourcePicker
+          initial={picker}
+          selectedId={source?.id}
+          onPick={selectSource}
+          close={() => setPicker(undefined)}
+        />
       </Suspense>}
       {isMemoryDrawerOpen && <Suspense fallback={<p role="status" className="sr-only">Loading preferences…</p>}>
         <TutorMemoryDrawer onClose={() => setIsMemoryDrawerOpen(false)} />
       </Suspense>}
-      {isHistorySidebarOpen && (
-        <Dialog modal label="Conversation history" onClose={() => setIsHistorySidebarOpen(false)}>
-          <div
-            className="fixed inset-0 bg-black/85 z-[120] flex justify-end font-jakarta"
-            onClick={() => setIsHistorySidebarOpen(false)}
-          >
-            <aside
-              aria-label="Conversation history"
-              onClick={(e) => e.stopPropagation()}
-              className="w-[90vw] max-w-[420px] h-[calc(100vh-24px)] m-3 rounded-2xl border border-white/[0.14] bg-[#050507] flex flex-col overflow-hidden"
-            >
-              <div className="px-6 py-4 bg-[#000000] border-b border-white/[0.10] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <h2 className="text-[20px] font-extrabold text-white tracking-[-0.02em]">History</h2>
-                  <span className="text-[13.5px] font-space font-bold text-zinc-300 tabular-nums">{conversations.length}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleCreateNewChat();
-                      setIsHistorySidebarOpen(false);
-                    }}
-                    className={`h-9 px-4 rounded-full bg-white hover:bg-zinc-200 text-black text-[13.5px] font-bold transition-colors cursor-pointer ${FOCUS_RING}`}
-                  >
-                    + New
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsHistorySidebarOpen(false)}
-                    aria-label="Close conversation history"
-                    className={`w-9 h-9 rounded-full bg-[#050507] border border-white/[0.16] text-white/85 hover:text-white hover:bg-white/[0.1] hover:border-white/30 flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
-                  >
-                    <X className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="p-4 border-b border-white/[0.08]">
-                <div className="flex items-center bg-black border border-white/[0.14] focus-within:border-white/35 rounded-xl px-4 h-12 transition-colors">
-                  <Search className="w-4 h-4 text-zinc-400 mr-2.5 shrink-0" aria-hidden="true" />
-                  <input
-                    type="text"
-                    aria-label="Search conversations"
-                    placeholder="Search history..."
-                    value={searchHistory}
-                    onChange={(e) => setSearchHistory(e.target.value)}
-                    className="w-full bg-transparent text-[15px] text-white placeholder:text-zinc-400 focus:outline-none caret-white"
-                  />
-                  {searchHistory && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchHistory('')}
-                      aria-label="Clear search"
-                      className={`text-zinc-400 hover:text-white ml-1 cursor-pointer rounded ${FOCUS_RING}`}
-                    >
-                      <X className="w-4 h-4" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-4 scrollbar-hide">
-                {filteredConversations.length === 0 ? (
-                  <div className="py-16 text-center text-[15px] text-zinc-300">
-                    {conversations.length === 0 ? 'No conversations yet.' : `No matches for "${searchHistory}".`}
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <p className="px-3 pb-2 text-[13px] text-zinc-400">Session history clears on reload.</p>
-                    {filteredConversations.map((conv) => {
-                      const isActive = conv.id === activeConvId;
-                      return (
-                        <div
-                          key={conv.id}
-                          className={`px-4 py-3.5 rounded-xl border transition-colors group flex items-start justify-between gap-2.5 ${
-                            isActive
-                              ? 'bg-white/[0.07] border-white/[0.16]'
-                              : 'border-transparent hover:bg-white/[0.04]'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            className={`min-w-0 flex-1 text-left cursor-pointer rounded ${FOCUS_RING}`}
-                            onClick={() => selectChat(conv.id)}
-                          >
-                            <div className={`text-[15px] font-bold truncate ${isActive ? 'text-white' : 'text-zinc-100 group-hover:text-white'}`}>
-                              {conv.title}
-                            </div>
-                            <div className="flex items-center gap-2 mt-1 text-[13px] text-zinc-400">
-                              {conv.source?.name && (
-                                <>
-                                  <span className="truncate">{conv.source.name}</span>
-                                  <span>·</span>
-                                </>
-                              )}
-                              <span className="font-space font-medium tabular-nums shrink-0">{conv.timestamp}</span>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteConversation(conv.id)}
-                            aria-label={`Delete ${conv.title}`}
-                            className={`opacity-70 group-hover:opacity-100 focus:opacity-100 w-8 h-8 rounded-lg hover:bg-red-500/15 text-zinc-400 hover:text-red-400 flex items-center justify-center transition-colors shrink-0 cursor-pointer ${FOCUS_RING}`}
-                          >
-                            <Trash2 className="w-4 h-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </aside>
-          </div>
-        </Dialog>
-      )}
     </div>
   );
 };

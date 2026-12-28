@@ -296,20 +296,54 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
     try {
       const client = browserSupabase();
       if (editingCard) {
-        await updateFlashcard(client, editingCard.id, input);
-        onShowToast('Flashcard updated.');
+        const previousCard = editingCard;
+        const previousInput: FlashcardDraftInput = {
+          deckId: previousCard.deckId,
+          front: previousCard.front,
+          back: previousCard.back,
+          formula: previousCard.formula,
+          tags: previousCard.tags,
+          chapterNumber: previousCard.chapterNumber,
+        };
+        const updated = await updateFlashcard(client, previousCard.id, input);
+        invalidateCache(['flashcards:']);
+        await fetchSummaryAndFirstPage(true);
+        onShowToast('Flashcard updated', {
+          kind: 'modify',
+          subtitle: updated.front,
+          undo: {
+            restoredMessage: 'Flashcard restored',
+            onUndo: async () => {
+              await updateFlashcard(browserSupabase(), previousCard.id, previousInput);
+              invalidateCache(['flashcards:']);
+              await fetchSummaryAndFirstPage(true);
+            },
+          },
+        });
       } else {
-        await createFlashcard(client, input, today);
-        onShowToast('Flashcard saved.');
+        const created = await createFlashcard(client, input, today);
+        invalidateCache(['flashcards:']);
+        await fetchSummaryAndFirstPage(true);
+        onShowToast('Flashcard created', {
+          kind: 'create',
+          subtitle: created.front,
+          undo: {
+            restoredMessage: 'Flashcard removed',
+            onUndo: async () => {
+              await deleteFlashcard(browserSupabase(), created.id);
+              invalidateCache(['flashcards:']);
+              await fetchSummaryAndFirstPage(true);
+            },
+          },
+        });
       }
-      invalidateCache(['flashcards:']);
-      await fetchSummaryAndFirstPage(true);
       return true;
     } catch {
       onShowToast(
         editingCard
           ? 'Could not update flashcard. Please try again.'
           : 'Could not save flashcard. Please try again.',
+        'error',
       );
       return false;
     }
@@ -320,19 +354,62 @@ export function FlashcardsView({ initialData }: { readonly initialData?: Initial
     deletingIdsRef.current.add(card.id);
     setDeletingCardId(card.id);
     try {
-      await deleteFlashcard(browserSupabase(), card.id);
-      onShowToast('Flashcard deleted.');
+      const client = browserSupabase();
+      const snapshot = rows.find((row) => row.id === card.id);
+      await deleteFlashcard(client, card.id);
       invalidateCache(['flashcards:']);
       await fetchSummaryAndFirstPage(true);
+      onShowToast('Flashcard deleted', {
+        kind: 'delete',
+        subtitle: card.front,
+        undo: {
+          restoredMessage: 'Flashcard restored',
+          onUndo: async () => {
+            const undoClient = browserSupabase();
+            if (snapshot) {
+              const { error } = await undoClient.from('flashcards').insert({
+                subject_id: snapshot.subject_id,
+                front: snapshot.front,
+                back: snapshot.back,
+                formula: snapshot.formula,
+                tags: snapshot.tags,
+                chapter_number: snapshot.chapter_number,
+                mastery: snapshot.mastery,
+                next_review_date: snapshot.next_review_date,
+                review_count: snapshot.review_count,
+                correct_count: snapshot.correct_count,
+                streak: snapshot.streak,
+                note: snapshot.note,
+              });
+              if (error) throw new Error(error.message);
+            } else {
+              await createFlashcard(
+                undoClient,
+                {
+                  deckId: card.deckId,
+                  front: card.front,
+                  back: card.back,
+                  formula: card.formula,
+                  tags: card.tags,
+                  chapterNumber: card.chapterNumber,
+                },
+                today,
+              );
+            }
+            invalidateCache(['flashcards:']);
+            await fetchSummaryAndFirstPage(true);
+          },
+        },
+      });
       return true;
     } catch {
-      onShowToast('Could not delete flashcard. Please try again.');
+      onShowToast('Could not delete flashcard. Please try again.', 'error');
       return false;
     } finally {
       deletingIdsRef.current.delete(card.id);
       setDeletingCardId((prev) => (prev === card.id ? null : prev));
     }
-  }, [onShowToast, invalidateCache, fetchSummaryAndFirstPage]);
+  }, [rows, today, onShowToast, invalidateCache, fetchSummaryAndFirstPage]);
 
   const handleSaveNote = useCallback(async (cardId: string, note: string): Promise<boolean> => {
     try {

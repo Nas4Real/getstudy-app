@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from 'react';
 import type { NotificationFeed } from '@/components/notifications/useNotifications';
-import type { ToastTone } from '@/components/common/ToastContext';
+import type { ToastOptions, ToastTone } from '@/components/common/ToastContext';
 import type { SubjectRow } from '@/lib/workspace/data';
 import type { WorkspaceUser } from '@/lib/workspace/requireWorkspaceUser';
 
@@ -17,7 +17,7 @@ interface WorkspaceContextValue {
   invalidateCache: (prefixes: readonly string[]) => void;
   setPendingTasks: (count: number) => void;
   setDueCards: (count: number) => void;
-  notify: (message: string, tone?: ToastTone) => void;
+  notify: (message: string, toneOrOptions?: ToastTone | ToastOptions) => void;
   signOut: () => Promise<void>;
 }
 
