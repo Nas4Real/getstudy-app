@@ -131,6 +131,9 @@ jobs:
       - name: Verify PR B0 durable Workflow outbox, 10-point financial crash-recovery, persisted deadlines & rollback
         run: node --test scripts/test-pr-b0-workflow-faults-db.mjs
 
+      - name: Verify PR B2a durable V8.3 STEM runs, atomic cancel-vs-publish, live source revocation, GDPR export & pruner
+        run: node --test scripts/test-pr-b2a-verified-stem-db.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
 

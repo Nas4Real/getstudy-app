@@ -18,7 +18,17 @@ import {
   Plus,
   SlidersHorizontal,
 } from 'lucide-react';
-import { formatScopedVerificationLabel } from '@/lib/ai/tutor-types';
+import {
+  deriveV83VerificationLabelFromSummary,
+  formatScopedVerificationLabel,
+  getV83VerificationBadgeInfo,
+} from '@/lib/ai/tutor-types';
+import {
+  formatV83RunProgressLabel,
+  isV83RunInFlight,
+  V83ConversationRunGuard,
+  type V83StudentRunSnapshot,
+} from '@/lib/ai/v83-run-recovery';
 import {
   ASK_WIRE_LIMITS,
   buildBoundedAskHistory,
@@ -206,6 +216,9 @@ export function AiAssistantView() {
   const request = useRef<AbortController | null>(null);
   const activeConvIdRef = useRef(activeConvId);
   const streamGuardRef = useRef<TransientStreamGuard<Citation> | null>(null);
+  const [v83Guard] = useState(() => new V83ConversationRunGuard());
+  const [activeV83Run, setActiveV83Run] = useState<V83StudentRunSnapshot | null>(null);
+  const [cancellingV83RunId, setCancellingV83RunId] = useState<string | null>(null);
   useEffect(() => {
     activeConvIdRef.current = activeConvId;
   }, [activeConvId]);
@@ -264,6 +277,93 @@ export function AiAssistantView() {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [attachedDocId, statusPollNonce]);
+
+  // Cross-tab / cross-device durable V8.3 run recovery strictly fenced to activeId.
+  // Switching conversations bumps the guard epoch & aborts in-flight polls so an old
+  // run can NEVER inject its state, answer, or citations into another conversation.
+  useEffect(() => {
+    const captured = v83Guard.selectConversation(activeId ?? null);
+    if (!activeId) return;
+
+    let activeEffect = true;
+    let pollTimer: number | null = null;
+    const controller = new AbortController();
+
+    async function recoverConversationRuns() {
+      try {
+        const res = await fetch(
+          `/api/assistant/v83-runs?conversationId=${encodeURIComponent(activeId!)}`,
+          { cache: 'no-store', signal: controller.signal },
+        );
+        if (!activeEffect) return;
+        if (!res.ok) {
+          setActiveV83Run(null);
+          return;
+        }
+        const body = (await res.json()) as { runs?: V83StudentRunSnapshot[] };
+        const accepted = v83Guard.acceptRuns(captured, Array.isArray(body.runs) ? body.runs : []);
+        if (!accepted || !activeEffect) return;
+        const latestInFlight = accepted.find((r) => isV83RunInFlight(r.studentVisibleState)) ?? null;
+        setActiveV83Run(latestInFlight);
+        if (latestInFlight) {
+          pollTimer = window.setTimeout(() => {
+            if (activeEffect) void recoverConversationRuns();
+          }, 4000);
+        }
+      } catch {
+        if (activeEffect && !controller.signal.aborted) {
+          setActiveV83Run(null);
+        }
+      }
+    }
+
+    void recoverConversationRuns();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && activeEffect) {
+        if (pollTimer !== null) window.clearTimeout(pollTimer);
+        void recoverConversationRuns();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      activeEffect = false;
+      controller.abort();
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      setActiveV83Run(null);
+    };
+  }, [activeId, v83Guard]);
+
+  async function handleCancelV83Run(runId: string) {
+    if (!runId || cancellingV83RunId) return;
+    setCancellingV83RunId(runId);
+    try {
+      const res = await fetch(`/api/assistant/v83-runs/${encodeURIComponent(runId)}/cancel`, {
+        method: 'POST',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        notify('Could not cancel run right now.', 'error');
+        return;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        cancelled?: boolean;
+        alreadyPublished?: boolean;
+      };
+      setActiveV83Run((prev) => (prev && prev.runId === runId ? null : prev));
+      if (data.alreadyPublished) {
+        notify('Answer was already completed and published.');
+      } else if (data.cancelled) {
+        notify('Verification run cancelled.');
+      } else {
+        notify('Verification run already finished.');
+      }
+    } catch {
+      notify('Could not cancel run right now.', 'error');
+    } finally {
+      setCancellingV83RunId(null);
+    }
+  }
 
   async function handleRetryAttachment() {
     if (!attachedDocId || retryingAttachment) return;
@@ -1441,12 +1541,32 @@ export function AiAssistantView() {
                                     </div>
                                   );
                                 })}
-                                {formatScopedVerificationLabel(msg.generation.verification) && (
-                                  <div className="inline-flex items-center gap-2 text-[14px] font-semibold text-emerald-400">
-                                    <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-                                    <span>{formatScopedVerificationLabel(msg.generation.verification)}</span>
-                                  </div>
-                                )}
+                                {formatScopedVerificationLabel(msg.generation.verification) && (() => {
+                                  const badge = getV83VerificationBadgeInfo(
+                                    deriveV83VerificationLabelFromSummary(msg.generation.verification),
+                                  );
+                                  const toneClass =
+                                    badge.tone === 'emerald'
+                                      ? 'text-emerald-400'
+                                      : badge.tone === 'sky'
+                                        ? 'text-sky-400'
+                                        : badge.tone === 'amber'
+                                          ? 'text-amber-300'
+                                          : 'text-zinc-300';
+                                  return (
+                                    <div className="space-y-0.5">
+                                      <div
+                                        className={`inline-flex items-center gap-2 text-[14px] font-semibold ${toneClass}`}
+                                        title={badge.disclaimer}
+                                        data-verification-label={badge.labelKey}
+                                      >
+                                        <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                                        <span>{badge.label}</span>
+                                      </div>
+                                      <p className="text-[12.5px] text-zinc-400">{badge.disclaimer}</p>
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             )
                           )}
@@ -1683,6 +1803,27 @@ export function AiAssistantView() {
                   </div>
                   );
                 })}
+
+                {activeV83Run && activeV83Run.conversationId === activeId && (
+                  <div
+                    className="rounded-xl border border-sky-400/25 bg-sky-500/[0.06] px-4 py-3 flex items-center justify-between gap-3"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    <div className="flex items-center gap-2.5 text-[14px] text-sky-200">
+                      <Clock className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                      <span>{formatV83RunProgressLabel(activeV83Run.studentVisibleState)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cancellingV83RunId === activeV83Run.runId}
+                      onClick={() => void handleCancelV83Run(activeV83Run.runId)}
+                      className={`text-[13px] font-semibold text-zinc-300 hover:text-white px-2.5 py-1 rounded-lg border border-white/15 cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                    >
+                      {cancellingV83RunId === activeV83Run.runId ? 'Cancelling…' : 'Cancel'}
+                    </button>
+                  </div>
+                )}
 
                 {isThinking && (() => {
                   const activeTransient =
