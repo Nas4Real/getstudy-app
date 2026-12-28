@@ -360,12 +360,12 @@ class VercelOidcAuthTests(unittest.TestCase):
             "vercel_oidc_auth.py",
             "embedding_server_v2.py",
         ):
-            src = (repo_root / "scripts" / fname).read_bytes()
-            dst = (svc_dir / fname).read_bytes()
+            src = (repo_root / "scripts" / fname).read_text(encoding="utf-8")
+            dst = (svc_dir / fname).read_text(encoding="utf-8")
             self.assertEqual(src, dst, f"services/embeddings/{fname} drifted from scripts/{fname}")
         self.assertEqual(
-            (repo_root / "scripts" / "embeddings-onnx-requirements.txt").read_bytes(),
-            (svc_dir / "requirements.txt").read_bytes(),
+            (repo_root / "scripts" / "embeddings-onnx-requirements.txt").read_text(encoding="utf-8"),
+            (svc_dir / "requirements.txt").read_text(encoding="utf-8"),
             "services/embeddings/requirements.txt drifted from scripts/embeddings-onnx-requirements.txt",
         )
 
