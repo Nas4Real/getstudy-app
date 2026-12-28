@@ -11,9 +11,6 @@ import {
   Settings as SettingsIcon,
   LogOut,
   User,
-  CreditCard,
-  SlidersHorizontal,
-  HelpCircle,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -273,28 +270,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(function Sidebar({
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-300 border border-white/[0.08] group-hover:text-white group-hover:border-white/[0.15] group-hover:bg-white/[0.08] transition-colors shrink-0">
               <User className="w-4 h-4" />
             </div>
-            <span className="truncate">Profile & Account</span>
+            <span className="truncate">Profile & Settings</span>
           </Link>
 
-          {/* Row 2: Preferences & Theme */}
-          <Link
-            href="/settings"
-            prefetch={false}
-            onClick={() => {
-              closeDrawerOnNav();
-              setIsProfileMenuOpen(false);
-            }}
-            onMouseEnter={() => onPrefetchPage?.('settings')}
-            onFocus={() => onPrefetchPage?.('settings')}
-            className="w-full flex items-center gap-3.5 px-4 py-3 text-sm font-semibold text-zinc-200 hover:text-white hover:bg-white/[0.04] transition-colors text-left cursor-pointer group"
-          >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/[0.04] text-zinc-300 border border-white/[0.08] group-hover:text-white group-hover:border-white/[0.15] group-hover:bg-white/[0.08] transition-colors shrink-0">
-              <SlidersHorizontal className="w-4 h-4" />
-            </div>
-            <span className="truncate">Preferences & Theme</span>
-          </Link>
-
-          {/* Row 5: Sign Out */}
+          {/* Row 2: Sign Out */}
           <button
             type="button"
             onClick={() => {

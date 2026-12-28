@@ -29,27 +29,54 @@ interface ToggleRowProps {
   description: string;
   checked: boolean;
   onToggle: () => void;
+  disabled?: boolean;
+  badge?: string;
 }
 
-const ToggleRow: React.FC<ToggleRowProps> = ({ label, ariaLabel, description, checked, onToggle }) => (
-  <div className="p-3.5 flex items-center justify-between gap-4">
+const ToggleRow: React.FC<ToggleRowProps> = ({
+  label,
+  ariaLabel,
+  description,
+  checked,
+  onToggle,
+  disabled = false,
+  badge,
+}) => (
+  <div className={`p-3.5 flex items-center justify-between gap-4 ${disabled ? 'opacity-60' : ''}`}>
     <div>
-      <div className="text-[13.5px] font-semibold text-white">{label}</div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-[13.5px] font-semibold text-white">{label}</span>
+        {badge && (
+          <span className="rounded-full border border-white/[0.12] bg-white/[0.06] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-300">
+            {badge}
+          </span>
+        )}
+      </div>
       <div className="text-[12.5px] text-white/55 mt-0.5">{description}</div>
     </div>
     <button
       type="button"
       role="switch"
       aria-label={ariaLabel}
-      aria-checked={checked}
-      onClick={onToggle}
-      className={`w-11 h-6 rounded-full transition-colors relative shrink-0 p-0.5 cursor-pointer ${FOCUS_RING} ${
-        checked ? 'bg-white' : 'bg-white/[0.14]'
+      aria-checked={disabled ? false : checked}
+      aria-disabled={disabled}
+      disabled={disabled}
+      onClick={disabled ? undefined : onToggle}
+      className={`w-11 h-6 rounded-full transition-colors relative shrink-0 p-0.5 ${FOCUS_RING} ${
+        disabled
+          ? 'bg-white/[0.08] cursor-not-allowed'
+          : checked
+            ? 'bg-white cursor-pointer'
+            : 'bg-white/[0.14] cursor-pointer'
       }`}
     >
       <div
         className={`w-5 h-5 rounded-full transition-transform ${
-          checked ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white/60'
+          disabled
+            ? 'translate-x-0 bg-white/35'
+            : checked
+              ? 'translate-x-5 bg-black'
+              : 'translate-x-0 bg-white/60'
         }`}
       />
     </button>
@@ -172,9 +199,11 @@ export const NotificationPreferencesModal: React.FC<NotificationPreferencesModal
           <ToggleRow
             label="Google Drive Cloud Sync Notice"
             ariaLabel="Drive Sync"
-            description="Notify when weekly cloud backup finishes."
+            description="Notifications will activate once Google Drive sync launches."
             checked={prefs.driveSync}
             onToggle={() => toggle('driveSync')}
+            disabled
+            badge="Coming soon"
           />
         </div>
       </div>
@@ -189,15 +218,22 @@ export const NotificationPreferencesModal: React.FC<NotificationPreferencesModal
             className={`size-4 accent-white ${FOCUS_RING}`}
           />
         </label>
-        <label className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.1] bg-[#000000] p-3.5 text-[13.5px] font-semibold text-white cursor-pointer">
-          <span>Sound Effects</span>
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#000000] p-3.5 text-[13.5px] font-semibold text-zinc-400 opacity-60 cursor-not-allowed">
+          <span className="flex items-center gap-2">
+            <span>Sound Effects</span>
+            <span className="rounded-full border border-white/[0.12] bg-white/[0.06] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-zinc-300">
+              Coming soon
+            </span>
+          </span>
           <input
             type="checkbox"
-            checked={prefs.soundEffects}
-            onChange={() => toggle('soundEffects')}
-            className={`size-4 accent-white ${FOCUS_RING}`}
+            aria-label="Sound Effects"
+            checked={false}
+            disabled
+            readOnly
+            className="size-4 accent-white cursor-not-allowed"
           />
-        </label>
+        </div>
       </div>
 
       {workspaceSettings}
