@@ -161,3 +161,87 @@ test('Slice 5.1 artifacts: hardened non-root ONNX Dockerfile (zero torch), pinne
   assert.match(runbook, /Rollback/);
   assert.match(runbook, /NO_GO/);
 });
+
+test('PR A1: getLocalAssistantEmbeddingDetailed forwards OIDC token ONLY to remote_https, reports source, and allows 2500ms cold-start cap', async () => {
+  const token = 'a1-remote-embeddings-token-0123456789abcdef';
+  const fakeOidcJwt = 'eyJhbGciOiJSUzI1NiJ9.eyJlbnZpcm9ubWVudCI6InByb2R1Y3Rpb24ifQ.sig_value_0123456789';
+  let capturedRemoteHeaders = null;
+  let capturedLocalHeaders = null;
+
+  const remoteRes = await getLocalAssistantEmbeddingDetailed('Théorème des valeurs intermédiaires', AbortSignal.timeout(5000), {
+    env: {
+      GETSTUDY_REMOTE_EMBEDDINGS_URL: 'https://getstudy-embeddings.vercel.app',
+      GETSTUDY_REMOTE_EMBEDDINGS_TOKEN: token,
+      GETSTUDY_REMOTE_EMBEDDINGS_ALLOWED_HOSTS: 'getstudy-embeddings.vercel.app',
+    },
+    oidcToken: fakeOidcJwt,
+    timeoutMs: 2500,
+    fetchImpl: async (_url, init) => {
+      capturedRemoteHeaders = init.headers;
+      return new Response(
+        JSON.stringify({
+          model: E5_SMALL_SPACE.model,
+          revision: E5_SMALL_SPACE.revision,
+          space: EXPECTED_EMBEDDING_SPACE,
+          embedding: unitVec(7),
+          truncated: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal(remoteRes.fallbackReason, 'none');
+  assert.equal(remoteRes.source, 'remote_https');
+  assert.equal(capturedRemoteHeaders['x-vercel-trusted-oidc-idp-token'], fakeOidcJwt);
+  assert.equal(capturedRemoteHeaders['X-Request-Deadline-Ms'], '2500');
+
+  // Loopback local mode must NEVER leak OIDC tokens over plaintext HTTP
+  const localRes = await getLocalAssistantEmbeddingDetailed('Dérivée', AbortSignal.timeout(5000), {
+    env: {
+      GETSTUDY_LOCAL_EMBEDDINGS_URL: 'http://127.0.0.1:8091',
+      GETSTUDY_LOCAL_EMBEDDINGS_TOKEN: token,
+    },
+    oidcToken: fakeOidcJwt,
+    fetchImpl: async (_url, init) => {
+      capturedLocalHeaders = init.headers;
+      return new Response(
+        JSON.stringify({
+          model: E5_SMALL_SPACE.model,
+          revision: E5_SMALL_SPACE.revision,
+          space: EXPECTED_EMBEDDING_SPACE,
+          embedding: unitVec(9),
+          truncated: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal(localRes.fallbackReason, 'none');
+  assert.equal(localRes.source, 'local');
+  assert.equal('x-vercel-trusted-oidc-idp-token' in capturedLocalHeaders, false);
+
+  // Malformed OIDC token with whitespace/control chars is ignored (never sent in header)
+  let capturedMalformedHeaders = null;
+  await getLocalAssistantEmbeddingDetailed('Suites', AbortSignal.timeout(5000), {
+    env: {
+      GETSTUDY_REMOTE_EMBEDDINGS_URL: 'https://getstudy-embeddings.vercel.app',
+      GETSTUDY_REMOTE_EMBEDDINGS_TOKEN: token,
+      GETSTUDY_REMOTE_EMBEDDINGS_ALLOWED_HOSTS: 'getstudy-embeddings.vercel.app',
+    },
+    oidcToken: 'bad token\r\nInjected: yes',
+    fetchImpl: async (_url, init) => {
+      capturedMalformedHeaders = init.headers;
+      return new Response(
+        JSON.stringify({
+          model: E5_SMALL_SPACE.model,
+          revision: E5_SMALL_SPACE.revision,
+          space: EXPECTED_EMBEDDING_SPACE,
+          embedding: unitVec(11),
+          truncated: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal('x-vercel-trusted-oidc-idp-token' in capturedMalformedHeaders, false);
+});

@@ -4,8 +4,10 @@ export const EXPECTED_EMBEDDING_SPACE = 'multilingual-e5-small:v1:384';
 
 const MAX_RESPONSE_BYTES = 16_384;
 const DEFAULT_LOCAL_TIMEOUT_MS = 500;
-const DEFAULT_REMOTE_TIMEOUT_MS = 1500;
+const DEFAULT_REMOTE_TIMEOUT_MS = 2500;
+const MAX_CALLER_TIMEOUT_MS = 2500;
 const MIN_TOKEN_LENGTH = 24;
+const OIDC_JWT_RE = /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const IPV4_LITERAL_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 
@@ -24,6 +26,14 @@ export interface LocalEmbeddingOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly fetchImpl?: typeof fetch;
   readonly timeoutMs?: number;
+  readonly oidcToken?: string | null;
+}
+
+function sanitizeOidcJwt(token: string | null | undefined): string | null {
+  if (typeof token !== 'string' || token.length > 8192 || token !== token.trim()) {
+    return null;
+  }
+  return OIDC_JWT_RE.test(token) ? token : null;
 }
 
 function isValidToken(token: string | undefined): token is string {
@@ -124,9 +134,12 @@ export type EmbeddingFallbackReason =
   | 'invalid_response'
   | 'unavailable';
 
+export type EmbeddingSourceMode = 'none' | 'local' | 'remote_https';
+
 export interface EmbeddingFetchOutcome {
   readonly vector: string | undefined;
   readonly fallbackReason: EmbeddingFallbackReason;
+  readonly source: EmbeddingSourceMode;
   readonly durationMs: number;
   readonly truncated?: boolean;
 }
@@ -137,6 +150,7 @@ export async function getLocalAssistantEmbeddingDetailed(
   options: LocalEmbeddingOptions = {},
 ): Promise<EmbeddingFetchOutcome> {
   const startedAt = performance.now();
+  let sourceMode: EmbeddingSourceMode = 'none';
   const finish = (
     vector: string | undefined,
     fallbackReason: EmbeddingFallbackReason,
@@ -144,6 +158,7 @@ export async function getLocalAssistantEmbeddingDetailed(
   ): EmbeddingFetchOutcome => ({
     vector,
     fallbackReason,
+    source: sourceMode,
     durationMs: Math.max(0, Math.round((performance.now() - startedAt) * 100) / 100),
     ...(truncated !== undefined ? { truncated } : {}),
   });
@@ -159,23 +174,30 @@ export async function getLocalAssistantEmbeddingDetailed(
   const remoteConfig = localConfig ? null : parseRemoteEmbeddingConfig(env);
   const config = localConfig ?? remoteConfig;
   if (!config) return finish(undefined, 'unconfigured');
+  sourceMode = remoteConfig ? 'remote_https' : 'local';
 
   const fetchImpl = options.fetchImpl ?? fetch;
   const defaultTimeoutMs = remoteConfig ? DEFAULT_REMOTE_TIMEOUT_MS : DEFAULT_LOCAL_TIMEOUT_MS;
   const timeoutMs =
     typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? Math.min(options.timeoutMs, 2000)
+      ? Math.min(options.timeoutMs, MAX_CALLER_TIMEOUT_MS)
       : defaultTimeoutMs;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
+
+  const oidcJwt = remoteConfig ? sanitizeOidcJwt(options.oidcToken) : null;
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${config.token}`,
+    'Content-Type': 'application/json',
+    'X-Request-Deadline-Ms': String(Math.max(50, Math.round(timeoutMs))),
+  };
+  if (oidcJwt) {
+    headers['x-vercel-trusted-oidc-idp-token'] = oidcJwt;
+  }
 
   try {
     const response = await fetchImpl(config.endpoint, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.token}`,
-        'Content-Type': 'application/json',
-        'X-Request-Deadline-Ms': String(Math.max(50, Math.round(timeoutMs))),
-      },
+      headers,
       body: JSON.stringify({ question: question.trim() }),
       signal: AbortSignal.any([requestSignal, timeoutSignal]),
       cache: 'no-store',

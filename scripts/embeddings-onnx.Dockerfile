@@ -7,7 +7,7 @@ WORKDIR /app
 COPY embeddings-onnx-requirements.txt ./
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r embeddings-onnx-requirements.txt
 
-COPY embedding_constants.py verify_onnx_artifact.py export_e5_onnx.py embedding_server_v2.py ./
+COPY embedding_constants.py verify_onnx_artifact.py vercel_oidc_auth.py export_e5_onnx.py embedding_server_v2.py ./
 RUN groupadd --gid 65532 getstudy \
     && useradd --uid 65532 --gid 65532 --create-home --shell /usr/sbin/nologin getstudy \
     && mkdir -p /models/onnx-bundle \

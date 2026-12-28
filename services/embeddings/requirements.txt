@@ -1,0 +1,7 @@
+# Stage 5 selected Arm C (Python / ONNX Runtime) serving dependencies — zero PyTorch required.
+# Pinned versions matching the verified Stage 4 benchmark & provenance manifest.
+fastapi==0.116.1
+numpy==2.4.2
+onnxruntime==1.32.0
+tokenizers==0.21.4
+uvicorn==0.35.0

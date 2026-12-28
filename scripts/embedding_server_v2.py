@@ -25,6 +25,7 @@ from embedding_constants import (
     ROUND_DECIMALS,
 )
 from export_e5_onnx import verify_bundle
+from vercel_oidc_auth import OidcAuthError, VercelOidcVerifier, parse_vercel_oidc_config
 
 MAX_QUERY_BODY_BYTES = 16_384
 MAX_PASSAGES_BODY_BYTES = 262_144
@@ -324,6 +325,7 @@ def create_app(
     backend,
     token: str,
     *,
+    oidc_verifier: VercelOidcVerifier | None = None,
     interactive_queue_wait_s: float = DEFAULT_INTERACTIVE_QUEUE_WAIT_S,
     interactive_total_timeout_s: float = DEFAULT_INTERACTIVE_TOTAL_TIMEOUT_S,
     background_wait_s: float = DEFAULT_BACKGROUND_WAIT_S,
@@ -344,10 +346,18 @@ def create_app(
     def _reply(status: int, payload: dict) -> JSONResponse:
         return JSONResponse(status_code=status, content=payload, headers={"Cache-Control": "no-store"})
 
-    def _check_auth_and_headers(request: Request, max_bytes: int) -> JSONResponse | None:
+    async def _check_auth_and_headers(request: Request, max_bytes: int) -> JSONResponse | None:
         auth = request.headers.get("authorization", "").encode()
         if not hmac.compare_digest(auth, expected_auth):
             return _reply(401, {"error": "unauthorized"})
+        if oidc_verifier is not None:
+            # Strictly read the caller's Trusted Sources OIDC header — NEVER fall back to
+            # x-vercel-oidc-token (which carries this receiving server's own ambient identity).
+            raw_oidc = request.headers.get("x-vercel-trusted-oidc-idp-token") or ""
+            try:
+                await asyncio.to_thread(oidc_verifier.verify, raw_oidc)
+            except OidcAuthError:
+                return _reply(401, {"error": "unauthorized"})
         ctype = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
         if ctype != "application/json" or request.headers.get("transfer-encoding"):
             return _reply(415, {"error": "invalid_content_type"})
@@ -366,6 +376,8 @@ def create_app(
 
     @app.get("/healthz")
     async def healthz():
+        if oidc_verifier is not None:
+            return _reply(200, {"ok": True})
         return _reply(
             200,
             {
@@ -379,7 +391,7 @@ def create_app(
 
     @app.post("/embed")
     async def embed_query(request: Request):
-        err = _check_auth_and_headers(request, MAX_QUERY_BODY_BYTES)
+        err = await _check_auth_and_headers(request, MAX_QUERY_BODY_BYTES)
         if err is not None:
             return err
         body = await request.body()
@@ -422,7 +434,7 @@ def create_app(
 
     @app.post("/embed-passages")
     async def embed_passages(request: Request):
-        err = _check_auth_and_headers(request, MAX_PASSAGES_BODY_BYTES)
+        err = await _check_auth_and_headers(request, MAX_PASSAGES_BODY_BYTES)
         if err is not None:
             return err
         body = await request.body()
@@ -483,6 +495,9 @@ def main():
     if len(token) < 24 or not token.isascii() or not token.isprintable() or token != token.strip():
         parser.error("Set GETSTUDY_EMBEDDINGS_TOKEN to a random token of at least 24 ASCII characters.")
 
+    oidc_config = parse_vercel_oidc_config(os.environ)
+    oidc_verifier = VercelOidcVerifier(oidc_config) if oidc_config is not None else None
+
     if args.backend == "onnx":
         if not args.onnx_dir:
             parser.error("--onnx-dir is required for --backend onnx")
@@ -490,7 +505,7 @@ def main():
     else:
         backend = PyTorchBackend(threads=args.threads)
 
-    app = create_app(backend, token)
+    app = create_app(backend, token, oidc_verifier=oidc_verifier)
     print(f"GetStudy E5 ({backend.name}) is ready on {args.host}:{args.port}.", flush=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning", access_log=False)
 
