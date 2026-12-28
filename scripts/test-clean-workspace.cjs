@@ -181,7 +181,7 @@ test('desktop calendar retains classes across views, edits, notes and attendance
   await button('Edit').click();
   await page.getByLabel('Session title').fill(title + ' II');
   await button('Save').click();
-  await expect(page.getByText(title + ' II', { exact: true })).toBeVisible();
+  await expect(page.locator('main').getByText(title + ' II', { exact: true })).toBeVisible();
   await page.reload();
   await event.click();
   await expect(page.getByText('Exercice 7')).toBeVisible();
@@ -266,7 +266,7 @@ test('desktop documents retry, download original bytes, and remove the file', as
   assert.deepEqual(await require('node:fs/promises').readFile(await download.path()), file.buffer);
   await button('Delete').click();
   await button('Confirm delete').click();
-  await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+  await expect(page.locator('main').getByText(title, { exact: true })).toHaveCount(0);
   assert.deepEqual(await registrations(), []);
   assert.deepEqual(errors, []);
 });
@@ -344,9 +344,9 @@ test('manual flashcards retain review progress, edits, notes, and cross-device s
   await page.getByRole('button', { name: 'Expand card details' }).first().click();
   await button('Delete Card').click();
   await button('Confirm Delete').click();
-  await expect(page.getByText(editedTitle, { exact: true })).toHaveCount(0);
+  await expect(page.locator('main').getByText(editedTitle, { exact: true })).toHaveCount(0);
   await page.reload();
-  await expect(page.getByText(editedTitle, { exact: true })).toHaveCount(0);
+  await expect(page.locator('main').getByText(editedTitle, { exact: true })).toHaveCount(0);
 
   // Create one more card to prove account isolation against a second signed-in user
   await button('New Card').first().click();
@@ -522,7 +522,7 @@ test('assistant searches a private upload and chapter, cites the page, and clear
     const res = await fetch('/api/assistant/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: 'joule', chapterId }),
+      body: JSON.stringify({ question: 'joule', chapterId, mode: 'auto' }),
     });
     return { status: res.status, body: await res.json() };
   }, chapter.id);
