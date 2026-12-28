@@ -14,7 +14,7 @@ function psql(sql) {
 }
 
 async function psqlAsync(sql) {
-  return (await execTargetPsqlAsync(target, { input: sql, flags: ['-qAt'] })).trim();
+  return (await execTargetPsqlAsync(target, sql, { flags: ['-qAt'] })).trim();
 }
 
 function sha256(text) {
