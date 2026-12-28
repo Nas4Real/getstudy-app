@@ -308,11 +308,12 @@ test('PR B2a DB Lifecycle: real non-fixture student reads/cancels, concurrent id
   assert.equal(listOk[0].runId, created.runId);
 
   // Cross-account User B gets null / empty list
-  const crossGet = psql(`
+  const crossGetRaw = psql(`
     begin; ${authClaimsSql(userB, sessB)}
     select coalesce(public.course_ai_v83_get_run('${created.runId}'::uuid)::text, 'NULL_RUN');
     commit;
   `);
+  const crossGet = crossGetRaw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1);
   assert.equal(crossGet, 'NULL_RUN');
 
   const crossList = parseJson(
