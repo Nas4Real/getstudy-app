@@ -181,7 +181,7 @@ test('desktop calendar retains classes across views, edits, notes and attendance
   await button('Edit').click();
   await page.getByLabel('Session title').fill(title + ' II');
   await button('Save').click();
-  await expect(page.getByText(title + ' II', { exact: true })).toBeVisible();
+  await expect(page.locator('main').getByText(title + ' II', { exact: true })).toBeVisible();
   await page.reload();
   await event.click();
   await expect(page.getByText('Exercice 7')).toBeVisible();
@@ -266,7 +266,7 @@ test('desktop documents retry, download original bytes, and remove the file', as
   assert.deepEqual(await require('node:fs/promises').readFile(await download.path()), file.buffer);
   await button('Delete').click();
   await button('Confirm delete').click();
-  await expect(page.getByText(title, { exact: true })).toHaveCount(0);
+  await expect(page.locator('main').getByText(title, { exact: true })).toHaveCount(0);
   assert.deepEqual(await registrations(), []);
   assert.deepEqual(errors, []);
 });
@@ -344,9 +344,9 @@ test('manual flashcards retain review progress, edits, notes, and cross-device s
   await page.getByRole('button', { name: 'Expand card details' }).first().click();
   await button('Delete Card').click();
   await button('Confirm Delete').click();
-  await expect(page.getByText(editedTitle, { exact: true })).toHaveCount(0);
+  await expect(page.locator('main').getByText(editedTitle, { exact: true })).toHaveCount(0);
   await page.reload();
-  await expect(page.getByText(editedTitle, { exact: true })).toHaveCount(0);
+  await expect(page.locator('main').getByText(editedTitle, { exact: true })).toHaveCount(0);
 
   // Create one more card to prove account isolation against a second signed-in user
   await button('New Card').first().click();
@@ -483,18 +483,18 @@ test('assistant searches a private upload and chapter, cites the page, and clear
   await input.press('Enter');
   await expect(page.getByText(/Choose a document or chapter/)).toBeVisible({ timeout: 12000 });
   await button('New Chat').click();
-  await page.getByRole('button', { name: /Upload PDF/ }).click();
-  const dialog = page.getByRole('dialog', { name: 'Upload Documents' });
+  await button('Attach file').click();
+  const dialog = page.getByRole('dialog', { name: 'Upload documents' });
   const sheet = await page.context().browser().newPage();
   const excerpt = 'Le joule mesure une énergie.';
   await sheet.setContent('<p>' + excerpt + '</p>');
   const file = { name: 'energie.pdf', mimeType: 'application/pdf', buffer: await sheet.pdf() };
   await sheet.close();
   await dialog.locator('input[type=file]').setInputFiles(file);
-  await dialog.getByLabel('Title for energie.pdf').fill('Énergie');
-  await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Upload & attach', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   const doc = data(await admin.from('documents').select('id').eq('owner_id', user.id).single());
+  data(await admin.from('documents').update({ title: 'Énergie' }).eq('id', doc.id));
   const [source] = data(await admin.rpc('get_document_index_source', { p_document_id: doc.id }));
   data(await admin.rpc('replace_document_pdf_passages', {
     p_document_id: doc.id, p_storage_object_id: source.storage_object_id, p_storage_version: source.storage_version,
@@ -517,9 +517,27 @@ test('assistant searches a private upload and chapter, cites the page, and clear
   const pdf = await opened;
   await pdf.waitForURL(/#page=1$/);
   await pdf.close();
+  // Verify chapter-scoped retrieval still works at the API boundary.
+  const chapterAnswer = await page.evaluate(async (chapterId) => {
+    const res = await fetch('/api/assistant/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'joule', chapterId, mode: 'auto' }),
+    });
+    return { status: res.status, body: await res.json() };
+  }, chapter.id);
+  assert.equal(chapterAnswer.status, 200);
+  assert.ok(JSON.stringify(chapterAnswer.body).includes(excerpt));
   await button('New Chat').click();
-  await page.getByRole('button', { name: /Browse Chapters/ }).click();
-  await page.getByRole('button', { name: /Physique/ }).click();
+  await button('Attach file').click();
+  const pickDialog = page.getByRole('dialog', { name: 'Upload documents' });
+  await pickDialog.getByRole('button', { name: /From your documents/ }).click();
+  const libraryDialog = page.getByRole('dialog', { name: 'Your documents' });
+  const searchResponse1 = page.waitForResponse(res => res.url().includes('library_documents') && res.url().includes('imatch') && res.status() === 200);
+  await libraryDialog.getByRole('textbox', { name: 'Search documents' }).fill('Énerg');
+  await searchResponse1;
+  await libraryDialog.getByRole('button', { name: /Énergie/ }).click();
+  await expect(libraryDialog).toHaveCount(0);
   await input.fill('joule');
   await input.press('Enter');
   await expect(page.getByText(excerpt)).toBeVisible();
@@ -527,18 +545,23 @@ test('assistant searches a private upload and chapter, cites the page, and clear
   await page.waitForURL(app + '/dashboard');
   await navLink('AI Assistant').click();
   await button('Open conversation history').click();
-  await page.getByPlaceholder('Search history...').fill('joule');
-  await expect(button('Delete joule')).toHaveCount(2);
-  await button('Delete joule').last().click();
-  await expect(button('Delete joule')).toHaveCount(1);
+  const historyPanel = page.getByRole('complementary', { name: 'Conversation history' });
+  await historyPanel.getByRole('textbox', { name: 'Search conversations' }).fill('joule');
+  await expect(historyPanel.getByRole('button', { name: 'Delete joule' })).toHaveCount(2);
+  await historyPanel.getByRole('button', { name: 'Delete joule' }).last().click();
+  await expect(historyPanel.getByRole('button', { name: 'Delete joule' })).toHaveCount(1);
   await page.reload();
   await button('Open conversation history').click();
-  await expect(page.getByText('No conversations yet.')).toBeVisible();
-  await button('Close conversation history').click();
-  await page.getByRole('button', { name: /Search Documents/ }).click();
-  await page.getByLabel('Search by title').fill('Énerg');
-  await button('Search').click();
-  await page.getByRole('button', { name: /Énergie.*energie.pdf/ }).click();
+  await expect(historyPanel.getByText('No conversations yet.')).toBeVisible();
+  await historyPanel.getByRole('button', { name: 'Minimize conversation history' }).click();
+  await button('Attach file').click();
+  const searchDialog = page.getByRole('dialog', { name: 'Upload documents' });
+  await searchDialog.getByRole('button', { name: /From your documents/ }).click();
+  const searchLibrary = page.getByRole('dialog', { name: 'Your documents' });
+  const searchResponse2 = page.waitForResponse(res => res.url().includes('library_documents') && res.url().includes('imatch') && res.status() === 200);
+  await searchLibrary.getByRole('textbox', { name: 'Search documents' }).fill('Énerg');
+  await searchResponse2;
+  await searchLibrary.getByRole('button', { name: /Énergie/ }).click();
   await button('Remove attachment').click();
   // Unscoped question automatically discovers Énergie without paperclip or quotes.
   await input.fill('joule');
@@ -808,11 +831,11 @@ test('assistant supports auto-detected memory override and inline confirm-before
   // 0. Actions popup button must not exist
   await expect(page.getByRole('button', { name: 'Draft account action' })).toHaveCount(0);
 
-  // 1. Override academic level, add a personal note, verify reload persistence, and Clear All Memory
+  // 1. Override academic level, add a personal note, verify reload persistence, and remove note
   await button('Open tutor memory and preferences').click();
-  await page.getByLabel('Academic Level').click();
-  await page.getByRole('option', { name: /Prépa \/ CPGE/i }).click();
-  await expect(page.getByText('Manual override')).toBeVisible();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('radio', { name: /Prépa \/ CPGE/i }).click();
+  await expect(page.getByText(/Prépa \/ CPGE/i).first()).toBeVisible();
   await page.getByLabel('Add memory note').fill('Prefer step-by-step proofs');
   await page.getByLabel('Save memory note').click();
   await expect(page.getByText('Prefer step-by-step proofs')).toBeVisible();
@@ -820,10 +843,9 @@ test('assistant supports auto-detected memory override and inline confirm-before
 
   await page.reload();
   await button('Open tutor memory and preferences').click();
-  await expect(page.getByLabel('Academic Level')).toContainText(/Prépa \/ CPGE/i);
+  await expect(page.getByText(/Prépa \/ CPGE/i).first()).toBeVisible();
   await expect(page.getByText('Prefer step-by-step proofs')).toBeVisible();
-  await button('Clear All Memory').click();
-  await button('Confirm Clear All').click();
+  await page.getByRole('button', { name: 'Remove memory: Prefer step-by-step proofs' }).click();
   await expect(page.getByText('No saved notes yet.')).toBeVisible();
   await button('Close memory settings').click();
 

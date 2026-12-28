@@ -18,7 +18,7 @@ import { Sidebar } from '@/components/layout/Sidebar';
 import { ProfileDropdown } from '@/components/layout/ProfileDropdown';
 import { Dialog } from '@/components/common/Dialog';
 import { ToastHost } from '@/components/common/ToastHost';
-import { showToast, type ToastTone } from '@/components/common/toastStore';
+import { dismissToast, showToast, type ToastOptions, type ToastTone } from '@/components/common/toastStore';
 import { useNotifications } from '@/components/notifications/useNotifications';
 import { NotificationDropdown } from '@/components/notifications/NotificationDropdown';
 import { browserSupabase } from '@/lib/supabase/client';
@@ -73,6 +73,7 @@ export function WorkspaceApp({
         setSessionChanged(false);
         return;
       }
+      dismissToast();
       workspaceCache.clearAccount(user.id);
       setSessionChanged(true);
       router.refresh();
@@ -193,8 +194,8 @@ export function WorkspaceApp({
   const notifications = useNotifications({ section, ownerId: user.id,
     zone: zone.value ?? 'UTC', subjects: subjects.value ?? [], version: reminderVersion });
 
-  const notify = useCallback((text: string, tone: ToastTone = 'success') => {
-    showToast(text, tone);
+  const notify = useCallback((text: string, toneOrOptions?: ToastTone | ToastOptions) => {
+    showToast(text, toneOrOptions);
   }, []);
 
   const navigate = useCallback((page: PageType) => {
@@ -209,6 +210,7 @@ export function WorkspaceApp({
   }, [router]);
 
   const signOut = useCallback(async () => {
+    dismissToast();
     try {
       const { error } = await browserSupabase().auth.signOut({ scope: 'local' });
       if (error) throw error;

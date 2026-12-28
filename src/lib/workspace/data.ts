@@ -101,7 +101,7 @@ export async function getTask(client: Client, id: string, subjects: SubjectRow[]
   return toTask(row, subjects, check(subtasks) ?? []);
 }
 
-export async function saveTask(client: Client, task: TaskData) {
+export async function saveTask(client: Client, task: TaskData): Promise<string> {
   const result = check(await client.rpc('save_task', {
     p_subject_id: task.subjectId ?? null, p_title: task.title, p_due_date: task.dueDate,
     p_priority: task.priority.toLowerCase(), p_description: task.description || undefined,
@@ -110,6 +110,7 @@ export async function saveTask(client: Client, task: TaskData) {
     })),
   }));
   if (!result) throw new Error('That task is no longer available.');
+  return String(result);
 }
 
 export async function setTaskCompleted(client: Client, id: string, completed: boolean) {

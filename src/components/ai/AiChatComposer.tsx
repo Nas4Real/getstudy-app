@@ -28,6 +28,7 @@ export interface AiChatComposerProps {
   readonly attachedSource?: Source;
   readonly skillOverride: AskSkillOverride;
   readonly isThinking: boolean;
+  readonly attachButtonRef?: React.RefObject<HTMLButtonElement | null>;
   readonly onSkillChange: (next: AskSkillOverride) => void;
   readonly onOpenAttach: () => void;
   readonly onRemoveAttachment: () => void;
@@ -48,6 +49,7 @@ export const AiChatComposer = memo(
       attachedSource,
       skillOverride,
       isThinking,
+      attachButtonRef,
       onSkillChange,
       onOpenAttach,
       onRemoveAttachment,
@@ -82,24 +84,24 @@ export const AiChatComposer = memo(
 
     return (
       <div className={`w-full ${maxWidthClass} mx-auto`}>
-        <div className="bg-[#08080B] border border-white/[0.13] hover:border-white/[0.20] focus-within:border-white/[0.32] focus-within:bg-[#0A0A0E] rounded-[24px] p-4 sm:p-5 transition-colors shadow-[0_24px_70px_-28px_rgba(0,0,0,0.95),inset_0_1px_0_0_rgba(255,255,255,0.08)]">
+        <div className="rounded-[24px] border border-white/[0.14] bg-[#050507] p-4 sm:p-5 transition-colors hover:border-white/[0.24] focus-within:border-white/40">
           {attachedFiles.length > 0 && (
             <div className="flex flex-wrap gap-2 px-1 pb-3">
               {attachedFiles.map((file) => (
                 <div
                   key={file.id}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black border border-white/[0.12] text-[13.5px] text-zinc-100"
+                  className="inline-flex items-center gap-2 rounded-xl border border-white/[0.16] bg-[#000000] px-3 py-1.5 text-[14px] text-white"
                 >
-                  <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
-                  <span className="font-semibold max-w-[220px] truncate">{file.name}</span>
-                  <span className="text-zinc-500 text-[12.5px] capitalize">{file.kind}</span>
+                  <FileText className="h-3.5 w-3.5 shrink-0 text-zinc-300" aria-hidden="true" />
+                  <span className="max-w-[220px] truncate font-semibold">{file.name}</span>
+                  <span className="text-[12.5px] capitalize text-zinc-400">{file.kind}</span>
                   <button
                     type="button"
                     onClick={onRemoveAttachment}
                     aria-label="Remove attachment"
-                    className={`text-zinc-400 hover:text-red-400 transition-colors ml-0.5 cursor-pointer rounded ${FOCUS_RING}`}
+                    className={`ml-0.5 cursor-pointer rounded text-zinc-400 transition-colors hover:text-red-400 ${FOCUS_RING}`}
                   >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               ))}
@@ -120,25 +122,28 @@ export const AiChatComposer = memo(
               }
             }}
             placeholder={placeholderText}
-            className="w-full min-h-[60px] bg-transparent text-white text-[16.5px] sm:text-[17px] placeholder:text-zinc-500 focus:outline-none resize-none px-1.5 py-1 leading-relaxed caret-white"
+            className="min-h-[60px] w-full resize-none bg-transparent px-1.5 py-1 text-[17px] leading-relaxed text-white placeholder:text-zinc-500 focus:outline-none caret-white"
           />
 
-          <div className="flex flex-wrap items-center justify-between pt-3 mt-2 border-t border-white/[0.07] gap-2.5">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] pt-3">
             <button
+              ref={attachButtonRef}
               type="button"
               onClick={onOpenAttach}
-              className={`h-10 shrink-0 inline-flex items-center gap-2 px-3.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/[0.10] hover:border-white/[0.22] text-zinc-200 hover:text-white text-[14px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${FOCUS_RING}`}
-              title="Attach document or chapter"
+              className={`inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-white/[0.16] bg-[#000000] px-4 text-[14.5px] font-semibold text-white whitespace-nowrap transition-colors hover:border-white/30 hover:bg-white/[0.06] cursor-pointer ${FOCUS_RING}`}
+              title="Attach document"
               aria-label="Attach file"
             >
-              <Paperclip className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
+              <Paperclip className="h-4 w-4 shrink-0 text-zinc-300" aria-hidden="true" />
               <span>Attach</span>
               {attachedFiles.length > 0 && (
-                <span className="text-[12.5px] font-space font-bold text-white tabular-nums">({attachedFiles.length})</span>
+                <span className="font-space text-[13px] font-bold tabular-nums text-white">
+                  ({attachedFiles.length})
+                </span>
               )}
             </button>
 
-            <div className="flex items-center gap-2.5 ml-auto">
+            <div className="ml-auto flex items-center gap-2.5">
               <ObsidianSelect
                 ariaLabel="Response style"
                 value={skillOverride}
@@ -147,7 +152,7 @@ export const AiChatComposer = memo(
                 placement="top"
                 align="right"
                 title="Optional style override for this turn"
-                triggerClassName="h-10 rounded-xl px-3.5 text-[13.5px] font-semibold border-white/[0.10] bg-white/[0.03] hover:bg-white/[0.08]"
+                triggerClassName="h-10 rounded-xl px-4 text-[14px] font-semibold border-white/[0.16] bg-[#000000] hover:bg-white/[0.06] hover:border-white/30"
                 menuClassName="min-w-[184px]"
               />
               {isThinking ? (
@@ -155,24 +160,24 @@ export const AiChatComposer = memo(
                   type="button"
                   onClick={onStop}
                   aria-label="Stop response"
-                  className={`w-10 h-10 shrink-0 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center transition-colors cursor-pointer ${FOCUS_RING}`}
+                  className={`flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white text-black transition-colors hover:bg-zinc-200 ${FOCUS_RING}`}
                 >
-                  <Square className="w-4 h-4" aria-hidden="true" />
+                  <Square className="h-4 w-4" aria-hidden="true" />
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={submit}
                   disabled={!canSend}
-                  className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center transition-all ${FOCUS_RING} ${
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-all ${FOCUS_RING} ${
                     canSend
-                      ? 'bg-white hover:bg-zinc-200 text-black active:scale-95 shadow-[0_0_20px_rgba(255,255,255,0.16)] cursor-pointer'
-                      : 'bg-white/[0.05] border border-white/[0.10] text-zinc-500 cursor-not-allowed'
+                      ? 'cursor-pointer bg-white text-black hover:bg-zinc-200 active:scale-95'
+                      : 'cursor-not-allowed border border-white/[0.14] bg-[#000000] text-zinc-500'
                   }`}
                   aria-label="Send message"
                   title="Send message"
                 >
-                  <ArrowUp className="w-[18px] h-[18px] stroke-[2.25]" aria-hidden="true" />
+                  <ArrowUp className="h-[18px] w-[18px] stroke-[2.5]" aria-hidden="true" />
                 </button>
               )}
             </div>

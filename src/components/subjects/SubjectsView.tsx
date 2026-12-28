@@ -46,6 +46,7 @@ interface SubjectsViewProps {
   startNewSubject?: boolean;
   onOpenNewSession?: (prefill: { title: string; subjectId: string }) => void;
   initialOverview?: InitialCurriculumOverview;
+  externalRefreshVersion?: number;
 }
 
 const LEVEL_ORDER: ChapterLevel[] = ['not_started', 'beginner', 'intermediate', 'mastered'];
@@ -136,7 +137,7 @@ const parseSearchQueryFromUrl = (p: SearchParamReader): string => {
 };
 
 export const SubjectsView: React.FC<SubjectsViewProps> = ({
-  subjects, onAddSubject, onAddChapter, onUpdateLevel, onDeleteChapter, startNewSubject, onOpenNewSession, initialOverview,
+  subjects, onAddSubject, onAddChapter, onUpdateLevel, onDeleteChapter, startNewSubject, onOpenNewSession, initialOverview, externalRefreshVersion = 0,
 }) => {
   const { user } = useWorkspace();
   const searchParams = useSearchParams();
@@ -162,7 +163,10 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
   }), [settledSearch, selectedLevelFilter, difficultyFilter]);
   const filterKey = JSON.stringify(filters);
   const subjectIdsKey = subjects.map((subject) => subject.id).join(',');
-  const chapterVersionsKey = JSON.stringify(chapterVersions);
+  const chapterVersionsKey =
+    externalRefreshVersion === 0
+      ? JSON.stringify(chapterVersions)
+      : `${externalRefreshVersion}:${JSON.stringify(chapterVersions)}`;
   const loadOverview = useCallback(async () => ({
     summaries: await readCurriculumSummaries(browserSupabase(), subjects.map((subject) => subject.id), filters),
     filterKey, subjectIdsKey, chapterVersionsKey,
@@ -996,7 +1000,7 @@ export const SubjectsView: React.FC<SubjectsViewProps> = ({
                           chapterCountLabel={chapterCountLabel}
                           filterKey={filterKey}
                           filters={filters}
-                          chapterVersion={chapterVersions[sub.id] ?? 0}
+                          chapterVersion={(chapterVersions[sub.id] ?? 0) + externalRefreshVersion}
                           canAddChapter={canAddChapter}
                           onToggleExpand={() => toggleSubject(sub.id)}
                           onAddChapter={() => {
