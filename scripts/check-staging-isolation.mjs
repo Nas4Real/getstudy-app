@@ -218,6 +218,7 @@ function checkNonProdOidcTrust(env, forbiddenProdProjectIds, errors) {
   for (const [pidKey, rawProjectIds] of [
     ['GETSTUDY_OIDC_ALLOWED_PROJECT_IDS', String(env.GETSTUDY_OIDC_ALLOWED_PROJECT_IDS || '').trim()],
     ['GETSTUDY_INDEXER_BROKER_OIDC_PROJECT_IDS', String(env.GETSTUDY_INDEXER_BROKER_OIDC_PROJECT_IDS || '').trim()],
+    ['WORKFLOW_VERCEL_PROJECT', String(env.WORKFLOW_VERCEL_PROJECT || '').trim()],
   ]) {
     if (!rawProjectIds) continue;
     for (const pid of rawProjectIds.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) {
@@ -225,6 +226,10 @@ function checkNonProdOidcTrust(env, forbiddenProdProjectIds, errors) {
         errors.push(`${pidKey} includes forbidden production project ID (${pid})`);
       }
     }
+  }
+  const workflowVercelEnv = String(env.WORKFLOW_VERCEL_ENV || '').trim().toLowerCase();
+  if (workflowVercelEnv === 'production') {
+    errors.push('WORKFLOW_VERCEL_ENV must not be production in CI/staging/preview');
   }
 }
 
@@ -345,6 +350,13 @@ export function evaluateStagingIsolation(env = process.env, options = {}) {
     }
     if (workflowEnvironment === 'production') {
       errors.push('CI must not set GETSTUDY_WORKFLOW_ENVIRONMENT=production');
+    }
+    const wfTargetWorld = String(env.WORKFLOW_TARGET_WORLD || '').trim().toLowerCase();
+    if (
+      (wfTargetWorld === 'vercel' || wfTargetWorld === '@workflow/world-vercel') &&
+      !String(env.VERCEL_DEPLOYMENT_ID || '').trim()
+    ) {
+      errors.push('CI must not set WORKFLOW_TARGET_WORLD=vercel/@workflow/world-vercel without VERCEL_DEPLOYMENT_ID');
     }
     checkNonProdOidcTrust(env, forbiddenProdProjectIds, errors);
     checkCrossServiceNonProdEndpoints(env, forbiddenProdHosts, errors, { allowLoopbackRemote: true });

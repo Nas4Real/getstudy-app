@@ -1216,6 +1216,16 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_admin_set_v83_deployment_control: {
+        Args: {
+          p_environment: string
+          p_min_deployment_epoch: number
+          p_reason: string
+          p_step_up_confirmed: boolean
+          p_v83_enabled: boolean
+        }
+        Returns: Json
+      }
       course_ai_admin_update_draft: {
         Args: {
           p_config_json: Json
@@ -1486,6 +1496,96 @@ export type Database = {
       }
       course_ai_upload_task: {
         Args: { p_cleanup: boolean; p_document: string }
+        Returns: Json
+      }
+      course_ai_v83_bind_workflow_run_id: {
+        Args: {
+          p_run_id: string
+          p_worker_claim_token: string
+          p_workflow_run_id: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_cancel_workflow_run: {
+        Args: {
+          p_owner_id: string
+          p_reason?: string
+          p_run_id: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_claim_outbox_start: {
+        Args: {
+          p_deployment_epoch?: number
+          p_lease_seconds?: number
+          p_run_id: string
+          p_worker_claim_token: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_claim_stage_dispatch: {
+        Args: {
+          p_capability: string
+          p_deployment_epoch?: number
+          p_endpoint_id: string
+          p_est_input_tokens: number
+          p_est_output_tokens: number
+          p_owner_id: string
+          p_payload_sha256: string
+          p_period_key: string
+          p_repair_gen: number
+          p_run_id: string
+          p_stage_name: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_enqueue_workflow_outbox: {
+        Args: {
+          p_deadline_seconds?: number
+          p_deployment_epoch?: number
+          p_environment: string
+          p_idempotency_key: string
+          p_owner_id: string
+          p_payload_sha256: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_reserve_stage_claim: {
+        Args: {
+          p_capability: string
+          p_deployment_epoch?: number
+          p_endpoint_id: string
+          p_est_input_tokens: number
+          p_est_output_tokens: number
+          p_owner_id: string
+          p_payload_sha256: string
+          p_period_key: string
+          p_repair_gen: number
+          p_run_id: string
+          p_stage_name: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_settle_and_checkpoint_stage: {
+        Args: {
+          p_cached_input_tokens: number
+          p_checkpoint_json?: Json
+          p_deployment_epoch?: number
+          p_http_status: number
+          p_input_tokens: number
+          p_outcome: string
+          p_output_tokens: number
+          p_owner_id: string
+          p_reasoning_output_tokens: number
+          p_receipt_id: string
+          p_repair_gen: number
+          p_reported_micro_usd: number
+          p_retry_after_sec: number
+          p_run_id: string
+          p_served_model_revision: string
+          p_served_provider: string
+          p_stage_name: string
+        }
         Returns: Json
       }
       create_ai_action_proposal: {

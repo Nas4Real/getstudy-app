@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
 import { withSentryConfig } from '@sentry/nextjs/config';
+import { withWorkflow } from 'workflow/next';
 import { API_CONTENT_SECURITY_POLICY } from './src/lib/security/csp';
 import { isBotIdEnabledForRuntime } from './src/lib/security/botid-routes';
 
@@ -36,7 +37,7 @@ const config: NextConfig = {
   },
 };
 
-export default withSentryConfig(config, {
+const sentryWrappedConfig = withSentryConfig(config, {
   org: 'nas4real',
   project: 'getstudy',
   silent: true,
@@ -55,4 +56,11 @@ export default withSentryConfig(config, {
   sourcemaps: { disable: !process.env.SENTRY_AUTH_TOKEN },
   // Next.js reports App Router errors with the route template through onRequestError.
   webpack: { autoInstrumentAppDirectory: false },
+});
+
+export default withWorkflow(sentryWrappedConfig, {
+  workflows: {
+    // Keep generated workflow/step bundles lean and free of inline source maps (Hobby 250 MB cap).
+    sourcemap: false,
+  },
 });

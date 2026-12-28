@@ -12,4 +12,7 @@ __pycache__/
 *.pyc
 /playwright-report/
 /test-results/
+/src/app/.well-known/workflow/
+/.workflow-data/
 
+/.swc
