@@ -345,6 +345,86 @@ class VercelOidcAuthTests(unittest.TestCase):
                 self.assertEqual(st, 200)
                 parsed = json.loads(raw.decode("utf-8"))
                 self.assertEqual(len(parsed["embedding"]), 384)
+
+                # Valid Bearer + x-getstudy-caller-oidc-token alone succeeds (Vercel Edge strips x-vercel-trusted-oidc-idp-token)
+                st, raw = await _asgi_call(
+                    app, "POST", "/embed",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {token}",
+                        "x-getstudy-caller-oidc-token": prod_jwt,
+                    },
+                    body=body,
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(len(json.loads(raw.decode("utf-8"))["embedding"]), 384)
+
+                # Matching dual OIDC headers succeed
+                st, raw = await _asgi_call(
+                    app, "POST", "/embed",
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {token}",
+                        "x-vercel-trusted-oidc-idp-token": prod_jwt,
+                        "x-getstudy-caller-oidc-token": prod_jwt,
+                    },
+                    body=body,
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(len(json.loads(raw.decode("utf-8"))["embedding"]), 384)
+
+                # Mismatched dual OIDC headers (including whitespace-only/empty companion) MUST fail closed with 401
+                for bad_dual in (
+                    {"x-vercel-trusted-oidc-idp-token": preview_jwt, "x-getstudy-caller-oidc-token": prod_jwt},
+                    {"x-vercel-trusted-oidc-idp-token": prod_jwt, "x-getstudy-caller-oidc-token": "   "},
+                    {"x-vercel-trusted-oidc-idp-token": prod_jwt, "x-getstudy-caller-oidc-token": ""},
+                ):
+                    st, _ = await _asgi_call(
+                        app, "POST", "/embed",
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {token}",
+                            **bad_dual,
+                        },
+                        body=body,
+                    )
+                    self.assertEqual(st, 401)
+
+                # Leading/trailing whitespace or control whitespace MUST fail closed (no silent stripping)
+                for padded in (f" {prod_jwt}", f"{prod_jwt} ", f"\x0b{prod_jwt}", f"{prod_jwt}\x0c"):
+                    st, _ = await _asgi_call(
+                        app, "POST", "/embed",
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {token}",
+                            "x-getstudy-caller-oidc-token": padded,
+                        },
+                        body=body,
+                    )
+                    self.assertEqual(st, 401)
+
+                # Duplicate OIDC headers in Starlette/ASGI multimap MUST fail closed (empty-first or repeated)
+                from starlette.datastructures import Headers as StarletteHeaders
+                from vercel_oidc_auth import OidcAuthError as _OidcAuthError, extract_caller_oidc_token
+                dup_empty_first = StarletteHeaders(raw=[
+                    (b"x-getstudy-caller-oidc-token", b""),
+                    (b"x-getstudy-caller-oidc-token", preview_jwt.encode("ascii")),
+                    (b"x-vercel-trusted-oidc-idp-token", prod_jwt.encode("ascii")),
+                ])
+                with self.assertRaises(_OidcAuthError):
+                    extract_caller_oidc_token(dup_empty_first)
+                dup_repeated_valid = StarletteHeaders(raw=[
+                    (b"x-getstudy-caller-oidc-token", prod_jwt.encode("ascii")),
+                    (b"x-getstudy-caller-oidc-token", preview_jwt.encode("ascii")),
+                ])
+                with self.assertRaises(_OidcAuthError):
+                    extract_caller_oidc_token(dup_repeated_valid)
+                dup_edge_repeated = StarletteHeaders(raw=[
+                    (b"x-vercel-trusted-oidc-idp-token", prod_jwt.encode("ascii")),
+                    (b"x-vercel-trusted-oidc-idp-token", preview_jwt.encode("ascii")),
+                ])
+                with self.assertRaises(_OidcAuthError):
+                    extract_caller_oidc_token(dup_edge_repeated)
             finally:
                 await app.router.shutdown()
 

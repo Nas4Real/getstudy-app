@@ -193,6 +193,7 @@ test('PR A1: getLocalAssistantEmbeddingDetailed forwards OIDC token ONLY to remo
   assert.equal(remoteRes.fallbackReason, 'none');
   assert.equal(remoteRes.source, 'remote_https');
   assert.equal(capturedRemoteHeaders['x-vercel-trusted-oidc-idp-token'], fakeOidcJwt);
+  assert.equal(capturedRemoteHeaders['x-getstudy-caller-oidc-token'], fakeOidcJwt);
   assert.equal(capturedRemoteHeaders['X-Request-Deadline-Ms'], '2500');
 
   // Loopback local mode must NEVER leak OIDC tokens over plaintext HTTP
@@ -219,6 +220,7 @@ test('PR A1: getLocalAssistantEmbeddingDetailed forwards OIDC token ONLY to remo
   assert.equal(localRes.fallbackReason, 'none');
   assert.equal(localRes.source, 'local');
   assert.equal('x-vercel-trusted-oidc-idp-token' in capturedLocalHeaders, false);
+  assert.equal('x-getstudy-caller-oidc-token' in capturedLocalHeaders, false);
 
   // Malformed OIDC token with whitespace/control chars is ignored (never sent in header)
   let capturedMalformedHeaders = null;
@@ -244,4 +246,5 @@ test('PR A1: getLocalAssistantEmbeddingDetailed forwards OIDC token ONLY to remo
     },
   });
   assert.equal('x-vercel-trusted-oidc-idp-token' in capturedMalformedHeaders, false);
+  assert.equal('x-getstudy-caller-oidc-token' in capturedMalformedHeaders, false);
 });

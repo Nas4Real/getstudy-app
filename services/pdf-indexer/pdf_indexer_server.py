@@ -42,7 +42,14 @@ from document_http import RejectRedirects
 from document_types import MAX_FILE_BYTES
 from embedding_constants import E5_MODEL, E5_REVISION, EMBEDDING_SPACE as E5_SPACE
 from parser_sandbox import PdfContentError, read_ocr_probe, read_passages
-from vercel_oidc_auth import OidcAuthError, VercelOidcVerifier, parse_vercel_oidc_config
+from vercel_oidc_auth import (
+    CALLER_OIDC_HEADER,
+    TRUSTED_SOURCES_OIDC_HEADER,
+    OidcAuthError,
+    VercelOidcVerifier,
+    extract_caller_oidc_token,
+    parse_vercel_oidc_config,
+)
 
 MIN_TOKEN_LENGTH = 24
 MAX_BROKER_RESPONSE_BYTES = 1_500_000
@@ -292,7 +299,8 @@ class BrokeredHttpClient:
         }
         clean_oidc = None if self.is_loopback else _sanitize_oidc_jwt(oidc_token)
         if clean_oidc:
-            headers["x-vercel-trusted-oidc-idp-token"] = clean_oidc
+            headers[TRUSTED_SOURCES_OIDC_HEADER] = clean_oidc
+            headers[CALLER_OIDC_HEADER] = clean_oidc
         req = Request(self.origin + path, data=body, headers=headers, method="POST")
         try:
             with self._opener.open(req, timeout=self.timeout_seconds) as resp:
@@ -373,7 +381,8 @@ class RemoteParserClient:
         }
         clean_oidc = None if self.is_loopback else _sanitize_oidc_jwt(oidc_token)
         if clean_oidc:
-            headers["x-vercel-trusted-oidc-idp-token"] = clean_oidc
+            headers[TRUSTED_SOURCES_OIDC_HEADER] = clean_oidc
+            headers[CALLER_OIDC_HEADER] = clean_oidc
         req = Request(self.origin + "/parse", data=body, headers=headers, method="POST")
         try:
             with self._opener.open(req, timeout=self.timeout_seconds) as resp:
@@ -439,7 +448,8 @@ class RemoteEmbeddingsClient:
             }
             clean_oidc = None if self.is_loopback else _sanitize_oidc_jwt(oidc_token)
             if clean_oidc:
-                headers["x-vercel-trusted-oidc-idp-token"] = clean_oidc
+                headers[TRUSTED_SOURCES_OIDC_HEADER] = clean_oidc
+                headers[CALLER_OIDC_HEADER] = clean_oidc
             req = Request(self.origin + "/embed-passages", data=body, headers=headers, method="POST")
             with self._opener.open(req, timeout=self.timeout_seconds) as resp:
                 if getattr(resp, "status", 200) != 200:
@@ -856,8 +866,8 @@ def create_indexer_app(
         if not hmac.compare_digest(auth_header.encode("utf-8"), expected_header.encode("utf-8")):
             raise HTTPException(status_code=401, detail="unauthorized")
         if oidc_verifier is not None:
-            idp_token = request.headers.get("x-vercel-trusted-oidc-idp-token") or ""
             try:
+                idp_token = extract_caller_oidc_token(request.headers)
                 await asyncio.to_thread(oidc_verifier.verify, idp_token)
             except OidcAuthError:
                 raise HTTPException(status_code=401, detail="unauthorized") from None

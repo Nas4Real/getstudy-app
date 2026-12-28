@@ -348,6 +348,35 @@ class SciSandboxServiceAndEvalTests(unittest.TestCase):
             "content-type": "application/json",
         }
 
+        # 4b. x-getstudy-caller-oidc-token alone succeeds (Vercel Edge strips x-vercel-trusted-oidc-idp-token)
+        st, _, _ = _asgi_call(
+            app,
+            "POST",
+            "/verify",
+            headers={
+                "authorization": f"Bearer {TEST_TOKEN}",
+                "x-getstudy-caller-oidc-token": prod_jwt,
+                "content-type": "application/json",
+            },
+            body=valid_body,
+        )
+        self.assertEqual(st, 200)
+
+        # 4c. Mismatched dual OIDC headers rejected -> 401
+        st, _, _ = _asgi_call(
+            app,
+            "POST",
+            "/verify",
+            headers={
+                "authorization": f"Bearer {TEST_TOKEN}",
+                "x-vercel-trusted-oidc-idp-token": preview_jwt,
+                "x-getstudy-caller-oidc-token": prod_jwt,
+                "content-type": "application/json",
+            },
+            body=valid_body,
+        )
+        self.assertEqual(st, 401)
+
         # 5. Wrong content-type -> 415
         st, _, _ = _asgi_call(
             app,

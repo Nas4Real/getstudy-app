@@ -232,8 +232,9 @@ test('PR B1 Remote Client: verifies contractBinding, rejects tampered/oversized 
   const timedOut = await runRemoteScientificSandbox(baseReq, { env, timeoutMs: 250 });
   assert.equal(timedOut.status, 'timeout');
 
-  // 6. Non-loopback HTTPS forwards x-vercel-trusted-oidc-idp-token via mock fetchImpl
+  // 6. Non-loopback HTTPS forwards both Trusted Sources + caller OIDC headers via mock fetchImpl
   let seenOidc = null;
+  let seenCallerOidc = null;
   const oidcJwt = 'aaaaaaaaaa.bbbbbbbbbb.cccccccccc';
   const viaMock = await runRemoteScientificSandbox(baseReq, {
     env: {
@@ -245,6 +246,7 @@ test('PR B1 Remote Client: verifies contractBinding, rejects tampered/oversized 
     oidcToken: oidcJwt,
     fetchImpl: async (_url, init) => {
       seenOidc = init.headers['x-vercel-trusted-oidc-idp-token'];
+      seenCallerOidc = init.headers['x-getstudy-caller-oidc-token'];
       return new Response(
         JSON.stringify({
           status: 'passed',
@@ -261,7 +263,36 @@ test('PR B1 Remote Client: verifies contractBinding, rejects tampered/oversized 
     },
   });
   assert.equal(seenOidc, oidcJwt);
+  assert.equal(seenCallerOidc, oidcJwt);
   assert.equal(viaMock.status, 'passed');
+
+  // 7. Loopback HTTP must NEVER leak either OIDC header
+  let seenLoopbackHeaders = null;
+  await runRemoteScientificSandbox(baseReq, {
+    env: {
+      GETSTUDY_SCI_SANDBOX_URL: 'http://127.0.0.1:8124',
+      GETSTUDY_SCI_SANDBOX_TOKEN: VALID_TOKEN,
+    },
+    oidcToken: oidcJwt,
+    fetchImpl: async (_url, init) => {
+      seenLoopbackHeaders = init.headers;
+      return new Response(
+        JSON.stringify({
+          status: 'passed',
+          checkKind: 'domain_roots_check',
+          residualSummary: 'ok',
+          toolVersions: { sympy: '1.14.0' },
+          domainAssumptions: {},
+          contractBinding: { problemDigest, answerRevisionDigest, originalProblemRef: 'bac:ex1' },
+          durationMs: 5,
+          receiptDigest: sha256('mock-loopback-ok'),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+  });
+  assert.equal(seenLoopbackHeaders['x-vercel-trusted-oidc-idp-token'], undefined);
+  assert.equal(seenLoopbackHeaders['x-getstudy-caller-oidc-token'], undefined);
 });
 
 test('PR B1 Tunisian Bac STEM eval fixture covers FR + AR + all 5 check kinds + domain traps', () => {

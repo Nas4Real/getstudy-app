@@ -184,6 +184,35 @@ class TestPdfParserSecurity(unittest.TestCase):
         self.assertEqual(decoded["byte_length"], len(b"%PDF-1.4 sample"))
         self.assertEqual(decoded["source_sha256"], hashlib.sha256(b"%PDF-1.4 sample").hexdigest())
 
+        # Accept valid Bearer + x-getstudy-caller-oidc-token alone (Vercel Edge strips x-vercel-trusted-oidc-idp-token)
+        code, _, _ = _asgi_call(
+            app,
+            "POST",
+            "/parse",
+            headers={
+                "Authorization": f"Bearer {TEST_TOKEN}",
+                "x-getstudy-caller-oidc-token": valid_jwt,
+                "Content-Type": "application/json",
+            },
+            body=req_body,
+        )
+        self.assertEqual(code, 200)
+
+        # Reject mismatched dual OIDC headers fail-closed
+        code, _, _ = _asgi_call(
+            app,
+            "POST",
+            "/parse",
+            headers={
+                "Authorization": f"Bearer {TEST_TOKEN}",
+                "x-vercel-trusted-oidc-idp-token": "aaaaaaaa.bbbbbbbb.cccccccc",
+                "x-getstudy-caller-oidc-token": valid_jwt,
+                "Content-Type": "application/json",
+            },
+            body=req_body,
+        )
+        self.assertEqual(code, 401)
+
         # Verify signed URL is NEVER echoed on error paths
         def failing_downloader(_url, **_kwargs):
             raise FileNotFoundError("storage_object_unavailable_404")
@@ -335,6 +364,151 @@ class TestPdfIndexerSupervisor(unittest.TestCase):
         pub_calls = [p for name, p in rpc_calls if name == "publish_pdf_evidence_lease_v2"]
         self.assertEqual(len(pub_calls), 1)
         self.assertEqual(pub_calls[0]["p_source_sha256"], expected_sha)
+
+        # Verify pdf-indexer ASGI /wake enforces caller OIDC header & rejects ambient/mismatched headers
+        now = 1_800_000_000.0
+        oidc_cfg = VercelOidcConfig(
+            issuer="https://oidc.vercel.com/nas-9c1f",
+            audience="https://vercel.com/nas-9c1f",
+            owner_id="team_test_owner",
+            allowed_project_ids=frozenset({"prj_web_prod"}),
+            allowed_environments=frozenset({"production"}),
+        )
+        valid_wake_jwt = _sign_rs256_jwt(
+            {
+                "iss": oidc_cfg.issuer,
+                "aud": oidc_cfg.audience,
+                "owner_id": "team_test_owner",
+                "project_id": "prj_web_prod",
+                "environment": "production",
+                "iat": int(now) - 10,
+                "exp": int(now) + 300,
+            }
+        )
+        oidc_app = create_indexer_app(
+            inbound_token=TEST_INDEXER_TOKEN,
+            supervisor=sup_good,
+            oidc_verifier=VercelOidcVerifier(oidc_cfg, jwks_fetcher=lambda _u: _TEST_JWKS, clock=lambda: now),
+        )
+        # Ambient x-vercel-oidc-token must be rejected
+        code, _, _ = _asgi_call(
+            oidc_app,
+            "POST",
+            "/wake",
+            headers={
+                "Authorization": f"Bearer {TEST_INDEXER_TOKEN}",
+                "x-vercel-oidc-token": valid_wake_jwt,
+                "Content-Type": "application/json",
+            },
+            body=b'{"max_jobs": 1}',
+        )
+        self.assertEqual(code, 401)
+        # x-getstudy-caller-oidc-token alone succeeds
+        code, _, _ = _asgi_call(
+            oidc_app,
+            "POST",
+            "/wake",
+            headers={
+                "Authorization": f"Bearer {TEST_INDEXER_TOKEN}",
+                "x-getstudy-caller-oidc-token": valid_wake_jwt,
+                "Content-Type": "application/json",
+            },
+            body=b'{"max_jobs": 1}',
+        )
+        self.assertEqual(code, 200)
+        # Mismatched dual headers fail closed
+        code, _, _ = _asgi_call(
+            oidc_app,
+            "POST",
+            "/wake",
+            headers={
+                "Authorization": f"Bearer {TEST_INDEXER_TOKEN}",
+                "x-vercel-trusted-oidc-idp-token": "aaaaaaaa.bbbbbbbb.cccccccc",
+                "x-getstudy-caller-oidc-token": valid_wake_jwt,
+                "Content-Type": "application/json",
+            },
+            body=b'{"max_jobs": 1}',
+        )
+        self.assertEqual(code, 401)
+
+        # Verify outbound pdf-indexer clients forward BOTH OIDC headers on remote HTTPS
+        from pdf_indexer_server import BrokeredHttpClient, RemoteEmbeddingsClient, RemoteParserClient
+        seen_headers: list[dict[str, str]] = []
+
+        class _FakeResp:
+            def __init__(self, data: bytes):
+                self._data = data
+                self.status = 200
+                self.headers = {}
+            def read(self, _n=-1):
+                return self._data
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+
+        class _CaptureOpener:
+            def __init__(self, body: bytes):
+                self._body = body
+            def open(self, req, timeout=None):
+                seen_headers.append({k.lower(): v for k, v in req.header_items()})
+                return _FakeResp(self._body)
+
+        broker_c = BrokeredHttpClient("https://getstudy-app-xi.vercel.app", TEST_TOKEN, is_loopback=False)
+        broker_c._opener = _CaptureOpener(b'{"data": true}')
+        broker_c.rpc("is_pdf_ingestion_enabled", {}, oidc_token=valid_wake_jwt)
+
+        parser_c = RemoteParserClient("https://getstudy-pdf-parser.vercel.app", TEST_TOKEN, is_loopback=False)
+        parser_c._opener = _CaptureOpener(json.dumps({
+            "source_sha256": expected_sha,
+            "byte_length": 14,
+            "result": {
+                "pages": [{"page": 1, "width": 595, "height": 842, "rotation": 0, "regions": []}],
+                "passages": [{"page_number": 1, "passage_number": 1, "passage": "ok", "extraction_method": "embedded_text"}],
+            },
+        }).encode("utf-8"))
+        parser_c.parse(signed_url=VALID_SIGNED_URL, mime_type="application/pdf", oidc_token=valid_wake_jwt)
+
+        emb_c = RemoteEmbeddingsClient("https://getstudy-embeddings.vercel.app", TEST_TOKEN, is_loopback=False)
+        from embedding_constants import E5_MODEL, E5_REVISION
+        emb_c._opener = _CaptureOpener(json.dumps({
+            "model": E5_MODEL,
+            "revision": E5_REVISION,
+            "embeddings": [[1.0] + [0.0] * 383],
+        }).encode("utf-8"))
+        emb_c.embed_passages(["hello"], oidc_token=valid_wake_jwt)
+
+        self.assertEqual(len(seen_headers), 3)
+        for h in seen_headers:
+            self.assertEqual(h.get("x-vercel-trusted-oidc-idp-token"), valid_wake_jwt)
+            self.assertEqual(h.get("x-getstudy-caller-oidc-token"), valid_wake_jwt)
+
+        # Verify loopback clients NEVER leak OIDC headers over plaintext HTTP
+        seen_headers.clear()
+        local_broker = BrokeredHttpClient("http://127.0.0.1:3000", TEST_TOKEN, is_loopback=True)
+        local_broker._opener = _CaptureOpener(b'{"data": true}')
+        local_broker.rpc("is_pdf_ingestion_enabled", {}, oidc_token=valid_wake_jwt)
+        local_parser = RemoteParserClient("http://127.0.0.1:8092", TEST_TOKEN, is_loopback=True)
+        local_parser._opener = _CaptureOpener(json.dumps({
+            "source_sha256": expected_sha,
+            "byte_length": 14,
+            "result": {
+                "pages": [{"page": 1, "width": 595, "height": 842, "rotation": 0, "regions": []}],
+                "passages": [{"page_number": 1, "passage_number": 1, "passage": "ok", "extraction_method": "embedded_text"}],
+            },
+        }).encode("utf-8"))
+        local_parser.parse(signed_url=VALID_SIGNED_URL, mime_type="application/pdf", oidc_token=valid_wake_jwt)
+        local_emb = RemoteEmbeddingsClient("http://127.0.0.1:8091", TEST_TOKEN, is_loopback=True)
+        local_emb._opener = _CaptureOpener(json.dumps({
+            "model": E5_MODEL,
+            "revision": E5_REVISION,
+            "embeddings": [[1.0] + [0.0] * 383],
+        }).encode("utf-8"))
+        local_emb.embed_passages(["hello"], oidc_token=valid_wake_jwt)
+        self.assertEqual(len(seen_headers), 3)
+        for h in seen_headers:
+            self.assertNotIn("x-vercel-trusted-oidc-idp-token", h)
+            self.assertNotIn("x-getstudy-caller-oidc-token", h)
 
     def test_service_directories_in_sync_and_indexer_has_zero_parser_deps(self):
         parser_dir = REPO_ROOT / "services" / "pdf-parser"
