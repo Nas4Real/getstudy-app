@@ -9,6 +9,7 @@ import {
   toolProblem,
   verifySameOriginMutation,
 } from '@/lib/ai/assistant-tools-http';
+import { verifyBotIdIfHosted } from '@/lib/security/botid-server';
 import {
   DEFAULT_STUDENT_TUTOR_MEMORY,
   PersonalizationError,
@@ -98,6 +99,8 @@ async function handlePost(request: Request, telemetry: ApiTelemetryContext) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
+  const botDenied = await verifyBotIdIfHosted('assistant.preferences.post');
+  if (botDenied) return botDenied;
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
   try {
     const auth = await requireAuthenticatedStudent(signal);
@@ -166,6 +169,8 @@ async function handlePut(request: Request, telemetry: ApiTelemetryContext) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
+  const botDenied = await verifyBotIdIfHosted('assistant.preferences.put');
+  if (botDenied) return botDenied;
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
   const body = await readBoundedJsonBody(request, signal, MAX_BODY_BYTES);
   if (signal.aborted) return toolProblem('request_timeout', 504);

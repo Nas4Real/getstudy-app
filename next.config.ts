@@ -2,9 +2,13 @@ import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
 import { withSentryConfig } from '@sentry/nextjs/config';
 import { API_CONTENT_SECURITY_POLICY } from './src/lib/security/csp';
+import { isBotIdEnabledForRuntime } from './src/lib/security/botid-routes';
 
 const config: NextConfig = {
   turbopack: { root: fileURLToPath(new URL('.', import.meta.url)) },
+  env: {
+    NEXT_PUBLIC_BOTID_ENABLED: isBotIdEnabledForRuntime(process.env) ? '1' : '',
+  },
   ...(process.env.NODE_ENV === 'development'
     ? { allowedDevOrigins: ['192.168.1.194', '127.0.0.1', 'localhost'] }
     : {}),

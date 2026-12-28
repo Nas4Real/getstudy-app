@@ -12,6 +12,7 @@ import {
 import { issueConflictReplacementOffer } from '@/lib/ai/proactive-coach-adapter';
 import type { ProactiveCoachActionKind, ProactiveSituationKind } from '@/lib/ai/proactive-study-coach';
 import { emitServerMetric } from '@/lib/observability-server';
+import { verifyBotIdIfHosted } from '@/lib/security/botid-server';
 
 export const maxDuration = 10;
 
@@ -52,6 +53,8 @@ export async function POST(request: Request) {
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
+  const botDenied = await verifyBotIdIfHosted('assistant.proactive.accept');
+  if (botDenied) return botDenied;
 
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8000)]);
   const body = await readBoundedJsonBody(request, signal, MAX_BODY_BYTES);

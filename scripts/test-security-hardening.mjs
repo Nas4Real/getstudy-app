@@ -10,6 +10,17 @@ import {
   generateCspNonce,
   isPrivateAuthPath,
 } from '../src/lib/security/csp.ts';
+import {
+  isTurnstileEnabled,
+  normalizeTurnstileSiteKey,
+  TURNSTILE_ORIGIN,
+} from '../src/lib/security/turnstile.ts';
+import {
+  BOTID_PROTECTED_ROUTES,
+  isBotIdEnabledForRuntime,
+} from '../src/lib/security/botid-routes.ts';
+import { verifyBotIdIfHosted } from '../src/lib/security/botid-server.ts';
+import { classifyAskFailure } from '../src/lib/ai/ask-client-contract.ts';
 import { compileTutorPrompt } from '../src/lib/ai/tutor-context.ts';
 import { parseWorkspaceQuickDraftV83 } from '../src/lib/ai/account-proposals.ts';
 import { buildStructuredLogEvent, classifyErrorOutcome } from '../src/lib/observability.ts';
@@ -200,6 +211,111 @@ test('buildContentSecurityPolicy enforces strict nonce script-src, omits unsafe-
 
   assert.equal(API_CONTENT_SECURITY_POLICY.includes("default-src 'none'"), true);
   assert.equal(API_CONTENT_SECURITY_POLICY.includes("frame-ancestors 'none'"), true);
+});
+
+test('Turnstile site key validation and CSP scoping enable challenges.cloudflare.com only when a valid site key is set', () => {
+  assert.equal(normalizeTurnstileSiteKey(undefined), null);
+  assert.equal(normalizeTurnstileSiteKey('   '), null);
+  assert.equal(normalizeTurnstileSiteKey('short'), null);
+  assert.equal(normalizeTurnstileSiteKey('0x4AAAAAAA; script-src *'), null);
+  assert.equal(normalizeTurnstileSiteKey('  0x4AAAAAAABkMYinukE8n3xZ  '), '0x4AAAAAAABkMYinukE8n3xZ');
+
+  assert.equal(isTurnstileEnabled({ NEXT_PUBLIC_TURNSTILE_SITE_KEY: '' }), false);
+  assert.equal(isTurnstileEnabled({ NEXT_PUBLIC_TURNSTILE_SITE_KEY: '0x4AAAAAAABkMYinukE8n3xZ' }), true);
+
+  const nonce = 'AAAAAAAAAAAAAAAAAAAAAA==';
+  const withoutTurnstile = buildContentSecurityPolicy({
+    nonce,
+    isDev: false,
+    env: { NEXT_PUBLIC_SUPABASE_URL: 'https://demo.supabase.co' },
+  });
+  assert.equal(withoutTurnstile.includes(TURNSTILE_ORIGIN), false);
+  assert.equal(withoutTurnstile.includes('frame-src'), false);
+
+  const withInvalidKey = buildContentSecurityPolicy({
+    nonce,
+    isDev: false,
+    env: {
+      NEXT_PUBLIC_SUPABASE_URL: 'https://demo.supabase.co',
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: 'bad key; frame-src *',
+    },
+  });
+  assert.equal(withInvalidKey.includes(TURNSTILE_ORIGIN), false);
+  assert.equal(withInvalidKey.includes('frame-src'), false);
+
+  const withTurnstile = buildContentSecurityPolicy({
+    nonce,
+    isDev: false,
+    env: {
+      NEXT_PUBLIC_SUPABASE_URL: 'https://demo.supabase.co',
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: '0x4AAAAAAABkMYinukE8n3xZ',
+    },
+  });
+  assert.match(
+    withTurnstile,
+    /script-src 'self' 'nonce-AAAAAAAAAAAAAAAAAAAAAA==' 'strict-dynamic' https:\/\/challenges\.cloudflare\.com;/,
+  );
+  assert.match(withTurnstile, /frame-src 'self' https:\/\/challenges\.cloudflare\.com;/);
+  assert.match(withTurnstile, /connect-src[^;]*https:\/\/challenges\.cloudflare\.com/);
+});
+
+test('Vercel BotID Basic runtime gating, blocking, fallback, and ask-client classification behave safely', async () => {
+  // All protected routes stay strictly on free Basic checkLevel
+  assert.ok(BOTID_PROTECTED_ROUTES.length >= 5);
+  for (const route of BOTID_PROTECTED_ROUTES) {
+    assert.equal(route.advancedOptions.checkLevel, 'basic');
+  }
+
+  // Only active on Vercel production/preview runtimes unless explicitly disabled
+  assert.equal(isBotIdEnabledForRuntime({ NODE_ENV: 'development' }), false);
+  assert.equal(isBotIdEnabledForRuntime({ NODE_ENV: 'production' }), false);
+  assert.equal(isBotIdEnabledForRuntime({ VERCEL: '1', NODE_ENV: 'development' }), false);
+  assert.equal(isBotIdEnabledForRuntime({ VERCEL: '1', NODE_ENV: 'production', BOTID_DISABLED: '1' }), false);
+  assert.equal(isBotIdEnabledForRuntime({ VERCEL: '1', NODE_ENV: 'production' }), true);
+
+  // Skips cleanly outside Vercel without calling checkFn
+  let called = false;
+  const skipped = await verifyBotIdIfHosted('assistant.ask', {
+    env: { NODE_ENV: 'production' },
+    checkFn: async () => {
+      called = true;
+      return { isBot: true };
+    },
+  });
+  assert.equal(skipped, null);
+  assert.equal(called, false);
+
+  // Blocks confirmed bot with 403 + no-store + typed error code
+  const denied = await verifyBotIdIfHosted('assistant.ask', {
+    env: { VERCEL: '1', NODE_ENV: 'production' },
+    checkFn: async () => ({ isBot: true, isHuman: false }),
+  });
+  assert.ok(denied instanceof Response);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await denied.json(), { error: { code: 'bot_verification_failed' } });
+
+  // Allows verified human
+  const allowed = await verifyBotIdIfHosted('assistant.ask', {
+    env: { VERCEL: '1', NODE_ENV: 'production' },
+    checkFn: async () => ({ isBot: false, isHuman: true }),
+  });
+  assert.equal(allowed, null);
+
+  // Transient OIDC error fails open to existing auth/rate-limit/budget fences
+  const fallback = await verifyBotIdIfHosted('assistant.ask', {
+    env: { VERCEL: '1', NODE_ENV: 'production' },
+    checkFn: async () => {
+      throw new Error('VERCEL_OIDC_TOKEN unavailable');
+    },
+  });
+  assert.equal(fallback, null);
+
+  // Ask client classifies bot_verification_failed as non-retryable with transient evidence cleared
+  const classified = classifyAskFailure({ status: 403, errorCode: 'bot_verification_failed' });
+  assert.equal(classified.kind, 'bot_verification_failed');
+  assert.equal(classified.retry, false);
+  assert.equal(classified.clearTransientEvidence, true);
 });
 
 test('isPrivateAuthPath matches all authenticated/admin routes without matching public landing root', () => {

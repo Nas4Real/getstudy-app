@@ -97,6 +97,7 @@ export type AskFailureKind =
   | 'sign_in_required'
   | 'mfa_required'
   | 'authorization_revoked'
+  | 'bot_verification_failed'
   | 'body_too_large'
   | 'invalid_request'
   | 'idempotency_conflict'
@@ -409,6 +410,15 @@ export function classifyAskFailure(input: {
     return Object.freeze({
       kind: 'authorization_revoked',
       text: 'Access to one or more sources or memory settings changed during this request. Reload your sources and ask again.',
+      retry: false,
+      clearTransientEvidence: true,
+    });
+  }
+
+  if (code === 'bot_verification_failed') {
+    return Object.freeze({
+      kind: 'bot_verification_failed',
+      text: 'Automated traffic check failed. Refresh the page and try again.',
       retry: false,
       clearTransientEvidence: true,
     });

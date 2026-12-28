@@ -8,6 +8,7 @@ import {
   type EmbeddingFallbackReason,
 } from '@/lib/ai/local-embeddings';
 import { verifySameOriginIfPresent } from '@/lib/ai/assistant-tools-http';
+import { verifyBotIdIfHosted } from '@/lib/security/botid-server';
 import {
   formatConversationalGreeting,
   matchConversationalGreeting,
@@ -143,6 +144,8 @@ export async function POST(request: Request) {
   if (!verifySameOriginIfPresent(request)) {
     return problem('csrf_origin_mismatch', 403, { 'X-Request-Id': requestId });
   }
+  const botDenied = await verifyBotIdIfHosted('assistant.ask', { correlationId: requestId });
+  if (botDenied) return botDenied;
   if (request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
     return problem('unsupported_media_type', 415);
   }
