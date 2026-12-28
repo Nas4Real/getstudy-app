@@ -152,6 +152,17 @@ export interface V83VerifiedStemDbPort {
     readonly financialState?: 'idle' | 'reserved' | 'settled' | 'uncertain_quarantined' | 'released';
     readonly reasonCode: string;
   }): Promise<{ readonly ok: boolean; readonly preservedState?: string; readonly error?: string }>;
+  invalidateAnswerRevision?(args: {
+    readonly runId: string;
+    readonly ownerId: string;
+    readonly revisionId: string;
+    readonly reasonCode?: string;
+  }): Promise<{ readonly invalidated: boolean; readonly idempotent?: boolean; readonly error?: string }>;
+  setManifestCropDigests?(args: {
+    readonly runId: string;
+    readonly ownerId: string;
+    readonly authorizedCropDigests: readonly string[];
+  }): Promise<{ readonly ok: boolean; readonly count?: number; readonly error?: string }>;
 }
 
 function sha256Hex(text: string): string {
@@ -400,6 +411,47 @@ export function createV83VerifiedStemDbPort(rpcClient: ServiceRoleRpcClient): V8
       return {
         ok: obj.ok === true,
         preservedState: typeof obj.preservedState === 'string' ? obj.preservedState : undefined,
+      };
+    },
+
+    async invalidateAnswerRevision(args) {
+      const { data, error } = await rpcClient.rpc('course_ai_v83_invalidate_answer_revision', {
+        p_run_id: args.runId,
+        p_owner_id: args.ownerId,
+        p_revision_id: args.revisionId,
+        p_reason_code: sanitizeOpaqueReasonCode(args.reasonCode, 'superseded_by_repair'),
+      });
+      if (error) return { invalidated: false, error: 'rpc_error' };
+      const obj = asObj(data);
+      if (!obj || typeof obj.error === 'string') {
+        return {
+          invalidated: false,
+          error: sanitizeOpaqueReasonCode(typeof obj?.error === 'string' ? obj.error : null, 'invalidate_revision_failed'),
+        };
+      }
+      return {
+        invalidated: obj.invalidated === true,
+        idempotent: obj.idempotent === true,
+      };
+    },
+
+    async setManifestCropDigests(args) {
+      const { data, error } = await rpcClient.rpc('course_ai_v83_set_manifest_crop_digests', {
+        p_run_id: args.runId,
+        p_owner_id: args.ownerId,
+        p_authorized_crop_digests: args.authorizedCropDigests,
+      });
+      if (error) return { ok: false, error: 'rpc_error' };
+      const obj = asObj(data);
+      if (!obj || typeof obj.error === 'string') {
+        return {
+          ok: false,
+          error: sanitizeOpaqueReasonCode(typeof obj?.error === 'string' ? obj.error : null, 'set_crop_digests_failed'),
+        };
+      }
+      return {
+        ok: obj.ok === true,
+        count: typeof obj.count === 'number' ? obj.count : 0,
       };
     },
   };

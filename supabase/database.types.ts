@@ -1586,6 +1586,15 @@ export type Database = {
         Args: { p_run_id: string }
         Returns: Json
       }
+      course_ai_v83_invalidate_answer_revision: {
+        Args: {
+          p_owner_id: string
+          p_reason_code?: string
+          p_revision_id: string
+          p_run_id: string
+        }
+        Returns: Json
+      }
       course_ai_v83_list_conversation_runs: {
         Args: { p_conversation_id: string; p_limit?: number }
         Returns: Json
@@ -1653,6 +1662,14 @@ export type Database = {
           p_run_id: string
           p_solver_endpoint_id: string
           p_solver_model_family: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_set_manifest_crop_digests: {
+        Args: {
+          p_authorized_crop_digests: Json
+          p_owner_id: string
+          p_run_id: string
         }
         Returns: Json
       }

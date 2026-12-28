@@ -81,8 +81,9 @@ export async function GET(request: Request) {
 
 /**
  * POST /api/assistant/v83-runs
- * Creates or idempotently recovers a durable V8.3 Verified STEM run (`maxRepairs = 0`)
+ * Creates or idempotently recovers a durable V8.3 Verified STEM run (`maxRepairs: 0 | 1`)
  * for multi-tab / cross-device recovery without duplicate paid dispatch.
+ * Visual crop digests are strictly server-derived (never trusted from client JSON).
  */
 export async function POST(request: Request) {
   if (!verifySameOriginIfPresent(request)) {
@@ -118,8 +119,23 @@ export async function POST(request: Request) {
   const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
   const question = typeof body.question === 'string' ? body.question.trim() : '';
   const rawSources = Array.isArray(body.sourceDocuments) ? body.sourceDocuments : [];
+  const rawMaxRepairs = body.maxRepairs;
+  const maxRepairs: 0 | 1 | null =
+    rawMaxRepairs === undefined
+      ? V83_BASIC_MAX_REPAIRS
+      : rawMaxRepairs === 0 || rawMaxRepairs === 1
+        ? rawMaxRepairs
+        : null;
 
-  if (!CONV_ID_RE.test(conversationId) || !IDEM_KEY_RE.test(idempotencyKey)) {
+  // Hard security invariant (PR B2b): never trust client-supplied authorizedCropDigests!
+  // Crop allowlists may only be derived server-side from verified sourceDocuments.
+  if (body.authorizedCropDigests !== undefined) {
+    if (!Array.isArray(body.authorizedCropDigests) || body.authorizedCropDigests.length > 0) {
+      return NextResponse.json({ error: 'client_crop_digests_forbidden' }, { status: 400, headers: NO_STORE_HEADERS });
+    }
+  }
+
+  if (!CONV_ID_RE.test(conversationId) || !IDEM_KEY_RE.test(idempotencyKey) || maxRepairs === null) {
     return NextResponse.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE_HEADERS });
   }
   if (question.length < 1 || question.length > 4000) {
@@ -156,7 +172,7 @@ export async function POST(request: Request) {
       conversationId,
       question,
       sourceDocuments,
-      maxRepairs: V83_BASIC_MAX_REPAIRS,
+      maxRepairs,
     }),
   );
 
@@ -179,7 +195,7 @@ export async function POST(request: Request) {
     p_policy_epoch: '0',
     p_permission_epoch: '0',
     p_lease_epoch: '0',
-    p_max_repairs: V83_BASIC_MAX_REPAIRS,
+    p_max_repairs: maxRepairs,
     p_deployment_epoch: deploymentEpoch,
     p_deadline_seconds: 180,
   });
