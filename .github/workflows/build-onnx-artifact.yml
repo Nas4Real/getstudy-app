@@ -59,7 +59,7 @@ jobs:
                 --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
               python -m pip install --no-cache-dir --only-binary=:all: \
                 -r /src/embeddings-onnx-requirements.txt \
-                transformers==4.51.3 onnx==1.17.0 huggingface-hub==0.30.2 safetensors==0.5.3
+                transformers==4.51.3 onnx==1.18.0 huggingface-hub==0.30.2 safetensors==0.5.3
               mkdir -p /work/bundle
               PYTHONPATH=/src python -B /src/onnx_parity_check.py download-pinned
               PYTHONPATH=/src python -B /src/export_e5_onnx.py --output-dir /work/bundle
