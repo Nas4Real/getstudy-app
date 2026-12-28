@@ -3,22 +3,54 @@ import { validateSpan, type CanonicalEvidenceSpan } from './packing.ts';
 import type {
   CalloutVariant,
   ClaimProvenance,
+  PlotAnnotation,
+  PlotAnnotationKind,
+  PlotCoordinateTuple,
+  PlotSeries,
+  PlotSeriesStyle,
+  PlotSeriesTone,
+  TableColumnAlign,
   ValidatedCalloutBlock,
   ValidatedFormulaBlock,
+  ValidatedPlotBlock,
   ValidatedStepsBlock,
+  ValidatedTableBlock,
   ValidatedTextBlock,
   ValidatedTutorBlock,
+  ValidatedVariationTableBlock,
+  VariationDerivativeMark,
+  VariationDerivativeSign,
+  VariationTableInterval,
+  VariationTablePoint,
+  VariationTrend,
+  VariationVerticalAlign,
   VerifiedCitation,
 } from './tutor-types.ts';
 
 export type {
   CalloutVariant,
   ClaimProvenance,
+  PlotAnnotation,
+  PlotAnnotationKind,
+  PlotCoordinateTuple,
+  PlotSeries,
+  PlotSeriesStyle,
+  PlotSeriesTone,
+  TableColumnAlign,
   ValidatedCalloutBlock,
   ValidatedFormulaBlock,
+  ValidatedPlotBlock,
   ValidatedStepsBlock,
+  ValidatedTableBlock,
   ValidatedTextBlock,
   ValidatedTutorBlock,
+  ValidatedVariationTableBlock,
+  VariationDerivativeMark,
+  VariationDerivativeSign,
+  VariationTableInterval,
+  VariationTablePoint,
+  VariationTrend,
+  VariationVerticalAlign,
   VerifiedCitation,
 };
 
@@ -42,6 +74,18 @@ export class TutorOutputError extends Error {
 
 const ALLOWED_PROVENANCE = new Set<string>(['source', 'general', 'derived', 'account_receipt']);
 const ALLOWED_CALLOUT_VARIANTS = new Set<string>(['tip', 'warning', 'note']);
+const ALLOWED_TABLE_ALIGN = new Set<string>(['left', 'center', 'right']);
+const ALLOWED_VARIATION_DERIVATIVE_MARKS = new Set<string>(['0', '||', 'undef', '']);
+const ALLOWED_VARIATION_DERIVATIVE_SIGNS = new Set<string>(['+', '-', '0', 'undef']);
+const ALLOWED_VARIATION_TRENDS = new Set<string>(['up', 'down', 'const', 'undef']);
+const ALLOWED_VARIATION_VALIGN = new Set<string>(['top', 'middle', 'bottom']);
+const ALLOWED_PLOT_TONES = new Set<string>(['primary', 'secondary', 'accent', 'muted']);
+const ALLOWED_PLOT_STYLES = new Set<string>(['solid', 'dashed']);
+const ALLOWED_PLOT_ANNOTATION_KINDS = new Set<string>([
+  'point',
+  'vertical_asymptote',
+  'horizontal_asymptote',
+]);
 
 export const TUTOR_OUTPUT_LIMITS = Object.freeze({
   maxBlocks: 24,
@@ -56,6 +100,18 @@ export const TUTOR_OUTPUT_LIMITS = Object.freeze({
   maxAbstainReasonChars: 400,
   maxBlockIdChars: 64,
   maxDerivedFromIds: 8,
+  maxTableColumns: 8,
+  maxTableRows: 24,
+  maxTableCellChars: 240,
+  minVariationPoints: 2,
+  maxVariationPoints: 9,
+  maxVariationVariableChars: 24,
+  maxVariationLabelChars: 48,
+  maxPlotSeries: 4,
+  maxPlotPointsPerSeries: 200,
+  maxPlotAnnotations: 8,
+  maxPlotLabelChars: 64,
+  maxPlotCoordAbs: 1_000_000_000,
 });
 
 const MAX_BLOCKS = TUTOR_OUTPUT_LIMITS.maxBlocks;
@@ -115,6 +171,320 @@ function isSafeBoundedText(value: unknown, maxLen: number): value is string {
   if (trimmed.length === 0 || value.length > maxLen) return false;
   if (hasUnsafeHtmlOrUri(value) || UNSAFE_KATEX_RE.test(value)) return false;
   return true;
+}
+
+function isSafeTableCell(value: unknown, maxLen: number): value is string {
+  if (typeof value !== 'string') return false;
+  if (value.includes('\0') || value.length > maxLen) return false;
+  if (value.trim().length === 0) return true;
+  if (hasUnsafeHtmlOrUri(value) || UNSAFE_KATEX_RE.test(value)) return false;
+  return true;
+}
+
+function isFiniteBoundedCoord(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    Math.abs(value) <= TUTOR_OUTPUT_LIMITS.maxPlotCoordAbs
+  );
+}
+
+function parsePlotDomain(raw: unknown): readonly [number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 2) return null;
+  const [min, max] = raw;
+  if (!isFiniteBoundedCoord(min) || !isFiniteBoundedCoord(max)) return null;
+  if (!(min < max)) return null;
+  return [min, max];
+}
+
+function validateTableBlock(
+  obj: Record<string, unknown>,
+  meta: { readonly id?: string; readonly derivedFrom?: readonly string[] },
+  provenance: Exclude<ClaimProvenance, 'account_receipt'>,
+  citations: readonly VerifiedCitation[],
+): ValidatedTableBlock | null {
+  if (obj.caption !== undefined && obj.caption !== null && !isSafeBoundedText(obj.caption, MAX_TITLE_CHARS)) {
+    return null;
+  }
+  if (
+    !Array.isArray(obj.headers) ||
+    obj.headers.length < 1 ||
+    obj.headers.length > TUTOR_OUTPUT_LIMITS.maxTableColumns
+  ) {
+    return null;
+  }
+  const headers: string[] = [];
+  for (const h of obj.headers) {
+    if (!isSafeBoundedText(h, TUTOR_OUTPUT_LIMITS.maxTableCellChars)) return null;
+    headers.push(h);
+  }
+  if (
+    !Array.isArray(obj.rows) ||
+    obj.rows.length < 1 ||
+    obj.rows.length > TUTOR_OUTPUT_LIMITS.maxTableRows
+  ) {
+    return null;
+  }
+  const rows: string[][] = [];
+  for (const rawRow of obj.rows) {
+    if (!Array.isArray(rawRow) || rawRow.length !== headers.length) return null;
+    const cleanRow: string[] = [];
+    for (const cell of rawRow) {
+      if (!isSafeTableCell(cell, TUTOR_OUTPUT_LIMITS.maxTableCellChars)) return null;
+      cleanRow.push(cell);
+    }
+    rows.push(cleanRow);
+  }
+  let align: TableColumnAlign[] | undefined;
+  if (obj.align !== undefined) {
+    if (!Array.isArray(obj.align) || obj.align.length !== headers.length) return null;
+    align = [];
+    for (const entry of obj.align) {
+      if (typeof entry !== 'string' || !ALLOWED_TABLE_ALIGN.has(entry)) return null;
+      align.push(entry as TableColumnAlign);
+    }
+  }
+  return {
+    ...meta,
+    type: 'table_block',
+    provenance,
+    ...(typeof obj.caption === 'string' ? { caption: obj.caption } : {}),
+    headers,
+    rows,
+    ...(align ? { align } : {}),
+    citations,
+  };
+}
+
+function validateVariationTableBlock(
+  obj: Record<string, unknown>,
+  meta: { readonly id?: string; readonly derivedFrom?: readonly string[] },
+  provenance: Exclude<ClaimProvenance, 'account_receipt'>,
+  citations: readonly VerifiedCitation[],
+): ValidatedVariationTableBlock | null {
+  if (obj.title !== undefined && obj.title !== null && !isSafeBoundedText(obj.title, MAX_TITLE_CHARS)) {
+    return null;
+  }
+  if (!isSafeBoundedText(obj.variable, TUTOR_OUTPUT_LIMITS.maxVariationVariableChars)) return null;
+  if (!isSafeBoundedText(obj.functionLabel, TUTOR_OUTPUT_LIMITS.maxVariationLabelChars)) return null;
+  if (
+    obj.derivativeLabel !== undefined &&
+    obj.derivativeLabel !== null &&
+    !isSafeBoundedText(obj.derivativeLabel, TUTOR_OUTPUT_LIMITS.maxVariationLabelChars)
+  ) {
+    return null;
+  }
+  if (
+    !Array.isArray(obj.points) ||
+    obj.points.length < TUTOR_OUTPUT_LIMITS.minVariationPoints ||
+    obj.points.length > TUTOR_OUTPUT_LIMITS.maxVariationPoints
+  ) {
+    return null;
+  }
+  if (!Array.isArray(obj.intervals) || obj.intervals.length !== obj.points.length - 1) {
+    return null;
+  }
+
+  const points: VariationTablePoint[] = [];
+  for (const rawPt of obj.points) {
+    if (!rawPt || typeof rawPt !== 'object' || Array.isArray(rawPt)) return null;
+    const pt = rawPt as Record<string, unknown>;
+    if (!isSafeBoundedText(pt.x, TUTOR_OUTPUT_LIMITS.maxVariationLabelChars)) return null;
+    if (
+      pt.derivativeMark !== undefined &&
+      (typeof pt.derivativeMark !== 'string' || !ALLOWED_VARIATION_DERIVATIVE_MARKS.has(pt.derivativeMark))
+    ) {
+      return null;
+    }
+    if (pt.discontinuous !== undefined && typeof pt.discontinuous !== 'boolean') return null;
+    const discontinuous = pt.discontinuous === true;
+    if (
+      pt.value !== undefined &&
+      !isSafeBoundedText(pt.value, TUTOR_OUTPUT_LIMITS.maxVariationLabelChars)
+    ) {
+      return null;
+    }
+    if (
+      pt.leftValue !== undefined &&
+      !isSafeBoundedText(pt.leftValue, TUTOR_OUTPUT_LIMITS.maxVariationLabelChars)
+    ) {
+      return null;
+    }
+    if (
+      pt.rightValue !== undefined &&
+      !isSafeBoundedText(pt.rightValue, TUTOR_OUTPUT_LIMITS.maxVariationLabelChars)
+    ) {
+      return null;
+    }
+    if (!discontinuous && (pt.leftValue !== undefined || pt.rightValue !== undefined)) {
+      return null;
+    }
+    if (discontinuous && pt.value !== undefined) {
+      return null;
+    }
+    if (
+      pt.verticalAlign !== undefined &&
+      (typeof pt.verticalAlign !== 'string' || !ALLOWED_VARIATION_VALIGN.has(pt.verticalAlign))
+    ) {
+      return null;
+    }
+    points.push({
+      x: pt.x,
+      ...(typeof pt.derivativeMark === 'string'
+        ? { derivativeMark: pt.derivativeMark as VariationDerivativeMark }
+        : {}),
+      ...(discontinuous ? { discontinuous: true } : {}),
+      ...(typeof pt.value === 'string' ? { value: pt.value } : {}),
+      ...(typeof pt.leftValue === 'string' ? { leftValue: pt.leftValue } : {}),
+      ...(typeof pt.rightValue === 'string' ? { rightValue: pt.rightValue } : {}),
+      ...(typeof pt.verticalAlign === 'string'
+        ? { verticalAlign: pt.verticalAlign as VariationVerticalAlign }
+        : {}),
+    });
+  }
+
+  const intervals: VariationTableInterval[] = [];
+  for (const rawIv of obj.intervals) {
+    if (!rawIv || typeof rawIv !== 'object' || Array.isArray(rawIv)) return null;
+    const iv = rawIv as Record<string, unknown>;
+    if (typeof iv.trend !== 'string' || !ALLOWED_VARIATION_TRENDS.has(iv.trend)) return null;
+    if (
+      iv.derivativeSign !== undefined &&
+      (typeof iv.derivativeSign !== 'string' || !ALLOWED_VARIATION_DERIVATIVE_SIGNS.has(iv.derivativeSign))
+    ) {
+      return null;
+    }
+    intervals.push({
+      ...(typeof iv.derivativeSign === 'string'
+        ? { derivativeSign: iv.derivativeSign as VariationDerivativeSign }
+        : {}),
+      trend: iv.trend as VariationTrend,
+    });
+  }
+
+  return {
+    ...meta,
+    type: 'variation_table_block',
+    provenance,
+    ...(typeof obj.title === 'string' ? { title: obj.title } : {}),
+    variable: obj.variable,
+    functionLabel: obj.functionLabel,
+    ...(typeof obj.derivativeLabel === 'string' ? { derivativeLabel: obj.derivativeLabel } : {}),
+    points,
+    intervals,
+    citations,
+  };
+}
+
+function validatePlotBlock(
+  obj: Record<string, unknown>,
+  meta: { readonly id?: string; readonly derivedFrom?: readonly string[] },
+  provenance: Exclude<ClaimProvenance, 'account_receipt'>,
+  citations: readonly VerifiedCitation[],
+): ValidatedPlotBlock | null {
+  if (obj.title !== undefined && obj.title !== null && !isSafeBoundedText(obj.title, MAX_TITLE_CHARS)) {
+    return null;
+  }
+  if (!isSafeBoundedText(obj.xLabel, TUTOR_OUTPUT_LIMITS.maxPlotLabelChars)) return null;
+  if (!isSafeBoundedText(obj.yLabel, TUTOR_OUTPUT_LIMITS.maxPlotLabelChars)) return null;
+
+  const xDomain = parsePlotDomain(obj.xDomain);
+  const yDomain = parsePlotDomain(obj.yDomain);
+  if (!xDomain || !yDomain) return null;
+
+  if (
+    !Array.isArray(obj.series) ||
+    obj.series.length < 1 ||
+    obj.series.length > TUTOR_OUTPUT_LIMITS.maxPlotSeries
+  ) {
+    return null;
+  }
+
+  const series: PlotSeries[] = [];
+  for (const rawSeries of obj.series) {
+    if (!rawSeries || typeof rawSeries !== 'object' || Array.isArray(rawSeries)) return null;
+    const s = rawSeries as Record<string, unknown>;
+    if (!isSafeBoundedText(s.label, TUTOR_OUTPUT_LIMITS.maxPlotLabelChars)) return null;
+    if (s.tone !== undefined && (typeof s.tone !== 'string' || !ALLOWED_PLOT_TONES.has(s.tone))) {
+      return null;
+    }
+    if (s.style !== undefined && (typeof s.style !== 'string' || !ALLOWED_PLOT_STYLES.has(s.style))) {
+      return null;
+    }
+    if (
+      !Array.isArray(s.points) ||
+      s.points.length < 2 ||
+      s.points.length > TUTOR_OUTPUT_LIMITS.maxPlotPointsPerSeries
+    ) {
+      return null;
+    }
+    const cleanPoints: (PlotCoordinateTuple | null)[] = [];
+    let finitePointCount = 0;
+    let currentRun = 0;
+    let maxRun = 0;
+    for (const rawPt of s.points) {
+      if (rawPt === null) {
+        cleanPoints.push(null);
+        currentRun = 0;
+        continue;
+      }
+      if (!Array.isArray(rawPt) || rawPt.length !== 2) return null;
+      const [px, py] = rawPt;
+      if (!isFiniteBoundedCoord(px) || !isFiniteBoundedCoord(py)) return null;
+      cleanPoints.push([px, py]);
+      finitePointCount += 1;
+      currentRun += 1;
+      if (currentRun > maxRun) maxRun = currentRun;
+    }
+    if (finitePointCount < 2 || maxRun < 2) return null;
+    series.push({
+      label: s.label,
+      ...(typeof s.tone === 'string' ? { tone: s.tone as PlotSeriesTone } : {}),
+      ...(typeof s.style === 'string' ? { style: s.style as PlotSeriesStyle } : {}),
+      points: cleanPoints,
+    });
+  }
+
+  let annotations: PlotAnnotation[] | undefined;
+  if (obj.annotations !== undefined) {
+    if (
+      !Array.isArray(obj.annotations) ||
+      obj.annotations.length > TUTOR_OUTPUT_LIMITS.maxPlotAnnotations
+    ) {
+      return null;
+    }
+    annotations = [];
+    for (const rawAnn of obj.annotations) {
+      if (!rawAnn || typeof rawAnn !== 'object' || Array.isArray(rawAnn)) return null;
+      const ann = rawAnn as Record<string, unknown>;
+      if (typeof ann.kind !== 'string' || !ALLOWED_PLOT_ANNOTATION_KINDS.has(ann.kind)) return null;
+      if (!isSafeBoundedText(ann.label, TUTOR_OUTPUT_LIMITS.maxPlotLabelChars)) return null;
+      if (ann.kind === 'point') {
+        if (!isFiniteBoundedCoord(ann.x) || !isFiniteBoundedCoord(ann.y)) return null;
+        annotations.push({ kind: 'point', x: ann.x, y: ann.y, label: ann.label });
+      } else if (ann.kind === 'vertical_asymptote') {
+        if (!isFiniteBoundedCoord(ann.x) || ann.y !== undefined) return null;
+        annotations.push({ kind: 'vertical_asymptote', x: ann.x, label: ann.label });
+      } else {
+        if (!isFiniteBoundedCoord(ann.y) || ann.x !== undefined) return null;
+        annotations.push({ kind: 'horizontal_asymptote', y: ann.y, label: ann.label });
+      }
+    }
+  }
+
+  return {
+    ...meta,
+    type: 'plot_block',
+    provenance,
+    ...(typeof obj.title === 'string' ? { title: obj.title } : {}),
+    xLabel: obj.xLabel,
+    yLabel: obj.yLabel,
+    xDomain,
+    yDomain,
+    series,
+    ...(annotations && annotations.length > 0 ? { annotations } : {}),
+    citations,
+  };
 }
 
 function isSafeLatex(value: unknown): value is string {
@@ -363,6 +733,27 @@ function validateBlock(
         citations,
       };
     }
+    case 'table_block':
+      return validateTableBlock(
+        obj,
+        meta,
+        provenance as Exclude<ClaimProvenance, 'account_receipt'>,
+        citations,
+      );
+    case 'variation_table_block':
+      return validateVariationTableBlock(
+        obj,
+        meta,
+        provenance as Exclude<ClaimProvenance, 'account_receipt'>,
+        citations,
+      );
+    case 'plot_block':
+      return validatePlotBlock(
+        obj,
+        meta,
+        provenance as Exclude<ClaimProvenance, 'account_receipt'>,
+        citations,
+      );
     default:
       return null;
   }

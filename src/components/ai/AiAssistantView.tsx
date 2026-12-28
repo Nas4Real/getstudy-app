@@ -21,6 +21,7 @@ import {
 import {
   deriveV83VerificationLabelFromSummary,
   formatScopedVerificationLabel,
+  formatTutorBlockPlainText,
   getV83VerificationBadgeInfo,
 } from '@/lib/ai/tutor-types';
 import {
@@ -64,6 +65,11 @@ import { ask, openCitation } from './ask';
 import { InlineProposalGroup, type ProposalOutcome } from './InlineProposalGroup';
 import { InlinePracticeDrill } from './InlinePracticeDrill';
 import { ProactiveOfferCard } from './ProactiveOfferCard';
+import {
+  StemPlotBlock,
+  StemTableBlock,
+  StemVariationTableBlock,
+} from './StemVisualBlocks';
 import {
   formatDueDateShort,
   formatProposalConfirmError,
@@ -525,7 +531,8 @@ export function AiAssistantView() {
               if (block.type === 'text_block') return block.text;
               if (block.type === 'formula_block') return block.units ? `${block.latex} (${block.units})` : block.latex;
               if (block.type === 'steps_block') return block.steps.map((s, i) => `${i + 1}. ${s}`).join('\n');
-              return `${block.title}: ${block.text}`;
+              if (block.type === 'callout_block') return `${block.title}: ${block.text}`;
+              return formatTutorBlockPlainText(block);
             })
           : msg.generation.abstentionReason
             ? [msg.generation.abstentionReason]
@@ -837,15 +844,7 @@ export function AiAssistantView() {
       const summaryExcerpt =
         msg.generation?.mode === 'generated' && msg.generation.blocks.length > 0
           ? msg.generation.blocks
-              .map((b) =>
-                b.type === 'text_block'
-                  ? b.text
-                  : b.type === 'formula_block'
-                    ? b.latex
-                    : b.type === 'steps_block'
-                      ? b.steps.join(' ')
-                      : b.text,
-              )
+              .map((b) => formatTutorBlockPlainText(b))
               .join(' ')
               .slice(0, 500)
           : (msg.citations?.[0]?.excerpt ?? msg.text).slice(0, 500);
@@ -1520,6 +1519,15 @@ export function AiAssistantView() {
                                         ))}
                                       </ol>
                                     );
+                                  }
+                                  if (block.type === 'table_block') {
+                                    return <StemTableBlock key={idx} block={block} />;
+                                  }
+                                  if (block.type === 'variation_table_block') {
+                                    return <StemVariationTableBlock key={idx} block={block} />;
+                                  }
+                                  if (block.type === 'plot_block') {
+                                    return <StemPlotBlock key={idx} block={block} />;
                                   }
                                   return (
                                     <div
