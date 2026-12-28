@@ -1498,12 +1498,20 @@ export type Database = {
         Args: { p_cleanup: boolean; p_document: string }
         Returns: Json
       }
+      course_ai_v83_bind_run_workflow: {
+        Args: { p_run_id: string; p_workflow_run_id: string }
+        Returns: Json
+      }
       course_ai_v83_bind_workflow_run_id: {
         Args: {
           p_run_id: string
           p_worker_claim_token: string
           p_workflow_run_id: string
         }
+        Returns: Json
+      }
+      course_ai_v83_cancel_student_run: {
+        Args: { p_reason?: string; p_run_id: string }
         Returns: Json
       }
       course_ai_v83_cancel_workflow_run: {
@@ -1539,6 +1547,30 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_v83_create_or_recover_run: {
+        Args: {
+          p_assumption_revision: string
+          p_conversation_id: string
+          p_deadline_seconds?: number
+          p_deployment_epoch?: number
+          p_environment: string
+          p_evidence_excerpts: Json
+          p_idempotency_key: string
+          p_lease_epoch: string
+          p_max_repairs?: number
+          p_memory_epoch: string
+          p_owner_id: string
+          p_payload_sha256: string
+          p_permission_epoch: string
+          p_policy_epoch: string
+          p_question_digest: string
+          p_question_text: string
+          p_representation_digest: string
+          p_required_obligations: Json
+          p_source_documents: Json
+        }
+        Returns: Json
+      }
       course_ai_v83_enqueue_workflow_outbox: {
         Args: {
           p_deadline_seconds?: number
@@ -1547,6 +1579,50 @@ export type Database = {
           p_idempotency_key: string
           p_owner_id: string
           p_payload_sha256: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_get_run: {
+        Args: { p_run_id: string }
+        Returns: Json
+      }
+      course_ai_v83_list_conversation_runs: {
+        Args: { p_conversation_id: string; p_limit?: number }
+        Returns: Json
+      }
+      course_ai_v83_load_run_for_worker: {
+        Args: { p_deployment_epoch?: number; p_run_id: string }
+        Returns: Json
+      }
+      course_ai_v83_mark_run_terminal: {
+        Args: {
+          p_financial_state?: string
+          p_owner_id: string
+          p_reason_code?: string
+          p_run_id: string
+          p_student_visible_state: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_publish_run: {
+        Args: {
+          p_deployment_epoch?: number
+          p_financial_state?: string
+          p_owner_id: string
+          p_revision_id: string
+          p_run_id: string
+          p_verification_label: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_record_check_receipts: {
+        Args: {
+          p_financial_state?: string
+          p_owner_id: string
+          p_receipts_json: Json
+          p_revision_id: string
+          p_run_id: string
+          p_stage_name: string
         }
         Returns: Json
       }
@@ -1563,6 +1639,20 @@ export type Database = {
           p_repair_gen: number
           p_run_id: string
           p_stage_name: string
+        }
+        Returns: Json
+      }
+      course_ai_v83_save_answer_revision: {
+        Args: {
+          p_answer_digest: string
+          p_block_digests_json: Json
+          p_blocks_json: Json
+          p_financial_state?: string
+          p_owner_id: string
+          p_revision_number: number
+          p_run_id: string
+          p_solver_endpoint_id: string
+          p_solver_model_family: string
         }
         Returns: Json
       }

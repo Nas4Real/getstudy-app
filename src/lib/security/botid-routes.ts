@@ -12,6 +12,7 @@ export interface BotIdProtectedRoute {
  */
 export const BOTID_PROTECTED_ROUTES: readonly BotIdProtectedRoute[] = [
   { path: '/api/assistant/ask', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
+  { path: '/api/assistant/v83-runs', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
   { path: '/api/assistant/proactive/accept', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
   { path: '/api/assistant/proposals/*/confirm', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
   { path: '/api/assistant/preferences', method: 'POST', advancedOptions: { checkLevel: 'basic' } },

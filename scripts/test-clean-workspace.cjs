@@ -53,7 +53,8 @@ async function workspace(t, allowSearch = false, allowTools = false) {
         (url.pathname === '/api/assistant/ask' &&
           request.method() === 'POST' &&
           (typeof request.postDataJSON().generate === 'boolean' || request.postDataJSON().mode === 'auto')) ||
-        (url.pathname === '/api/assistant/proposals' && request.method() === 'GET')
+        (url.pathname === '/api/assistant/proposals' && request.method() === 'GET') ||
+        (url.pathname === '/api/assistant/v83-runs' && request.method() === 'GET')
       );
     const isAllowedTools =
       allowTools && url.origin === app && (
@@ -61,6 +62,7 @@ async function workspace(t, allowSearch = false, allowTools = false) {
         url.pathname === '/api/assistant/memory' ||
         url.pathname === '/api/assistant/proactive/preferences' ||
         url.pathname === '/api/assistant/proposals' ||
+        (url.pathname === '/api/assistant/v83-runs' && request.method() === 'GET') ||
         /^\/api\/assistant\/proposals\/[0-9a-f-]+\/(?:confirm|cancel)$/i.test(url.pathname)
       );
     if (url.pathname.startsWith('/api/assistant') && !isAllowedSearch && !isAllowedTools) {

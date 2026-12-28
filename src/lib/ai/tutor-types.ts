@@ -83,11 +83,76 @@ export type VerificationBadgeScope =
   | 'v1_arithmetic_only'
   | 'v2_independently_checked';
 
+export type V83VerificationLabel =
+  | 'independently_checked'
+  | 'partially_checked'
+  | 'course_grounded_answer'
+  | 'verification_inconclusive';
+
+export interface V83VerificationBadgeInfo {
+  readonly labelKey: V83VerificationLabel;
+  readonly label: string;
+  readonly disclaimer: string;
+  readonly tone: 'emerald' | 'sky' | 'zinc' | 'amber';
+}
+
 export interface ScopedVerificationSummary {
   readonly passed: boolean;
   readonly scope?: VerificationBadgeScope;
+  readonly v83Label?: V83VerificationLabel;
   readonly verifiedFormulaCount: number;
   readonly verifiedStepCount: number;
+}
+
+const V83_BADGE_INFO: Readonly<Record<V83VerificationLabel, V83VerificationBadgeInfo>> = {
+  independently_checked: {
+    labelKey: 'independently_checked',
+    label: 'Independently checked',
+    disclaimer: 'Specified checks and independent critic completed. Not a guarantee of correctness.',
+    tone: 'emerald',
+  },
+  partially_checked: {
+    labelKey: 'partially_checked',
+    label: 'Partially checked',
+    disclaimer: 'Bounded automated checks ran on parts of this solution, but independent verification did not complete.',
+    tone: 'sky',
+  },
+  course_grounded_answer: {
+    labelKey: 'course_grounded_answer',
+    label: 'Course-grounded answer',
+    disclaimer: 'Grounded in your verified course excerpts with no automated STEM check.',
+    tone: 'zinc',
+  },
+  verification_inconclusive: {
+    labelKey: 'verification_inconclusive',
+    label: 'Verification inconclusive',
+    disclaimer: 'Automated verification could not confirm this answer. Review carefully against your course notes.',
+    tone: 'amber',
+  },
+};
+
+export function getV83VerificationBadgeInfo(label: V83VerificationLabel): V83VerificationBadgeInfo {
+  return V83_BADGE_INFO[label] ?? V83_BADGE_INFO.verification_inconclusive;
+}
+
+export function deriveV83VerificationLabelFromSummary(
+  verification: ScopedVerificationSummary,
+): V83VerificationLabel {
+  if (verification.v83Label && verification.v83Label in V83_BADGE_INFO) {
+    return verification.v83Label;
+  }
+  const formulas = Math.max(0, Math.trunc(verification.verifiedFormulaCount || 0));
+  const steps = Math.max(0, Math.trunc(verification.verifiedStepCount || 0));
+  if (verification.scope === 'v2_independently_checked' && verification.passed) {
+    return 'independently_checked';
+  }
+  if (!verification.passed) {
+    return 'verification_inconclusive';
+  }
+  if (formulas + steps > 0 || verification.scope === 'v1_arithmetic_only') {
+    return 'partially_checked';
+  }
+  return 'course_grounded_answer';
 }
 
 export function formatScopedVerificationLabel(verification: ScopedVerificationSummary): string {

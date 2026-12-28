@@ -21,6 +21,7 @@ const PRUNE_TARGETS = [
   'staged_pdf_batches',
   'ai_action_proposals',
   'proactive_coach_offers',
+  'v83_runs',
 ] as const;
 
 type PruneTarget = (typeof PRUNE_TARGETS)[number];
@@ -93,6 +94,7 @@ export async function GET(request: Request) {
       staged_pdf_batches: 0,
       ai_action_proposals: 0,
       proactive_coach_offers: 0,
+      v83_runs: 0,
     };
     const busyTables: PruneTarget[] = [];
     const remainingWork = new Set<PruneTarget>(PRUNE_TARGETS);
@@ -196,6 +198,7 @@ export async function GET(request: Request) {
         prunedStagedBatches: deletedByTable.staged_pdf_batches,
         expiredProposals: deletedByTable.ai_action_proposals,
         prunedProactiveOffers: deletedByTable.proactive_coach_offers,
+        prunedV83Runs: deletedByTable.v83_runs,
         totalDeleted,
       },
       { status: 200, headers: NO_STORE_HEADERS },
