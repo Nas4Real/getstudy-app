@@ -286,5 +286,29 @@ test('signed-in onboarding saves a real private PDF to Documents and transitions
   await page.getByRole('button', { name: 'Skip', exact: true }).click();
   await page.waitForURL(app + '/dashboard');
 
+  // Signed-in user visiting landing page sees Variant A profile circle instead of Log In / Sign Up
+  await page.goto(app + '/');
+  const accountBtn = page.getByRole('button', { name: 'Open account menu', exact: true });
+  await expect(accountBtn).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Log In', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sign Up', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Open Dashboard', exact: true })).toBeVisible();
+
+  await accountBtn.click();
+  const accountMenu = page.getByRole('menu', { name: 'Account menu' });
+  await expect(accountMenu).toBeVisible();
+  await expect(accountMenu.getByRole('menuitem', { name: 'Open Dashboard' })).toBeVisible();
+  await expect(accountMenu.getByRole('menuitem', { name: 'Profile & Settings' })).toBeVisible();
+  await accountMenu.getByRole('menuitem', { name: 'Sign Out' }).click();
+
+  await expect(page.getByRole('button', { name: 'Log In', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open account menu', exact: true })).toHaveCount(0);
+
+  // Confirm server session cookie is genuinely cleared after full reload
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Log In', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Start Free', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open account menu', exact: true })).toHaveCount(0);
+
   assert.deepEqual(errors, []);
 });

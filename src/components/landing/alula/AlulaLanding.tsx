@@ -5,6 +5,7 @@ import { AlulaNavbar } from './AlulaNavbar';
 import { AlulaHero } from './AlulaHero';
 import { AlulaFeatures } from './AlulaFeatures';
 import { AlulaFooter } from './AlulaFooter';
+import type { LandingSignedInUser } from '../HomeClient';
 
 // Below-the-fold & modal chunks: deferred so Hero LCP paints without waiting on Framer Motion
 const AlulaCopilot = lazy(() => import('./AlulaCopilot'));
@@ -71,11 +72,24 @@ const DeferredSection: React.FC<DeferredSectionProps> = ({
 };
 
 interface AlulaLandingProps {
+  user?: LandingSignedInUser | null;
+  signingOut?: boolean;
+  signOutError?: string;
   onNavigateApp?: () => void;
+  onNavigateSettings?: () => void;
   onStartOnboarding?: (userName?: string) => void;
+  onSignOut?: () => boolean | void | Promise<boolean | void>;
 }
 
-export const AlulaLanding: React.FC<AlulaLandingProps> = ({ onNavigateApp, onStartOnboarding }) => {
+export const AlulaLanding: React.FC<AlulaLandingProps> = ({
+  user = null,
+  signingOut = false,
+  signOutError = '',
+  onNavigateApp,
+  onNavigateSettings,
+  onStartOnboarding,
+  onSignOut,
+}) => {
   const lenisRef = useRef<Lenis | null>(null);
 
   useEffect(() => {
@@ -134,27 +148,36 @@ export const AlulaLanding: React.FC<AlulaLandingProps> = ({ onNavigateApp, onSta
       if (!active) return;
       const params = new URLSearchParams(window.location.search);
       const mode = params.get('auth');
-      if (mode === 'login' || mode === 'signin') setAuthModal({ isOpen: true, mode: 'signin' });
-      if (mode === 'register' || mode === 'signup') setAuthModal({ isOpen: true, mode: 'signup' });
+      if (!user) {
+        if (mode === 'login' || mode === 'signin') setAuthModal({ isOpen: true, mode: 'signin' });
+        if (mode === 'register' || mode === 'signup') setAuthModal({ isOpen: true, mode: 'signup' });
+      }
       handleNavigateSection(params.has('workflow') ? 'workflow' : window.location.hash.slice(1));
     });
     return () => {
       active = false;
     };
-  }, [handleNavigateSection]);
+  }, [handleNavigateSection, user]);
 
   const handlePreloadAuth = useCallback(() => {
-    void import('./AlulaAuthModal');
-  }, []);
+    if (!user) void import('./AlulaAuthModal');
+  }, [user]);
 
-  const handleOpenAuth = useCallback((mode: 'signin' | 'signup') => {
-    setAuthModal({ isOpen: true, mode });
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.set('auth', mode === 'signin' ? 'login' : 'signup');
-      window.history.replaceState(window.history.state, '', url.toString());
-    }
-  }, []);
+  const handleOpenAuth = useCallback(
+    (mode: 'signin' | 'signup') => {
+      if (user) {
+        onNavigateApp?.();
+        return;
+      }
+      setAuthModal({ isOpen: true, mode });
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.set('auth', mode === 'signin' ? 'login' : 'signup');
+        window.history.replaceState(window.history.state, '', url.toString());
+      }
+    },
+    [onNavigateApp, user],
+  );
 
   const handleCloseAuth = useCallback(() => {
     setAuthModal((prev) => ({ ...prev, isOpen: false }));
@@ -198,7 +221,12 @@ export const AlulaLanding: React.FC<AlulaLandingProps> = ({ onNavigateApp, onSta
 
       {/* 1. Substantive & Clear Navbar */}
       <AlulaNavbar
+        user={user}
+        signingOut={signingOut}
+        signOutError={signOutError}
         onNavigateApp={onNavigateApp}
+        onNavigateSettings={onNavigateSettings}
+        onSignOut={onSignOut}
         onOpenAuth={handleOpenAuth}
         onPreloadAuth={handlePreloadAuth}
         onNavigateSection={handleNavigateSection}
@@ -207,6 +235,7 @@ export const AlulaLanding: React.FC<AlulaLandingProps> = ({ onNavigateApp, onSta
       <main id="main-content" tabIndex={-1} className="outline-none">
         {/* 2. Spacious Editorial Hero (Zero Framer Motion, Instant LCP) */}
         <AlulaHero
+          isSignedIn={Boolean(user)}
           onNavigateApp={onNavigateApp}
           onOpenAuth={handleOpenAuth}
           onPreloadAuth={handlePreloadAuth}
