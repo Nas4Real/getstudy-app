@@ -12,7 +12,11 @@ import { validateOpenRouterOrigin } from '../gateway/protocol.ts';
 import type { DispatchTutorResult } from '../gateway/types.ts';
 import type { CanonicalEvidenceSpan } from '../packing.ts';
 import { validateStudioConfig, type StudioConfigPayload } from '../studio.ts';
-import type { ActiveRoutingState } from '../runtime-ledger.ts';
+import {
+  defaultReleasePostureForEnvironment,
+  type ActiveRoutingState,
+  type AiReleasePosture,
+} from '../runtime-ledger.ts';
 import {
   DEFAULT_MAX_OUTPUT_TOKENS,
   FORBIDDEN_MODEL_SLUG_RE,
@@ -199,6 +203,14 @@ export function evaluatePrimaryRouteEligibility(
   const publishedConfig = input.publishedConfig;
 
   if (!state) return { allowed: false, reason: 'routing_state_unavailable', route: mvpRoute };
+  const effectivePosture: AiReleasePosture =
+    state.releasePosture ?? defaultReleasePostureForEnvironment(state.environment);
+  if (effectivePosture === 'NO_GO') {
+    return { allowed: false, reason: 'release_posture_no_go', route: mvpRoute };
+  }
+  if (effectivePosture === 'CANARY' && state.canaryEligible !== true) {
+    return { allowed: false, reason: 'canary_account_not_eligible', route: mvpRoute };
+  }
   if (state.emergencyControls.globalAiDisabled) {
     return { allowed: false, reason: 'global_ai_disabled', route: mvpRoute };
   }

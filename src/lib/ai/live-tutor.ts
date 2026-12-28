@@ -3,7 +3,11 @@ import { getServiceRoleSupabase } from '../supabase/service.ts';
 import { executeRoutedTutorTurn } from './model-router.ts';
 import {
   createCourseAiLedgerPort,
+  defaultReleasePostureForEnvironment,
+  intersectReleasePosture,
   loadActiveRoutingState,
+  resolveDeploymentReleasePosture,
+  type AiReleasePosture,
   type ServiceRoleRpcClient,
 } from './runtime-ledger.ts';
 import type { CanonicalEvidenceSpan } from './packing.ts';
@@ -28,6 +32,8 @@ export function sanitizePublicFallbackReason(rawReason: string): PublicFallbackR
   if (
     rawReason === 'external_inference_disabled' ||
     rawReason === 'global_ai_disabled' ||
+    rawReason === 'release_posture_no_go' ||
+    rawReason === 'canary_account_not_eligible' ||
     rawReason === 'local_retrieval_only' ||
     rawReason === 'missing_openrouter_api_key' ||
     rawReason === 'missing_service_role_key' ||
@@ -61,6 +67,7 @@ export interface LiveTutorRuntimeConfig {
   readonly openRouterOrigin: string;
   readonly allowLoopbackMock?: boolean;
   readonly environment: 'local' | 'staging' | 'production' | null;
+  readonly releasePosture?: AiReleasePosture;
 }
 
 export interface CanonicalEvidenceBuildResult {
@@ -257,6 +264,7 @@ const PUBLIC_RUNTIME_RPC_MAP: Readonly<Record<string, string>> = Object.freeze({
   reserve_attempt: 'course_ai_reserve_attempt',
   claim_dispatch: 'course_ai_claim_dispatch',
   settle_attempt: 'course_ai_settle_attempt',
+  settle_attempt_v2: 'course_ai_settle_attempt_v2',
 });
 
 /**
@@ -304,6 +312,8 @@ export function resolveLiveTutorRuntimeConfig(
     environment = 'local';
   }
 
+  const releasePosture = resolveDeploymentReleasePosture(env, environment);
+
   return {
     supabaseUrl,
     serviceRoleKey,
@@ -311,6 +321,7 @@ export function resolveLiveTutorRuntimeConfig(
     openRouterOrigin: 'https://openrouter.ai',
     allowLoopbackMock: false,
     environment,
+    releasePosture,
   };
 }
 
@@ -473,33 +484,26 @@ export async function runLiveRoutedTutorForAsk(input: {
   }
   const timeoutMs = Math.min(settleReserveMs > 0 ? 11_500 : 14_000, providerBudgetMs);
 
-  // Fence 1 (pre-disclosure): verify complete immutable input manifest before any external provider disclosure or spend (C07, C44).
-  if (input.authorizeInputManifest) {
-    let fence1: InputManifestAuthDecision;
-    try {
-      fence1 = await input.authorizeInputManifest('pre_disclosure');
-    } catch {
-      fence1 = { authorized: false, reason: 'fence_unavailable' };
-    }
-    if (!fence1.authorized) {
-      return {
-        mode: 'fallback_excerpts_only',
-        reason: 'no_evidence',
-        authorizationRevoked: true,
-        authorizationRevokedReason: fence1.reason ?? 'evidence_revoked',
-      };
-    }
-  }
-
   const effectivePreferences: TutorPreferences =
     input.preferences.language === 'auto'
       ? { ...input.preferences, language: detectPromptLanguage(input.question) }
       : input.preferences;
 
+  // Enforce Hard Invariant: effective release posture is ALWAYS the intersection of
+  // deployment posture (GETSTUDY_AI_RELEASE_POSTURE) and live DB release_posture (NO_GO < CANARY < GO).
+  const deploymentPosture = cfg.releasePosture ?? defaultReleasePostureForEnvironment(cfg.environment);
+  const dbPosture = routingState.releasePosture ?? defaultReleasePostureForEnvironment(routingState.environment);
+  const effectiveRoutingState = {
+    ...routingState,
+    releasePosture: intersectReleasePosture(deploymentPosture, dbPosture),
+  };
+
+  // Fence 1 (pre-disclosure) is forwarded directly into executeRoutedTutorTurn so BOTH primary
+  // AND backup dispatches enforce a fresh live manifest check immediately prior to provider egress.
   const routed = await executeRoutedTutorTurn({
     question: input.question,
     route: 'standard',
-    routingState,
+    routingState: effectiveRoutingState,
     openRouterOrigin: cfg.openRouterOrigin,
     openRouterApiKey: cfg.openRouterApiKey,
     allowLoopbackMock: cfg.allowLoopbackMock === true,
@@ -519,10 +523,14 @@ export async function runLiveRoutedTutorForAsk(input: {
     maxOutputTokens: 1150,
     timeoutMs,
     elapsedSecondsBeforeGeneration: elapsedSec,
+    authorizePreDisclosure: input.authorizeInputManifest
+      ? async () => input.authorizeInputManifest!('pre_disclosure')
+      : undefined,
     signal: input.signal,
     now: nowFn,
   });
 
+  // Emit telemetry before checking authorizationRevoked so any settled primary attempt is recorded.
   if (input.onServerTelemetry) {
     let reserveMs = 0;
     let claimMs = 0;
@@ -566,6 +574,15 @@ export async function runLiveRoutedTutorForAsk(input: {
     } catch {
       // Telemetry callbacks must never alter generation behavior.
     }
+  }
+
+  if (routed.mode === 'fallback_excerpts_only' && routed.authorizationRevoked) {
+    return {
+      mode: 'fallback_excerpts_only',
+      reason: 'no_evidence',
+      authorizationRevoked: true,
+      authorizationRevokedReason: routed.authorizationRevokedReason ?? 'evidence_revoked',
+    };
   }
 
   // Fence 2 (pre-release linearization boundary): recheck the complete immutable input manifest

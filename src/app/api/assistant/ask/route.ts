@@ -909,13 +909,14 @@ export async function POST(request: Request) {
                 elapsedSecondsBeforeGeneration,
                 reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,
                 authorizeInputManifest: async (phase) => {
-                  if (phase === 'pre_disclosure') return { authorized: true };
                   const decision = await verifyCompleteInputManifest(
                     manifestCitations,
                     manifestPrivacyEpoch,
                     manifestRequireMemory,
                   );
-                  ssePreReleaseChecked = true;
+                  if (phase === 'pre_release') {
+                    ssePreReleaseChecked = true;
+                  }
                   return decision;
                 },
                 signal,

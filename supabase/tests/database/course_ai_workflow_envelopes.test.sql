@@ -69,8 +69,8 @@ insert into course_ai.endpoint_approvals (
 -- Budget policy: global = 15000 micro-USD, student_pool = 12000, default_account = 10000
 insert into course_ai.budget_policies (
   period_key, global_cap_micro_usd, student_pool_micro_usd, shared_pool_micro_usd,
-  default_account_cap_micro_usd, active, approved_by
-) values ((select p_now from _wf_ctx), 15000, 12000, 3000, 10000, true, 'owner-test');
+  default_account_cap_micro_usd, active, approved_by, runtime_environment
+) values ((select p_now from _wf_ctx), 15000, 12000, 3000, 10000, true, 'owner-test', 'local');
 
 -- 1. Unapproved private_data_approved=false endpoint is rejected before reservation
 select is(

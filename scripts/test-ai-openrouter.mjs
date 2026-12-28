@@ -114,6 +114,7 @@ test('buildOpenRouterTutorRequest enforces ZDR, no-collection, no-fallbacks, blo
   assert.equal(built.body.max_tokens, 600);
   assert.deepEqual(built.body.provider, {
     order: ['approved-eu-host'],
+    only: ['approved-eu-host'],
     allow_fallbacks: false,
     data_collection: 'deny',
     zdr: true,

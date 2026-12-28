@@ -125,6 +125,9 @@ jobs:
       - name: Verify PR A2 least-privilege PDF indexer role, fair scheduling, retry backoff, and queue-age alerts
         run: node --test scripts/test-pdf-indexer-least-privilege-db.mjs
 
+      - name: Verify PR A3 DB release posture (NO_GO | CANARY | GO), strict ZDR, kill-switch settlement & provider drift
+        run: node --test scripts/test-pr-a3-auth-canary-zdr-db.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
 

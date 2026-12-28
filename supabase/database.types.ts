@@ -1178,6 +1178,17 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_admin_set_canary_account: {
+        Args: {
+          p_enabled: boolean
+          p_environment: string
+          p_expires_at?: string
+          p_reason: string
+          p_step_up_confirmed: boolean
+          p_user_id: string
+        }
+        Returns: Json
+      }
       course_ai_admin_set_emergency_control: {
         Args: {
           p_control_key: string
@@ -1191,6 +1202,15 @@ export type Database = {
         Args: {
           p_approval_status: string
           p_endpoint_id: string
+          p_reason: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_set_release_posture: {
+        Args: {
+          p_environment: string
+          p_posture: string
           p_reason: string
           p_step_up_confirmed: boolean
         }
@@ -1408,6 +1428,23 @@ export type Database = {
             }
             Returns: Json
           }
+      course_ai_settle_attempt_v2: {
+        Args: {
+          p_attempt_id: string
+          p_cached_input_tokens: number
+          p_http_status: number
+          p_input_tokens: number
+          p_outcome: string
+          p_output_tokens: number
+          p_reasoning_output_tokens: number
+          p_receipt_id: string
+          p_reported_micro_usd: number
+          p_retry_after_sec: number
+          p_served_model_revision: string
+          p_served_provider?: string
+        }
+        Returns: Json
+      }
       course_ai_settle_envelope_leaf: {
         Args: {
           p_attempt_id: string

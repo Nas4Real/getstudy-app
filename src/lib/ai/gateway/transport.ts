@@ -109,6 +109,7 @@ function interpretHttp200ErrorEnvelope(
 function extractBilledReceipt(
   parsed: Record<string, unknown>,
   expectedModelRevision: string,
+  expectedProvider?: string,
 ): BilledOpenRouterReceipt | null {
   const generationId = parsed.id;
   const usage = parsed.usage as Record<string, unknown> | undefined;
@@ -135,6 +136,15 @@ function extractBilledReceipt(
     typeof parsed.model === 'string' && parsed.model.trim().length > 0 && parsed.model.trim().length <= 160
       ? parsed.model.trim()
       : null;
+  const rawProvider = typeof parsed.provider === 'string' ? parsed.provider.trim() : '';
+  const servedProvider = rawProvider.length > 0 ? rawProvider.slice(0, 120) : null;
+  const normalizedExpectedProvider =
+    typeof expectedProvider === 'string' && expectedProvider.trim().length > 0
+      ? expectedProvider.trim().toLowerCase()
+      : null;
+  const providerDrift = Boolean(
+    rawProvider.length > 0 && normalizedExpectedProvider && rawProvider.toLowerCase() !== normalizedExpectedProvider,
+  );
   const promptDetails =
     usage?.prompt_tokens_details && typeof usage.prompt_tokens_details === 'object'
       ? (usage.prompt_tokens_details as Record<string, unknown>)
@@ -156,9 +166,11 @@ function extractBilledReceipt(
     outputTokens: completionTokens,
     reportedMicroUsd,
     servedModelRevision,
+    servedProvider,
     cachedInputTokens,
     reasoningOutputTokens,
     modelRevisionDrift: Boolean(servedModelRevision && servedModelRevision !== expectedModelRevision),
+    providerDrift,
     suspiciousZeroCost: reportedMicroUsd === 0n && promptTokens + completionTokens > 0,
   };
 }
@@ -170,6 +182,7 @@ function extractBilledReceipt(
 export function interpretOpenRouterTransportOutcome(
   outcome: OpenRouterTransportOutcome,
   expectedModelRevision: string,
+  expectedProvider?: string,
 ): InterpretedOpenRouterResponse {
   if (outcome.kind === 'transport_error') {
     return {
@@ -223,7 +236,7 @@ export function interpretOpenRouterTransportOutcome(
     return interpretHttp200ErrorEnvelope(parsed, outcome.retryAfterSec);
   }
 
-  const receipt = extractBilledReceipt(parsed, expectedModelRevision);
+  const receipt = extractBilledReceipt(parsed, expectedModelRevision, expectedProvider);
   if (!receipt) {
     return {
       kind: 'uncertain',
