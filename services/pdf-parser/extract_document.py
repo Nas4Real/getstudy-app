@@ -1,3 +1,4 @@
+import base64
 import functools
 import hashlib
 import io
@@ -47,10 +48,13 @@ DROPPED_OPERATOR_EQ_RE = re.compile(
 BROKEN_FRACTION_STACK_RE = re.compile(r"(?:^|\n)[ \t]*[a-zA-Z0-9]{1,3}[ \t]*\n[ \t]*[—–_\-]{1,4}[ \t]*\n[ \t]*[a-zA-Z0-9]{1,3}[ \t]*(?:\n|$)")
 DANGLING_MATH_OP_RE = re.compile(r"(?:[∫∑∏√∂∇]|(?<![=<>!])=)[ \t]*(?:\n|$)")
 PDF_NAME_HEX_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
-PDF_FLATE_TOKEN_RE = re.compile(rb"/(?:FlateDecode|Fl)\b")
+PDF_FILTER_KEY_RE = re.compile(rb"/Filter\b")
+PDF_SUPPORTED_CHAIN_FILTER_RE = re.compile(rb"/(FlateDecode|Fl|ASCII85Decode|A85|ASCIIHexDecode|AHx)\b")
 PDF_INDIRECT_FILTER_RE = re.compile(rb"/Filter\s+(\d+)\s+(\d+)\s+R\b")
 PDF_HIGH_RISK_FILTER_RE = re.compile(rb"/(?:JBIG2Decode|LZWDecode)\b")
-PDF_OTHER_FILTER_RE = re.compile(rb"/(?:ASCIIHexDecode|AHx|ASCII85Decode|A85|RunLengthDecode|RL|CCITTFaxDecode|CCF|DCTDecode|DCT|JPXDecode|Crypt)\b")
+PDF_OTHER_FILTER_RE = re.compile(rb"/(?:RunLengthDecode|RL|CCITTFaxDecode|CCF|DCTDecode|DCT|JPXDecode|Crypt)\b")
+_PDF_ASCII_WS_TABLE = bytes.maketrans(b"", b"")
+_PDF_ASCII_WS_BYTES = b" \t\n\r\x0c\x00"
 MAX_FLATE_FILTER_CHAIN = 4
 MAX_PDF_STREAMS = 2_000
 MAX_HIGH_RISK_STREAM_BYTES = 1_048_576
@@ -306,6 +310,49 @@ def _is_inside_pdf_comment(file_bytes, pos):
     return file_bytes.find(b"%", line_start, pos) != -1
 
 
+def _decode_bounded_ascii85(raw_bytes, max_stream_bytes):
+    """Bounded PDF 1.7 §7.4.3 ASCII85Decode pre-filter (blocks `z` 4x expansion bombs before allocation)."""
+    eod = raw_bytes.find(b"~>")
+    body = raw_bytes[:eod] if eod != -1 else raw_bytes
+    cleaned = body.translate(_PDF_ASCII_WS_TABLE, _PDF_ASCII_WS_BYTES)
+    if not cleaned:
+        return b""
+    z_count = cleaned.count(b"z")
+    non_z_len = len(cleaned) - z_count
+    # Exact PDF ASCII85 decoded length: each `z` -> 4 bytes; every 5 non-z chars -> 4 bytes (remainder r -> max(0, r-1)).
+    rem = non_z_len % 5
+    exact_len = z_count * 4 + (non_z_len // 5) * 4 + (rem - 1 if rem > 1 else 0)
+    if exact_len > max_stream_bytes:
+        raise ValueError("PDF stream exceeds decompression safety limit")
+    try:
+        out = base64.a85decode(cleaned, adobe=False)
+    except ValueError:
+        raise ValueError("PDF ASCII85Decode stream is corrupt") from None
+    if len(out) > max_stream_bytes:
+        raise ValueError("PDF stream exceeds decompression safety limit")
+    return out
+
+
+def _decode_bounded_asciihex(raw_bytes, max_stream_bytes):
+    """Bounded PDF 1.7 §7.4.2 ASCIIHexDecode pre-filter."""
+    eod = raw_bytes.find(b">")
+    body = raw_bytes[:eod] if eod != -1 else raw_bytes
+    cleaned = body.translate(_PDF_ASCII_WS_TABLE, _PDF_ASCII_WS_BYTES)
+    if not cleaned:
+        return b""
+    if len(cleaned) % 2 == 1:
+        cleaned += b"0"
+    if (len(cleaned) // 2) > max_stream_bytes:
+        raise ValueError("PDF stream exceeds decompression safety limit")
+    try:
+        out = bytes.fromhex(cleaned.decode("ascii"))
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("PDF ASCIIHexDecode stream is corrupt") from None
+    if len(out) > max_stream_bytes:
+        raise ValueError("PDF stream exceeds decompression safety limit")
+    return out
+
+
 def _decompress_bounded_flate(raw_bytes, max_stream_bytes):
     decompressor = zlib.decompressobj()
     out = decompressor.decompress(raw_bytes, max_stream_bytes + 1)
@@ -315,6 +362,8 @@ def _decompress_bounded_flate(raw_bytes, max_stream_bytes):
     combined = out + flushed
     if len(combined) > max_stream_bytes:
         raise ValueError("PDF stream exceeds decompression safety limit")
+    if not decompressor.eof and len(combined) == 0:
+        raise zlib.error("truncated zlib stream")
     return combined
 
 
@@ -370,36 +419,72 @@ def check_pdf_decompression_bounds(
 
         header = _extract_enclosing_stream_dict(file_bytes, idx, min_start=prev_stream_end)
         prev_stream_end = pos
+        if len(PDF_FILTER_KEY_RE.findall(header)) > 1:
+            raise ValueError("PDF stream combines FlateDecode with an unsupported chained filter")
         filter_spec = header
         indirect_ref = PDF_INDIRECT_FILTER_RE.search(header)
         if indirect_ref is not None:
-            filter_spec = header + b" " + _resolve_indirect_filter_target(
+            resolved_target = _resolve_indirect_filter_target(
                 file_bytes, indirect_ref.group(1), indirect_ref.group(2)
             )
-        raw_stream = file_bytes[data_start:end_idx]
-        if raw_stream.endswith(b"\r\n"):
-            raw_stream = raw_stream[:-2]
-        elif raw_stream.endswith(b"\n") or raw_stream.endswith(b"\r"):
-            raw_stream = raw_stream[:-1]
+            filter_spec = header + b" " + resolved_target
+        raw_stream_unstripped = file_bytes[data_start:end_idx]
+        if raw_stream_unstripped.endswith(b"\r\n"):
+            raw_stream = raw_stream_unstripped[:-2]
+        elif raw_stream_unstripped.endswith(b"\n") or raw_stream_unstripped.endswith(b"\r"):
+            raw_stream = raw_stream_unstripped[:-1]
+        else:
+            raw_stream = raw_stream_unstripped
         if PDF_HIGH_RISK_FILTER_RE.search(filter_spec) and len(raw_stream) > MAX_HIGH_RISK_STREAM_BYTES:
             raise ValueError("PDF stream uses an oversized high-risk filter")
-        flate_layers = len(PDF_FLATE_TOKEN_RE.findall(filter_spec))
+        ordered_filters = PDF_SUPPORTED_CHAIN_FILTER_RE.findall(filter_spec)
+        flate_layers = sum(1 for tok in ordered_filters if tok in (b"FlateDecode", b"Fl"))
         if flate_layers == 0:
             continue
-        if flate_layers > MAX_FLATE_FILTER_CHAIN:
+        if len(ordered_filters) > MAX_FLATE_FILTER_CHAIN:
             raise ValueError("PDF stream filter chain exceeds safety limit")
-        if PDF_OTHER_FILTER_RE.search(filter_spec):
+        if PDF_OTHER_FILTER_RE.search(filter_spec) or PDF_HIGH_RISK_FILTER_RE.search(filter_spec):
             raise ValueError("PDF stream combines FlateDecode with an unsupported chained filter")
+        # ASCII85Decode/ASCIIHexDecode are permitted strictly as pre-Flate transport wrappers (never post-Flate).
+        seen_flate = False
+        for tok in ordered_filters:
+            if tok in (b"FlateDecode", b"Fl"):
+                seen_flate = True
+            elif seen_flate:
+                raise ValueError("PDF stream combines FlateDecode with an unsupported chained filter")
         if not raw_stream:
             continue
-        current = raw_stream
+
+        def _apply_filters(seed_bytes):
+            current = seed_bytes
+            stream_decompressed = 0
+            for tok in ordered_filters:
+                if tok in (b"ASCII85Decode", b"A85"):
+                    prev_len = len(current)
+                    current = _decode_bounded_ascii85(current, max_stream_bytes)
+                    if len(current) > prev_len:
+                        stream_decompressed += len(current) - prev_len
+                        if total_decompressed + stream_decompressed > max_total_bytes:
+                            raise ValueError("PDF total decompressed size exceeds safety limit")
+                elif tok in (b"ASCIIHexDecode", b"AHx"):
+                    current = _decode_bounded_asciihex(current, max_stream_bytes)
+                else:
+                    current = _decompress_bounded_flate(current, max_stream_bytes)
+                    stream_decompressed += len(current)
+                    if total_decompressed + stream_decompressed > max_total_bytes:
+                        raise ValueError("PDF total decompressed size exceeds safety limit")
+            return stream_decompressed
+
         try:
-            for _ in range(flate_layers):
-                current = _decompress_bounded_flate(current, max_stream_bytes)
-                total_decompressed += len(current)
-                if total_decompressed > max_total_bytes:
-                    raise ValueError("PDF total decompressed size exceeds safety limit")
+            total_decompressed += _apply_filters(raw_stream)
         except zlib.error:
+            # Legitimate no-EOL streams whose Adler-32 trailer ends in 0x0a/0x0d need the unstripped tail byte.
+            if raw_stream_unstripped != raw_stream:
+                try:
+                    total_decompressed += _apply_filters(raw_stream_unstripped)
+                    continue
+                except zlib.error:
+                    pass
             raise ValueError("PDF FlateDecode stream is corrupt or uses an unsupported predictor/encryption") from None
 
 

@@ -510,6 +510,95 @@ class TestPdfIndexerSupervisor(unittest.TestCase):
             self.assertNotIn("x-vercel-trusted-oidc-idp-token", h)
             self.assertNotIn("x-getstudy-caller-oidc-token", h)
 
+        # Verify safe non-PII error subcode classification never leaks raw stderr or URLs
+        from pdf_parser_server import classify_pdf_decoder_error, run_isolated_decoder
+        from unittest.mock import patch
+        self.assertEqual(
+            classify_pdf_decoder_error("PDF stream combines FlateDecode with an unsupported chained filter"),
+            "pdf_chained_filter",
+        )
+        self.assertEqual(
+            classify_pdf_decoder_error("PDF stream exceeds decompression safety limit"),
+            "pdf_decompression_limit",
+        )
+        self.assertEqual(
+            classify_pdf_decoder_error("PDF FlateDecode stream is corrupt or uses an unsupported predictor/encryption"),
+            "pdf_flate_corrupt",
+        )
+        self.assertEqual(
+            classify_pdf_decoder_error("https://sxysbynbptjfefjcdoow.supabase.co/storage?token=SECRET arbitrary text"),
+            "pdf_unreadable",
+        )
+
+        # Verify run_isolated_decoder retains rolling stderr tail past >1 KiB of prior warnings
+        import io
+        from urllib.error import HTTPError as _HTTPError
+        from parser_sandbox import PdfContentError as _PdfContentError
+
+        class _FakeProc:
+            def __init__(self):
+                self.stdin = io.BytesIO()
+                self.stdout = io.BytesIO(b"")
+                self.stderr = io.BytesIO((b"WARN: fontconfig noise\n" * 80) + b"PDF stream exceeds decompression safety limit")
+                self.returncode = 2
+                self.pid = 99999
+            def wait(self, timeout=None):
+                return 2
+            def kill(self):
+                pass
+
+        with patch("pdf_parser_server.subprocess.Popen", return_value=_FakeProc()):
+            with self.assertRaises(_PdfContentError) as cm:
+                run_isolated_decoder(b"%PDF-1.4\n", "application/pdf")
+        self.assertEqual(str(cm.exception), "pdf_decompression_limit")
+
+        # Verify RemoteParserClient sanitizes 422 JSON subcodes and supervisor records them in metrics
+        class _Err422Opener:
+            def __init__(self, body: bytes):
+                self._body = body
+            def open(self, _req, timeout=None):
+                raise _HTTPError(
+                    "https://getstudy-pdf-parser.vercel.app/parse",
+                    422,
+                    "Unprocessable",
+                    {},
+                    io.BytesIO(self._body),
+                )
+
+        p422 = RemoteParserClient("https://getstudy-pdf-parser.vercel.app", TEST_TOKEN, is_loopback=False)
+        p422._opener = _Err422Opener(b'{"error":"pdf_chained_filter"}')
+        with self.assertRaises(_PdfContentError) as cm422:
+            p422.parse(signed_url=VALID_SIGNED_URL, mime_type="application/pdf")
+        self.assertEqual(str(cm422.exception), "pdf_chained_filter")
+
+        p422._opener = _Err422Opener(b'{"error":"raw secret https://evil.example"}')
+        with self.assertRaises(_PdfContentError) as cm_bad:
+            p422.parse(signed_url=VALID_SIGNED_URL, mime_type="application/pdf")
+        self.assertEqual(str(cm_bad.exception), "invalid_document_content")
+
+        # Supervisor persists safe pdf_* error_code in record_pdf_index_metric and falls back to invalid_content otherwise
+        for raised_msg, expected_metric_code in (("pdf_chained_filter", "pdf_chained_filter"), ("weird_error", "invalid_content")):
+            rpc_calls.clear()
+
+            class _FailingParser:
+                def parse(self, **_kwargs):
+                    raise _PdfContentError(raised_msg)
+
+            sup_fail = PdfIndexerSupervisor(
+                broker=FakeBroker(),
+                parser=_FailingParser(),
+                embeddings=None,
+                allowed_storage_host=TEST_HOST,
+                hash_verifier=lambda _u, **_k: (expected_sha, 14),
+                worker_id="test-sup-err",
+            )
+            res_fail = sup_fail.process_one_job()
+            self.assertEqual(res_fail["outcome"], "failed")
+            self.assertEqual(res_fail["error_code"], expected_metric_code)
+            metric_calls = [p for name, p in rpc_calls if name == "record_pdf_index_metric"]
+            self.assertEqual(len(metric_calls), 1)
+            self.assertEqual(metric_calls[0]["p_error_code"], expected_metric_code)
+
     def test_service_directories_in_sync_and_indexer_has_zero_parser_deps(self):
         parser_dir = REPO_ROOT / "services" / "pdf-parser"
         indexer_dir = REPO_ROOT / "services" / "pdf-indexer"
