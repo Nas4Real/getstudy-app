@@ -55,6 +55,8 @@ MAX_VARIABLES = 12
 MAX_CANDIDATE_ROOTS = 16
 MAX_CONSTRAINTS = 12
 VALID_VAR_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,15}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+SAFE_PROBLEM_REF_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
 
 ALLOWED_KINDS = frozenset({
     "symbolic_residual",
@@ -229,8 +231,15 @@ class SafeMathAstCompiler:
     def __init__(self, symbols: dict[str, sp.Symbol]):
         self._symbols = symbols
         self._node_count = 0
+        self._implicit_domain_checks: list[tuple[sp.Expr, str, sp.Expr, str]] = []
 
     def compile_expr(self, expr_str: str) -> sp.Expr:
+        expr, _ = self.compile_expr_with_domain(expr_str)
+        return expr
+
+    def compile_expr_with_domain(
+        self, expr_str: str
+    ) -> tuple[sp.Expr, list[tuple[sp.Expr, str, sp.Expr, str]]]:
         if not isinstance(expr_str, str) or not expr_str.strip():
             raise SandboxInputError("empty_expression", "Expression must be a non-empty string")
         if len(expr_str) > MAX_EXPR_CHARS:
@@ -242,7 +251,9 @@ class SafeMathAstCompiler:
         except SyntaxError as exc:
             raise SandboxInputError("syntax_error", f"Malformed expression syntax: {exc.msg}") from None
         self._node_count = 0
-        return self._visit(tree.body, 1)
+        self._implicit_domain_checks = []
+        expr = self._visit(tree.body, 1)
+        return expr, list(self._implicit_domain_checks)
 
     def _visit(self, node: ast.AST, depth: int, inside_pow: bool = False) -> sp.Expr:
         self._node_count += 1
@@ -289,7 +300,7 @@ class SafeMathAstCompiler:
                     raise SandboxInputError("nested_power_forbidden", "Nested or chained power towers are forbidden")
                 left = self._visit(node.left, depth + 1, inside_pow=True)
                 right = self._visit(node.right, depth + 1, inside_pow=True)
-                if right.is_Number:
+                if not right.free_symbols and right.is_number:
                     try:
                         exp_float = float(right.evalf())
                     except (TypeError, ValueError):
@@ -297,6 +308,17 @@ class SafeMathAstCompiler:
                     if not math.isfinite(exp_float) or abs(exp_float) > MAX_EXPONENT_ABS:
                         raise SandboxInputError("exponent_bound_exceeded", f"Exponent exceeds |{MAX_EXPONENT_ABS}| bound")
                     _enforce_power_magnitude_bound(left, abs(exp_float))
+                    if right.is_Integer is True:
+                        if exp_float < 0:
+                            self._implicit_domain_checks.append((left, "!=", sp.Integer(0), "neg_power_base_nonzero"))
+                    elif isinstance(right, sp.Rational) and int(right.q) % 2 == 1:
+                        if exp_float < 0:
+                            self._implicit_domain_checks.append((left, "!=", sp.Integer(0), "neg_power_base_nonzero"))
+                    else:
+                        if exp_float < 0:
+                            self._implicit_domain_checks.append((left, ">", sp.Integer(0), "neg_nonint_power_base_positive"))
+                        else:
+                            self._implicit_domain_checks.append((left, ">=", sp.Integer(0), "nonint_power_base_nonnegative"))
                 else:
                     _enforce_symbolic_exponent_bound(right)
                 result = left ** right
@@ -318,6 +340,8 @@ class SafeMathAstCompiler:
                 _enforce_rational_bit_bound(result)
                 return result
             if isinstance(node.op, ast.Div):
+                # Record denominator != 0 BEFORE SymPy can cancel (x-1)/(x-1) -> 1!
+                self._implicit_domain_checks.append((right, "!=", sp.Integer(0), "denominator_nonzero"))
                 result = left / right
                 _enforce_rational_bit_bound(result)
                 return result
@@ -349,6 +373,18 @@ class SafeMathAstCompiler:
                         raise SandboxInputError("invalid_exponent", "Non-evaluable exp() argument") from None
                     if not math.isfinite(v) or abs(v) > MAX_EXPONENT_ABS:
                         raise SandboxInputError("exponent_bound_exceeded", f"exp() argument exceeds |{MAX_EXPONENT_ABS}| bound")
+            if fn_name in ("log", "ln"):
+                self._implicit_domain_checks.append((compiled_args[0], ">", sp.Integer(0), "log_arg_positive"))
+                if len(compiled_args) == 2:
+                    self._implicit_domain_checks.append((compiled_args[1], ">", sp.Integer(0), "log_base_positive"))
+                    self._implicit_domain_checks.append((compiled_args[1], "!=", sp.Integer(1), "log_base_ne_one"))
+            if fn_name == "sqrt":
+                self._implicit_domain_checks.append((compiled_args[0], ">=", sp.Integer(0), "sqrt_arg_nonnegative"))
+            if fn_name == "tan":
+                self._implicit_domain_checks.append((sp.cos(compiled_args[0]), "!=", sp.Integer(0), "tan_cos_nonzero"))
+            if fn_name in ("asin", "acos"):
+                self._implicit_domain_checks.append((compiled_args[0], ">=", sp.Integer(-1), f"{fn_name}_arg_ge_neg1"))
+                self._implicit_domain_checks.append((compiled_args[0], "<=", sp.Integer(1), f"{fn_name}_arg_le_1"))
             res = fn_callable(*compiled_args)
             _enforce_rational_bit_bound(res)
             return res
@@ -356,13 +392,138 @@ class SafeMathAstCompiler:
         raise SandboxInputError("forbidden_ast_node", f"Disallowed AST node: {type(node).__name__}")
 
 
+def _symbol_declared_domain_set(sym: sp.Symbol) -> sp.Set | None:
+    if sym.is_integer:
+        return sp.S.Integers
+    if sym.is_positive:
+        return sp.Interval.open(0, sp.oo)
+    if sym.is_nonnegative:
+        return sp.Interval(0, sp.oo)
+    if sym.is_real:
+        return sp.S.Reals
+    return None
+
+
+def _check_implicit_domains_globally(
+    implicit_checks: list[tuple[sp.Expr, str, sp.Expr, str]],
+    symbols: dict[str, sp.Symbol],
+    probe_points: Any,
+) -> tuple[bool, str]:
+    if not implicit_checks:
+        return True, ""
+
+    for imp_expr, imp_op, imp_bound, imp_label in implicit_checks:
+        if not imp_expr.free_symbols and not imp_bound.free_symbols:
+            try:
+                imp_val = sp.simplify(imp_expr - imp_bound)
+            except (ZeroDivisionError, TypeError, ValueError):
+                return False, f"implicit domain violation ({imp_label})"
+            if not _eval_domain_inequality(imp_val, imp_op):
+                return False, f"implicit domain violation ({imp_label}: {imp_expr} {imp_op} {imp_bound})"
+
+    if isinstance(probe_points, list) and probe_points:
+        for pt in probe_points[:8]:
+            if not isinstance(pt, dict):
+                continue
+            subs = {symbols[k]: sp.Float(str(v)) for k, v in pt.items() if k in symbols and _is_safe_number(v)}
+            if len(subs) == len(symbols):
+                for imp_expr, imp_op, imp_bound, imp_label in implicit_checks:
+                    if not all(s.is_real for s in (imp_expr.free_symbols | imp_bound.free_symbols)):
+                        continue
+                    try:
+                        imp_val = sp.simplify(_safe_subs(imp_expr - imp_bound, subs))
+                    except (ZeroDivisionError, TypeError, ValueError):
+                        return False, f"implicit domain violation ({imp_label}) at {pt}"
+                    if not _eval_domain_inequality(imp_val, imp_op):
+                        return False, f"implicit domain violation ({imp_label}) at {pt}"
+
+    for imp_expr, imp_op, imp_bound, imp_label in implicit_checks:
+        free_syms = imp_expr.free_symbols | imp_bound.free_symbols
+        if len(free_syms) != 1:
+            continue
+        sym = next(iter(free_syms))
+        dom_set = _symbol_declared_domain_set(sym)
+        if dom_set is None:
+            continue
+        diff_expr = imp_expr - imp_bound
+        try:
+            sols = sp.solveset(diff_expr, sym, domain=dom_set)
+        except Exception:
+            sols = sp.EmptySet
+        if imp_op in ("!=", ">", "<") and sols is not sp.EmptySet and isinstance(
+            sols, (sp.FiniteSet, sp.ImageSet, sp.Interval, sp.Union)
+        ):
+            return False, f"implicit domain violation ({imp_label}: {imp_expr} {imp_op} {imp_bound} fails in declared domain)"
+        if imp_op in (">=", ">", "<=", "<") and isinstance(sols, sp.FiniteSet):
+            for root_pt in list(sols)[:6]:
+                try:
+                    rv = float(root_pt.evalf())
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(rv):
+                    continue
+                for delta in (-0.5, 0.5):
+                    cand = float(int(round(rv)) + (-1 if delta < 0 else 1)) if sym.is_integer else rv + delta
+                    if sym.is_positive and cand <= 0:
+                        continue
+                    if sym.is_nonnegative and cand < 0:
+                        continue
+                    cand_expr = sp.Integer(int(cand)) if sym.is_integer else sp.Float(str(cand))
+                    try:
+                        imp_val = sp.simplify(_safe_subs(diff_expr, {sym: cand_expr}))
+                    except (ZeroDivisionError, TypeError, ValueError):
+                        return False, f"implicit domain violation ({imp_label}) near {rv}"
+                    if not _eval_domain_inequality(imp_val, imp_op):
+                        return False, f"implicit domain violation ({imp_label}) at {sym}={cand}"
+
+    if symbols:
+        half_pi = float(sp.pi / 2)
+        for probe_val in (-10.0, -2.5, -1.0, 0.0, 0.5, 1.0, 2.0, 10.0, half_pi):
+            subs = {}
+            valid_probe = True
+            for sym in symbols.values():
+                if sym.is_real is not True:
+                    valid_probe = False
+                    break
+                if sym.is_positive and probe_val <= 0:
+                    valid_probe = False
+                    break
+                if sym.is_nonnegative and probe_val < 0:
+                    valid_probe = False
+                    break
+                if sym.is_integer:
+                    if abs(probe_val - round(probe_val)) > 1e-9:
+                        valid_probe = False
+                        break
+                    subs[sym] = sp.Integer(int(round(probe_val)))
+                else:
+                    subs[sym] = sp.pi / 2 if abs(probe_val - half_pi) < 1e-12 else sp.Float(str(probe_val))
+            if not valid_probe:
+                continue
+            for imp_expr, imp_op, imp_bound, imp_label in implicit_checks:
+                if not all(s.is_real for s in (imp_expr.free_symbols | imp_bound.free_symbols)):
+                    continue
+                try:
+                    imp_val = sp.simplify(_safe_subs(imp_expr - imp_bound, subs))
+                except (ZeroDivisionError, TypeError, ValueError):
+                    return False, f"implicit domain violation ({imp_label}) at probe={probe_val}"
+                if not _eval_domain_inequality(imp_val, imp_op):
+                    return False, f"implicit domain violation ({imp_label}) at probe={probe_val}"
+
+    return True, ""
+
+
 def _check_symbolic_residual(req: dict[str, Any]) -> tuple[str, str]:
     symbols = build_symbol_map(req.get("variables"))
     compiler = SafeMathAstCompiler(symbols)
-    lhs = compiler.compile_expr(req.get("lhs"))
-    rhs = compiler.compile_expr(req.get("rhs"))
+    lhs, lhs_implicit = compiler.compile_expr_with_domain(req.get("lhs"))
+    rhs, rhs_implicit = compiler.compile_expr_with_domain(req.get("rhs"))
+    implicit_checks = lhs_implicit + rhs_implicit
     diff = sp.simplify(lhs - rhs)
     if diff == 0:
+        ok_dom, dom_msg = _check_implicit_domains_globally(implicit_checks, symbols, req.get("probePoints"))
+        if not ok_dom:
+            return "failed", dom_msg
         return "passed", "symbolic residual simplified to 0"
 
     # Also test numeric counterexample probes on declared real/positive symbols so identities like
@@ -453,6 +614,26 @@ def _check_ode_ic(req: dict[str, Any]) -> tuple[str, str]:
     return "passed", "ODE residual and all initial conditions verified to 0"
 
 
+def _eval_domain_inequality(val: sp.Expr, op: str) -> bool:
+    if val is sp.nan or val is sp.zoo or val is sp.oo or val is -sp.oo:
+        return False
+    if not val.is_real:
+        return False
+    try:
+        val_num = float(val.evalf())
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(val_num):
+        return False
+    return (
+        (op == ">=" and val_num >= -1e-9)
+        or (op == ">" and val_num > 1e-9)
+        or (op == "<=" and val_num <= 1e-9)
+        or (op == "<" and val_num < -1e-9)
+        or (op == "!=" and abs(val_num) > 1e-9)
+    )
+
+
 def _check_domain_roots(req: dict[str, Any]) -> tuple[str, str]:
     var_name = req.get("variable", "x")
     if not isinstance(var_name, str) or not VALID_VAR_NAME_RE.match(var_name):
@@ -461,8 +642,9 @@ def _check_domain_roots(req: dict[str, Any]) -> tuple[str, str]:
     x = symbols[var_name]
     compiler = SafeMathAstCompiler(symbols)
 
-    lhs = compiler.compile_expr(req.get("lhs"))
-    rhs = compiler.compile_expr(req.get("rhs"))
+    lhs, lhs_implicit = compiler.compile_expr_with_domain(req.get("lhs"))
+    rhs, rhs_implicit = compiler.compile_expr_with_domain(req.get("rhs"))
+    implicit_checks = lhs_implicit + rhs_implicit
     roots = req.get("candidateRoots")
     if not isinstance(roots, list) or not (1 <= len(roots) <= MAX_CANDIDATE_ROOTS):
         raise SandboxInputError("invalid_roots", "candidateRoots must be a list of 1..16 expressions")
@@ -474,28 +656,38 @@ def _check_domain_roots(req: dict[str, Any]) -> tuple[str, str]:
     root_compiler = SafeMathAstCompiler({})
     for raw_root in roots:
         r_expr = root_compiler.compile_expr(str(raw_root))
-        # Check every explicit domain constraint (e.g. {"expr": "x + 2", "op": ">=", "bound": "0"})
+        if r_expr.is_real is not True or r_expr in (sp.oo, -sp.oo, sp.zoo, sp.nan):
+            return "failed", f"candidate root {raw_root} is not a finite real number"
+        try:
+            r_float = float(r_expr.evalf())
+        except (TypeError, ValueError):
+            return "failed", f"candidate root {raw_root} is not a finite real number"
+        if not math.isfinite(r_float):
+            return "failed", f"candidate root {raw_root} is not a finite real number"
+        # 1. Check every implicit AST domain constraint extracted BEFORE algebraic cancellation
+        #    (catches (x-1)/(x-1)==1 at x=1, (x^2-1)/(x-1)==2 at x=1, log(x-2) at x<=2, sqrt(x-5)^2 at x<5!).
+        for imp_expr, imp_op, imp_bound, imp_label in implicit_checks:
+            try:
+                imp_val = sp.simplify(_safe_subs(imp_expr, {x: r_expr}) - imp_bound)
+            except (ZeroDivisionError, TypeError, ValueError):
+                return "failed", f"root {raw_root} violates implicit domain ({imp_label})"
+            if not _eval_domain_inequality(imp_val, imp_op):
+                return "failed", f"root {raw_root} violates implicit domain ({imp_label}: {imp_expr} {imp_op} {imp_bound})"
+
+        # 2. Check every explicit domain constraint (e.g. {"expr": "x + 2", "op": ">=", "bound": "0"})
         for c in constraints:
             if not isinstance(c, dict):
                 raise SandboxInputError("invalid_constraints", "each constraint must be an object")
+            op = c.get("op")
+            if op not in (">=", ">", "<=", "<", "!="):
+                raise SandboxInputError("invalid_constraints", f"unsupported constraint op: {op!r}")
             c_expr = _safe_subs(compiler.compile_expr(str(c.get("expr", ""))), {x: r_expr})
             c_bound = _safe_subs(compiler.compile_expr(str(c.get("bound", "0"))), {x: r_expr})
-            op = c.get("op")
             c_val = sp.simplify(c_expr - c_bound)
-            if not c_val.is_real:
-                return "failed", f"root {raw_root} produces non-real domain expression"
-            val_num = float(c_val.evalf())
-            ok = (
-                (op == ">=" and val_num >= -1e-9)
-                or (op == ">" and val_num > 1e-9)
-                or (op == "<=" and val_num <= 1e-9)
-                or (op == "<" and val_num < -1e-9)
-                or (op == "!=" and abs(val_num) > 1e-9)
-            )
-            if not ok:
+            if not _eval_domain_inequality(c_val, op):
                 return "failed", f"root {raw_root} violates domain constraint ({c.get('expr')} {op} {c.get('bound')})"
 
-        # Check original unsquared equation lhs(r) == rhs(r) (catches extraneous roots!)
+        # 3. Check original unsquared equation lhs(r) == rhs(r) (catches extraneous roots!)
         lv = _safe_subs(lhs, {x: r_expr})
         rv = _safe_subs(rhs, {x: r_expr})
         if not (lv.is_real and rv.is_real):
@@ -631,8 +823,9 @@ def _check_numerical_tolerance(req: dict[str, Any]) -> tuple[str, str]:
     symbols = build_symbol_map(var_domains)
     compiler = SafeMathAstCompiler(symbols)
 
-    lhs = compiler.compile_expr(req.get("lhs"))
-    rhs = compiler.compile_expr(req.get("rhs"))
+    lhs, lhs_implicit = compiler.compile_expr_with_domain(req.get("lhs"))
+    rhs, rhs_implicit = compiler.compile_expr_with_domain(req.get("rhs"))
+    implicit_checks = lhs_implicit + rhs_implicit
     atol = float(req.get("atol", 1e-6))
     rtol = float(req.get("rtol", 1e-5))
     if not (_is_safe_number(atol) and _is_safe_number(rtol) and atol >= 0 and rtol >= 0):
@@ -644,6 +837,14 @@ def _check_numerical_tolerance(req: dict[str, Any]) -> tuple[str, str]:
             raise SandboxInputError("invalid_bindings", f"binding {k} must be a finite number")
         subs[symbols[k]] = sp.Float(str(v))
 
+    for imp_expr, imp_op, imp_bound, imp_label in implicit_checks:
+        try:
+            imp_val = sp.simplify(_safe_subs(imp_expr - imp_bound, subs))
+        except (ZeroDivisionError, TypeError, ValueError):
+            return "failed", f"numerical binding violates implicit domain ({imp_label})"
+        if not _eval_domain_inequality(imp_val, imp_op):
+            return "failed", f"numerical binding violates implicit domain ({imp_label}: {imp_expr} {imp_op} {imp_bound})"
+
     lv = complex(_safe_subs(lhs, subs).evalf())
     rv = complex(_safe_subs(rhs, subs).evalf())
     if not (math.isfinite(lv.real) and math.isfinite(lv.imag) and math.isfinite(rv.real) and math.isfinite(rv.imag)):
@@ -653,6 +854,27 @@ def _check_numerical_tolerance(req: dict[str, Any]) -> tuple[str, str]:
     if err <= limit:
         return "passed", f"numerical error {err:.3e} <= {limit:.3e}"
     return "failed", f"numerical error {err:.3e} > {limit:.3e} (lhs={lv}, rhs={rv})"
+
+
+def _extract_contract_binding(req: dict[str, Any]) -> dict[str, str | None]:
+    """Extracts and strictly validates optional problem & AnswerRevision contract bindings."""
+    out: dict[str, str | None] = {
+        "problemDigest": None,
+        "answerRevisionDigest": None,
+        "originalProblemRef": None,
+    }
+    for digest_key in ("problemDigest", "answerRevisionDigest"):
+        raw = req.get(digest_key)
+        if raw is not None:
+            if not isinstance(raw, str) or not SHA256_HEX_RE.match(raw):
+                raise SandboxInputError("invalid_contract_binding", f"{digest_key} must be a 64-char lowercase hex SHA-256")
+            out[digest_key] = raw
+    raw_ref = req.get("originalProblemRef")
+    if raw_ref is not None:
+        if not isinstance(raw_ref, str) or not SAFE_PROBLEM_REF_RE.match(raw_ref):
+            raise SandboxInputError("invalid_contract_binding", "originalProblemRef must be a bounded safe identifier")
+        out["originalProblemRef"] = raw_ref
+    return out
 
 
 def execute_sandbox_request(req: Any) -> dict[str, Any]:
@@ -677,7 +899,9 @@ def execute_sandbox_request(req: Any) -> dict[str, Any]:
         "domainConstraints": req.get("domainConstraints") or [],
     }
 
+    contract_binding: dict[str, str | None] | None = None
     try:
+        contract_binding = _extract_contract_binding(req)
         if kind == "symbolic_residual":
             status, summary = _check_symbolic_residual(req)
         elif kind == "ode_ic_check":
@@ -690,11 +914,11 @@ def execute_sandbox_request(req: Any) -> dict[str, Any]:
             status, summary = _check_numerical_tolerance(req)
         else:
             status, summary = "unsupported", f"Unsupported kind: {kind}"
-        return _finalize_receipt(status, kind, summary, tool_versions, domain_assumptions, started)
+        return _finalize_receipt(status, kind, summary, tool_versions, domain_assumptions, started, contract_binding)
     except SandboxInputError as exc:
-        return _finalize_receipt("failed", exc.code, str(exc), tool_versions, domain_assumptions, started)
+        return _finalize_receipt("failed", exc.code, str(exc), tool_versions, domain_assumptions, started, contract_binding)
     except (ZeroDivisionError, OverflowError, ValueError, TypeError) as exc:
-        return _finalize_receipt("inconclusive", "math_evaluation_error", str(exc)[:180], tool_versions, domain_assumptions, started)
+        return _finalize_receipt("inconclusive", "math_evaluation_error", str(exc)[:180], tool_versions, domain_assumptions, started, contract_binding)
 
 
 def _finalize_receipt(
@@ -704,15 +928,18 @@ def _finalize_receipt(
     tool_versions: dict[str, Any],
     domain_assumptions: dict[str, Any],
     started: float,
+    contract_binding: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     duration_ms = max(0, int((time.monotonic() - started) * 1000))
-    body = {
+    body: dict[str, Any] = {
         "status": status,
         "checkKind": check_kind,
         "residualSummary": summary[:240],
         "toolVersions": tool_versions,
         "domainAssumptions": domain_assumptions,
     }
+    if contract_binding and any(v is not None for v in contract_binding.values()):
+        body["contractBinding"] = contract_binding
     digest = sha256(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
     return {**body, "durationMs": duration_ms, "receiptDigest": digest}
 
@@ -722,13 +949,28 @@ def _reject_nonfinite_json(token: str) -> Any:
 
 
 def _apply_in_container_limits() -> None:
-    """Enforce independent in-process CPU, memory, and wall-clock limits on POSIX (#4, F-05f2f204a1)."""
+    """Enforce independent in-process CPU, memory, and wall-clock limits on POSIX (#4, F-05f2f204a1, PR B1)."""
+    import os
     try:
         import resource
-        resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
-        # Cap address space at 256 MB when running inside Linux containers (safe fallback if host disallows).
+        cur_cpu_soft, cur_cpu_hard = resource.getrlimit(resource.RLIMIT_CPU)
+        target_cpu = 8 if cur_cpu_soft == resource.RLIM_INFINITY else min(8, cur_cpu_soft)
+        target_cpu_hard = 8 if cur_cpu_hard == resource.RLIM_INFINITY else min(8, cur_cpu_hard)
+        resource.setrlimit(resource.RLIMIT_CPU, (min(target_cpu, target_cpu_hard), target_cpu_hard))
+
+        # Benchmarked RLIMIT_AS cap (default 1024 MiB so OpenBLAS/NumPy/SciPy virtual mappings succeed reliably
+        # while capping memory bombs; never loosens a stricter launcher-applied limit).
         try:
-            resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
+            raw_mb = int(os.environ.get("GETSTUDY_SCI_RLIMIT_AS_MB", "1024").strip() or "1024")
+        except ValueError:
+            raw_mb = 1024
+        bounded_mb = max(256, min(2048, raw_mb))
+        as_bytes = bounded_mb * 1024 * 1024
+        try:
+            cur_as_soft, cur_as_hard = resource.getrlimit(resource.RLIMIT_AS)
+            target_as_hard = as_bytes if cur_as_hard == resource.RLIM_INFINITY else min(as_bytes, cur_as_hard)
+            target_as_soft = target_as_hard if cur_as_soft == resource.RLIM_INFINITY else min(target_as_hard, cur_as_soft)
+            resource.setrlimit(resource.RLIMIT_AS, (target_as_soft, target_as_hard))
         except (ValueError, OSError):
             pass
     except ImportError:
