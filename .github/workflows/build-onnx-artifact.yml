@@ -27,8 +27,6 @@ jobs:
         shell: bash
     env:
       BASE_IMAGE: 'python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7'
-      E5_MODEL: 'intfloat/multilingual-e5-small'
-      E5_REVISION: '614241f622f53c4eeff9890bdc4f31cfecc418b3'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,8 +50,6 @@ jobs:
           docker pull --platform=linux/amd64 "$BASE_IMAGE"
           docker run --rm --platform=linux/amd64 \
             -e HF_HOME=/hf-cache \
-            -e E5_MODEL="$E5_MODEL" \
-            -e E5_REVISION="$E5_REVISION" \
             -e ARTIFACT_TAG="$ARTIFACT_TAG" \
             -v "$GITHUB_WORKSPACE/scripts:/src:ro" \
             -v "$RUNNER_TEMP/out:/out" \
@@ -64,80 +60,12 @@ jobs:
               python -m pip install --no-cache-dir --only-binary=:all: \
                 -r /src/embeddings-onnx-requirements.txt \
                 transformers==4.51.3 onnx==1.17.0 huggingface-hub==0.30.2 safetensors==0.5.3
-
-              python - <<PY
-from huggingface_hub import snapshot_download
-import os
-snapshot_download(
-    repo_id=os.environ["E5_MODEL"],
-    revision=os.environ["E5_REVISION"],
-    allow_patterns=[
-        "model.safetensors",
-        "config.json",
-        "modules.json",
-        "sentence_bert_config.json",
-        "sentencepiece.bpe.model",
-        "special_tokens_map.json",
-        "tokenizer.json",
-        "tokenizer_config.json",
-        "1_Pooling/config.json",
-    ],
-)
-PY
-
               mkdir -p /work/bundle
+              PYTHONPATH=/src python -B /src/onnx_parity_check.py download-pinned
               PYTHONPATH=/src python -B /src/export_e5_onnx.py --output-dir /work/bundle
-
-              # Verify PyTorch vs ONNX cosine parity & multilingual holdout retrieval
-              PYTHONPATH=/src python -B - <<PY
-import json, math
-from pathlib import Path
-import numpy as np
-import torch, transformers
-import embedding_server_v2
-from export_e5_onnx import find_hf_snapshot_dir, E5_MODEL, E5_REVISION
-
-holdout = json.loads(Path("/src/eval/multilingual-e5-holdout.json").read_text(encoding="utf-8"))
-passages = holdout["passages"]
-queries = holdout["queries"]
-
-onnx_backend = embedding_server_v2.OnnxBackend(Path("/work/bundle"), threads=1)
-q_onnx, q_trunc = onnx_backend.encode_queries([q["text"] for q in queries])
-p_onnx, _ = onnx_backend.encode_passages([p["text"] for p in passages])
-
-snap = find_hf_snapshot_dir(E5_MODEL, E5_REVISION)
-tok = transformers.AutoTokenizer.from_pretrained(str(snap), local_files_only=True, trust_remote_code=False)
-pt_model = transformers.AutoModel.from_pretrained(str(snap), local_files_only=True, trust_remote_code=False)
-pt_model.eval()
-
-def pt_encode(texts, prefix):
-    enc = tok([prefix + t for t in texts], padding=True, truncation=True, max_length=512, return_tensors="pt")
-    with torch.no_grad():
-        out = pt_model(**enc).last_hidden_state
-    mask = enc["attention_mask"].unsqueeze(-1).float()
-    pooled = (out * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-9)
-    normed = torch.nn.functional.normalize(pooled, p=2, dim=1)
-    return normed.cpu().numpy()
-
-q_pt = pt_encode([q["text"] for q in queries], "query: ")
-p_pt = pt_encode([p["text"] for p in passages], "passage: ")
-
-q_cos = np.sum(np.asarray(q_onnx) * q_pt, axis=1)
-p_cos = np.sum(np.asarray(p_onnx) * p_pt, axis=1)
-min_cos = float(min(q_cos.min(), p_cos.min()))
-assert min_cos >= 0.9995, f"PyTorch vs ONNX cosine parity below threshold: {min_cos}"
-
-id_to_idx = {p["id"]: i for i, p in enumerate(passages)}
-sims = np.asarray(q_onnx) @ np.asarray(p_onnx).T
-hits_at_3 = sum(
-    1 for qi, q in enumerate(queries)
-    if id_to_idx[q["expected_id"]] in np.argsort(-sims[qi])[:3]
-)
-recall_at_3 = hits_at_3 / len(queries)
-assert recall_at_3 >= 0.90, f"Multilingual holdout Recall@3 regressed: {recall_at_3:.3f}"
-print(json.dumps({"min_cosine_parity": round(min_cos, 6), "holdout_recall_at_3": round(recall_at_3, 4)}))
-PY
-
+              PYTHONPATH=/src python -B /src/onnx_parity_check.py verify-parity \
+                --bundle-dir /work/bundle \
+                --holdout /src/eval/multilingual-e5-holdout.json
               PYTHONPATH=/src python -B /src/verify_onnx_artifact.py package \
                 --bundle-dir /work/bundle \
                 --output "/out/${ARTIFACT_TAG}.tar.gz" \
@@ -163,14 +91,7 @@ PY
                 --artifact "/out/${ARTIFACT_TAG}.tar.gz" \
                 --dest-dir /tmp/verified-bundle \
                 --expected-sha256 "$PINNED_SHA"
-              PYTHONPATH=/src python -B - <<PY
-from pathlib import Path
-import embedding_server_v2
-backend = embedding_server_v2.OnnxBackend(Path("/tmp/verified-bundle"), threads=1)
-vecs, trunc = backend.encode_queries(["Dérivée et variations d une fonction"])
-assert len(vecs) == 1 and len(vecs[0]) == 384 and trunc == [False]
-print("PYTORCH_FREE_ONNX_SMOKE_OK")
-PY
+              PYTHONPATH=/src python -B /src/onnx_parity_check.py smoke-onnx --bundle-dir /tmp/verified-bundle
             '
 
       - name: Attest build provenance for immutable ONNX tarball

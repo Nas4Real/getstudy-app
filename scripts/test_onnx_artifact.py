@@ -175,9 +175,13 @@ class OnnxArtifactOption1BTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         holdout = json.loads((repo_root / "scripts" / "eval" / "multilingual-e5-holdout.json").read_text(encoding="utf-8"))
         self.assertTrue(all("text" in q and "query" not in q for q in holdout["queries"]))
+        parity_src = (repo_root / "scripts" / "onnx_parity_check.py").read_text(encoding="utf-8")
+        self.assertIn('q["text"]', parity_src)
+        self.assertNotIn('q["query"]', parity_src)
         workflow_src = (repo_root / ".github" / "workflows" / "build-onnx-artifact.yml").read_text(encoding="utf-8")
-        self.assertIn('q["text"]', workflow_src)
-        self.assertNotIn('q["query"]', workflow_src)
+        self.assertIn("workflow_dispatch:", workflow_src)
+        self.assertIn("onnx_parity_check.py verify-parity", workflow_src)
+        self.assertNotIn("<<PY", workflow_src)
 
     def test_extract_rejects_unexpected_extra_file_inside_artifact(self):
         with tempfile.TemporaryDirectory() as tmp:
