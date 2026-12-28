@@ -1,4 +1,6 @@
 import { Dialog } from '../../common/Dialog';
+import { TurnstileWidget } from '../../common/TurnstileWidget';
+import { getClientTurnstileSiteKey } from '@/lib/security/turnstile';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -65,6 +67,9 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   const [resetSent, setResetSent] = useState(false);
   const [error, setError] = useState(() => authParamErrorMessage(initialAuthParam));
   const [confirmation, setConfirmation] = useState(false);
+  const turnstileSiteKey = getClientTurnstileSiteKey();
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
   const modalSyncKey = `${isOpen ? 'open' : 'closed'}:${initialMode}`;
   const [prevModalSyncKey, setPrevModalSyncKey] = useState(modalSyncKey);
   const inlineDialogRef = useRef<HTMLDivElement>(null);
@@ -93,6 +98,8 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
       setIsLoading(false);
       setOauthLoading(false);
       setError('');
+      setCaptchaToken(null);
+      setCaptchaResetKey((k) => k + 1);
     } else {
       setMode(initialMode);
       setConfirmation(false);
@@ -101,6 +108,8 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
       setShowPassword(false);
       setIsLoading(false);
       setOauthLoading(false);
+      setCaptchaToken(null);
+      setCaptchaResetKey((k) => k + 1);
     }
   }
 
@@ -125,6 +134,8 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     setShowPassword(false);
     setResetSent(false);
     setConfirmation(false);
+    setCaptchaToken(null);
+    setCaptchaResetKey((k) => k + 1);
     setMode(newMode);
   };
 
@@ -162,6 +173,11 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     e.preventDefault();
     if (isLoading || confirmation) return;
     const address = email.trim();
+    if (turnstileSiteKey && !captchaToken) {
+      setError('Please complete the human verification check and try again.');
+      return;
+    }
+    const tokenForRequest = captchaToken ?? undefined;
     setError('');
     setIsLoading(true);
     try {
@@ -169,20 +185,32 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
       const { auth } = browserSupabase();
       const origin = window.location.origin;
       if (mode === 'forgot') {
-        const result = await auth.resetPasswordForEmail(address, {redirectTo: origin + '/auth/recovery'});
+        const result = await auth.resetPasswordForEmail(address, {
+          redirectTo: origin + '/auth/recovery',
+          ...(tokenForRequest ? { captchaToken: tokenForRequest } : {}),
+        });
         if (result.error) throw result.error;
         setResetSent(true);
       } else if (mode === 'signup') {
         if (!name.trim()) { setError('Enter your name.'); return; }
         const result = await auth.signUp({
-          email:address, password,
-          options:{data:{full_name:name.trim()}, emailRedirectTo: origin + '/auth/callback'},
+          email: address,
+          password,
+          options: {
+            data: { full_name: name.trim() },
+            emailRedirectTo: origin + '/auth/callback',
+            ...(tokenForRequest ? { captchaToken: tokenForRequest } : {}),
+          },
         });
         if (result.error) throw result.error;
         if (result.data.session) onSuccess('signup');
         else { setPassword(''); setConfirmation(true); }
       } else {
-        const result = await auth.signInWithPassword({email:address,password});
+        const result = await auth.signInWithPassword({
+          email: address,
+          password,
+          ...(tokenForRequest ? { options: { captchaToken: tokenForRequest } } : {}),
+        });
         if (result.error || !result.data.session) { setError('Check your email and password, and confirm your email before signing in.'); return; }
         const { data: aalData } = await auth.mfa.getAuthenticatorAssuranceLevel().catch(() => ({ data: null }));
         if (aalData?.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2') {
@@ -194,6 +222,10 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
     } catch {
       setError('Could not complete this request. Check your details and try again.');
     } finally {
+      if (turnstileSiteKey) {
+        setCaptchaToken(null);
+        setCaptchaResetKey((k) => k + 1);
+      }
       setIsLoading(false);
     }
   }
@@ -401,10 +433,20 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                           </div>
                         </div>
 
+                        {turnstileSiteKey && (
+                          <TurnstileWidget
+                            siteKey={turnstileSiteKey}
+                            action="signin"
+                            resetKey={captchaResetKey}
+                            onToken={setCaptchaToken}
+                            className="mt-1"
+                          />
+                        )}
+
                         {/* Primary Sign In Button */}
                         <button
                           type="submit"
-                          disabled={isLoading || confirmation}
+                          disabled={isLoading || confirmation || Boolean(turnstileSiteKey && !captchaToken)}
                           className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                         >
                           {isLoading && !oauthLoading ? (
@@ -570,10 +612,20 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                           </div>
                         </div>
 
+                        {turnstileSiteKey && (
+                          <TurnstileWidget
+                            siteKey={turnstileSiteKey}
+                            action="signup"
+                            resetKey={captchaResetKey}
+                            onToken={setCaptchaToken}
+                            className="mt-1"
+                          />
+                        )}
+
                         {/* Primary Sign Up Button */}
                         <button
                           type="submit"
-                          disabled={isLoading || confirmation}
+                          disabled={isLoading || confirmation || Boolean(turnstileSiteKey && !captchaToken)}
                           className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                         >
                           {isLoading && !oauthLoading ? (
@@ -661,10 +713,20 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                             </div>
                           </div>
 
+                          {turnstileSiteKey && (
+                            <TurnstileWidget
+                              siteKey={turnstileSiteKey}
+                              action="forgot"
+                              resetKey={captchaResetKey}
+                              onToken={setCaptchaToken}
+                              className="mt-1"
+                            />
+                          )}
+
                           {/* Primary Submit Button */}
                           <button
                             type="submit"
-                            disabled={isLoading || confirmation}
+                            disabled={isLoading || confirmation || Boolean(turnstileSiteKey && !captchaToken)}
                             className="group mt-2.5 h-13 sm:h-14 w-full rounded-2xl bg-white hover:bg-zinc-100 text-zinc-950 font-bold text-[15.5px] sm:text-[16.5px] font-jakarta transition-all duration-150 cursor-pointer inline-flex items-center justify-center gap-2.5 active:scale-[0.99] disabled:opacity-50 shadow-[0_4px_24px_rgba(255,255,255,0.16)] hover:shadow-[0_6px_28px_rgba(255,255,255,0.22)] border border-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                           >
                             {isLoading ? (

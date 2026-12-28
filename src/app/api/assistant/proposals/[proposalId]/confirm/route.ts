@@ -14,6 +14,7 @@ import {
   toolProblem,
   verifySameOriginMutation,
 } from '@/lib/ai/assistant-tools-http';
+import { verifyBotIdIfHosted } from '@/lib/security/botid-server';
 
 export const maxDuration = 10;
 
@@ -26,6 +27,8 @@ export async function POST(
   if (!verifySameOriginMutation(request)) {
     return toolProblem('csrf_origin_mismatch', 403);
   }
+  const botDenied = await verifyBotIdIfHosted('assistant.proposals.confirm');
+  if (botDenied) return botDenied;
   const { proposalId } = await context.params;
   if (!UUID_PARAM_RE.test(proposalId)) {
     return toolProblem('invalid_proposal_id', 400);

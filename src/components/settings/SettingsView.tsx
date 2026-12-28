@@ -5,6 +5,8 @@ import { Bell, HardDrive, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { NotificationPreferencesModal, type NotificationSettings } from '../modals/NotificationPreferencesModal';
 import { NotificationBell } from '../notifications/NotificationBell';
+import { TurnstileWidget } from '../common/TurnstileWidget';
+import { getClientTurnstileSiteKey } from '@/lib/security/turnstile';
 import { useResource } from '../workspace/useResource';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { browserSupabase } from '@/lib/supabase/client';
@@ -32,6 +34,10 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
   const [totpEnroll, setTotpEnroll] = useState<{ factorId: string; qrCode: string; secret: string } | null>(null);
   const [totpCode, setTotpCode] = useState('');
   const [totpNotice, setTotpNotice] = useState<string | null>(null);
+  const turnstileSiteKey = getClientTurnstileSiteKey();
+  const [showRecoveryCaptcha, setShowRecoveryCaptcha] = useState(false);
+  const [recoveryCaptchaToken, setRecoveryCaptchaToken] = useState<string | null>(null);
+  const [recoveryCaptchaResetKey, setRecoveryCaptchaResetKey] = useState(0);
 
   const loadMfaFactors = useCallback(async (showSpinner = true) => {
     if (showSpinner) setTotpLoading(true);
@@ -185,12 +191,32 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
   }
 
   function recoverPassword() {
+    if (turnstileSiteKey && !showRecoveryCaptcha) {
+      setRecoveryCaptchaToken(null);
+      setRecoveryCaptchaResetKey((k) => k + 1);
+      setShowRecoveryCaptcha(true);
+      return;
+    }
+    if (turnstileSiteKey && !recoveryCaptchaToken) {
+      setError('Complete the human verification check before requesting a reset link.');
+      return;
+    }
+    const token = recoveryCaptchaToken ?? undefined;
     void perform('recovery', async () => {
-      const { error } = await browserSupabase().auth.resetPasswordForEmail(user.email, {
-        redirectTo: window.location.origin + '/auth/recovery',
-      });
-      if (error) throw error;
-      notify('Password reset link sent to your email');
+      try {
+        const { error } = await browserSupabase().auth.resetPasswordForEmail(user.email, {
+          redirectTo: window.location.origin + '/auth/recovery',
+          ...(token ? { captchaToken: token } : {}),
+        });
+        if (error) throw error;
+        setShowRecoveryCaptcha(false);
+        notify('Password reset link sent to your email');
+      } finally {
+        if (turnstileSiteKey) {
+          setRecoveryCaptchaToken(null);
+          setRecoveryCaptchaResetKey((k) => k + 1);
+        }
+      }
     });
   }
 
@@ -319,24 +345,60 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
           <section>
             <h2 className="text-[13px] font-bold text-zinc-400 uppercase tracking-wider mb-4">Security</h2>
             <div className="rounded-2xl border border-borderPanel bg-[#0c0c0e] shadow-sm overflow-hidden">
-              <div className="p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-start gap-4">
-                  <div className="mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-borderPanel bg-cardBg text-zinc-300">
-                    <ShieldCheck className="w-[18px] h-[18px]" aria-hidden="true" />
+              <div className="p-4 sm:p-6 flex flex-col gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-4">
+                    <div className="mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-borderPanel bg-cardBg text-zinc-300">
+                      <ShieldCheck className="w-[18px] h-[18px]" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <h3 className="text-[15px] font-bold text-white">Change Password</h3>
+                      <p className="text-[13px] text-zinc-400 mt-1 max-w-sm">Update your password to keep your account secure from unauthorized access.</p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-[15px] font-bold text-white">Change Password</h3>
-                    <p className="text-[13px] text-zinc-400 mt-1 max-w-sm">Update your password to keep your account secure from unauthorized access.</p>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={recoverPassword}
+                    disabled={Boolean(busy)}
+                    className="self-start sm:self-center shrink-0 px-5 py-2.5 border border-borderPanel bg-cardBg text-white rounded-full text-[13px] font-bold hover:bg-cardHover transition-colors shadow-sm active:scale-95"
+                  >
+                    Update Password
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={recoverPassword}
-                  disabled={Boolean(busy)}
-                  className="self-start sm:self-center shrink-0 px-5 py-2.5 border border-borderPanel bg-cardBg text-white rounded-full text-[13px] font-bold hover:bg-cardHover transition-colors shadow-sm active:scale-95"
-                >
-                  Update Password
-                </button>
+
+                {turnstileSiteKey && showRecoveryCaptcha && (
+                  <div className="rounded-xl border border-white/[0.12] bg-black p-4 flex flex-col gap-3">
+                    <p className="text-xs text-zinc-300">
+                      Complete human verification to send a password reset link to <span className="text-white font-semibold">{user.email}</span>.
+                    </p>
+                    <TurnstileWidget
+                      siteKey={turnstileSiteKey}
+                      action="settings_recovery"
+                      resetKey={recoveryCaptchaResetKey}
+                      onToken={setRecoveryCaptchaToken}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={recoverPassword}
+                        disabled={Boolean(busy) || !recoveryCaptchaToken}
+                        className="h-10 px-4 rounded-xl bg-white text-black text-xs font-bold hover:bg-zinc-200 transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        Send Reset Link
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowRecoveryCaptcha(false);
+                          setRecoveryCaptchaToken(null);
+                        }}
+                        className="h-10 px-3 rounded-xl border border-white/[0.14] text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="p-4 sm:p-6 border-t border-borderPanel flex flex-col gap-4">

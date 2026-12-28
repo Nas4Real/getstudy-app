@@ -1,4 +1,5 @@
 import { PRIVATE_AUTH_PREFIXES } from '../workspace/navigation.ts';
+import { isTurnstileEnabled, TURNSTILE_ORIGIN } from './turnstile.ts';
 
 export { PRIVATE_AUTH_PREFIXES };
 
@@ -26,12 +27,14 @@ export interface CspEnv {
   readonly NEXT_PUBLIC_SENTRY_DSN?: string;
   readonly NEXT_PUBLIC_POSTHOG_KEY?: string;
   readonly NEXT_PUBLIC_POSTHOG_HOST?: string;
+  readonly NEXT_PUBLIC_TURNSTILE_SITE_KEY?: string;
 }
 
 export function buildConnectSources(env: CspEnv): string[] {
   const sources = ["'self'"];
   const posthogHost = env.NEXT_PUBLIC_POSTHOG_KEY ? env.NEXT_PUBLIC_POSTHOG_HOST : undefined;
-  for (const raw of [env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SENTRY_DSN, posthogHost]) {
+  const turnstileOrigin = isTurnstileEnabled(env) ? TURNSTILE_ORIGIN : undefined;
+  for (const raw of [env.NEXT_PUBLIC_SUPABASE_URL, env.NEXT_PUBLIC_SENTRY_DSN, posthogHost, turnstileOrigin]) {
     if (!raw) continue;
     try {
       const url = new URL(raw);
@@ -52,10 +55,12 @@ export function buildContentSecurityPolicy(options: {
 }): string {
   const { nonce, isDev, env } = options;
   const connectSources = buildConnectSources(env);
+  const turnstileEnabled = isTurnstileEnabled(env);
   const scriptSrc = [
     "'self'",
     `'nonce-${nonce}'`,
     "'strict-dynamic'",
+    ...(turnstileEnabled ? [TURNSTILE_ORIGIN] : []),
     ...(isDev ? ["'unsafe-eval'"] : []),
   ].join(' ');
 
@@ -69,6 +74,7 @@ export function buildContentSecurityPolicy(options: {
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "img-src 'self' data: blob:",
+    ...(turnstileEnabled ? [`frame-src 'self' ${TURNSTILE_ORIGIN}`] : []),
     `connect-src ${connectSources.join(' ')}`,
   ];
 
