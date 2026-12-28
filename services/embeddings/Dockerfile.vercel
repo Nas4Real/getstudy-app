@@ -4,7 +4,7 @@
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 ARG ONNX_ARTIFACT_URL="https://github.com/Nas4Real/getstudy-app/releases/download/onnx-e5-small-v1-ort1.32.0/e5-small-v1-ort1.32.0-linux-amd64.tar.gz"
-ARG ONNX_ARTIFACT_SHA256="aaab65005da85b826bf9e396d3061af40f8875be5d87e91dadc395f24cf18243"
+ARG ONNX_ARTIFACT_SHA256="29ac2ef53af0f274dfa1a83e64e3f4497ebb984afa6df52773177d4c6c8b84a3"
 
 WORKDIR /app
 COPY requirements.txt ./
