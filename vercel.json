@@ -13,6 +13,12 @@
       "jitter": 15,
       "path": "/api/ops/reconcile-ai-ledger",
       "requestMethod": "GET"
+    },
+    "wake-pdf-indexer": {
+      "schedule": "*/30 * * * *",
+      "jitter": 15,
+      "path": "/api/ops/wake-pdf-indexer",
+      "requestMethod": "GET"
     }
   }
 }

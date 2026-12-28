@@ -1,8 +1,9 @@
 'use client';
 
 import { forwardRef, memo, useImperativeHandle, useRef, useState } from 'react';
-import { ArrowUp, FileText, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, FileText, Loader2, Paperclip, RotateCw, Square, X } from 'lucide-react';
 import type { AskSkillOverride } from '@/lib/workspace/assistant';
+import type { AttachmentUiStatusPresentation } from '@/lib/workspace/documentIndexStatus';
 import { ObsidianSelect, type ObsidianSelectOption } from '../common/ObsidianSelect';
 import { FOCUS_RING } from '../common/uiTokens';
 import type { Source } from './ChatProvider';
@@ -26,12 +27,15 @@ export interface AiChatComposerProps {
   readonly maxWidthClass: string;
   readonly placeholderText: string;
   readonly attachedSource?: Source;
+  readonly attachedStatus?: AttachmentUiStatusPresentation | null;
+  readonly retryingAttachment?: boolean;
   readonly skillOverride: AskSkillOverride;
   readonly isThinking: boolean;
   readonly attachButtonRef?: React.RefObject<HTMLButtonElement | null>;
   readonly onSkillChange: (next: AskSkillOverride) => void;
   readonly onOpenAttach: () => void;
   readonly onRemoveAttachment: () => void;
+  readonly onRetryAttachment?: () => void;
   readonly onSend: (question: string) => void;
   readonly onStop: () => void;
 }
@@ -47,12 +51,15 @@ export const AiChatComposer = memo(
       maxWidthClass,
       placeholderText,
       attachedSource,
+      attachedStatus,
+      retryingAttachment,
       skillOverride,
       isThinking,
       attachButtonRef,
       onSkillChange,
       onOpenAttach,
       onRemoveAttachment,
+      onRetryAttachment,
       onSend,
       onStop,
     },
@@ -87,24 +94,66 @@ export const AiChatComposer = memo(
         <div className="rounded-[24px] border border-white/[0.14] bg-[#050507] p-4 sm:p-5 transition-colors hover:border-white/[0.24] focus-within:border-white/40">
           {attachedFiles.length > 0 && (
             <div className="flex flex-wrap gap-2 px-1 pb-3">
-              {attachedFiles.map((file) => (
-                <div
-                  key={file.id}
-                  className="inline-flex items-center gap-2 rounded-xl border border-white/[0.16] bg-[#000000] px-3 py-1.5 text-[14px] text-white"
-                >
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-zinc-300" aria-hidden="true" />
-                  <span className="max-w-[220px] truncate font-semibold">{file.name}</span>
-                  <span className="text-[12.5px] capitalize text-zinc-400">{file.kind}</span>
-                  <button
-                    type="button"
-                    onClick={onRemoveAttachment}
-                    aria-label="Remove attachment"
-                    className={`ml-0.5 cursor-pointer rounded text-zinc-400 transition-colors hover:text-red-400 ${FOCUS_RING}`}
+              {attachedFiles.map((file) => {
+                const status = file.kind === 'document' ? attachedStatus : null;
+                const statusColor =
+                  status?.tone === 'ready'
+                    ? 'text-emerald-400'
+                    : status?.tone === 'active'
+                      ? 'text-sky-400'
+                      : status?.tone === 'warn'
+                        ? 'text-amber-300'
+                        : status?.tone === 'error'
+                          ? 'text-red-400'
+                          : 'text-zinc-400';
+                return (
+                  <div
+                    key={file.id}
+                    className="inline-flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.16] bg-[#000000] px-3 py-1.5 text-[14px] text-white"
                   >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-zinc-300" aria-hidden="true" />
+                    <span className="max-w-[220px] truncate font-semibold">{file.name}</span>
+                    {status ? (
+                      <span
+                        data-testid="attached-source-status"
+                        data-attachment-state={status.state}
+                        title={status.detail}
+                        className={`inline-flex items-center gap-1 text-[12.5px] font-semibold ${statusColor}`}
+                      >
+                        {status.state === 'indexing' && (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        )}
+                        <span>{status.shortLabel}</span>
+                      </span>
+                    ) : (
+                      <span className="text-[12.5px] capitalize text-zinc-400">{file.kind}</span>
+                    )}
+                    {status?.canRetry && onRetryAttachment && (
+                      <button
+                        type="button"
+                        disabled={retryingAttachment}
+                        onClick={onRetryAttachment}
+                        aria-label="Retry indexing attachment"
+                        className={`inline-flex items-center gap-1 rounded-md border border-white/[0.18] px-2 py-0.5 text-[12px] font-semibold text-white hover:bg-white/[0.08] cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                      >
+                        <RotateCw
+                          className={`h-3 w-3 ${retryingAttachment ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onRemoveAttachment}
+                      aria-label="Remove attachment"
+                      className={`ml-0.5 cursor-pointer rounded text-zinc-400 transition-colors hover:text-red-400 ${FOCUS_RING}`}
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
 

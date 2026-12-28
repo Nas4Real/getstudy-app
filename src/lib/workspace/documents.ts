@@ -8,6 +8,9 @@ import {
   mapDocumentIndexStatusRows,
   normalizeDocumentIdBatch,
   parseRetryDocumentIndexResult,
+  resolveAttachmentUiStatus,
+  type AttachmentUiLifecycleState,
+  type AttachmentUiStatusPresentation,
   type DocumentIndexState,
   type DocumentIndexStatus,
   type RetryDocumentIndexResult,
@@ -21,12 +24,14 @@ import {
 } from './documentDedup';
 
 export type {
+  AttachmentUiLifecycleState,
+  AttachmentUiStatusPresentation,
   DocumentIndexState,
   DocumentIndexStatus,
   OwnerDocumentDuplicateMatch,
   RetryDocumentIndexResult,
 };
-export { computeBlobSha256Hex, isValidSha256Hex };
+export { computeBlobSha256Hex, isValidSha256Hex, resolveAttachmentUiStatus };
 
 export const documentCategories = {
   problem_set: 'Devoir / TD',
@@ -152,12 +157,32 @@ export async function readDocumentsIndexStatus(
   return mapDocumentIndexStatusRows(rows);
 }
 
+/**
+ * Non-blocking post-Storage confirmation wake hint (PR A2 Refinement #4).
+ * Strictly invoked AFTER Storage publication or manual retry is confirmed;
+ * never fails the upload/retry if offline or unconfigured (30m schedule is the backstop).
+ */
+export function notifyDocumentIndexWake(documentId: string): void {
+  if (typeof window === 'undefined' || !documentId) return;
+  void fetch('/api/documents/index-wake', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ documentId }),
+    cache: 'no-store',
+    keepalive: true,
+  }).catch(() => {});
+}
+
 export async function retryDocumentIndex(
   client: Client,
   documentId: string,
 ): Promise<RetryDocumentIndexResult> {
   const data = check(await client.rpc('retry_document_index', { p_document_id: documentId }));
-  return parseRetryDocumentIndexResult(data);
+  const parsed = parseRetryDocumentIndexResult(data);
+  if (parsed.ok) {
+    notifyDocumentIndexWake(documentId);
+  }
+  return parsed;
 }
 
 const bucket = 'study-documents';
@@ -361,10 +386,14 @@ export async function uploadDocument(client: Client, folderId: string | null, in
   // The SDK uses the Blob's type for multipart uploads, including browser files without a MIME type.
   const file = input.file.type === contentType ? input.file : input.file.slice(0, input.file.size, contentType);
   const uploaded = await client.storage.from(bucket).upload(reservation.storagePath, file, { contentType, upsert: false });
-  if (!uploaded.error) return;
+  if (!uploaded.error) {
+    notifyDocumentIndexWake(reservation.id);
+    return;
+  }
   // Storage may have completed the upload before the connection failed.
   const published = await client.from('library_documents').select('id').eq('id', reservation.id).maybeSingle();
   if (!published.data) throw new Error('Upload failed. Retry to use the same upload registration.');
+  notifyDocumentIndexWake(reservation.id);
 }
 
 export async function discardPendingDocument(client: Client, id: string) {

@@ -34,6 +34,7 @@ test('vercel.json uses modern Vercel Schedules (no legacy crons) within Hobby 15
   const names = Object.keys(cfg.schedules);
   assert.ok(names.includes('prune-telemetry'), 'prune-telemetry schedule must be configured');
   assert.ok(names.includes('reconcile-ai-ledger'), 'reconcile-ai-ledger schedule must be configured');
+  assert.ok(names.includes('wake-pdf-indexer'), 'wake-pdf-indexer schedule must be configured');
   assert.ok(names.length <= 100, 'Hobby allows at most 100 static schedules per deployment');
 
   let totalMonthlyRuns = 0;
@@ -49,8 +50,23 @@ test('vercel.json uses modern Vercel Schedules (no legacy crons) within Hobby 15
 
   assert.equal(cfg.schedules['reconcile-ai-ledger'].schedule, '*/15 * * * *');
   assert.equal(cfg.schedules['prune-telemetry'].schedule, '0 3 * * *');
-  assert.equal(totalMonthlyRuns, 3007, 'expected 2,976 reconcile + 31 prune = 3,007 monthly runs on 31-day month');
+  assert.equal(cfg.schedules['wake-pdf-indexer'].schedule, '*/30 * * * *');
+  assert.equal(
+    totalMonthlyRuns,
+    4495,
+    'expected 2,976 reconcile + 31 prune + 1,488 wake-pdf-indexer = 4,495 monthly runs on 31-day month',
+  );
   assert.ok(totalMonthlyRuns <= 5000, `monthly runs (${totalMonthlyRuns}) must fit inside Hobby 5,000/month limit`);
+});
+
+test('wake-pdf-indexer route enforces 404 fail-closed auth and no-store cache headers', () => {
+  const routeSrc = readFileSync('src/app/api/ops/wake-pdf-indexer/route.ts', 'utf8');
+  assert.match(routeSrc, /get_pdf_index_health/);
+  assert.match(routeSrc, /triggerPdfIndexerWake/);
+  assert.match(routeSrc, /status:\s*404/);
+  assert.match(routeSrc, /'Cache-Control':\s*'private, no-store'/);
+  assert.match(routeSrc, /export const GET = handleWakePdfIndexer/);
+  assert.match(routeSrc, /export const POST = handleWakePdfIndexer/);
 });
 
 test('reconcile-ai-ledger route emits differentiated outcome tag (ok | skipped_busy | has_more) and preserves 404 fail-closed auth', () => {

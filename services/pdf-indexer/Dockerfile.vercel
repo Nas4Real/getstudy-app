@@ -1,0 +1,24 @@
+# Trust Boundary 3: Isolated PDF Indexer Supervisor Service (PR A2 — Hardened Option 2B)
+# ZERO PDFium, ZERO Tesseract, ZERO Pillow, ZERO PyTorch, ZERO OpenRouter keys, ZERO service_role keys.
+# Non-root (65532:65532), read-only code tree, communicates ONLY via narrowly privileged broker + OIDC.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+WORKDIR /app
+COPY requirements.txt ./
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+
+COPY document_types.py document_http.py embedding_constants.py parser_sandbox.py vercel_oidc_auth.py pdf_indexer_server.py ./
+
+RUN groupadd --gid 65532 getstudy \
+    && useradd --uid 65532 --gid 65532 --create-home --shell /usr/sbin/nologin getstudy \
+    && chown -R 0:0 /app \
+    && chmod -R a-w,a+rX /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=80
+
+USER 65532:65532
+EXPOSE 80
+
+ENTRYPOINT ["python", "-B", "/app/pdf_indexer_server.py"]

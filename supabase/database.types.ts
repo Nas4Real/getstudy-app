@@ -991,6 +991,27 @@ export type Database = {
           storage_version: string
         }[]
       }
+      claim_pdf_index_job_v4: {
+        Args: {
+          p_lease_seconds?: number
+          p_max_global_concurrent?: number
+          p_max_lease_seconds?: number
+          p_max_owner_concurrent?: number
+          p_worker_id?: string
+        }
+        Returns: {
+          attempt: number
+          document_id: string
+          enqueued_at: string
+          expires_at: string
+          job_id: number
+          lease_token: string
+          max_lease_expires_at: string
+          owner_id: string
+          storage_object_id: string
+          storage_version: string
+        }[]
+      }
       clear_ai_tutor_preferences: { Args: never; Returns: Json }
       commit_staged_pdf_evidence_job: {
         Args: {
@@ -1583,6 +1604,18 @@ export type Database = {
         Args: { p_document_id: string }
         Returns: {
           mime_type: string
+          storage_object_id: string
+          storage_path: string
+          storage_version: string
+        }[]
+      }
+      get_document_index_source_lease: {
+        Args: { p_attempt: number; p_job_id: number; p_lease_token: string }
+        Returns: {
+          document_id: string
+          mime_type: string
+          owner_id: string
+          size_bytes: number
           storage_object_id: string
           storage_path: string
           storage_version: string
