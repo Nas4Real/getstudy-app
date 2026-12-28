@@ -70,10 +70,10 @@ begin
   end if;
 
   select * into v_lease
-    from document_internal.active_index_leases
-   where job_id = p_job_id
-     and attempt = p_attempt
-     and lease_token = p_lease_token;
+    from document_internal.active_index_leases l
+   where l.job_id = p_job_id
+     and l.attempt = p_attempt
+     and l.lease_token = p_lease_token;
   if not found then
     return;
   end if;
@@ -167,9 +167,9 @@ begin
      );
 
   select count(*)::integer into v_active_global
-    from document_internal.active_index_leases
-   where expires_at > v_now
-     and max_lease_expires_at > v_now;
+    from document_internal.active_index_leases l
+   where l.expires_at > v_now
+     and l.max_lease_expires_at > v_now;
 
   if v_active_global >= v_max_global then
     return;

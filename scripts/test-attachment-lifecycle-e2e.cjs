@@ -196,7 +196,7 @@ test('PR A2 10-scenario live browser attachment lifecycle E2E', async (t) => {
     mimeType: 'application/pdf',
     buffer: pdfUnicodeBytes,
   });
-  await expect(page.getByText(/Séance Équations تفاضل/)).toBeVisible();
+  await expect(page.getByRole('main').getByText(/Séance Équations تفاضل/).first()).toBeVisible();
 
   // Scenario 3: Scanned image (PNG) OCR lifecycle queued -> indexing -> ready
   await uploadViaSourcePicker(page, {
