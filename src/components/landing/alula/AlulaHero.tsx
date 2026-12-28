@@ -6,6 +6,7 @@ type LenisWindow = Window & {
 };
 
 interface AlulaHeroProps {
+  isSignedIn?: boolean;
   onNavigateApp?: () => void;
   onOpenAuth?: (mode: 'signin' | 'signup') => void;
   onPreloadAuth?: () => void;
@@ -65,7 +66,7 @@ const RotatingHeroWord: React.FC = React.memo(function RotatingHeroWord() {
   );
 });
 
-export const AlulaHero: React.FC<AlulaHeroProps> = React.memo(function AlulaHero({ onNavigateApp, onOpenAuth, onPreloadAuth }: AlulaHeroProps) {
+export const AlulaHero: React.FC<AlulaHeroProps> = React.memo(function AlulaHero({ isSignedIn = false, onNavigateApp, onOpenAuth, onPreloadAuth }: AlulaHeroProps) {
   const scrollTo = (id: string) => {
     const el = document.getElementById(id);
     if (el) {
@@ -118,15 +119,15 @@ export const AlulaHero: React.FC<AlulaHeroProps> = React.memo(function AlulaHero
         {/* Action CTAs - Quiet Luxury Power-User Recipe */}
         <div className="mb-12 sm:mb-14 flex flex-col items-center justify-center gap-3.5">
           <div className="flex flex-wrap items-center justify-center gap-3.5 sm:gap-4">
-            {/* Primary Action: Start Free */}
+            {/* Primary Action: Open Dashboard (signed in) or Start Free (guest) */}
             <button
               type="button"
-              onMouseEnter={onPreloadAuth}
-              onFocus={onPreloadAuth}
-              onClick={onOpenAuth ? () => onOpenAuth('signup') : onNavigateApp}
+              onMouseEnter={isSignedIn ? undefined : onPreloadAuth}
+              onFocus={isSignedIn ? undefined : onPreloadAuth}
+              onClick={isSignedIn ? onNavigateApp : onOpenAuth ? () => onOpenAuth('signup') : onNavigateApp}
               className="group h-12 sm:h-13 px-8 sm:px-9 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 text-sm font-bold shadow-[0_4px_24px_rgba(255,255,255,0.18)] hover:shadow-[0_4px_28px_rgba(255,255,255,0.25)] transition-colors duration-150 active:scale-95 cursor-pointer inline-flex items-center justify-center gap-2"
             >
-              <span>Start Free</span>
+              <span>{isSignedIn ? 'Open Dashboard' : 'Start Free'}</span>
               <ArrowRight className="w-4 h-4 stroke-[2.2] text-zinc-950 group-hover:translate-x-0.5 transition-transform duration-150" />
             </button>
 

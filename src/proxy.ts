@@ -36,7 +36,11 @@ export async function proxy(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
   const isPrivate = isPrivateAuthPath(pathname);
-  if (isPrivate) {
+  const shouldRefreshLandingSession =
+    !isPrivate &&
+    pathname === '/' &&
+    request.cookies.getAll().some((cookie) => cookie.name.startsWith('sb-'));
+  if (isPrivate || shouldRefreshLandingSession) {
     const { url, key } = supabaseConfig();
     const supabase = createServerClient<Database>(url, key, {
       cookieOptions: getSupabaseServerCookieOptions(),
@@ -57,28 +61,30 @@ export async function proxy(request: NextRequest) {
     });
 
     const { data: claimsData } = await supabase.auth.getClaims();
-    const claims = claimsData?.claims;
-    const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
-    const isAuthExemptPath =
-      pathname === '/login' || pathname === '/auth/mfa' || pathname === '/splash';
+    if (isPrivate) {
+      const claims = claimsData?.claims;
+      const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+      const isAuthExemptPath =
+        pathname === '/login' || pathname === '/auth/mfa' || pathname === '/splash';
 
-    if (claims?.sub && !isAuthExemptPath && !isAdminPath) {
-      if (claims.is_anonymous === true) {
-        const loginRedirect = NextResponse.redirect(new URL('/login', request.url));
-        loginRedirect.headers.set('Cache-Control', 'private, no-store');
-        loginRedirect.headers.set('Content-Security-Policy', csp);
-        return loginRedirect;
-      }
-      if (claims.aal !== 'aal2') {
-        const { data: aalData, error: aalError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-        if (aalError || (aalData?.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2')) {
-          const safeNext = isSafePostAuthNextPath(pathname + request.nextUrl.search, '/dashboard');
-          const mfaUrl = new URL('/auth/mfa', request.url);
-          mfaUrl.searchParams.set('next', safeNext);
-          const mfaRedirect = NextResponse.redirect(mfaUrl);
-          mfaRedirect.headers.set('Cache-Control', 'private, no-store');
-          mfaRedirect.headers.set('Content-Security-Policy', csp);
-          return mfaRedirect;
+      if (claims?.sub && !isAuthExemptPath && !isAdminPath) {
+        if (claims.is_anonymous === true) {
+          const loginRedirect = NextResponse.redirect(new URL('/login', request.url));
+          loginRedirect.headers.set('Cache-Control', 'private, no-store');
+          loginRedirect.headers.set('Content-Security-Policy', csp);
+          return loginRedirect;
+        }
+        if (claims.aal !== 'aal2') {
+          const { data: aalData, error: aalError } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+          if (aalError || (aalData?.nextLevel === 'aal2' && aalData.currentLevel !== 'aal2')) {
+            const safeNext = isSafePostAuthNextPath(pathname + request.nextUrl.search, '/dashboard');
+            const mfaUrl = new URL('/auth/mfa', request.url);
+            mfaUrl.searchParams.set('next', safeNext);
+            const mfaRedirect = NextResponse.redirect(mfaUrl);
+            mfaRedirect.headers.set('Cache-Control', 'private, no-store');
+            mfaRedirect.headers.set('Content-Security-Policy', csp);
+            return mfaRedirect;
+          }
         }
       }
     }
