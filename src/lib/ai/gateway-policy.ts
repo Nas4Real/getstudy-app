@@ -171,6 +171,16 @@ export function validateEndpointApproval(
   if (endpoint.zdrEnforced !== true) {
     return { ok: false, reason: 'zdr_not_enforced' };
   }
+  const normalizedRetention = endpoint.retentionPolicy.trim().toLowerCase();
+  if (
+    normalizedRetention !== 'zero_retention' &&
+    normalizedRetention !== 'zero_data_retention' &&
+    normalizedRetention !== 'zdr' &&
+    normalizedRetention !== 'zdr_0d' &&
+    normalizedRetention !== 'zdr_strict'
+  ) {
+    return { ok: false, reason: 'zdr_retention_policy_invalid' };
+  }
   if (endpoint.privateDataApproved !== true) return { ok:false, reason:'private_data_not_approved' };
   if (endpoint.allowDataCollection !== false) {
     return { ok: false, reason: 'data_collection_forbidden' };

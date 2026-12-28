@@ -213,8 +213,28 @@ export async function executeRoutedTutorTurn(
     return makeFallbackResult(mvpRoute, primaryBudget.reason, canonicalSpans, []);
   }
 
-  // 6. Dispatch PRIMARY attempt via OpenRouter gateway.
+  // 6. Enforce live Fence 1 immediately before PRIMARY dispatch, then dispatch via OpenRouter gateway.
   const attempts: AttemptTelemetry[] = [];
+  if (input.authorizePreDisclosure) {
+    let primaryFence: { readonly authorized: boolean; readonly reason?: string };
+    try {
+      primaryFence = await input.authorizePreDisclosure('primary');
+    } catch {
+      primaryFence = { authorized: false, reason: 'fence_unavailable' };
+    }
+    if (!primaryFence.authorized) {
+      return {
+        mode: 'fallback_excerpts_only',
+        reason: 'authorization_revoked',
+        route: mvpRoute,
+        usedBackup: false,
+        fallbackSpans: [],
+        attempts,
+        authorizationRevoked: true,
+        authorizationRevokedReason: primaryFence.reason ?? 'evidence_revoked',
+      };
+    }
+  }
   let primaryResult: DispatchTutorResult;
   try {
     primaryResult = await dispatchTutorViaOpenRouter({
@@ -282,7 +302,27 @@ export async function executeRoutedTutorTurn(
     return makeFallbackResult(mvpRoute, backupDecision.reason, canonicalSpans, attempts);
   }
 
-  // 8. Dispatch BACKUP attempt (hard max 1 backup).
+  // 8. Refresh live Fence 1 immediately before BACKUP dispatch (hard max 1 backup; Audit #1 Finding #5).
+  if (input.authorizePreDisclosure) {
+    let backupFence: { readonly authorized: boolean; readonly reason?: string };
+    try {
+      backupFence = await input.authorizePreDisclosure('backup');
+    } catch {
+      backupFence = { authorized: false, reason: 'fence_unavailable' };
+    }
+    if (!backupFence.authorized) {
+      return {
+        mode: 'fallback_excerpts_only',
+        reason: 'authorization_revoked',
+        route: mvpRoute,
+        usedBackup: false,
+        fallbackSpans: [],
+        attempts,
+        authorizationRevoked: true,
+        authorizationRevokedReason: backupFence.reason ?? 'evidence_revoked',
+      };
+    }
+  }
   let backupResult: DispatchTutorResult;
   try {
     backupResult = await dispatchTutorViaOpenRouter({

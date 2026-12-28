@@ -239,9 +239,11 @@ async function settleInterpretedOutcome(
     retryAfterSec: null,
     reportedMicroUsd: receipt.reportedMicroUsd,
     servedModelRevision: receipt.servedModelRevision,
+    servedProvider: receipt.servedProvider ?? null,
     cachedInputTokens: receipt.cachedInputTokens,
     reasoningOutputTokens: receipt.reasoningOutputTokens,
     modelRevisionDrift: receipt.modelRevisionDrift,
+    providerDrift: receipt.providerDrift === true,
     suspiciousZeroCost: receipt.suspiciousZeroCost,
   });
   if (!settled.ok) {
@@ -249,6 +251,27 @@ async function settleInterpretedOutcome(
       status: 'uncertain_quarantined',
       reason: `ledger_settle_failed:${settled.error}`,
       backupEligible: false,
+    };
+  }
+  if (receipt.providerDrift === true) {
+    logServerEvent({
+      level: 'warn',
+      scope: 'ai.gateway',
+      event: 'provider_zdr_drift',
+      status: 200,
+      outcome: 'denied',
+      errorCode: 'provider_drift_blocked',
+      correlationId: attemptId,
+    });
+    return {
+      status: 'fallback_excerpts_only',
+      reason: 'provider_drift_blocked',
+      generationId: receipt.generationId,
+      fallbackSpans: canonicalSpans,
+      settledInputTokens: receipt.inputTokens,
+      settledOutputTokens: receipt.outputTokens,
+      reportedMicroUsd: receipt.reportedMicroUsd,
+      ...(settled.settledMicroUsd !== null ? { settledMicroUsd: settled.settledMicroUsd } : {}),
     };
   }
   const choiceResult = validateBilledTutorChoice(parsed, receipt, canonicalSpans);
@@ -338,7 +361,11 @@ export async function dispatchTutorViaOpenRouter(
     transportOutcome = { kind: 'transport_error' };
   }
   const providerGenMs = Math.max(0, Math.round((performance.now() - providerStart) * 100) / 100);
-  const interpreted = interpretOpenRouterTransportOutcome(transportOutcome, input.endpoint.modelRevision);
+  const interpreted = interpretOpenRouterTransportOutcome(
+    transportOutcome,
+    input.endpoint.modelRevision,
+    input.endpoint.provider,
+  );
   const settleStart = performance.now();
   const settledResult = await settleInterpretedOutcome(input.ledger, reserved.attemptId, interpreted, input.canonicalSpans);
   const settleMs = Math.max(0, Math.round((performance.now() - settleStart) * 100) / 100);

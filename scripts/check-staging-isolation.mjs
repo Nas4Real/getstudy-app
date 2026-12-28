@@ -309,18 +309,26 @@ export function evaluateStagingIsolation(env = process.env, options = {}) {
     errors.push(`Cross-project Supabase credential mismatch detected: ${pairs}`);
   }
 
-  // Production build mode: enforce Production AI NO_GO unless explicitly flipped with posture=GO.
+  const ALLOWED_RELEASE_POSTURES = new Set(['NO_GO', 'CANARY', 'GO']);
+  if (aiReleasePosture && !ALLOWED_RELEASE_POSTURES.has(aiReleasePosture)) {
+    errors.push(`GETSTUDY_AI_RELEASE_POSTURE has invalid value (${aiReleasePosture}); expected NO_GO, CANARY, or GO`);
+  }
+
+  // Production build mode: enforce 3-state Production AI NO_GO | CANARY | GO posture.
   if (mode === 'vercel-build' && vercelEnv === 'production') {
     if (pubUrl.present && pubUrl.error) errors.push(`NEXT_PUBLIC_SUPABASE_URL: ${pubUrl.error}`);
     if (srvUrl.present && srvUrl.error) errors.push(`SUPABASE_URL: ${srvUrl.error}`);
-    if ((hasOpenRouterKey || aiTutorEnabled) && aiReleasePosture !== 'GO') {
-      errors.push('Production AI NO_GO violation: OPENROUTER_API_KEY or GETSTUDY_AI_TUTOR_ENABLED is set without GETSTUDY_AI_RELEASE_POSTURE=GO');
+    if ((hasOpenRouterKey || aiTutorEnabled) && aiReleasePosture !== 'CANARY' && aiReleasePosture !== 'GO') {
+      errors.push('Production AI NO_GO violation: OPENROUTER_API_KEY or GETSTUDY_AI_TUTOR_ENABLED is set without GETSTUDY_AI_RELEASE_POSTURE=CANARY or GO');
     }
     return { ok: errors.length === 0, mode, vercelEnv, gitBranch, observedRefs: Object.fromEntries(observedRefs), errors, warnings };
   }
 
   // GitHub Actions CI mode: local loopback Supabase only, zero prod refs/secrets/AI production environment.
   if (mode === 'ci' || (mode === 'vercel-build' && isGithubActions && vercelEnv !== 'preview')) {
+    if (aiReleasePosture === 'GO') {
+      errors.push('CI must not set GETSTUDY_AI_RELEASE_POSTURE=GO');
+    }
     if (pubUrl.present && !pubUrl.isLoopback) {
       errors.push(`CI must not target non-loopback NEXT_PUBLIC_SUPABASE_URL (${pubUrl.host || pubUrl.error})`);
     }
@@ -360,12 +368,15 @@ export function evaluateStagingIsolation(env = process.env, options = {}) {
       }
     }
 
-    // Reject GETSTUDY_AI_ENVIRONMENT=production and GETSTUDY_WORKFLOW_ENVIRONMENT=production on preview/staging.
+    // Reject GETSTUDY_AI_ENVIRONMENT=production, GETSTUDY_WORKFLOW_ENVIRONMENT=production, and GO posture on preview/staging.
     if (aiEnvironment === 'production') {
       errors.push('Staging/Preview must not set GETSTUDY_AI_ENVIRONMENT=production');
     }
     if (workflowEnvironment === 'production') {
       errors.push('Staging/Preview must not set GETSTUDY_WORKFLOW_ENVIRONMENT=production');
+    }
+    if (aiReleasePosture === 'GO') {
+      errors.push('Staging/Preview must not set GETSTUDY_AI_RELEASE_POSTURE=GO (use NO_GO or CANARY)');
     }
     checkNonProdOidcTrust(env, forbiddenProdProjectIds, errors);
 

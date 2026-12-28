@@ -52,6 +52,7 @@ export interface BuiltOpenRouterRequest {
       | { readonly enabled: boolean };
     readonly provider: {
       readonly order: readonly [string];
+      readonly only: readonly [string];
       readonly allow_fallbacks: false;
       readonly data_collection: 'deny';
       readonly zdr: true;
@@ -94,9 +95,11 @@ export interface LedgerSettleInput {
   readonly retryAfterSec: number | null;
   readonly reportedMicroUsd?: bigint | null;
   readonly servedModelRevision?: string | null;
+  readonly servedProvider?: string | null;
   readonly cachedInputTokens?: number | null;
   readonly reasoningOutputTokens?: number | null;
   readonly modelRevisionDrift?: boolean;
+  readonly providerDrift?: boolean;
   readonly suspiciousZeroCost?: boolean;
 }
 
@@ -137,9 +140,11 @@ export interface BilledOpenRouterReceipt {
   readonly outputTokens: number;
   readonly reportedMicroUsd: bigint | null;
   readonly servedModelRevision: string | null;
+  readonly servedProvider?: string | null;
   readonly cachedInputTokens: number | null;
   readonly reasoningOutputTokens: number | null;
   readonly modelRevisionDrift: boolean;
+  readonly providerDrift?: boolean;
   readonly suspiciousZeroCost: boolean;
 }
 

@@ -155,6 +155,15 @@ export async function executeCheckedWorkflow(
   const resolveFreshFence = async (
     phase: 'pre_disclosure' | 'pre_release',
   ): Promise<{ readonly ok: boolean; readonly fence: DeliveryFenceState; readonly reason: string }> => {
+    const isProductionRuntime =
+      process.env.VERCEL_ENV === 'production' || process.env.GETSTUDY_AI_ENVIRONMENT === 'production';
+    if (!input.evaluateDeliveryFence && isProductionRuntime) {
+      return {
+        ok: false,
+        fence: { ...input.deliveryFence, sessionLive: false },
+        reason: 'live_delivery_fence_required_in_production',
+      };
+    }
     let fence: DeliveryFenceState;
     try {
       fence = input.evaluateDeliveryFence

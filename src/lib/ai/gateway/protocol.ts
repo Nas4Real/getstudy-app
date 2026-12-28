@@ -280,6 +280,7 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
     ...(reasoningField ? { reasoning: reasoningField } : {}),
     provider: {
       order: [input.endpoint.provider] as readonly [string],
+      only: [input.endpoint.provider] as readonly [string],
       allow_fallbacks: false as const,
       data_collection: 'deny' as const,
       zdr: true as const,

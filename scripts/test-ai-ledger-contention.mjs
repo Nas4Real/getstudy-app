@@ -295,9 +295,9 @@ test('T3.2: 26-connection parallel workflow envelope contention, zero double-cou
 
     insert into course_ai.budget_policies (
       period_key, global_cap_micro_usd, student_pool_micro_usd, shared_pool_micro_usd,
-      default_account_cap_micro_usd, active, approved_by, approved_at
+      default_account_cap_micro_usd, active, approved_by, approved_at, runtime_environment
     ) values
-      ('${periodNow}', 50000, 20000, 30000, 10000, true, 'wf-contention-${suffix}', now());
+      ('${periodNow}', 50000, 20000, 30000, 10000, true, 'wf-contention-${suffix}', now(), 'local');
 
     update course_ai.emergency_controls
        set disabled = false, updated_at = statement_timestamp()

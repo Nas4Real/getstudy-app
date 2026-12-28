@@ -19,6 +19,8 @@ export interface ActiveRoutingBudgetState {
   readonly remainingBudgetMicroUsd: bigint;
 }
 
+export type AiReleasePosture = 'NO_GO' | 'CANARY' | 'GO';
+
 export interface ActiveRoutingState {
   readonly environment: 'local' | 'staging' | 'production';
   readonly generation: number;
@@ -27,6 +29,8 @@ export interface ActiveRoutingState {
   readonly configJson: unknown;
   readonly reviewCurrent: boolean;
   readonly configValid: boolean;
+  readonly releasePosture?: AiReleasePosture;
+  readonly canaryEligible?: boolean;
   readonly emergencyControls: {
     readonly globalAiDisabled: boolean;
     readonly externalInferenceDisabled: boolean;
@@ -185,6 +189,16 @@ export function parseActiveRoutingState(raw: unknown): ActiveRoutingState | null
     return null;
   }
 
+  const rawPosture = r.releasePosture;
+  let releasePosture: AiReleasePosture | undefined;
+  if (rawPosture !== undefined) {
+    if (rawPosture !== 'NO_GO' && rawPosture !== 'CANARY' && rawPosture !== 'GO') {
+      return null;
+    }
+    releasePosture = rawPosture;
+  }
+  const canaryEligible = typeof r.canaryEligible === 'boolean' ? r.canaryEligible : undefined;
+
   return {
     environment: r.environment as ActiveRoutingState['environment'],
     generation,
@@ -193,6 +207,8 @@ export function parseActiveRoutingState(raw: unknown): ActiveRoutingState | null
     configJson: r.configJson ?? null,
     reviewCurrent: r.reviewCurrent,
     configValid: r.configValid,
+    ...(releasePosture !== undefined ? { releasePosture } : {}),
+    ...(canaryEligible !== undefined ? { canaryEligible } : {}),
     emergencyControls: {
       globalAiDisabled: c.globalAiDisabled,
       externalInferenceDisabled: c.externalInferenceDisabled,
@@ -207,6 +223,40 @@ export function parseActiveRoutingState(raw: unknown): ActiveRoutingState | null
       remainingBudgetMicroUsd: remaining,
     },
   };
+}
+
+const RELEASE_POSTURE_RANK: Readonly<Record<AiReleasePosture, number>> = Object.freeze({
+  NO_GO: 0,
+  CANARY: 1,
+  GO: 2,
+});
+
+export function defaultReleasePostureForEnvironment(
+  environment: 'local' | 'staging' | 'production' | null,
+): AiReleasePosture {
+  if (environment === 'local') return 'GO';
+  if (environment === 'staging') return 'CANARY';
+  return 'NO_GO';
+}
+
+export function resolveDeploymentReleasePosture(
+  env: Readonly<Record<string, string | undefined>>,
+  environment: 'local' | 'staging' | 'production' | null,
+): AiReleasePosture {
+  if (!environment) return 'NO_GO';
+  const raw = (env.GETSTUDY_AI_RELEASE_POSTURE ?? '').trim();
+  if (!raw) return defaultReleasePostureForEnvironment(environment);
+  if (raw === 'NO_GO' || raw === 'CANARY' || raw === 'GO') return raw;
+  return 'NO_GO';
+}
+
+export function intersectReleasePosture(
+  deploymentPosture: AiReleasePosture,
+  dbPosture: AiReleasePosture,
+): AiReleasePosture {
+  return RELEASE_POSTURE_RANK[deploymentPosture] <= RELEASE_POSTURE_RANK[dbPosture]
+    ? deploymentPosture
+    : dbPosture;
 }
 
 /**
@@ -299,12 +349,14 @@ export function createCourseAiLedgerPort(client: ServiceRoleRpcClient): LedgerPo
 
     async settle(input: LedgerSettleInput) {
       try {
+        const hasProvider = input.servedProvider !== undefined && input.servedProvider !== null;
         const hasTelemetry =
+          hasProvider ||
           input.reportedMicroUsd !== undefined ||
           input.servedModelRevision !== undefined ||
           input.cachedInputTokens !== undefined ||
           input.reasoningOutputTokens !== undefined;
-        const { data, error } = await client.rpc('settle_attempt', {
+        const baseParams = {
           p_attempt_id: input.attemptId,
           p_receipt_id: input.receiptId,
           p_input_tokens: input.inputTokens,
@@ -323,7 +375,17 @@ export function createCourseAiLedgerPort(client: ServiceRoleRpcClient): LedgerPo
                 p_reasoning_output_tokens: input.reasoningOutputTokens ?? null,
               }
             : {}),
-        });
+        };
+        let { data, error } = hasProvider
+          ? await client.rpc('settle_attempt_v2', {
+              ...baseParams,
+              p_served_provider: input.servedProvider ?? null,
+            })
+          : await client.rpc('settle_attempt', baseParams);
+        // Clean backward-compat fallback during rolling migration or unit-test mocks without settle_attempt_v2
+        if (hasProvider && error && /could not find|does not exist/i.test(error.message ?? '')) {
+          ({ data, error } = await client.rpc('settle_attempt', baseParams));
+        }
         if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
           return { error: 'ledger_unavailable' };
         }

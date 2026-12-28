@@ -80,6 +80,13 @@ export interface ExecuteRoutedTutorInput {
   readonly elapsedSecondsBeforeGeneration?: number;
   readonly plansPerRound?: readonly number[];
   readonly newSubquestions?: number;
+  /**
+   * Live Fence 1 pre-disclosure authorization callback invoked immediately BEFORE
+   * BOTH primary AND backup provider dispatches (PR A3 — Audit #1 Finding #5).
+   */
+  readonly authorizePreDisclosure?: (
+    attemptRole: 'primary' | 'backup',
+  ) => Promise<{ readonly authorized: boolean; readonly reason?: string }>;
   readonly signal?: AbortSignal;
   readonly now?: () => Date;
 }
@@ -109,6 +116,8 @@ export type RoutedTutorResult =
       readonly verification?: AcademicVerificationReport;
       readonly attempts: readonly AttemptTelemetry[];
       readonly verifyMs?: number;
+      readonly authorizationRevoked?: boolean;
+      readonly authorizationRevokedReason?: string;
     }
   | {
       readonly mode: 'no_evidence';
