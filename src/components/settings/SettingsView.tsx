@@ -332,7 +332,7 @@ export function SettingsView({ openNotificationPreferences = false }: { openNoti
                     </div>
                     <div>
                       <h3 className="text-[15px] font-bold text-white">Browser storage</h3>
-                      <p className="text-[13px] text-zinc-400 mt-1 max-w-sm">Flashcards, study notes and day reminders stay in this browser. Clearing site data will erase them.</p>
+                      <p className="text-[13px] text-zinc-400 mt-1 max-w-sm">Calendar day reminders stay in this browser and clear when you sign out. Flashcards, notes, tasks, and documents sync to your account.</p>
                     </div>
                   </div>
                 </div>

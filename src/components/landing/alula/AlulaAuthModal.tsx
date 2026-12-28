@@ -67,6 +67,7 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   const [resetSent, setResetSent] = useState(false);
   const [error, setError] = useState(() => authParamErrorMessage(initialAuthParam));
   const [confirmation, setConfirmation] = useState(false);
+  const googleAuthEnabled = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_ENABLED === '1';
   const turnstileSiteKey = getClientTurnstileSiteKey();
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const [captchaResetKey, setCaptchaResetKey] = useState(0);
@@ -231,7 +232,7 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
   }
 
   async function handleGoogleAuth() {
-    if (isLoading || confirmation) return;
+    if (!googleAuthEnabled || isLoading || confirmation) return;
     setError('');
     setIsLoading(true);
     setOauthLoading(true);
@@ -340,17 +341,28 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                         <button
                           type="button"
                           onClick={() => void handleGoogleAuth()}
-                          disabled={isLoading || confirmation}
-                          className="h-13 sm:h-14 w-full rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] hover:border-white/25 focus-visible:outline-none focus-visible:border-white/40 focus-visible:ring-1 focus-visible:ring-white/20 text-white text-[15px] sm:text-base font-semibold font-jakarta transition-all duration-150 inline-flex items-center justify-center gap-3 cursor-pointer active:scale-[0.99] disabled:opacity-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_3px_rgba(0,0,0,0.5)] hover:shadow-[0_4px_20px_rgba(255,255,255,0.06)] group"
+                          disabled={!googleAuthEnabled || isLoading || confirmation}
+                          aria-disabled={!googleAuthEnabled || isLoading || confirmation}
+                          title={googleAuthEnabled ? undefined : 'Google sign-in is coming soon'}
+                          className={`min-h-13 sm:min-h-14 w-full rounded-2xl border px-4 py-2 text-[15px] sm:text-base font-semibold font-jakarta transition-all duration-150 inline-flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_3px_rgba(0,0,0,0.5)] group ${
+                            googleAuthEnabled
+                              ? 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.1] hover:border-white/25 focus-visible:outline-none focus-visible:border-white/40 focus-visible:ring-1 focus-visible:ring-white/20 text-white cursor-pointer active:scale-[0.99] disabled:opacity-50 hover:shadow-[0_4px_20px_rgba(255,255,255,0.06)]'
+                              : 'bg-white/[0.02] border-white/[0.08] text-zinc-400 cursor-not-allowed opacity-65'
+                          }`}
                         >
                           {oauthLoading ? (
                             <div className="w-4.5 h-4.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
                           ) : (
                             <GoogleIcon />
                           )}
-                          <span className="font-jakarta font-semibold group-hover:text-white transition-colors duration-150">
+                          <span className={`font-jakarta font-semibold ${googleAuthEnabled ? 'group-hover:text-white transition-colors duration-150' : ''}`}>
                             Continue with Google
                           </span>
+                          {!googleAuthEnabled && (
+                            <span className="whitespace-nowrap rounded-full border border-white/[0.12] bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+                              Coming soon
+                            </span>
+                          )}
                         </button>
                       </div>
 
@@ -507,17 +519,28 @@ export const AlulaAuthModal: React.FC<AlulaAuthModalProps> = React.memo(({
                             <button
                               type="button"
                               onClick={() => void handleGoogleAuth()}
-                              disabled={isLoading || confirmation}
-                              className="h-13 sm:h-14 w-full rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.1] hover:border-white/25 focus-visible:outline-none focus-visible:border-white/40 focus-visible:ring-1 focus-visible:ring-white/20 text-white text-[15px] sm:text-base font-semibold font-jakarta transition-all duration-150 inline-flex items-center justify-center gap-3 cursor-pointer active:scale-[0.99] disabled:opacity-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_3px_rgba(0,0,0,0.5)] hover:shadow-[0_4px_20px_rgba(255,255,255,0.06)] group"
+                              disabled={!googleAuthEnabled || isLoading || confirmation}
+                              aria-disabled={!googleAuthEnabled || isLoading || confirmation}
+                              title={googleAuthEnabled ? undefined : 'Google sign-in is coming soon'}
+                              className={`min-h-13 sm:min-h-14 w-full rounded-2xl border px-4 py-2 text-[15px] sm:text-base font-semibold font-jakarta transition-all duration-150 inline-flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_3px_rgba(0,0,0,0.5)] group ${
+                                googleAuthEnabled
+                                  ? 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.1] hover:border-white/25 focus-visible:outline-none focus-visible:border-white/40 focus-visible:ring-1 focus-visible:ring-white/20 text-white cursor-pointer active:scale-[0.99] disabled:opacity-50 hover:shadow-[0_4px_20px_rgba(255,255,255,0.06)]'
+                                  : 'bg-white/[0.02] border-white/[0.08] text-zinc-400 cursor-not-allowed opacity-65'
+                              }`}
                             >
                               {oauthLoading ? (
                                 <div className="w-4.5 h-4.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
                               ) : (
                                 <GoogleIcon />
                               )}
-                              <span className="font-jakarta font-semibold group-hover:text-white transition-colors duration-150">
+                              <span className={`font-jakarta font-semibold ${googleAuthEnabled ? 'group-hover:text-white transition-colors duration-150' : ''}`}>
                                 Continue with Google
                               </span>
+                              {!googleAuthEnabled && (
+                                <span className="whitespace-nowrap rounded-full border border-white/[0.12] bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+                                  Coming soon
+                                </span>
+                              )}
                             </button>
                           </div>
 

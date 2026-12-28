@@ -76,7 +76,7 @@ export const ProfileDropdown: React.FC<ProfileDropdownProps> = ({
             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-white/[0.08] text-zinc-300 border border-white/[0.12]">Student</span>
             <span className="text-xs font-medium text-zinc-400 tracking-wide flex items-center gap-1.5 truncate">
               <Sparkles className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-              Limitless
+              <span className="truncate" title={email}>{email}</span>
             </span>
           </div>
         </div>

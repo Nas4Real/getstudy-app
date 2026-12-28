@@ -62,12 +62,6 @@ const DIFFICULTY_COLOR: Record<'Easy' | 'Medium' | 'Hard', string> = {
   Hard: 'text-rose-400',
 };
 
-const CORE_TOPICS = [
-  'Fundamental definitions & formal criterion proofs',
-  'Standard examination exercise archetypes',
-  'Edge cases and boundary conditions',
-];
-
 const ChapterDetailsModalComponent: React.FC<ChapterDetailsModalProps> = ({
   isOpen,
   chapter,
@@ -256,40 +250,6 @@ const ChapterDetailsModalComponent: React.FC<ChapterDetailsModalProps> = ({
                   );
                 })}
               </div>
-            </div>
-
-            {/* Core Topics List (mirrors TaskDetailsModal Checklist / DocumentDetailsModal Key Points) */}
-            <div className="pt-5 border-t border-white/[0.1] flex flex-col gap-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-[18px] sm:text-[19px] font-extrabold text-white tracking-[-0.02em]">
-                  Core Topics
-                </h3>
-                <span
-                  style={LANDING_NUMERAL_STYLE}
-                  className="text-[14px] font-bold text-white/60 tabular-nums"
-                >
-                  {CORE_TOPICS.length}
-                </span>
-              </div>
-
-              <ul className="divide-y divide-white/[0.08]">
-                {CORE_TOPICS.map((topic, idx) => (
-                  <li
-                    key={idx}
-                    className="py-3 first:pt-1.5 last:pb-0.5 flex items-baseline gap-3.5"
-                  >
-                    <span
-                      style={LANDING_NUMERAL_STYLE}
-                      className="text-[13.5px] font-bold text-white/50 tabular-nums shrink-0 select-none"
-                    >
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <span className="text-[15.5px] font-medium text-white/90 leading-snug">
-                      {topic}
-                    </span>
-                  </li>
-                ))}
-              </ul>
             </div>
           </div>
 
