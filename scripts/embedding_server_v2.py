@@ -16,8 +16,15 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from export_e5_onnx import EMBEDDING_DIM, EMBEDDING_SPACE, MAX_INPUT_TOKENS, ROUND_DECIMALS, verify_bundle
-from index_pdf import E5_MODEL, E5_REVISION, embed_text, load_embedding_model
+from embedding_constants import (
+    E5_MODEL,
+    E5_REVISION,
+    EMBEDDING_DIM,
+    EMBEDDING_SPACE,
+    MAX_INPUT_TOKENS,
+    ROUND_DECIMALS,
+)
+from export_e5_onnx import verify_bundle
 
 MAX_QUERY_BODY_BYTES = 16_384
 MAX_PASSAGES_BODY_BYTES = 262_144
@@ -42,10 +49,12 @@ class PyTorchBackend:
 
     def __init__(self, threads: int = 2):
         import torch
+        from index_pdf import embed_text, load_embedding_model
 
+        self._embed_text = embed_text
         torch.set_num_threads(threads)
         self.model = load_embedding_model()
-        embed_text(self.model, ["GetStudy"], "query: ")
+        self._embed_text(self.model, ["GetStudy"], "query: ")
 
     def _detect_truncation(self, prefixed_text: str) -> bool:
         tokenizer = getattr(self.model, "tokenizer", None)
@@ -63,12 +72,12 @@ class PyTorchBackend:
 
     def encode_queries(self, texts: list[str]) -> tuple[list[list[float]], list[bool]]:
         truncated = [self._detect_truncation("query: " + t) for t in texts]
-        vectors = embed_text(self.model, texts, "query: ")
+        vectors = self._embed_text(self.model, texts, "query: ")
         return vectors, truncated
 
     def encode_passages(self, texts: list[str]) -> tuple[list[list[float]], list[bool]]:
         truncated = [self._detect_truncation("passage: " + t) for t in texts]
-        vectors = embed_text(self.model, texts, "passage: ")
+        vectors = self._embed_text(self.model, texts, "passage: ")
         return vectors, truncated
 
 
@@ -464,8 +473,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=["pytorch", "onnx"], required=True)
     parser.add_argument("--onnx-dir", type=Path, default=None)
+    default_port = int(os.environ.get("PORT") or "8091")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8091)
+    parser.add_argument("--port", type=int, default=default_port)
     parser.add_argument("--threads", type=int, default=2)
     args = parser.parse_args()
 

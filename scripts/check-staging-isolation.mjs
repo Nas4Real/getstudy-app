@@ -20,11 +20,30 @@ import process from 'node:process';
 
 export const DEFAULT_FORBIDDEN_PROD_PROJECT_REFS = ['sxysbynbptjfefjcdoow'];
 
+export const DEFAULT_FORBIDDEN_PROD_PROJECT_IDS = ['prj_0TWdvJZh2o741Y8ja27psDxBRx77'];
+
 export const DEFAULT_FORBIDDEN_PROD_HOSTS = [
   'getstudy-app-xi.vercel.app',
   'getstudy-app-nas-9c1f.vercel.app',
   'getstudy-app-git-main-nas-9c1f.vercel.app',
 ];
+
+const FORBIDDEN_WEB_BUILD_ARTIFACT_CRED_KEYS = [
+  'GETSTUDY_ARTIFACT_PUBLISH_TOKEN',
+  'GETSTUDY_ONNX_ARTIFACT_PUBLISH_TOKEN',
+];
+
+const STAGING_SERVICE_TOKEN_KEYS = [
+  'GETSTUDY_EMBEDDINGS_TOKEN',
+  'GETSTUDY_EMBEDDINGS_SERVICE_TOKEN',
+  'GETSTUDY_REMOTE_EMBEDDINGS_TOKEN',
+  'GETSTUDY_LOCAL_EMBEDDINGS_TOKEN',
+  'GETSTUDY_PDF_INDEXER_TOKEN',
+  'GETSTUDY_PDF_PARSER_TOKEN',
+  'GETSTUDY_SCI_SANDBOX_TOKEN',
+];
+
+const ALLOWED_NON_PROD_OIDC_ENVIRONMENTS = new Set(['preview', 'development', 'staging']);
 
 const PROJECT_REF_RE = /^[a-z0-9]{20}$/;
 
@@ -152,6 +171,74 @@ function checkAllowedHostsList(envName, rawHosts, forbiddenProdHosts, errors) {
   }
 }
 
+function checkForbiddenArtifactCreds(env, errors) {
+  for (const key of FORBIDDEN_WEB_BUILD_ARTIFACT_CRED_KEYS) {
+    if (String(env[key] || '').trim().length > 0) {
+      errors.push(`${key} must not be present in application builds or runtime environments`);
+    }
+  }
+}
+
+function checkServiceTokenFormat(envName, rawValue, errors) {
+  if (rawValue === undefined || rawValue === '') return;
+  const val = String(rawValue);
+  if (val.length < 24 || val !== val.trim()) {
+    errors.push(`${envName} must be >= 24 printable ASCII characters without leading/trailing whitespace`);
+    return;
+  }
+  for (let i = 0; i < val.length; i += 1) {
+    const code = val.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) {
+      errors.push(`${envName} contains non-printable ASCII characters`);
+      return;
+    }
+  }
+}
+
+function checkNonProdOidcTrust(env, forbiddenProdProjectIds, errors) {
+  const rawOidcEnv = String(env.GETSTUDY_OIDC_ALLOWED_ENVIRONMENT || '').trim();
+  if (rawOidcEnv) {
+    const tokens = rawOidcEnv.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (tokens.length === 0) {
+      errors.push('GETSTUDY_OIDC_ALLOWED_ENVIRONMENT must not be empty/malformed in CI/staging/preview');
+    } else {
+      for (const token of tokens) {
+        if (!ALLOWED_NON_PROD_OIDC_ENVIRONMENTS.has(token)) {
+          errors.push(
+            `GETSTUDY_OIDC_ALLOWED_ENVIRONMENT contains disallowed value (${token}) in CI/staging/preview`,
+          );
+        }
+      }
+    }
+  }
+  const rawProjectIds = String(env.GETSTUDY_OIDC_ALLOWED_PROJECT_IDS || '').trim();
+  if (rawProjectIds) {
+    for (const pid of rawProjectIds.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) {
+      if (forbiddenProdProjectIds.has(pid)) {
+        errors.push(`GETSTUDY_OIDC_ALLOWED_PROJECT_IDS includes forbidden production project ID (${pid})`);
+      }
+    }
+  }
+}
+
+function checkCrossServiceNonProdEndpoints(env, forbiddenProdHosts, errors, { allowLoopbackRemote = false } = {}) {
+  checkNonProdEndpointUrl('GETSTUDY_LOCAL_EMBEDDINGS_URL', env.GETSTUDY_LOCAL_EMBEDDINGS_URL, forbiddenProdHosts, errors);
+  checkNonProdEndpointUrl('GETSTUDY_REMOTE_EMBEDDINGS_URL', env.GETSTUDY_REMOTE_EMBEDDINGS_URL, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });
+  checkAllowedHostsList('GETSTUDY_REMOTE_EMBEDDINGS_ALLOWED_HOSTS', env.GETSTUDY_REMOTE_EMBEDDINGS_ALLOWED_HOSTS, forbiddenProdHosts, errors);
+  checkNonProdEndpointUrl('GETSTUDY_EMBEDDINGS_SERVICE_URL', env.GETSTUDY_EMBEDDINGS_SERVICE_URL, forbiddenProdHosts, errors);
+  checkNonProdEndpointUrl('GETSTUDY_PDF_INDEXER_URL', env.GETSTUDY_PDF_INDEXER_URL, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });
+  checkAllowedHostsList('GETSTUDY_PDF_INDEXER_ALLOWED_HOSTS', env.GETSTUDY_PDF_INDEXER_ALLOWED_HOSTS, forbiddenProdHosts, errors);
+  checkNonProdEndpointUrl('GETSTUDY_PDF_PARSER_URL', env.GETSTUDY_PDF_PARSER_URL, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });
+  checkAllowedHostsList('GETSTUDY_PDF_PARSER_ALLOWED_HOSTS', env.GETSTUDY_PDF_PARSER_ALLOWED_HOSTS, forbiddenProdHosts, errors);
+  checkNonProdEndpointUrl('GETSTUDY_SCI_SANDBOX_URL', env.GETSTUDY_SCI_SANDBOX_URL, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });
+  checkAllowedHostsList('GETSTUDY_SCI_SANDBOX_ALLOWED_HOSTS', env.GETSTUDY_SCI_SANDBOX_ALLOWED_HOSTS, forbiddenProdHosts, errors);
+  checkNonProdEndpointUrl('GETSTUDY_OIDC_ALLOWED_ISSUER', env.GETSTUDY_OIDC_ALLOWED_ISSUER, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });
+  checkNonProdEndpointUrl('GETSTUDY_CROP_URL', env.GETSTUDY_CROP_URL, forbiddenProdHosts, errors);
+  for (const tokenKey of STAGING_SERVICE_TOKEN_KEYS) {
+    checkServiceTokenFormat(tokenKey, env[tokenKey], errors);
+  }
+}
+
 export function evaluateStagingIsolation(env = process.env, options = {}) {
   const mode = options.mode || 'vercel-build';
   const errors = [];
@@ -160,6 +247,10 @@ export function evaluateStagingIsolation(env = process.env, options = {}) {
   const forbiddenProdRefs = parseCsvSet(
     env.GETSTUDY_FORBIDDEN_PROD_PROJECT_REFS,
     DEFAULT_FORBIDDEN_PROD_PROJECT_REFS,
+  );
+  const forbiddenProdProjectIds = parseCsvSet(
+    env.GETSTUDY_FORBIDDEN_PROD_PROJECT_IDS,
+    DEFAULT_FORBIDDEN_PROD_PROJECT_IDS,
   );
   const forbiddenProdHosts = parseCsvSet(
     env.GETSTUDY_FORBIDDEN_PROD_HOSTS,
@@ -186,8 +277,10 @@ export function evaluateStagingIsolation(env = process.env, options = {}) {
   const aiTutorEnabled = String(env.GETSTUDY_AI_TUTOR_ENABLED || '').trim() === '1';
   const aiReleasePosture = String(env.GETSTUDY_AI_RELEASE_POSTURE || '').trim().toUpperCase();
   const aiEnvironment = String(env.GETSTUDY_AI_ENVIRONMENT || '').trim().toLowerCase();
+  const workflowEnvironment = String(env.GETSTUDY_WORKFLOW_ENVIRONMENT || '').trim().toLowerCase();
 
   // Universal invariants across all modes:
+  checkForbiddenArtifactCreds(env, errors);
   if (publishableKey.error) errors.push(`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${publishableKey.error}`);
   if (anonKey.error) errors.push(`NEXT_PUBLIC_SUPABASE_ANON_KEY: ${anonKey.error}`);
   if (serviceKey.error) errors.push(`SUPABASE_SERVICE_ROLE_KEY: ${serviceKey.error}`);
@@ -233,6 +326,11 @@ export function evaluateStagingIsolation(env = process.env, options = {}) {
     if (aiEnvironment === 'production') {
       errors.push('CI must not set GETSTUDY_AI_ENVIRONMENT=production');
     }
+    if (workflowEnvironment === 'production') {
+      errors.push('CI must not set GETSTUDY_WORKFLOW_ENVIRONMENT=production');
+    }
+    checkNonProdOidcTrust(env, forbiddenProdProjectIds, errors);
+    checkCrossServiceNonProdEndpoints(env, forbiddenProdHosts, errors, { allowLoopbackRemote: true });
     if (hasOpenRouterKey) {
       errors.push('CI must not have OPENROUTER_API_KEY configured');
     }
@@ -253,10 +351,14 @@ export function evaluateStagingIsolation(env = process.env, options = {}) {
       }
     }
 
-    // Reject GETSTUDY_AI_ENVIRONMENT=production on preview/staging (RC-GUARD-03).
+    // Reject GETSTUDY_AI_ENVIRONMENT=production and GETSTUDY_WORKFLOW_ENVIRONMENT=production on preview/staging.
     if (aiEnvironment === 'production') {
       errors.push('Staging/Preview must not set GETSTUDY_AI_ENVIRONMENT=production');
     }
+    if (workflowEnvironment === 'production') {
+      errors.push('Staging/Preview must not set GETSTUDY_WORKFLOW_ENVIRONMENT=production');
+    }
+    checkNonProdOidcTrust(env, forbiddenProdProjectIds, errors);
 
     // Require valid hosted HTTPS Supabase URL (never loopback) in staging/preview (RC-GUARD-03).
     if (!pubUrl.present) {
@@ -316,12 +418,8 @@ export function evaluateStagingIsolation(env = process.env, options = {}) {
       errors.push('GETSTUDY_AI_TUTOR_ENABLED=1 must not be enabled in staging/preview without GETSTUDY_ALLOW_STAGING_AI_EVAL=1');
     }
 
-    // Check ALL worker, embedding, crop, and reconciliation URLs + allowlists (RC-GUARD-03).
-    checkNonProdEndpointUrl('GETSTUDY_LOCAL_EMBEDDINGS_URL', env.GETSTUDY_LOCAL_EMBEDDINGS_URL, forbiddenProdHosts, errors);
-    checkNonProdEndpointUrl('GETSTUDY_REMOTE_EMBEDDINGS_URL', env.GETSTUDY_REMOTE_EMBEDDINGS_URL, forbiddenProdHosts, errors, { allowLoopback: false });
-    checkAllowedHostsList('GETSTUDY_REMOTE_EMBEDDINGS_ALLOWED_HOSTS', env.GETSTUDY_REMOTE_EMBEDDINGS_ALLOWED_HOSTS, forbiddenProdHosts, errors);
-    checkNonProdEndpointUrl('GETSTUDY_EMBEDDINGS_SERVICE_URL', env.GETSTUDY_EMBEDDINGS_SERVICE_URL, forbiddenProdHosts, errors);
-    checkNonProdEndpointUrl('GETSTUDY_CROP_URL', env.GETSTUDY_CROP_URL, forbiddenProdHosts, errors);
+    // Check ALL worker, embedding, PDF indexer/parser, scientific sandbox, crop, and reconciliation URLs + allowlists.
+    checkCrossServiceNonProdEndpoints(env, forbiddenProdHosts, errors, { allowLoopbackRemote: false });
     const reconcileUrl = checkNonProdEndpointUrl(
       'GETSTUDY_RECONCILE_TARGET_URL',
       env.GETSTUDY_RECONCILE_TARGET_URL,
