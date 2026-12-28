@@ -128,6 +128,9 @@ jobs:
       - name: Verify PR A3 DB release posture (NO_GO | CANARY | GO), strict ZDR, kill-switch settlement & provider drift
         run: node --test scripts/test-pr-a3-auth-canary-zdr-db.mjs
 
+      - name: Verify PR B0 durable Workflow outbox, 10-point financial crash-recovery, persisted deadlines & rollback
+        run: node --test scripts/test-pr-b0-workflow-faults-db.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
 
