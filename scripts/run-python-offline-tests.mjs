@@ -5,6 +5,7 @@ const SUITES = [
   'test_onnx_artifact.py',
   'test_vercel_oidc_auth.py',
   'test_pdf_pipeline_services.py',
+  'test_sci_sandbox_service.py',
   'test_serve_embeddings.py',
   'test_stage4_embeddings.py',
   'test_stage5_cutover.py',

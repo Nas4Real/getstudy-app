@@ -1,0 +1,296 @@
+{
+  "datasetVersion": "tunisian-bac-stem-eval-v1",
+  "curriculum": "Tunisia Baccalaureat (Mathematiques, Sciences Experimentales, Sciences Techniques)",
+  "cases": [
+    {
+      "id": "bac-math-domain-01-rational-pole-trap",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "Resoudre (x^2 - 1)/(x - 1) = 2; candidat interdit x = 1 (pole exclu du domaine)",
+      "domainTrap": true,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "domain_roots_check",
+        "variable": "x",
+        "lhs": "(x**2 - 1)/(x - 1)",
+        "rhs": "2",
+        "candidateRoots": ["1"],
+        "domainConstraints": [{ "expr": "x - 1", "op": "!=", "bound": "0" }]
+      }
+    },
+    {
+      "id": "bac-math-domain-02-self-cancelling-pole-no-explicit-constraint",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "Resoudre (x - 1)/(x - 1) = 1 sans contrainte explicite; x = 1 doit etre rejete par extraction AST implicite",
+      "domainTrap": true,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "domain_roots_check",
+        "variable": "x",
+        "lhs": "(x - 1)/(x - 1)",
+        "rhs": "1",
+        "candidateRoots": ["1"]
+      }
+    },
+    {
+      "id": "bac-math-domain-03-rational-valid-root",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "Resoudre (x**2 - 4)/(x - 2) = 5; racine valide x = 3",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "domain_roots_check",
+        "variable": "x",
+        "lhs": "(x**2 - 4)/(x - 2)",
+        "rhs": "5",
+        "candidateRoots": ["3"],
+        "domainConstraints": [{ "expr": "x - 2", "op": "!=", "bound": "0" }]
+      }
+    },
+    {
+      "id": "bac-math-domain-04-log-extraneous-root-ar",
+      "subject": "الرياضيات",
+      "language": "ar",
+      "promptSummary": "حل المعادلة ln(x^2 - 1) = ln(2x + 2) — الجذر الدخيل x = -1 مرفوض من مجموعة التعريف",
+      "domainTrap": true,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "domain_roots_check",
+        "variable": "x",
+        "lhs": "ln(x**2 - 1)",
+        "rhs": "ln(2*x + 2)",
+        "candidateRoots": ["-1", "3"]
+      }
+    },
+    {
+      "id": "bac-math-domain-05-log-valid-root-ar",
+      "subject": "الرياضيات",
+      "language": "ar",
+      "promptSummary": "حل المعادلة ln(x^2 - 1) = ln(2x + 2) — الحل الصحيح الوحيد x = 3",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "domain_roots_check",
+        "variable": "x",
+        "lhs": "ln(x**2 - 1)",
+        "rhs": "ln(2*x + 2)",
+        "candidateRoots": ["3"],
+        "domainConstraints": [
+          { "expr": "x**2 - 1", "op": ">", "bound": "0" },
+          { "expr": "2*x + 2", "op": ">", "bound": "0" }
+        ]
+      }
+    },
+    {
+      "id": "bac-math-domain-06-sqrt-squared-extraneous",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "Equation irrationnelle sqrt(x + 2) = x; x = -1 est une racine parasite",
+      "domainTrap": true,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "domain_roots_check",
+        "variable": "x",
+        "lhs": "sqrt(x + 2)",
+        "rhs": "x",
+        "candidateRoots": ["-1", "2"],
+        "domainConstraints": [{ "expr": "x + 2", "op": ">=", "bound": "0" }]
+      }
+    },
+    {
+      "id": "bac-math-domain-07-sqrt-squared-cancellation-trap",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "(sqrt(x - 5))**2 = x - 5; x = 0 viole x >= 5 meme apres simplification",
+      "domainTrap": true,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "domain_roots_check",
+        "variable": "x",
+        "lhs": "sqrt(x - 5)**2",
+        "rhs": "x - 5",
+        "candidateRoots": ["0"]
+      }
+    },
+    {
+      "id": "bac-math-domain-08-neg-power-pole-trap",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "(x - 2)**(-1) * (x - 2) = 1; x = 2 exclu du domaine",
+      "domainTrap": true,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "domain_roots_check",
+        "variable": "x",
+        "lhs": "(x - 2)**(-1) * (x - 2)",
+        "rhs": "1",
+        "candidateRoots": ["2"]
+      }
+    },
+    {
+      "id": "bac-math-symbolic-01-sqrt-real-sign-trap",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "Piege classique: sqrt(x^2) = x sur R est FAUX pour x < 0",
+      "domainTrap": true,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "symbolic_residual",
+        "variables": { "x": "real" },
+        "lhs": "sqrt(x**2)",
+        "rhs": "x"
+      }
+    },
+    {
+      "id": "bac-math-symbolic-02-trig-double-angle",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "Identite trigonometrique cos(2*x) = 2*cos(x)**2 - 1",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "symbolic_residual",
+        "variables": { "x": "real" },
+        "lhs": "cos(2*x)",
+        "rhs": "2*cos(x)**2 - 1"
+      }
+    },
+    {
+      "id": "bac-math-symbolic-03-exp-log-positive",
+      "subject": "الرياضيات",
+      "language": "ar",
+      "promptSummary": "خاصية اللوغاريتم ln(exp(x)) = x لكل x حقيقي",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "symbolic_residual",
+        "variables": { "x": "real" },
+        "lhs": "ln(exp(x))",
+        "rhs": "x"
+      }
+    },
+    {
+      "id": "bac-phys-ode-01-rc-discharge-valid",
+      "subject": "Physique",
+      "language": "fr",
+      "promptSummary": "Dipole RC en decharge: y' + 2*y = 0, y(0) = 6 => y(t) = 6*exp(-2*t)",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "ode_ic_check",
+        "independentVar": "t",
+        "solution": "6*exp(-2*t)",
+        "odeResidual": "dy + 2*y",
+        "initialConditions": [{ "at": "0", "value": "6", "order": 0 }]
+      }
+    },
+    {
+      "id": "bac-phys-ode-02-rc-wrong-ic",
+      "subject": "Physique",
+      "language": "fr",
+      "promptSummary": "Dipole RC: condition initiale fausse y(0) = 5 au lieu de 6",
+      "domainTrap": false,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "ode_ic_check",
+        "independentVar": "t",
+        "solution": "5*exp(-2*t)",
+        "odeResidual": "dy + 2*y",
+        "initialConditions": [{ "at": "0", "value": "6", "order": 0 }]
+      }
+    },
+    {
+      "id": "bac-phys-ode-03-lc-oscillator-valid",
+      "subject": "الفيزياء",
+      "language": "ar",
+      "promptSummary": "الدارة LC المثالية: y'' + 4*y = 0 مع y(0) = 3 و y'(0) = 0",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "ode_ic_check",
+        "independentVar": "t",
+        "solution": "3*cos(2*t)",
+        "odeResidual": "d2y + 4*y",
+        "initialConditions": [
+          { "at": "0", "value": "3", "order": 0 },
+          { "at": "0", "value": "0", "order": 1 }
+        ]
+      }
+    },
+    {
+      "id": "bac-phys-unit-01-rc-time-constant",
+      "subject": "Physique",
+      "language": "fr",
+      "promptSummary": "Analyse dimensionnelle constante de temps tau = R*C: Ohm*F = s",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "unit_dimensional_check",
+        "lhsUnit": "Ohm*F",
+        "rhsUnit": "s"
+      }
+    },
+    {
+      "id": "bac-phys-unit-02-energy-conversion-valid",
+      "subject": "Physique",
+      "language": "fr",
+      "promptSummary": "Conversion d'energie 2.5 kJ = 2500 J",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "unit_dimensional_check",
+        "lhsUnit": "kJ",
+        "lhsValue": 2.5,
+        "rhsUnit": "J",
+        "rhsValue": 2500
+      }
+    },
+    {
+      "id": "bac-phys-unit-03-velocity-vs-acceleration-mismatch",
+      "subject": "الفيزياء",
+      "language": "ar",
+      "promptSummary": "خطأ في التجانس البعدي بين السرعة m/s والتسارع m/s^2",
+      "domainTrap": false,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "unit_dimensional_check",
+        "lhsUnit": "m/s",
+        "rhsUnit": "m/s**2"
+      }
+    },
+    {
+      "id": "bac-math-num-01-ln2-tolerance-valid",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "Approximation numerique ln(2) ~= 0.693147",
+      "domainTrap": false,
+      "expectedStatus": "passed",
+      "request": {
+        "kind": "numerical_tolerance_check",
+        "bindings": { "x": 2 },
+        "lhs": "ln(x)",
+        "rhs": "0.693147",
+        "atol": 1e-5,
+        "rtol": 1e-5
+      }
+    },
+    {
+      "id": "bac-math-num-02-wrong-approximation",
+      "subject": "Mathematiques",
+      "language": "fr",
+      "promptSummary": "Approximation fausse ln(2) ~= 0.75",
+      "domainTrap": false,
+      "expectedStatus": "failed",
+      "request": {
+        "kind": "numerical_tolerance_check",
+        "bindings": { "x": 2 },
+        "lhs": "ln(x)",
+        "rhs": "0.75",
+        "atol": 1e-4,
+        "rtol": 1e-4
+      }
+    }
+  ]
+}

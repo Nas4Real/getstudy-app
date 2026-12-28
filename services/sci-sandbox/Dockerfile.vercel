@@ -1,0 +1,32 @@
+# Trust Boundary 5: Isolated Scientific Computation Sandbox Service (PR B1)
+# Holds ZERO Supabase DB/service keys, ZERO OpenRouter keys, ZERO PDF/embeddings keys.
+# Non-root (65532:65532), read-only code tree, secret-stripped child launcher with
+# single-thread BLAS/OpenMP and benchmarked POSIX setrlimit caps.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+WORKDIR /app
+COPY scientific-sandbox-requirements.txt requirements.txt ./
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r scientific-sandbox-requirements.txt \
+    && python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+
+COPY scientific_sandbox.py sci_sandbox_launcher.py sci_sandbox_server.py vercel_oidc_auth.py ./
+
+RUN groupadd --gid 65532 getstudy \
+    && useradd --uid 65532 --gid 65532 --create-home --shell /usr/sbin/nologin getstudy \
+    && chown -R 0:0 /app \
+    && chmod -R a-w,a+rX /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    OMP_NUM_THREADS=1 \
+    OMP_THREAD_LIMIT=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    GETSTUDY_SCI_RLIMIT_AS_MB=1024 \
+    PORT=80
+
+USER 65532:65532
+EXPOSE 80
+
+ENTRYPOINT ["python", "-B", "/app/sci_sandbox_server.py"]
