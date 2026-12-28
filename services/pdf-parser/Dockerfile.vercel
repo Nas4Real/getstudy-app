@@ -1,0 +1,31 @@
+# Trust Boundary 4a + 4b: Isolated PDF & Image Parser Service (PR A2 — Hardened Option 2B)
+# Holds ZERO Supabase DB/service keys, ZERO OpenRouter keys, ZERO embeddings keys.
+# Non-root (65532:65532), read-only code tree, single-pass download + isolated child decoder.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra tesseract-ocr-ara \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pdf-indexer-requirements.txt requirements.txt ./
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r pdf-indexer-requirements.txt \
+    && python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+
+COPY document_types.py document_http.py parser_sandbox.py extract_document.py pdf_decode_launcher.py vercel_oidc_auth.py pdf_parser_server.py ./
+
+RUN groupadd --gid 65532 getstudy \
+    && useradd --uid 65532 --gid 65532 --create-home --shell /usr/sbin/nologin getstudy \
+    && chown -R 0:0 /app \
+    && chmod -R a-w,a+rX /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    OMP_THREAD_LIMIT=1 \
+    GETSTUDY_OCR_LANGS=eng+fra+ara \
+    PORT=80
+
+USER 65532:65532
+EXPOSE 80
+
+ENTRYPOINT ["python", "-B", "/app/pdf_parser_server.py"]

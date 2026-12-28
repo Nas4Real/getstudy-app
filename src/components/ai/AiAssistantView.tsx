@@ -35,6 +35,13 @@ import type {
   InlineActionProposal,
   SuggestedMemoryChip,
 } from '@/lib/workspace/assistant';
+import { browserSupabase } from '@/lib/supabase/client';
+import {
+  readDocumentsIndexStatus,
+  resolveAttachmentUiStatus,
+  retryDocumentIndex,
+  type AttachmentUiStatusPresentation,
+} from '@/lib/workspace/documents';
 import { shiftDate, workspaceToday, zonedDateTimeToIso } from '@/lib/workspace/dates';
 import { FOCUS_RING } from '../common/uiTokens';
 import { NotificationBell } from '../notifications/NotificationBell';
@@ -177,6 +184,12 @@ export function AiAssistantView() {
   const [memoryChipStateById, setMemoryChipStateById] = useState<Readonly<Record<string, 'saved' | 'dismissed' | 'undone'>>>({});
   const [picker, setPicker] = useState<Source['kind'] | 'upload'>();
   const [draftSource, setDraftSource] = useState<Source>();
+  const [attachedStatusState, setAttachedStatusState] = useState<{
+    readonly sourceId: string;
+    readonly presentation: AttachmentUiStatusPresentation;
+  } | null>(null);
+  const [statusPollNonce, setStatusPollNonce] = useState(0);
+  const [retryingAttachment, setRetryingAttachment] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState('');
   const [reportingMessageId, setReportingMessageId] = useState<string | null>(null);
   const [reportText, setReportText] = useState('');
@@ -204,6 +217,85 @@ export function AiAssistantView() {
   const visibleMessages = active?.messages ?? [];
   const isStarterState = !active;
   const source = active ? active.source : draftSource;
+  const attachedDocId = source?.kind === 'document' ? source.id : null;
+  const attachedStatus =
+    attachedDocId && attachedStatusState?.sourceId === attachedDocId
+      ? attachedStatusState.presentation
+      : null;
+
+  useEffect(() => {
+    if (!attachedDocId) return;
+    let activeEffect = true;
+    let timerId: number | null = null;
+
+    async function refreshAttachedStatus() {
+      try {
+        const map = await readDocumentsIndexStatus(browserSupabase(), [attachedDocId!]);
+        if (!activeEffect) return;
+        const row = map[attachedDocId!];
+        const presentation = resolveAttachmentUiStatus(row, { checked: true });
+        setAttachedStatusState({ sourceId: attachedDocId!, presentation });
+        if (!presentation.isTerminal) {
+          timerId = window.setTimeout(() => {
+            if (activeEffect) void refreshAttachedStatus();
+          }, 4000);
+        }
+      } catch {
+        if (!activeEffect) return;
+        const presentation = resolveAttachmentUiStatus(null, { lookupError: true });
+        setAttachedStatusState({ sourceId: attachedDocId!, presentation });
+        timerId = window.setTimeout(() => {
+          if (activeEffect) void refreshAttachedStatus();
+        }, 8000);
+      }
+    }
+
+    void refreshAttachedStatus();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && activeEffect) {
+        if (timerId !== null) window.clearTimeout(timerId);
+        void refreshAttachedStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      activeEffect = false;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [attachedDocId, statusPollNonce]);
+
+  async function handleRetryAttachment() {
+    if (!attachedDocId || retryingAttachment) return;
+    setRetryingAttachment(true);
+    try {
+      const result = await retryDocumentIndex(browserSupabase(), attachedDocId);
+      if (result.ok) {
+        setAttachedStatusState({
+          sourceId: attachedDocId,
+          presentation: resolveAttachmentUiStatus({
+            status: 'queued',
+            attemptCount: 0,
+            canRetry: false,
+            retriesRemaining: result.retriesRemaining,
+          }),
+        });
+        setStatusPollNonce((n) => n + 1);
+        notify('Document re-queued for indexing');
+      } else {
+        notify(
+          result.error === 'retry_limit_reached'
+            ? 'Indexing retry limit reached for this file.'
+            : 'Could not restart indexing right now.',
+          'error',
+        );
+      }
+    } catch {
+      notify('Could not restart indexing right now.', 'error');
+    } finally {
+      setRetryingAttachment(false);
+    }
+  }
 
   const visibleThreadProposalIds = new Set<string>();
   for (const m of visibleMessages) {
@@ -991,11 +1083,14 @@ export function AiAssistantView() {
       maxWidthClass={maxWidthClass}
       placeholderText={placeholderText}
       attachedSource={source}
+      attachedStatus={attachedStatus}
+      retryingAttachment={retryingAttachment}
       skillOverride={skillOverride}
       isThinking={isThinking}
       onSkillChange={setSkillOverride}
       onOpenAttach={handleOpenAttach}
       onRemoveAttachment={handleRemoveAttachment}
+      onRetryAttachment={attachedDocId ? () => void handleRetryAttachment() : undefined}
       onSend={handleComposerSend}
       onStop={stopSearch}
     />

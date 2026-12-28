@@ -16,6 +16,7 @@ export const BOTID_PROTECTED_ROUTES: readonly BotIdProtectedRoute[] = [
   { path: '/api/assistant/proposals/*/confirm', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
   { path: '/api/assistant/preferences', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
   { path: '/api/assistant/preferences', method: 'PUT', advancedOptions: { checkLevel: 'basic' } },
+  { path: '/api/documents/index-wake', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
 ];
 
 export interface BotIdRuntimeEnv {

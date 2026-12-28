@@ -1,10 +1,28 @@
 export type DocumentIndexStatus = 'ready' | 'queued' | 'indexing' | 'failed' | 'not_indexed' | 'unsupported';
 
+export type AttachmentUiLifecycleState =
+  | 'queued'
+  | 'indexing'
+  | 'ready'
+  | 'temporarily_unavailable'
+  | 'unsupported'
+  | 'failed'
+  | 'removed';
+
 export interface DocumentIndexState {
   status: DocumentIndexStatus;
   attemptCount: number;
   canRetry: boolean;
   retriesRemaining: number;
+}
+
+export interface AttachmentUiStatusPresentation {
+  readonly state: AttachmentUiLifecycleState;
+  readonly shortLabel: string;
+  readonly detail: string;
+  readonly tone: 'ready' | 'active' | 'warn' | 'error' | 'muted';
+  readonly canRetry: boolean;
+  readonly isTerminal: boolean;
 }
 
 export type RetryDocumentIndexResult =
@@ -51,6 +69,111 @@ export function mapDocumentIndexStatusRows(
     };
   }
   return map;
+}
+
+/**
+ * Resolves the 7-state student-facing attachment lifecycle presentation (PR A2):
+ *   1. queued                  - Uploaded, awaiting background indexing
+ *   2. indexing                - OCR / page processing in progress
+ *   3. ready                   - Ready for grounded AI retrieval
+ *   4. temporarily_unavailable - Status lookup / worker temporarily unavailable
+ *   5. unsupported             - Stored only (file type unsupported for AI indexing)
+ *   6. failed                  - Indexing failed (with explicit retry action when allowed)
+ *   7. removed                 - Document deleted or no longer authorized
+ */
+export function resolveAttachmentUiStatus(
+  state: DocumentIndexState | null | undefined,
+  options?: { readonly lookupError?: boolean; readonly checked?: boolean },
+): AttachmentUiStatusPresentation {
+  if (options?.lookupError) {
+    return {
+      state: 'temporarily_unavailable',
+      shortLabel: 'Temporarily unavailable',
+      detail: 'Could not verify indexing status right now. Try again shortly.',
+      tone: 'warn',
+      canRetry: false,
+      isTerminal: false,
+    };
+  }
+  if (!state) {
+    if (options?.checked) {
+      return {
+        state: 'removed',
+        shortLabel: 'Removed or unauthorized',
+        detail: 'This document is no longer available in your library.',
+        tone: 'error',
+        canRetry: false,
+        isTerminal: true,
+      };
+    }
+    return {
+      state: 'queued',
+      shortLabel: 'Awaiting indexing',
+      detail: 'Uploaded and queued for background indexing.',
+      tone: 'warn',
+      canRetry: false,
+      isTerminal: false,
+    };
+  }
+
+  switch (state.status) {
+    case 'ready':
+      return {
+        state: 'ready',
+        shortLabel: 'Ready for AI',
+        detail: 'Indexed and ready for grounded citations.',
+        tone: 'ready',
+        canRetry: false,
+        isTerminal: true,
+      };
+    case 'indexing':
+      return {
+        state: 'indexing',
+        shortLabel: 'OCR / indexing…',
+        detail: 'Extracting pages and building search passages.',
+        tone: 'active',
+        canRetry: false,
+        isTerminal: false,
+      };
+    case 'queued':
+      return {
+        state: 'queued',
+        shortLabel: 'Awaiting indexing',
+        detail: 'Uploaded and waiting for the background indexing worker.',
+        tone: 'warn',
+        canRetry: false,
+        isTerminal: false,
+      };
+    case 'not_indexed':
+      return {
+        state: 'queued',
+        shortLabel: state.canRetry ? 'Not indexed — retryable' : 'Awaiting indexing',
+        detail: 'This file is uploaded and has not been indexed yet.',
+        tone: 'warn',
+        canRetry: state.canRetry,
+        isTerminal: !state.canRetry,
+      };
+    case 'failed':
+      return {
+        state: 'failed',
+        shortLabel: state.canRetry ? 'Index failed — retry' : 'Index failed',
+        detail: state.canRetry
+          ? 'Indexing did not finish. You can retry indexing this file.'
+          : 'Indexing failed and the retry limit was reached.',
+        tone: 'error',
+        canRetry: state.canRetry,
+        isTerminal: true,
+      };
+    case 'unsupported':
+      return {
+        state: 'unsupported',
+        shortLabel: 'Stored only',
+        detail: 'Stored in your library. AI indexing supports PDF, PNG, and JPEG files.',
+        tone: 'muted',
+        canRetry: false,
+        isTerminal: true,
+      };
+  }
 }
 
 export function parseRetryDocumentIndexResult(data: unknown): RetryDocumentIndexResult {

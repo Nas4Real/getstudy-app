@@ -122,6 +122,9 @@ jobs:
       - name: Verify PR B incremental page OCR/embedding reuse security, provenance, invalidation, and rollback
         run: node --test scripts/test-incremental-page-reuse-db.mjs
 
+      - name: Verify PR A2 least-privilege PDF indexer role, fair scheduling, retry backoff, and queue-age alerts
+        run: node --test scripts/test-pdf-indexer-least-privilege-db.mjs
+
       - name: Run concurrent two-account workspace load and isolation benchmark
         run: node --test scripts/test-workspace-benchmark.mjs
 
@@ -172,6 +175,8 @@ jobs:
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
             --mount "type=bind,source=$GITHUB_WORKSPACE/scripts/test_scientific_sandbox.py,target=/app/test_scientific_sandbox.py,readonly" \
             --entrypoint python getstudy-sci-sandbox -E -s -B -m unittest test_scientific_sandbox
+          docker build --platform=linux/amd64 -f services/pdf-parser/Dockerfile.vercel -t getstudy-pdf-parser-smoke services/pdf-parser
+          docker build --platform=linux/amd64 -f services/pdf-indexer/Dockerfile.vercel -t getstudy-pdf-indexer-smoke services/pdf-indexer
           GETSTUDY_SANDBOX_DOCKER=1 node --test scripts/test-ai-load-degradation.mjs
 
   student-e2e:
@@ -237,7 +242,7 @@ jobs:
           "$RUNNER_TEMP/worker-venv/bin/pip" install --only-binary=:all: --no-deps --require-hashes -r scripts/pdf-indexer-requirements.txt
           GETSTUDY_TEST_PORT=3100 npm run test:e2e:smoke
           GETSTUDY_TEST_PORT=3100 GETSTUDY_PYTHON="$RUNNER_TEMP/worker-venv/bin/python" \
-            node --test --test-concurrency=1 scripts/test-ui-entry.cjs scripts/test-curriculum.cjs scripts/test-clean-workspace.cjs scripts/test-document-dedup-e2e.cjs
+            node --test --test-concurrency=1 scripts/test-ui-entry.cjs scripts/test-curriculum.cjs scripts/test-clean-workspace.cjs scripts/test-document-dedup-e2e.cjs scripts/test-attachment-lifecycle-e2e.cjs
 
   admin-e2e:
     name: Admin Chrome E2E

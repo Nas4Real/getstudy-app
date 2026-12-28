@@ -39,6 +39,7 @@ const STAGING_SERVICE_TOKEN_KEYS = [
   'GETSTUDY_REMOTE_EMBEDDINGS_TOKEN',
   'GETSTUDY_LOCAL_EMBEDDINGS_TOKEN',
   'GETSTUDY_PDF_INDEXER_TOKEN',
+  'GETSTUDY_INDEXER_BROKER_TOKEN',
   'GETSTUDY_PDF_PARSER_TOKEN',
   'GETSTUDY_SCI_SANDBOX_TOKEN',
 ];
@@ -197,25 +198,31 @@ function checkServiceTokenFormat(envName, rawValue, errors) {
 
 function checkNonProdOidcTrust(env, forbiddenProdProjectIds, errors) {
   const rawOidcEnv = String(env.GETSTUDY_OIDC_ALLOWED_ENVIRONMENT || '').trim();
-  if (rawOidcEnv) {
-    const tokens = rawOidcEnv.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const brokerOidcEnv = String(env.GETSTUDY_INDEXER_BROKER_OIDC_ENVIRONMENT || '').trim();
+  for (const [envKey, rawVal] of [
+    ['GETSTUDY_OIDC_ALLOWED_ENVIRONMENT', rawOidcEnv],
+    ['GETSTUDY_INDEXER_BROKER_OIDC_ENVIRONMENT', brokerOidcEnv],
+  ]) {
+    if (!rawVal) continue;
+    const tokens = rawVal.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     if (tokens.length === 0) {
-      errors.push('GETSTUDY_OIDC_ALLOWED_ENVIRONMENT must not be empty/malformed in CI/staging/preview');
+      errors.push(`${envKey} must not be empty/malformed in CI/staging/preview`);
     } else {
       for (const token of tokens) {
         if (!ALLOWED_NON_PROD_OIDC_ENVIRONMENTS.has(token)) {
-          errors.push(
-            `GETSTUDY_OIDC_ALLOWED_ENVIRONMENT contains disallowed value (${token}) in CI/staging/preview`,
-          );
+          errors.push(`${envKey} contains disallowed value (${token}) in CI/staging/preview`);
         }
       }
     }
   }
-  const rawProjectIds = String(env.GETSTUDY_OIDC_ALLOWED_PROJECT_IDS || '').trim();
-  if (rawProjectIds) {
+  for (const [pidKey, rawProjectIds] of [
+    ['GETSTUDY_OIDC_ALLOWED_PROJECT_IDS', String(env.GETSTUDY_OIDC_ALLOWED_PROJECT_IDS || '').trim()],
+    ['GETSTUDY_INDEXER_BROKER_OIDC_PROJECT_IDS', String(env.GETSTUDY_INDEXER_BROKER_OIDC_PROJECT_IDS || '').trim()],
+  ]) {
+    if (!rawProjectIds) continue;
     for (const pid of rawProjectIds.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) {
       if (forbiddenProdProjectIds.has(pid)) {
-        errors.push(`GETSTUDY_OIDC_ALLOWED_PROJECT_IDS includes forbidden production project ID (${pid})`);
+        errors.push(`${pidKey} includes forbidden production project ID (${pid})`);
       }
     }
   }
@@ -228,6 +235,8 @@ function checkCrossServiceNonProdEndpoints(env, forbiddenProdHosts, errors, { al
   checkNonProdEndpointUrl('GETSTUDY_EMBEDDINGS_SERVICE_URL', env.GETSTUDY_EMBEDDINGS_SERVICE_URL, forbiddenProdHosts, errors);
   checkNonProdEndpointUrl('GETSTUDY_PDF_INDEXER_URL', env.GETSTUDY_PDF_INDEXER_URL, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });
   checkAllowedHostsList('GETSTUDY_PDF_INDEXER_ALLOWED_HOSTS', env.GETSTUDY_PDF_INDEXER_ALLOWED_HOSTS, forbiddenProdHosts, errors);
+  checkNonProdEndpointUrl('GETSTUDY_INDEXER_BROKER_URL', env.GETSTUDY_INDEXER_BROKER_URL, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });
+  checkAllowedHostsList('GETSTUDY_INDEXER_BROKER_ALLOWED_HOSTS', env.GETSTUDY_INDEXER_BROKER_ALLOWED_HOSTS, forbiddenProdHosts, errors);
   checkNonProdEndpointUrl('GETSTUDY_PDF_PARSER_URL', env.GETSTUDY_PDF_PARSER_URL, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });
   checkAllowedHostsList('GETSTUDY_PDF_PARSER_ALLOWED_HOSTS', env.GETSTUDY_PDF_PARSER_ALLOWED_HOSTS, forbiddenProdHosts, errors);
   checkNonProdEndpointUrl('GETSTUDY_SCI_SANDBOX_URL', env.GETSTUDY_SCI_SANDBOX_URL, forbiddenProdHosts, errors, { allowLoopback: allowLoopbackRemote });

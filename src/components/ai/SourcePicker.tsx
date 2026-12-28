@@ -27,6 +27,7 @@ import {
   fileSizeLabel,
   findOwnerDocumentBySha256,
   readDocumentsIndexStatus,
+  resolveAttachmentUiStatus,
   retryDocumentIndex,
   uploadDocument,
   verifyOwnerDocumentStillAttachable,
@@ -113,12 +114,15 @@ function statusMeta(state?: DocumentIndexState): {
   readonly label: string;
   readonly cls: string;
 } | null {
-  if (!state || state.status === 'unsupported') return null;
-  if (state.status === 'ready') return { label: 'Indexed', cls: 'text-emerald-400' };
-  if (state.status === 'indexing' || state.status === 'queued') {
-    return { label: 'Indexing', cls: 'text-sky-400' };
+  if (!state) return null;
+  const resolved = resolveAttachmentUiStatus(state, { checked: true });
+  if (resolved.state === 'unsupported') {
+    return { label: resolved.shortLabel, cls: 'text-zinc-400' };
   }
-  if (state.status === 'failed') return { label: 'Failed', cls: 'text-red-400' };
+  if (resolved.tone === 'ready') return { label: resolved.shortLabel, cls: 'text-emerald-400' };
+  if (resolved.tone === 'active') return { label: resolved.shortLabel, cls: 'text-sky-400' };
+  if (resolved.tone === 'warn') return { label: resolved.shortLabel, cls: 'text-amber-300' };
+  if (resolved.tone === 'error') return { label: resolved.shortLabel, cls: 'text-red-400' };
   return null;
 }
 
