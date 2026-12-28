@@ -6,6 +6,85 @@
 
 export type ClaimProvenance = 'source' | 'general' | 'derived' | 'account_receipt';
 export type CalloutVariant = 'tip' | 'warning' | 'note';
+export type TableColumnAlign = 'left' | 'center' | 'right';
+export type VariationDerivativeMark = '0' | '||' | 'undef' | '';
+export type VariationDerivativeSign = '+' | '-' | '0' | 'undef';
+export type VariationTrend = 'up' | 'down' | 'const' | 'undef';
+export type VariationVerticalAlign = 'top' | 'middle' | 'bottom';
+export type PlotSeriesTone = 'primary' | 'secondary' | 'accent' | 'muted';
+export type PlotSeriesStyle = 'solid' | 'dashed';
+export type PlotAnnotationKind = 'point' | 'vertical_asymptote' | 'horizontal_asymptote';
+export type PlotCoordinateTuple = readonly [number, number];
+
+export interface VariationTablePoint {
+  readonly x: string;
+  readonly derivativeMark?: VariationDerivativeMark;
+  readonly discontinuous?: boolean;
+  readonly value?: string;
+  readonly leftValue?: string;
+  readonly rightValue?: string;
+  readonly verticalAlign?: VariationVerticalAlign;
+}
+
+export interface VariationTableInterval {
+  readonly derivativeSign?: VariationDerivativeSign;
+  readonly trend: VariationTrend;
+}
+
+export interface PlotSeries {
+  readonly label: string;
+  readonly tone?: PlotSeriesTone;
+  readonly style?: PlotSeriesStyle;
+  readonly points: readonly (PlotCoordinateTuple | null)[];
+}
+
+export interface PlotAnnotation {
+  readonly kind: PlotAnnotationKind;
+  readonly x?: number;
+  readonly y?: number;
+  readonly label: string;
+}
+
+export interface ValidatedTableBlock {
+  readonly id?: string;
+  readonly derivedFrom?: readonly string[];
+  readonly type: 'table_block';
+  readonly provenance: Exclude<ClaimProvenance, 'account_receipt'>;
+  readonly caption?: string;
+  readonly headers: readonly string[];
+  readonly rows: readonly (readonly string[])[];
+  readonly align?: readonly TableColumnAlign[];
+  readonly citations: readonly VerifiedCitation[];
+}
+
+export interface ValidatedVariationTableBlock {
+  readonly id?: string;
+  readonly derivedFrom?: readonly string[];
+  readonly type: 'variation_table_block';
+  readonly provenance: Exclude<ClaimProvenance, 'account_receipt'>;
+  readonly title?: string;
+  readonly variable: string;
+  readonly functionLabel: string;
+  readonly derivativeLabel?: string;
+  readonly points: readonly VariationTablePoint[];
+  readonly intervals: readonly VariationTableInterval[];
+  readonly citations: readonly VerifiedCitation[];
+}
+
+export interface ValidatedPlotBlock {
+  readonly id?: string;
+  readonly derivedFrom?: readonly string[];
+  readonly type: 'plot_block';
+  readonly provenance: Exclude<ClaimProvenance, 'account_receipt'>;
+  readonly title?: string;
+  readonly xLabel: string;
+  readonly yLabel: string;
+  readonly xDomain: readonly [number, number];
+  readonly yDomain: readonly [number, number];
+  readonly series: readonly PlotSeries[];
+  readonly annotations?: readonly PlotAnnotation[];
+  readonly citations: readonly VerifiedCitation[];
+}
 
 export interface VerifiedCitation {
   readonly spanId: string;
@@ -69,7 +148,65 @@ export type ValidatedTutorBlock =
   | ValidatedTextBlock
   | ValidatedFormulaBlock
   | ValidatedStepsBlock
-  | ValidatedCalloutBlock;
+  | ValidatedCalloutBlock
+  | ValidatedTableBlock
+  | ValidatedVariationTableBlock
+  | ValidatedPlotBlock;
+
+export function formatTutorBlockPlainText(block: ValidatedTutorBlock): string {
+  switch (block.type) {
+    case 'text_block':
+      return block.text;
+    case 'formula_block':
+      return block.units ? `${block.latex} ${block.units}` : block.latex;
+    case 'steps_block':
+      return block.steps.join('\n');
+    case 'callout_block':
+      return `${block.title} ${block.text}`;
+    case 'table_block': {
+      const lines: string[] = [];
+      if (block.caption) lines.push(block.caption);
+      lines.push(block.headers.join(' | '));
+      for (const row of block.rows) {
+        lines.push(row.join(' | '));
+      }
+      return lines.join('\n');
+    }
+    case 'variation_table_block': {
+      const parts: string[] = [];
+      if (block.title) parts.push(block.title);
+      parts.push(`${block.variable}: ${block.points.map((p) => p.x).join(', ')}`);
+      if (block.derivativeLabel || block.intervals.some((iv) => iv.derivativeSign)) {
+        const dLabel = block.derivativeLabel ?? `${block.functionLabel}'`;
+        parts.push(
+          `${dLabel}: ${block.intervals.map((iv) => iv.derivativeSign ?? '').filter(Boolean).join(', ')}`,
+        );
+      }
+      const valTokens = block.points.map((p) => {
+        if (p.discontinuous) {
+          return [p.leftValue, '||', p.rightValue].filter(Boolean).join(' ');
+        }
+        return p.value ?? '';
+      });
+      parts.push(
+        `${block.functionLabel}: ${valTokens.filter(Boolean).join(', ')} (${block.intervals.map((iv) => iv.trend).join(', ')})`,
+      );
+      return parts.join('\n');
+    }
+    case 'plot_block': {
+      const parts: string[] = [];
+      if (block.title) parts.push(block.title);
+      parts.push(
+        `${block.xLabel} in [${block.xDomain[0]}, ${block.xDomain[1]}], ${block.yLabel} in [${block.yDomain[0]}, ${block.yDomain[1]}]`,
+      );
+      parts.push(`Series: ${block.series.map((s) => s.label).join(', ')}`);
+      if (block.annotations && block.annotations.length > 0) {
+        parts.push(`Annotations: ${block.annotations.map((a) => a.label).join(', ')}`);
+      }
+      return parts.join('\n');
+    }
+  }
+}
 
 export type PublicFallbackReason =
   | 'ai_disabled'

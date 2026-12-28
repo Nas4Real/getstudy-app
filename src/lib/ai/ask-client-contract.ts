@@ -42,6 +42,15 @@ export interface ContractGeneratedBlockLike {
   readonly latex?: string;
   readonly steps?: readonly string[];
   readonly title?: string;
+  readonly caption?: string;
+  readonly headers?: readonly string[];
+  readonly rows?: readonly (readonly string[])[];
+  readonly variable?: string;
+  readonly functionLabel?: string;
+  readonly points?: readonly { readonly x?: string; readonly value?: string }[];
+  readonly xLabel?: string;
+  readonly yLabel?: string;
+  readonly series?: readonly { readonly label?: string }[];
 }
 
 export interface ContractHistoryMessageLike {
@@ -209,6 +218,25 @@ function extractHistoryText(message: ContractHistoryMessageLike): string {
         if (b.type === 'text_block') return b.text ?? '';
         if (b.type === 'formula_block') return b.latex ?? '';
         if (b.type === 'steps_block') return Array.isArray(b.steps) ? b.steps.join(' ') : '';
+        if (b.type === 'table_block') {
+          const head = Array.isArray(b.headers) ? b.headers.join(' | ') : '';
+          const rows = Array.isArray(b.rows)
+            ? b.rows.map((r: readonly string[]) => (Array.isArray(r) ? r.join(' | ') : '')).join('; ')
+            : '';
+          return [b.caption ?? '', head, rows].filter(Boolean).join(' ');
+        }
+        if (b.type === 'variation_table_block') {
+          const pts = Array.isArray(b.points)
+            ? b.points.map((p: { readonly x?: string }) => p?.x ?? '').filter(Boolean).join(', ')
+            : '';
+          return [b.title ?? '', b.functionLabel ?? '', pts].filter(Boolean).join(' ');
+        }
+        if (b.type === 'plot_block') {
+          const labels = Array.isArray(b.series)
+            ? b.series.map((s: { readonly label?: string }) => s?.label ?? '').filter(Boolean).join(', ')
+            : '';
+          return [b.title ?? '', `${b.xLabel ?? ''} vs ${b.yLabel ?? ''}`, labels].filter(Boolean).join(' ');
+        }
         return `${b.title ?? ''}: ${b.text ?? ''}`;
       })
       .join(' ');

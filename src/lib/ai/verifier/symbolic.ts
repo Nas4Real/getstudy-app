@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CanonicalEvidenceSpan } from '../packing.ts';
-import type { ValidatedTutorBlock, VerifiedCitation } from '../tutor-output.ts';
+import { formatTutorBlockPlainText, type ValidatedTutorBlock } from '../tutor-types.ts';
+import type { VerifiedCitation } from '../tutor-output.ts';
 import { normalizeLatexToAscii } from './arithmetic.ts';
 
 const STOPWORDS = new Set<string>([
@@ -279,16 +280,7 @@ export function verifyCitationIntegrity(
 }
 
 export function getBlockPlainText(block: ValidatedTutorBlock): string {
-  switch (block.type) {
-    case 'text_block':
-      return block.text;
-    case 'formula_block':
-      return block.units ? `${block.latex} ${block.units}` : block.latex;
-    case 'steps_block':
-      return block.steps.join('\n');
-    case 'callout_block':
-      return `${block.title} ${block.text}`;
-  }
+  return formatTutorBlockPlainText(block);
 }
 
 export function setsIntersect(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {

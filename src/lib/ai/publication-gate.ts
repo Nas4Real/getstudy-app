@@ -86,7 +86,14 @@ export interface DeliveryFenceState {
 
 export interface VisibleAnswerBlock {
   readonly blockId: string;
-  readonly type: 'text_block' | 'formula_block' | 'steps_block' | 'callout_block';
+  readonly type:
+    | 'text_block'
+    | 'formula_block'
+    | 'steps_block'
+    | 'callout_block'
+    | 'table_block'
+    | 'variation_table_block'
+    | 'plot_block';
   readonly provenance: 'source' | 'general' | 'derived' | 'account_receipt';
   readonly content: string;
 }

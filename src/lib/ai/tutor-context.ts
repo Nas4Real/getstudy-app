@@ -134,14 +134,11 @@ function neutralizePlaintextDelimiters(text: string): string {
 }
 
 const OUTPUT_SCHEMA_CONTRACT =
-  `Return ONLY raw JSON (no fences): {"outcome":"answer"|"no_evidence"|"insufficient_evidence","reason"?:"<=${TUTOR_OUTPUT_LIMITS.maxAbstainReasonChars}c","blocks":[...]} ` +
-  `(1-${TUTOR_OUTPUT_LIMITS.maxBlocks} blocks; [] if abstaining). Each block: "id"?, "type" ("text_block"|"formula_block"|"steps_block"|"callout_block"), ` +
-  `"provenance" ("source"|"derived"|"general"), "citations" (array<=${TUTOR_OUTPUT_LIMITS.maxCitationsPerBlock}, never null: [{"spanId","quote"}] ` +
-  `verbatim >=${TUTOR_OUTPUT_LIMITS.preferredCitationQuoteChars}c or unique math >=${TUTOR_OUTPUT_LIMITS.minCitationQuoteChars}c; required on "source", ` +
-  `own citations or "derivedFrom":[prior grounded id] on "derived", [] on "general"), ` +
-  `text_block{"text"<=${TUTOR_OUTPUT_LIMITS.maxTextChars}c}, formula_block{"latex"<=${TUTOR_OUTPUT_LIMITS.maxLatexChars}c,"units"?(omit if none)}, ` +
-  `steps_block{"steps":1..${TUTOR_OUTPUT_LIMITS.maxSteps} <=${TUTOR_OUTPUT_LIMITS.maxStepChars}c}, ` +
-  `callout_block{"variant":"note"|"warning"|"tip","title"<=${TUTOR_OUTPUT_LIMITS.maxTitleChars}c,"text"<=${TUTOR_OUTPUT_LIMITS.maxTextChars}c}.`;
+  `JSON(no HTML/SVG):{"outcome":"answer"|"no_evidence"|"insufficient_evidence","reason"?:"<=${TUTOR_OUTPUT_LIMITS.maxAbstainReasonChars}c","blocks":[1..${TUTOR_OUTPUT_LIMITS.maxBlocks}]}.` +
+  `Block:"id"?,"type":"text_block"|"formula_block"|"steps_block"|"callout_block"|"table_block"|"variation_table_block"|"plot_block","provenance":"source"|"derived"|"general","citations":[<=${TUTOR_OUTPUT_LIMITS.maxCitationsPerBlock},{"spanId","quote"}>=${TUTOR_OUTPUT_LIMITS.preferredCitationQuoteChars}c|math>=${TUTOR_OUTPUT_LIMITS.minCitationQuoteChars}c];` +
+  `text<=${TUTOR_OUTPUT_LIMITS.maxTextChars}c;formula(latex<=${TUTOR_OUTPUT_LIMITS.maxLatexChars}c,units?);steps(1..${TUTOR_OUTPUT_LIMITS.maxSteps});callout(variant:note|warning|tip,title<=${TUTOR_OUTPUT_LIMITS.maxTitleChars}c,text);` +
+  `table(headers,rows);variation_table(variable,functionLabel,points:[{x,value?|discontinuous,leftValue?,rightValue?}],intervals:[{derivativeSign?,trend:up|down|const|undef}]);` +
+  `plot(xLabel,yLabel,xDomain:[a,b],yDomain:[a,b],series:[{label,points:[[x,y]|null]}]).`;
 
 const COURSE_EXPLAINER_INSTRUCTIONS =
   'Explain from authorized excerpts first, preserving notation, signs, units (if physical), and domain. ' +
