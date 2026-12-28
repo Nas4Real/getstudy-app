@@ -686,15 +686,28 @@ export async function POST(request: Request) {
     const retrievalStartedAtMs = performance.now();
     let embedMs = 0;
     let lexicalFallbackReason: EmbeddingFallbackReason = 'none';
+    let embedSource: string = 'none';
     let embedCalled = false;
+    const incomingOidcToken = request.headers.get('x-vercel-oidc-token');
     const response = await retrieveAssistantEvidence(
       client,
       input,
       async (question) => {
+        // Reserve at least 4,000 ms for Postgres lexical FTS fallback + generation settlement.
+        const embedBudgetMs = Math.min(2_500, remainingRouteMs() - 4_000);
+        if (embedBudgetMs < 200) {
+          embedCalled = true;
+          lexicalFallbackReason = 'timeout';
+          return undefined;
+        }
         embedCalled = true;
-        const outcome = await getLocalAssistantEmbeddingDetailed(question, signal);
+        const outcome = await getLocalAssistantEmbeddingDetailed(question, signal, {
+          oidcToken: incomingOidcToken,
+          timeoutMs: embedBudgetMs,
+        });
         embedMs = Math.round((embedMs + outcome.durationMs) * 100) / 100;
         lexicalFallbackReason = outcome.fallbackReason;
+        embedSource = outcome.source;
         return outcome.vector;
       },
     );
@@ -705,6 +718,7 @@ export async function POST(request: Request) {
         scope: 'assistant.ask',
         route: '/api/assistant/ask',
         fallback_reason: lexicalFallbackReason,
+        embedding_source: embedSource,
       });
     }
 

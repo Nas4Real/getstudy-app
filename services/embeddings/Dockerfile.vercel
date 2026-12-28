@@ -1,0 +1,44 @@
+# Isolated Trust-Boundary ONNX Embeddings Service (PR A1 — Option 1B Immutable Artifact)
+# Zero PyTorch, zero build-time secrets, non-root (65532:65532), scale-to-zero on Vercel Hobby (cdg1).
+# Verifies independently pinned tarball SHA-256 AND manifest + ORT dylib SHA-256 at build time and startup.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+ARG ONNX_ARTIFACT_URL="https://github.com/Nas4Real/getstudy-app/releases/download/onnx-e5-small-v1-ort1.32.0/e5-small-v1-ort1.32.0-linux-amd64.tar.gz"
+ARG ONNX_ARTIFACT_SHA256="aaab65005da85b826bf9e396d3061af40f8875be5d87e91dadc395f24cf18243"
+
+WORKDIR /app
+COPY requirements.txt ./
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r requirements.txt
+
+COPY embedding_constants.py export_e5_onnx.py verify_onnx_artifact.py vercel_oidc_auth.py embedding_server_v2.py ./
+
+# Download immutable attested Option 1B tarball, verify independently pinned SHA-256 + ORT dylib SHA-256,
+# extract allowlisted bundle files, and remove the archive in a single layer.
+RUN python -B -c "import os, pathlib, urllib.request; \
+    url = os.environ['ONNX_ARTIFACT_URL']; \
+    assert url.startswith('https://github.com/Nas4Real/getstudy-app/releases/download/'), 'untrusted artifact url'; \
+    urllib.request.urlretrieve(url, '/tmp/onnx-artifact.tar.gz')" \
+    && python -B /app/verify_onnx_artifact.py extract \
+        --artifact /tmp/onnx-artifact.tar.gz \
+        --dest-dir /models/onnx-bundle \
+        --expected-sha256 "${ONNX_ARTIFACT_SHA256}" \
+    && rm -f /tmp/onnx-artifact.tar.gz \
+    && groupadd --gid 65532 getstudy \
+    && useradd --uid 65532 --gid 65532 --create-home --shell /usr/sbin/nologin getstudy \
+    && chown -R 0:0 /app /models \
+    && chmod -R a-w,a+rX /app /models
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HF_HUB_OFFLINE=1 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    GETSTUDY_ONNX_DIR=/models/onnx-bundle \
+    PORT=80
+
+USER 65532:65532
+EXPOSE 80
+
+# Startup verifies bundle manifest + ORT dylib SHA-256 fail-closed before serving traffic.
+ENTRYPOINT ["python", "-B", "/app/embedding_server_v2.py"]
+CMD ["--backend", "onnx", "--onnx-dir", "/models/onnx-bundle", "--host", "0.0.0.0", "--threads", "1"]

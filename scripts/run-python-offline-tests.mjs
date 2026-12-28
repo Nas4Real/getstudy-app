@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 const SUITES = [
   'test_crop_transport.py',
   'test_onnx_artifact.py',
+  'test_vercel_oidc_auth.py',
   'test_serve_embeddings.py',
   'test_stage4_embeddings.py',
   'test_stage5_cutover.py',

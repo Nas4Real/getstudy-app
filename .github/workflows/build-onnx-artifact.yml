@@ -7,11 +7,13 @@ on:
         description: 'Immutable release artifact label (e.g. e5-small-v1-ort1.32.0)'
         required: true
         default: 'e5-small-v1-ort1.32.0-linux-amd64'
+      publish_release_tag:
+        description: 'Optional immutable GitHub Release tag (main branch only, e.g. onnx-e5-small-v1-ort1.32.0)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
-  id-token: write
-  attestations: write
 
 concurrency:
   group: build-onnx-artifact-${{ github.ref }}
@@ -22,6 +24,10 @@ jobs:
     name: Export, verify parity & attest linux/amd64 ONNX bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -33,13 +39,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate artifact_tag format
+      - name: Validate artifact_tag and optional publish_release_tag format
         env:
           ARTIFACT_TAG: ${{ inputs.artifact_tag }}
+          PUBLISH_RELEASE_TAG: ${{ inputs.publish_release_tag }}
+          GITHUB_REF_NAME_CHECK: ${{ github.ref }}
         run: |
           if [[ ! "$ARTIFACT_TAG" =~ ^[a-z0-9][a-z0-9._-]{2,63}$ ]]; then
             echo "Invalid artifact_tag: must match ^[a-z0-9][a-z0-9._-]{2,63}$"
             exit 1
+          fi
+          if [[ -n "$PUBLISH_RELEASE_TAG" ]]; then
+            if [[ "$GITHUB_REF_NAME_CHECK" != "refs/heads/main" ]]; then
+              echo "Refusing to publish release from non-main ref: $GITHUB_REF_NAME_CHECK"
+              exit 1
+            fi
+            if [[ ! "$PUBLISH_RELEASE_TAG" =~ ^onnx-[a-z0-9][a-z0-9._-]{2,63}$ ]]; then
+              echo "Invalid publish_release_tag: must match ^onnx-[a-z0-9][a-z0-9._-]{2,63}$"
+              exit 1
+            fi
           fi
 
       - name: Export ONNX bundle, verify PyTorch parity & package deterministic tarball inside pinned linux/amd64 base image
@@ -106,3 +124,49 @@ jobs:
           path: '${{ runner.temp }}/out/*'
           retention-days: 90
           if-no-files-found: error
+
+  publish-release:
+    name: Publish immutable GitHub Release (main only)
+    needs: build-and-verify
+    if: inputs.publish_release_tag != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download verified ONNX artifact bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: '${{ inputs.artifact_tag }}'
+          path: '${{ runner.temp }}/release-assets'
+
+      - name: Verify SHA-256 and publish immutable GitHub Release bound to exact GITHUB_SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_TAG: ${{ inputs.artifact_tag }}
+          PUBLISH_RELEASE_TAG: ${{ inputs.publish_release_tag }}
+        run: |
+          if [[ ! "$PUBLISH_RELEASE_TAG" =~ ^onnx-[a-z0-9][a-z0-9._-]{2,63}$ ]]; then
+            echo "Invalid publish_release_tag"
+            exit 1
+          fi
+          if gh release view "$PUBLISH_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Refusing to overwrite existing immutable release: $PUBLISH_RELEASE_TAG"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum -c "${ARTIFACT_TAG}.tar.gz.sha256"
+          PINNED_SHA="$(awk '{print $1}' "${ARTIFACT_TAG}.tar.gz.sha256")"
+          gh release create "$PUBLISH_RELEASE_TAG" \
+            "${ARTIFACT_TAG}.tar.gz" \
+            "${ARTIFACT_TAG}.tar.gz.sha256" \
+            "${ARTIFACT_TAG}.manifest.json" \
+            "${ARTIFACT_TAG}.sbom.cdx.json" \
+            "${ARTIFACT_TAG}.metadata.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Immutable ONNX Artifact: ${PUBLISH_RELEASE_TAG}" \
+            --notes "Built & attested on main @ \`${GITHUB_SHA}\` (run ${GITHUB_RUN_ID}). Artifact SHA-256: \`${PINNED_SHA}\`."

@@ -181,6 +181,8 @@ class OnnxArtifactOption1BTests(unittest.TestCase):
         workflow_src = (repo_root / ".github" / "workflows" / "build-onnx-artifact.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow_src)
         self.assertIn("onnx_parity_check.py verify-parity", workflow_src)
+        self.assertIn("refs/heads/main", workflow_src)
+        self.assertIn("Refusing to overwrite existing immutable release", workflow_src)
         self.assertNotIn("<<PY", workflow_src)
 
     def test_extract_rejects_unexpected_extra_file_inside_artifact(self):
