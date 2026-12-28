@@ -6,7 +6,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY pdf-indexer-requirements.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r pdf-indexer-requirements.txt
-COPY index_pdf.py extract_document.py document_http.py document_types.py parser_sandbox.py document_crop.py render_document_crop.py ./
+COPY index_pdf.py embedding_constants.py extract_document.py document_http.py document_types.py parser_sandbox.py document_crop.py render_document_crop.py ./
 
 ENV GETSTUDY_OCR_LANGS=eng+fra+ara
 USER 65532:65532

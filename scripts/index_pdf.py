@@ -23,6 +23,7 @@ from uuid import UUID, uuid4
 
 from document_http import RejectRedirects, supabase_origin
 from document_types import MAX_FILE_BYTES, MAX_IMAGE_PIXELS, PDF_MIME
+from embedding_constants import E5_MODEL, E5_REVISION, EMBEDDING_SPACE as E5_SPACE
 from parser_sandbox import (
     DockerDocumentParser,
     EXTRACTION_TIMEOUT_SECONDS,
@@ -42,9 +43,6 @@ VISION_PAGE_INDEX_EST_MICRO_USD = 250
 VISUAL_EMBED_EST_MICRO_USD = 60
 VISION_EMBED_MODEL_ID = "nvidia/nemotron-3.5-embed-1b"
 VISION_EMBED_DIMS = 2048
-E5_MODEL = "intfloat/multilingual-e5-small"
-E5_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
-E5_SPACE = "multilingual-e5-small:v1:384"
 MAX_EMBED_PASSAGES_RESPONSE_BYTES = 2_000_000
 MAX_OCR_REUSE_LOOKUP_BYTES = 524_288
 MAX_EMBEDDING_REUSE_LOOKUP_BYTES = 1_048_576

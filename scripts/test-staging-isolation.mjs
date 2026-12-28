@@ -186,6 +186,121 @@ test('CI mode rejects non-loopback URLs, OpenRouter keys, and GETSTUDY_AI_ENVIRO
   assert.ok(prodNoGo.errors.some((e) => e.includes('Production AI NO_GO violation')));
 });
 
+test('Cross-service staging isolation rejects prod indexer/parser/sandbox URLs, workflow prod env, OIDC prod trust, and artifact publish tokens (A0-GUARD)', () => {
+  const cleanCrossService = evaluateStagingIsolation(
+    {
+      VERCEL_ENV: 'preview',
+      VERCEL_GIT_COMMIT_REF: 'rc/v83-a1',
+      GETSTUDY_EXPECTED_STAGING_PROJECT_REF: STAGING_REF,
+      NEXT_PUBLIC_SUPABASE_URL: `https://${STAGING_REF}.supabase.co`,
+      SUPABASE_URL: `https://${STAGING_REF}.supabase.co`,
+      SUPABASE_SERVICE_ROLE_KEY: makeJwt({ ref: STAGING_REF, role: 'service_role' }),
+      CRON_SECRET: 'staging-cron-secret-0123456789',
+      GETSTUDY_AI_ENVIRONMENT: 'staging',
+      GETSTUDY_WORKFLOW_ENVIRONMENT: 'staging',
+      GETSTUDY_PDF_INDEXER_URL: 'https://pdf-indexer-staging.example.internal',
+      GETSTUDY_PDF_INDEXER_ALLOWED_HOSTS: 'pdf-indexer-staging.example.internal',
+      GETSTUDY_PDF_PARSER_URL: 'https://pdf-parser-staging.example.internal',
+      GETSTUDY_PDF_PARSER_ALLOWED_HOSTS: 'pdf-parser-staging.example.internal',
+      GETSTUDY_SCI_SANDBOX_URL: 'https://sci-sandbox-staging.example.internal',
+      GETSTUDY_SCI_SANDBOX_ALLOWED_HOSTS: 'sci-sandbox-staging.example.internal',
+      GETSTUDY_OIDC_ALLOWED_ENVIRONMENT: 'preview',
+      GETSTUDY_OIDC_ALLOWED_PROJECT_IDS: 'prj_staging_1234567890abcdef',
+    },
+    { mode: 'staging' },
+  );
+  assert.equal(cleanCrossService.ok, true, JSON.stringify(cleanCrossService.errors));
+
+  const leakyCrossService = evaluateStagingIsolation(
+    {
+      VERCEL_ENV: 'preview',
+      VERCEL_GIT_COMMIT_REF: 'rc/v83-a1',
+      GETSTUDY_EXPECTED_STAGING_PROJECT_REF: STAGING_REF,
+      NEXT_PUBLIC_SUPABASE_URL: `https://${STAGING_REF}.supabase.co`,
+      SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_staging',
+      CRON_SECRET: 'staging-cron-secret-0123456789',
+      GETSTUDY_WORKFLOW_ENVIRONMENT: 'production',
+      GETSTUDY_PDF_INDEXER_URL: 'https://getstudy-app-xi.vercel.app/internal/process-job',
+      GETSTUDY_PDF_INDEXER_ALLOWED_HOSTS: 'getstudy-app-xi.vercel.app',
+      GETSTUDY_PDF_PARSER_URL: 'http://127.0.0.1:8092/parse',
+      GETSTUDY_PDF_PARSER_ALLOWED_HOSTS: 'getstudy-app-nas-9c1f.vercel.app',
+      GETSTUDY_SCI_SANDBOX_URL: 'https://getstudy-app-xi.vercel.app/internal/verify',
+      GETSTUDY_SCI_SANDBOX_ALLOWED_HOSTS: 'getstudy-app-xi.vercel.app',
+      GETSTUDY_OIDC_ALLOWED_ENVIRONMENT: 'production',
+      GETSTUDY_OIDC_ALLOWED_PROJECT_IDS: 'prj_0TWdvJZh2o741Y8ja27psDxBRx77',
+      GETSTUDY_ONNX_ARTIFACT_PUBLISH_TOKEN: 'ghp_should_never_be_in_vercel_preview',
+      GETSTUDY_PDF_INDEXER_TOKEN: 'short',
+    },
+    { mode: 'staging' },
+  );
+  assert.equal(leakyCrossService.ok, false);
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_WORKFLOW_ENVIRONMENT=production')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_PDF_INDEXER_URL')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_PDF_INDEXER_ALLOWED_HOSTS')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_PDF_PARSER_URL')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_PDF_PARSER_ALLOWED_HOSTS')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_SCI_SANDBOX_URL')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_SCI_SANDBOX_ALLOWED_HOSTS')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_OIDC_ALLOWED_ENVIRONMENT')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_OIDC_ALLOWED_PROJECT_IDS')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_ONNX_ARTIFACT_PUBLISH_TOKEN')));
+  assert.ok(leakyCrossService.errors.some((e) => e.includes('GETSTUDY_PDF_INDEXER_TOKEN')));
+
+  // Production web builds must also reject artifact publishing credentials
+  const prodArtifactLeak = evaluateStagingIsolation(
+    {
+      VERCEL_ENV: 'production',
+      NEXT_PUBLIC_SUPABASE_URL: `https://${PROD_REF}.supabase.co`,
+      GETSTUDY_ONNX_ARTIFACT_PUBLISH_TOKEN: 'ghp_leak_into_prod_web',
+    },
+    { mode: 'vercel-build' },
+  );
+  assert.equal(prodArtifactLeak.ok, false);
+  assert.ok(prodArtifactLeak.errors.some((e) => e.includes('GETSTUDY_ONNX_ARTIFACT_PUBLISH_TOKEN')));
+
+  // CI mode also rejects workflow production env, OIDC bypasses, prod service URLs/hosts, weak repo tokens, and artifact publish tokens
+  const ciCrossLeak = evaluateStagingIsolation(
+    {
+      GITHUB_ACTIONS: 'true',
+      NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:55421',
+      GETSTUDY_WORKFLOW_ENVIRONMENT: 'production',
+      GETSTUDY_OIDC_ALLOWED_ENVIRONMENT: 'preview,production',
+      GETSTUDY_ONNX_ARTIFACT_PUBLISH_TOKEN: 'ghp_leak_into_ci_web',
+      GETSTUDY_REMOTE_EMBEDDINGS_URL: 'https://getstudy-app-xi.vercel.app/embed',
+      GETSTUDY_PDF_INDEXER_URL: 'https://getstudy-app-xi.vercel.app/internal/process-job',
+      GETSTUDY_PDF_PARSER_ALLOWED_HOSTS: 'getstudy-app-nas-9c1f.vercel.app',
+      GETSTUDY_SCI_SANDBOX_URL: 'https://getstudy-app-xi.vercel.app/internal/verify',
+      GETSTUDY_EMBEDDINGS_TOKEN: 'too-short',
+      GETSTUDY_REMOTE_EMBEDDINGS_TOKEN: 'too-short',
+    },
+    { mode: 'vercel-build' },
+  );
+  assert.equal(ciCrossLeak.ok, false);
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_WORKFLOW_ENVIRONMENT=production')));
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_OIDC_ALLOWED_ENVIRONMENT')));
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_ONNX_ARTIFACT_PUBLISH_TOKEN')));
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_REMOTE_EMBEDDINGS_URL')));
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_PDF_INDEXER_URL')));
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_PDF_PARSER_ALLOWED_HOSTS')));
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_SCI_SANDBOX_URL')));
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_EMBEDDINGS_TOKEN')));
+  assert.ok(ciCrossLeak.errors.some((e) => e.includes('GETSTUDY_REMOTE_EMBEDDINGS_TOKEN')));
+
+  // Wildcard / all values in GETSTUDY_OIDC_ALLOWED_ENVIRONMENT are rejected fail-closed
+  for (const badOidc of ['*', 'all', 'preview,production', 'preview,*']) {
+    const res = evaluateStagingIsolation(
+      {
+        GITHUB_ACTIONS: 'true',
+        NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:55421',
+        GETSTUDY_OIDC_ALLOWED_ENVIRONMENT: badOidc,
+      },
+      { mode: 'ci' },
+    );
+    assert.equal(res.ok, false, `expected ${badOidc} to be rejected`);
+    assert.ok(res.errors.some((e) => e.includes('GETSTUDY_OIDC_ALLOWED_ENVIRONMENT')));
+  }
+});
+
 test('verify-online-indexes supports pre-drop 9-index selection, refuses --remote fallback, requires TLS, and validates full index definitions (RC-GUARD-01, RC-GUARD-02)', () => {
   // RC-GUARD-02: --pre-drop checks only the 9 pre-existing-table indexes (excludes 2 new-table active_index_leases indexes)
   const preDropList = selectExpectedIndexesForMode(true);

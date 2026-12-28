@@ -10,13 +10,16 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from index_pdf import E5_MODEL, E5_REVISION
+from embedding_constants import (
+    E5_MODEL,
+    E5_REVISION,
+    EMBEDDING_DIM,
+    EMBEDDING_SPACE,
+    MAX_INPUT_TOKENS,
+    ROUND_DECIMALS,
+)
 
-EMBEDDING_SPACE = "multilingual-e5-small:v1:384"
-EMBEDDING_DIM = 384
-MAX_INPUT_TOKENS = 512
 ONNX_OPSET = 17
-ROUND_DECIMALS = 7
 REQUIRED_SNAPSHOT_FILES = (
     "config.json",
     "modules.json",
