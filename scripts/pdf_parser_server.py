@@ -198,6 +198,36 @@ def _build_stripped_decoder_env(base_env: dict[str, str] | None = None) -> dict[
     return clean
 
 
+_PDF_DECODER_ERROR_RULES: tuple[tuple[str, str], ...] = (
+    ("unsupported chained filter", "pdf_chained_filter"),
+    ("filter chain exceeds", "pdf_chained_filter"),
+    ("decompression safety limit", "pdf_decompression_limit"),
+    ("decompressed size exceeds", "pdf_decompression_limit"),
+    ("stream count exceeds", "pdf_stream_limit"),
+    ("high-risk filter", "pdf_high_risk_filter"),
+    ("flatedecode stream is corrupt", "pdf_flate_corrupt"),
+    ("ascii85decode stream is corrupt", "pdf_ascii_filter_corrupt"),
+    ("asciihexdecode stream is corrupt", "pdf_ascii_filter_corrupt"),
+    ("500-page indexing limit", "pdf_page_limit"),
+    ("text indexing limit", "pdf_text_limit"),
+    ("ocr page limit", "pdf_ocr_limit"),
+    ("ocr time budget", "pdf_ocr_limit"),
+    ("megapixel", "pdf_image_limit"),
+    ("pixel limit", "pdf_image_limit"),
+    ("password", "pdf_password_protected"),
+    ("no extractable text", "pdf_no_extractable_text"),
+)
+
+
+def classify_pdf_decoder_error(raw_stderr: str) -> str:
+    """Map bounded decoder stderr to a closed allowlist of zero-PII diagnostic subcodes."""
+    lowered = (raw_stderr or "").lower()
+    for needle, code in _PDF_DECODER_ERROR_RULES:
+        if needle in lowered:
+            return code
+    return "pdf_unreadable"
+
+
 def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
     try:
         if os.name == "posix":
@@ -242,16 +272,18 @@ def run_isolated_decoder(
 
     def _exec(final_cmd: list[str]) -> bytes:
         max_out = 8 * 1024 * 1024
+        max_err_tail = 1024
         popen_kwargs: dict[str, Any] = {
             "stdin": subprocess.PIPE,
             "stdout": subprocess.PIPE,
-            "stderr": subprocess.DEVNULL,
+            "stderr": subprocess.PIPE,
             "env": decoder_env,
         }
         if os.name == "posix":
             popen_kwargs["start_new_session"] = True
         proc = subprocess.Popen(final_cmd, **popen_kwargs)
         result_q: Queue[bytes | BaseException] = Queue(maxsize=1)
+        stderr_tail = bytearray()
 
         def _read_bounded() -> None:
             try:
@@ -260,8 +292,27 @@ def run_isolated_decoder(
             except BaseException as exc:
                 result_q.put(exc)
 
+        def _read_stderr_bounded() -> None:
+            try:
+                assert proc.stderr is not None
+                # Keep a rolling tail buffer so warnings emitted before failure never evict the terminal exception.
+                while True:
+                    chunk = proc.stderr.read(4096)
+                    if not chunk:
+                        break
+                    if len(chunk) >= max_err_tail:
+                        stderr_tail[:] = chunk[-max_err_tail:]
+                    else:
+                        stderr_tail.extend(chunk)
+                        if len(stderr_tail) > max_err_tail:
+                            del stderr_tail[:-max_err_tail]
+            except BaseException:
+                pass
+
         reader = Thread(target=_read_bounded, daemon=True)
+        err_reader = Thread(target=_read_stderr_bounded, daemon=True)
         reader.start()
+        err_reader.start()
 
         def _write_stdin() -> None:
             try:
@@ -295,11 +346,13 @@ def run_isolated_decoder(
         finally:
             writer.join(timeout=1.0)
             reader.join(timeout=1.0)
+            err_reader.join(timeout=1.0)
 
         if proc.returncode == 2:
-            raise PdfContentError("document_unreadable_or_exceeds_limits")
+            err_text = bytes(stderr_tail).decode("utf-8", errors="replace")
+            raise PdfContentError(classify_pdf_decoder_error(err_text))
         if proc.returncode in (-9, 137):
-            raise PdfContentError("document_exceeds_memory_limit")
+            raise PdfContentError("pdf_memory_limit")
         if proc.returncode != 0:
             raise RuntimeError(f"decoder_failed_{proc.returncode}")
         return stdout

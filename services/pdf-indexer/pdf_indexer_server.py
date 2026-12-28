@@ -62,6 +62,7 @@ DEFAULT_WAKE_BUDGET_SECONDS = 220.0
 DEFAULT_MAX_JOBS_PER_WAKE = 6
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_PARSER_ERROR_CODE_RE = re.compile(r"^pdf_[a-z0-9_]{2,40}$")
 _OIDC_JWT_RE = re.compile(r"^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _SAFE_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,252}[a-z0-9]$")
@@ -390,11 +391,25 @@ class RemoteParserClient:
                 is_gzip = (resp.headers.get("Content-Encoding") or "").lower() == "gzip"
         except HTTPError as exc:
             code = int(getattr(exc, "code", 0) or 0)
+            err_body = b""
+            if code == 422:
+                try:
+                    err_body = exc.read(256)
+                except Exception:
+                    pass
             exc.close()
             if code == 404:
                 raise FileNotFoundError("source_unavailable") from None
             if code == 422:
-                raise PdfContentError("invalid_document_content") from None
+                subcode = "invalid_document_content"
+                try:
+                    parsed_err = json.loads(err_body.decode("utf-8"))
+                    cand = parsed_err.get("error") if isinstance(parsed_err, dict) else None
+                    if isinstance(cand, str) and _SAFE_PARSER_ERROR_CODE_RE.match(cand):
+                        subcode = cand
+                except Exception:
+                    pass
+                raise PdfContentError(subcode) from None
             if code == 504:
                 raise TimeoutError("parser_timeout") from None
             raise RuntimeError(f"parser_http_{code}") from None
@@ -743,10 +758,11 @@ class PdfIndexerSupervisor:
             self._finish_lease(job, "done", oidc_token=oidc_token)
             outcome = "source_unavailable"
             error_code = "source_unavailable"
-        except PdfContentError:
+        except PdfContentError as exc:
             self._finish_lease(job, "failed", oidc_token=oidc_token)
             outcome = "failed"
-            error_code = "invalid_content"
+            cand_code = str(exc).strip()
+            error_code = cand_code if _SAFE_PARSER_ERROR_CODE_RE.match(cand_code) else "invalid_content"
         except TimeoutError:
             self._finish_lease(job, "retry", oidc_token=oidc_token)
             outcome = "failed" if int(job["attempt"]) >= 3 else "retry"

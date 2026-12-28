@@ -820,6 +820,99 @@ class Phase0APageQualityAndBoundsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "decompression safety limit"):
             check_pdf_decompression_bounds(indirect_filter_bomb, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
 
+        # 1a. Legitimate ASCII85Decode / ASCIIHexDecode + FlateDecode course PDF streams pass,
+        # while bombs, z-expansion bombs, corrupt payloads, and unsupported chained filters still fail closed.
+        import base64
+        small_flate = zlib.compress(b"Chapitre 5: Les pointeurs en C.\n" * 4, level=6)
+        valid_a85_stream = base64.a85encode(small_flate, adobe=False) + b"~>"
+        valid_a85_pdf = (
+            b"%%PDF-1.4\n1 0 obj\n<< /Filter [/ASCII85Decode /FlateDecode] /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (len(valid_a85_stream), valid_a85_stream)
+        )
+        check_pdf_decompression_bounds(valid_a85_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        valid_ahx_stream = small_flate.hex().encode("ascii") + b">"
+        valid_ahx_pdf = (
+            b"%%PDF-1.4\n1 0 obj\n<< /Filter [/ASCIIHexDecode /FlateDecode] /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (len(valid_ahx_stream), valid_ahx_stream)
+        )
+        check_pdf_decompression_bounds(valid_ahx_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        a85_bomb_stream = base64.a85encode(bomb_payload, adobe=False) + b"~>"
+        a85_bomb_pdf = (
+            b"%%PDF-1.4\n1 0 obj\n<< /Filter [/ASCII85Decode /FlateDecode] /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (len(a85_bomb_stream), a85_bomb_stream)
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+            check_pdf_decompression_bounds(a85_bomb_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        ahx_bomb_stream = bomb_payload.hex().encode("ascii") + b">"
+        ahx_bomb_pdf = (
+            b"%%PDF-1.4\n1 0 obj\n<< /Filter [/A85 /Fl] /Length 1 >>\nstream\n%s\nendstream\nendobj\n"
+            % (b"z" * 20_000)
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit|ASCII85"):
+            check_pdf_decompression_bounds(ahx_bomb_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        ahx_flate_bomb_pdf = (
+            b"%%PDF-1.4\n1 0 obj\n<< /Filter [/ASCIIHexDecode /FlateDecode] /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (len(ahx_bomb_stream), ahx_bomb_stream)
+        )
+        with self.assertRaisesRegex(ValueError, "decompression safety limit"):
+            check_pdf_decompression_bounds(ahx_flate_bomb_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        unsupported_chain_pdf = (
+            b"%%PDF-1.4\n1 0 obj\n<< /Filter [/DCTDecode /FlateDecode] /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (len(small_flate), small_flate)
+        )
+        with self.assertRaisesRegex(ValueError, "unsupported chained filter"):
+            check_pdf_decompression_bounds(unsupported_chain_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        # Decoy indirect /Filter reference MUST NOT bypass FlateDecode bomb inspection (P1)
+        decoy_indirect_bomb = (
+            b"%%PDF-1.4\n9 0 obj\n[]\nendobj\n"
+            b"1 0 obj\n<< /Meta << /Filter 9 0 R >> /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (len(bomb_payload), bomb_payload)
+        )
+        with self.assertRaises(ValueError):
+            check_pdf_decompression_bounds(decoy_indirect_bomb, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        # Post-Flate ASCII85Decode (4x z-expansion multiplier) MUST be rejected fail-closed (P2)
+        post_flate_a85_chunk = zlib.compress(b"z" * 16_000, level=9)
+        post_flate_a85_pdf = b"%%PDF-1.4\n" + b"".join(
+            b"%d 0 obj\n<< /Filter [/FlateDecode /ASCII85Decode] /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (i + 1, len(post_flate_a85_chunk), post_flate_a85_chunk)
+            for i in range(8)
+        )
+        with self.assertRaisesRegex(ValueError, "unsupported chained filter"):
+            check_pdf_decompression_bounds(post_flate_a85_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        # Valid 55 KiB stored-block Flate stream encoded in ASCII85 (~70 KiB encoded) MUST pass under 64 KiB decoded cap (P3)
+        raw_55k = bytes([i % 251 for i in range(55 * 1024)])
+        flate_55k = zlib.compress(raw_55k, level=0)
+        a85_55k = base64.a85encode(flate_55k, adobe=False) + b"~>"
+        self.assertGreater(len(a85_55k), 64 * 1024)
+        self.assertLess(len(flate_55k), 64 * 1024)
+        valid_55k_pdf = (
+            b"%%PDF-1.4\n1 0 obj\n<< /Filter [/ASCII85Decode /FlateDecode] /Length %d >>\nstream\n%s\nendstream\nendobj\n"
+            % (len(a85_55k), a85_55k)
+        )
+        check_pdf_decompression_bounds(valid_55k_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
+        # Valid no-EOL FlateDecode stream whose Adler-32 checksum ends in 0x0a MUST NOT be falsely rejected (P2)
+        adler_lf_payload = None
+        for n in range(1000):
+            cand = zlib.compress(f"Valid course line {n} text".encode("ascii"), level=6)
+            if cand.endswith(b"\n"):
+                adler_lf_payload = cand
+                break
+        self.assertIsNotNone(adler_lf_payload)
+        no_eol_lf_pdf = (
+            b"%%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length %d >>\nstream\n%sendstream\nendobj\n"
+            % (len(adler_lf_payload), adler_lf_payload)
+        )
+        check_pdf_decompression_bounds(no_eol_lf_pdf, max_stream_bytes=64 * 1024, max_total_bytes=128 * 1024)
+
         # 1b. Docker OOM kill (exit 137) maps to permanent PdfContentError (zero retries)
         from parser_sandbox import DockerDocumentParser, PdfContentError
         fake_child = Mock()
