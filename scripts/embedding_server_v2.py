@@ -25,7 +25,12 @@ from embedding_constants import (
     ROUND_DECIMALS,
 )
 from export_e5_onnx import verify_bundle
-from vercel_oidc_auth import OidcAuthError, VercelOidcVerifier, parse_vercel_oidc_config
+from vercel_oidc_auth import (
+    OidcAuthError,
+    VercelOidcVerifier,
+    extract_caller_oidc_token,
+    parse_vercel_oidc_config,
+)
 
 MAX_QUERY_BODY_BYTES = 16_384
 MAX_PASSAGES_BODY_BYTES = 262_144
@@ -351,10 +356,10 @@ def create_app(
         if not hmac.compare_digest(auth, expected_auth):
             return _reply(401, {"error": "unauthorized"})
         if oidc_verifier is not None:
-            # Strictly read the caller's Trusted Sources OIDC header — NEVER fall back to
-            # x-vercel-oidc-token (which carries this receiving server's own ambient identity).
-            raw_oidc = request.headers.get("x-vercel-trusted-oidc-idp-token") or ""
+            # Strictly read caller OIDC header (x-getstudy-caller-oidc-token or
+            # x-vercel-trusted-oidc-idp-token) — NEVER ambient x-vercel-oidc-token.
             try:
+                raw_oidc = extract_caller_oidc_token(request.headers)
                 await asyncio.to_thread(oidc_verifier.verify, raw_oidc)
             except OidcAuthError:
                 return _reply(401, {"error": "unauthorized"})

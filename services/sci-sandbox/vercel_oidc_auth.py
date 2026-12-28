@@ -39,9 +39,48 @@ _ISSUER_PATH_RE = re.compile(r"^/[A-Za-z0-9._-]{1,120}$")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _ALLOWED_ENV_NAMES = frozenset({"production", "preview", "development", "staging"})
 
+CALLER_OIDC_HEADER = "x-getstudy-caller-oidc-token"
+TRUSTED_SOURCES_OIDC_HEADER = "x-vercel-trusted-oidc-idp-token"
+
 
 class OidcAuthError(ValueError):
     """Raised whenever an incoming OIDC JWT fails cryptographic or policy validation."""
+
+
+def _read_single_header(headers: Any, name: str) -> str | None:
+    if hasattr(headers, "getlist"):
+        values = headers.getlist(name)
+        if len(values) > 1:
+            raise OidcAuthError("duplicate_oidc_header")
+        return values[0] if values else None
+    val = headers.get(name)
+    return val if isinstance(val, str) else None
+
+
+def extract_caller_oidc_token(headers: Any) -> str:
+    """Extract caller OIDC JWT from custom app header or Vercel Trusted Sources header.
+
+    Vercel Edge validates and strips `x-vercel-trusted-oidc-idp-token` before forwarding
+    to protected backends, so callers forward the identical JWT in `x-getstudy-caller-oidc-token`.
+    Security invariants:
+      - NEVER falls back to ambient `x-vercel-oidc-token` (receiver's own identity).
+      - Rejects duplicate occurrences of either OIDC header fail-closed (`duplicate_oidc_header`).
+      - Preserves raw header values without stripping so whitespace/control-char padding fails
+        closed in `VercelOidcVerifier.verify()`.
+      - If BOTH headers are present (even empty/whitespace), they MUST match byte-for-byte in
+        constant time (`mismatched_oidc_headers`).
+    """
+    app_tok = _read_single_header(headers, CALLER_OIDC_HEADER)
+    edge_tok = _read_single_header(headers, TRUSTED_SOURCES_OIDC_HEADER)
+    if app_tok is not None and edge_tok is not None:
+        if not hmac.compare_digest(app_tok.encode("utf-8"), edge_tok.encode("utf-8")):
+            raise OidcAuthError("mismatched_oidc_headers")
+        return app_tok
+    if app_tok is not None:
+        return app_tok
+    if edge_tok is not None:
+        return edge_tok
+    return ""
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):

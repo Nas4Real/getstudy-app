@@ -105,6 +105,7 @@ test('triggerPdfIndexerWake forwards OIDC only on remote HTTPS and never on loop
   assert.equal(localRes.ok, true);
   assert.equal(localRes.processed, 2);
   assert.equal(seenHeaders[0]['x-vercel-trusted-oidc-idp-token'], undefined);
+  assert.equal(seenHeaders[0]['x-getstudy-caller-oidc-token'], undefined);
 
   const remoteRes = await triggerPdfIndexerWake({
     env: {
@@ -117,6 +118,7 @@ test('triggerPdfIndexerWake forwards OIDC only on remote HTTPS and never on loop
   });
   assert.equal(remoteRes.ok, true);
   assert.equal(seenHeaders[1]['x-vercel-trusted-oidc-idp-token'], fakeJwt);
+  assert.equal(seenHeaders[1]['x-getstudy-caller-oidc-token'], fakeJwt);
 });
 
 test('verifyIndexerBrokerRequest enforces dual-factor Bearer + RS256 OIDC and blocks ambient header fallback', async () => {
@@ -155,6 +157,41 @@ test('verifyIndexerBrokerRequest enforces dual-factor Bearer + RS256 OIDC and bl
     },
   });
   assert.equal((await verifyIndexerBrokerRequest(okReq, { env, fetchImpl: fakeFetch, nowSec })).ok, true);
+
+  // 1b. Valid Bearer + x-getstudy-caller-oidc-token alone AND matching dual headers succeed
+  const callerHdrReq = new Request('https://example.com/api/ops/pdf-indexer-broker/rpc', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${VALID_TOKEN}`,
+      'x-getstudy-caller-oidc-token': prodJwt,
+    },
+  });
+  assert.equal((await verifyIndexerBrokerRequest(callerHdrReq, { env, fetchImpl: fakeFetch, nowSec })).ok, true);
+
+  const matchingDualReq = new Request('https://example.com/api/ops/pdf-indexer-broker/rpc', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${VALID_TOKEN}`,
+      'x-vercel-trusted-oidc-idp-token': prodJwt,
+      'x-getstudy-caller-oidc-token': prodJwt,
+    },
+  });
+  assert.equal((await verifyIndexerBrokerRequest(matchingDualReq, { env, fetchImpl: fakeFetch, nowSec })).ok, true);
+
+  // 1c. Mismatched dual OIDC headers (including empty/whitespace companion) & control-whitespace padding fail closed
+  for (const badHeaders of [
+    { 'x-vercel-trusted-oidc-idp-token': 'aaaaaaaaaa.bbbbbbbbbb.cccccccccc', 'x-getstudy-caller-oidc-token': prodJwt },
+    { 'x-vercel-trusted-oidc-idp-token': prodJwt, 'x-getstudy-caller-oidc-token': '' },
+    { 'x-vercel-trusted-oidc-idp-token': prodJwt, 'x-getstudy-caller-oidc-token': '   ' },
+    { 'x-getstudy-caller-oidc-token': `\x0b${prodJwt}` },
+    { 'x-getstudy-caller-oidc-token': `${prodJwt}\u00a0` },
+  ]) {
+    const badReq = new Request('https://example.com/api/ops/pdf-indexer-broker/rpc', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${VALID_TOKEN}`, ...badHeaders },
+    });
+    assert.equal((await verifyIndexerBrokerRequest(badReq, { env, fetchImpl: fakeFetch, nowSec })).ok, false);
+  }
 
   // 2. Ambient x-vercel-oidc-token MUST NOT be accepted
   const ambientReq = new Request('https://example.com/api/ops/pdf-indexer-broker/rpc', {

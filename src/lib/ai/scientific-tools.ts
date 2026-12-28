@@ -301,6 +301,7 @@ export async function runRemoteScientificSandbox(
     OIDC_JWT_RE.test(options.oidcToken)
   ) {
     headers['x-vercel-trusted-oidc-idp-token'] = options.oidcToken;
+    headers['x-getstudy-caller-oidc-token'] = options.oidcToken;
   }
 
   const controller = new AbortController();

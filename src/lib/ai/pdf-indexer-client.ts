@@ -154,6 +154,7 @@ export async function triggerPdfIndexerWake(options: {
   const oidcJwt = cfg.isLoopback ? null : sanitizeOidcJwt(options.oidcToken);
   if (oidcJwt) {
     headers['x-vercel-trusted-oidc-idp-token'] = oidcJwt;
+    headers['x-getstudy-caller-oidc-token'] = oidcJwt;
   }
 
   const maxJobs =
@@ -384,6 +385,21 @@ export async function verifyBrokerOidcJwt(
   return true;
 }
 
+export function extractCallerOidcHeader(headers: Headers): string | null {
+  const appToken = headers.get('x-getstudy-caller-oidc-token');
+  const edgeToken = headers.get('x-vercel-trusted-oidc-idp-token');
+  if (appToken !== null && edgeToken !== null) {
+    const a = createHash('sha256').update(appToken, 'utf8').digest();
+    const b = createHash('sha256').update(edgeToken, 'utf8').digest();
+    if (!timingSafeEqual(a, b)) {
+      return null;
+    }
+    return appToken.length > 0 ? appToken : null;
+  }
+  const chosen = appToken ?? edgeToken;
+  return chosen !== null && chosen.length > 0 ? chosen : null;
+}
+
 export async function verifyIndexerBrokerRequest(
   request: Request,
   options?: {
@@ -408,8 +424,11 @@ export async function verifyIndexerBrokerRequest(
     return { ok: false, reason: 'oidc_misconfigured' };
   }
   if (oidcPolicy) {
-    // Strictly read ONLY x-vercel-trusted-oidc-idp-token (never ambient x-vercel-oidc-token).
-    const idpToken = request.headers.get('x-vercel-trusted-oidc-idp-token') ?? '';
+    // Strictly read caller OIDC header (never ambient x-vercel-oidc-token).
+    const idpToken = extractCallerOidcHeader(request.headers);
+    if (!idpToken) {
+      return { ok: false, reason: 'oidc_rejected' };
+    }
     const valid = await verifyBrokerOidcJwt(idpToken, oidcPolicy, {
       fetchImpl: options?.fetchImpl,
       nowSec: options?.nowSec,

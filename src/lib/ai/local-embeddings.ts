@@ -192,6 +192,7 @@ export async function getLocalAssistantEmbeddingDetailed(
   };
   if (oidcJwt) {
     headers['x-vercel-trusted-oidc-idp-token'] = oidcJwt;
+    headers['x-getstudy-caller-oidc-token'] = oidcJwt;
   }
 
   try {

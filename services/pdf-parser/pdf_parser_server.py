@@ -44,7 +44,12 @@ from fastapi.responses import JSONResponse, Response
 from document_http import RejectRedirects
 from document_types import IMAGE_FORMATS, MAX_FILE_BYTES, PDF_MIME
 from parser_sandbox import PdfContentError, read_ocr_probe, read_passages
-from vercel_oidc_auth import OidcAuthError, VercelOidcVerifier, parse_vercel_oidc_config
+from vercel_oidc_auth import (
+    OidcAuthError,
+    VercelOidcVerifier,
+    extract_caller_oidc_token,
+    parse_vercel_oidc_config,
+)
 
 import hmac
 
@@ -364,9 +369,9 @@ def create_parser_app(
         if not hmac.compare_digest(auth_header.encode("utf-8"), expected_header.encode("utf-8")):
             raise HTTPException(status_code=401, detail="unauthorized")
         if oidc_verifier is not None:
-            # Strictly read ONLY x-vercel-trusted-oidc-idp-token (never fallback to x-vercel-oidc-token).
-            idp_token = request.headers.get("x-vercel-trusted-oidc-idp-token") or ""
+            # Strictly read caller OIDC header (never fallback to ambient x-vercel-oidc-token).
             try:
+                idp_token = extract_caller_oidc_token(request.headers)
                 await asyncio.to_thread(oidc_verifier.verify, idp_token)
             except OidcAuthError:
                 raise HTTPException(status_code=401, detail="unauthorized") from None

@@ -33,7 +33,12 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request as FastAPIRequest
 from fastapi.responses import JSONResponse
 
-from vercel_oidc_auth import OidcAuthError, VercelOidcVerifier, parse_vercel_oidc_config
+from vercel_oidc_auth import (
+    OidcAuthError,
+    VercelOidcVerifier,
+    extract_caller_oidc_token,
+    parse_vercel_oidc_config,
+)
 
 MAX_REQUEST_BYTES = 65_536
 ALLOWED_KINDS = frozenset({
@@ -272,10 +277,10 @@ def create_app(
         if not hmac.compare_digest(auth_header.encode("utf-8"), expected_header.encode("utf-8")):
             raise HTTPException(status_code=401, detail="unauthorized")
         if oidc_verifier is not None:
-            oidc_token = request.headers.get("x-vercel-trusted-oidc-idp-token")
-            if not oidc_token:
-                raise HTTPException(status_code=401, detail="unauthorized")
             try:
+                oidc_token = extract_caller_oidc_token(request.headers)
+                if not oidc_token:
+                    raise HTTPException(status_code=401, detail="unauthorized")
                 await asyncio.to_thread(oidc_verifier.verify, oidc_token)
             except OidcAuthError:
                 raise HTTPException(status_code=401, detail="unauthorized") from None
