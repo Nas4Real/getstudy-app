@@ -336,16 +336,27 @@ export function normalizeAndValidateV2Draft(
   }
 
   if (status === 'no_evidence' || status === 'insufficient_evidence') {
+    if (obj.sections !== undefined && (!Array.isArray(obj.sections) || obj.sections.length > 0)) {
+      return { status: 'validation_failed', blocks: [], rejectedBlockCount: 1, reason: 'abstain_must_not_emit_blocks' };
+    }
     const rawReason = obj.reason;
+    if (rawReason === null || rawReason === undefined || (typeof rawReason === 'string' && rawReason.trim().length === 0)) {
+      return {
+        status,
+        blocks: [],
+        rejectedBlockCount: 0,
+        reason:
+          context.groundingMode === 'general_no_evidence'
+            ? 'There is not enough information in this question to provide a reliable answer.'
+            : 'The attached course excerpts do not contain enough information to answer this question.',
+      };
+    }
     if (
       typeof rawReason !== 'string' ||
       !isSafeBoundedTutorText(rawReason, TUTOR_OUTPUT_LIMITS.maxAbstainReasonChars) ||
       hasUnsafeMarkdownMediaOrLink(rawReason)
     ) {
       return { status: 'validation_failed', blocks: [], rejectedBlockCount: 1, reason: 'invalid_abstain_reason' };
-    }
-    if (obj.sections !== undefined && (!Array.isArray(obj.sections) || obj.sections.length > 0)) {
-      return { status: 'validation_failed', blocks: [], rejectedBlockCount: 1, reason: 'abstain_must_not_emit_blocks' };
     }
     return { status, blocks: [], rejectedBlockCount: 0, reason: rawReason.trim() };
   }

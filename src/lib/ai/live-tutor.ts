@@ -54,6 +54,9 @@ export type {
 const OUTPUT_FORMAT_REASONS = new Set<string>([
   'invalid_model_json',
   'invalid_draft_envelope',
+  'invalid_blocks_array',
+  'invalid_abstain_reason',
+  'abstain_must_not_emit_blocks',
   'all_blocks_rejected',
   'truncated_output',
   'empty_model_content',
@@ -64,6 +67,9 @@ const OUTPUT_FORMAT_REASONS = new Set<string>([
 const SCHEMA_VALIDATION_FAILURE_CODES = new Set<string>([
   'invalid_model_json',
   'invalid_draft_envelope',
+  'invalid_blocks_array',
+  'invalid_abstain_reason',
+  'abstain_must_not_emit_blocks',
   'draft_validation_failed',
 ]);
 
@@ -144,6 +150,9 @@ const CLOSED_FAILURE_CODE_MAP: ReadonlyArray<readonly [RegExp, string]> = [
   [/^(?:(?:primary|backup)_fallback:|backup_)?empty_model_content$/, 'empty_model_content'],
   [/^(?:(?:primary|backup)_fallback:|backup_)?invalid_model_json$/, 'invalid_model_json'],
   [/^(?:(?:primary|backup)_fallback:|backup_)?invalid_draft_envelope$/, 'invalid_draft_envelope'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?invalid_blocks_array$/, 'invalid_blocks_array'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?invalid_abstain_reason$/, 'invalid_abstain_reason'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?abstain_must_not_emit_blocks$/, 'abstain_must_not_emit_blocks'],
   [
     /^(?:(?:primary|backup)_fallback:|backup_)?all_blocks_rejected:(invalid_provenance|invalid_block_meta|citation_span_unknown|citation_quote_miss|general_mode_forbidden|missing_source_cite|derived_unsupported|unsafe_content|invalid_block_fields)$/,
     'all_blocks_rejected_$1',

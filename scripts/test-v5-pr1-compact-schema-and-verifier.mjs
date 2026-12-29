@@ -751,4 +751,44 @@ test('PR 1 review regressions: plain-text formulas, currency+math, Arabic proof/
     assert.equal(f02Verify.passed, false, `Expected F02 reject for "${sneaky}"`);
     assert.equal(f02Verify.failureCode, 'unverified_course_claim_in_general');
   }
+
+  // 7. v2 abstention with reason: null/undefined/whitespace and empty sections succeeds with mode-aware default reason;
+  //    unsafe/oversized/non-string reason fails closed with invalid_abstain_reason;
+  //    abstention emitting blocks (even with reason: null) fails closed with abstain_must_not_emit_blocks
+  const nullReasonAbstain = normalizeAndValidateV2Draft(
+    { status: 'no_evidence', reason: null, sections: [] },
+    { microSpanIndex: ptrIdx, groundingMode: 'course_grounded' },
+  );
+  assert.equal(nullReasonAbstain.status, 'no_evidence');
+  assert.equal(nullReasonAbstain.blocks.length, 0);
+  assert.match(nullReasonAbstain.reason ?? '', /course excerpts/i);
+
+  const generalNullReasonAbstain = normalizeAndValidateV2Draft(
+    { status: 'insufficient_evidence', reason: '   ', sections: [] },
+    { microSpanIndex: null, groundingMode: 'general_no_evidence' },
+  );
+  assert.equal(generalNullReasonAbstain.status, 'insufficient_evidence');
+  assert.equal(generalNullReasonAbstain.blocks.length, 0);
+  assert.doesNotMatch(generalNullReasonAbstain.reason ?? '', /attached course excerpts/i);
+
+  const unsafeReasonAbstain = normalizeAndValidateV2Draft(
+    { status: 'no_evidence', reason: 'See [click](https://evil.test)', sections: [] },
+    { microSpanIndex: ptrIdx, groundingMode: 'course_grounded' },
+  );
+  assert.equal(unsafeReasonAbstain.status, 'validation_failed');
+  assert.equal(unsafeReasonAbstain.reason, 'invalid_abstain_reason');
+
+  const nonStringReasonAbstain = normalizeAndValidateV2Draft(
+    { status: 'no_evidence', reason: 42, sections: [] },
+    { microSpanIndex: ptrIdx, groundingMode: 'course_grounded' },
+  );
+  assert.equal(nonStringReasonAbstain.status, 'validation_failed');
+  assert.equal(nonStringReasonAbstain.reason, 'invalid_abstain_reason');
+
+  const blockSmuggleAbstain = normalizeAndValidateV2Draft(
+    { status: 'no_evidence', reason: null, sections: [{ kind: 'general', body: 'Smuggled', cites: [] }] },
+    { microSpanIndex: ptrIdx, groundingMode: 'course_grounded' },
+  );
+  assert.equal(blockSmuggleAbstain.status, 'validation_failed');
+  assert.equal(blockSmuggleAbstain.reason, 'abstain_must_not_emit_blocks');
 });

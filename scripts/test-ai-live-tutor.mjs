@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import {
   buildCanonicalEvidenceSpans,
   citationsToCanonicalSpans,
+  classifyClosedFailureCode,
   createPublicServiceRoleRpcAdapter,
   formatConversationalGreeting,
   matchConversationalGreeting,
@@ -15,6 +16,7 @@ import {
   detectPromptLanguage,
   routeStudentChatIntent,
 } from '../src/lib/ai/chat-intent-router.ts';
+import { loadWorkspaceReadSnapshot } from '../src/lib/ai/workspace-context.ts';
 import { parseAskInput } from '../src/lib/workspace/assistant.ts';
 
 const VALID_SOURCE_VERSION = '33333333-3333-4333-8333-333333333333';
@@ -666,6 +668,44 @@ test('Phase 1 Seam 1 & 4: zero-mode intent router, language detection, 1500-char
   assert.equal(routeStudentChatIntent('Bonjour !').intent, 'greeting');
   assert.equal(routeStudentChatIntent('What exams do I have this week?').intent, 'workspace_read');
   assert.equal(routeStudentChatIntent('Quelles sont mes tâches à faire demain ?').intent, 'workspace_read');
+  // Live personal schedule/next-class queries route to workspace_read even with an attached PDF chip
+  const nextClassFr = routeStudentChatIntent('quand ma seance suivante en classe ?', { hasExplicitScope: true });
+  assert.equal(nextClassFr.intent, 'workspace_read');
+  assert.equal(nextClassFr.workspaceReadKind, 'schedule');
+  const nextClassEn = routeStudentChatIntent('When is my next class?', { hasExplicitScope: true });
+  assert.equal(nextClassEn.intent, 'workspace_read');
+  assert.equal(nextClassEn.workspaceReadKind, 'schedule');
+  const nextClassAr = routeStudentChatIntent('متى الحصة القادمة؟', { hasExplicitScope: true });
+  assert.equal(nextClassAr.intent, 'workspace_read');
+  assert.equal(nextClassAr.workspaceReadKind, 'schedule');
+  // Document-referential and pedagogical prompts stay course_tutor even when mentioning exam/class/homework
+  for (const prompt of [
+    'Explain my next class PDF',
+    'Explain Gauss theorem for my next exam',
+    'Help me solve my homework problem',
+    'Explique les pointeurs pour mon prochain cours',
+    'Aide-moi sur mon prochain TD',
+    'What are my tasks in this PDF?',
+    'Quels sont mes examens dans ce PDF ?',
+  ]) {
+    assert.equal(
+      routeStudentChatIntent(prompt, { hasExplicitScope: true }).intent,
+      'course_tutor',
+      `scoped prompt must stay course_tutor: "${prompt}"`,
+    );
+    assert.equal(
+      routeStudentChatIntent(prompt, { hasExplicitScope: false }).intent,
+      'course_tutor',
+      `unscoped prompt must stay course_tutor: "${prompt}"`,
+    );
+  }
+  // v2 abstention/blocks validation codes map to closed telemetry codes & output_format_fallback (never opaque other_fallback)
+  assert.equal(classifyClosedFailureCode('primary_fallback:invalid_abstain_reason'), 'invalid_abstain_reason');
+  assert.equal(classifyClosedFailureCode('abstain_must_not_emit_blocks'), 'abstain_must_not_emit_blocks');
+  assert.equal(classifyClosedFailureCode('invalid_blocks_array'), 'invalid_blocks_array');
+  assert.equal(sanitizePublicFallbackReason('abstain_must_not_emit_blocks'), 'output_format_fallback');
+  assert.equal(sanitizePublicFallbackReason('invalid_abstain_reason'), 'output_format_fallback');
+  assert.equal(sanitizePublicFallbackReason('invalid_blocks_array'), 'output_format_fallback');
   assert.equal(routeStudentChatIntent('Ajoute une tâche : finir TD3 Algèbre pour demain').intent, 'workspace_action');
   assert.equal(routeStudentChatIntent('Create a flashcard for Gauss theorem').intent, 'workspace_action');
   assert.equal(routeStudentChatIntent('Explique comment résoudre l’exercice 3 sur les matrices').intent, 'course_tutor');
@@ -998,4 +1038,51 @@ test('Stage 2 (C10, C07, C44): reserveSettlementBudgetMs refuses tight deadlines
   assert.equal(fence2Res.mode, 'fallback_excerpts_only');
   assert.equal(fence2Res.authorizationRevoked, true);
   assert.equal(fence2Res.authorizationRevokedReason, 'privacy_epoch_changed');
+});
+
+test('loadWorkspaceReadSnapshot filters from now on next/upcoming/prochains queries and from midnight on full-day schedule', async () => {
+  const captureStartGte = async (question, readKind = 'schedule') => {
+    let gteValue = null;
+    const mockClient = {
+      from(table) {
+        if (table === 'subjects') {
+          return { select: () => Promise.resolve({ data: [] }) };
+        }
+        const chain = {
+          select: () => chain,
+          gte: (_col, val) => {
+            gteValue = val;
+            return chain;
+          },
+          lte: () => chain,
+          order: () => chain,
+          limit: () => chain,
+          eq: () => chain,
+          then: (resolve) => resolve({ data: [] }),
+        };
+        return chain;
+      },
+    };
+    const beforeMs = Date.now();
+    await loadWorkspaceReadSnapshot(mockClient, question, 'fr', { readKind, timeZone: 'UTC' });
+    const afterMs = Date.now();
+    return { gteValue, beforeMs, afterMs };
+  };
+
+  for (const q of [
+    'quand ma seance suivante en classe ?',
+    "Quelle est ma prochaine séance aujourd'hui ?",
+    'mes prochains examens',
+  ]) {
+    const { gteValue, beforeMs, afterMs } = await captureStartGte(q);
+    assert.ok(typeof gteValue === 'string', `expected gte ISO for "${q}"`);
+    const gteMs = Date.parse(gteValue);
+    assert.ok(
+      gteMs >= beforeMs - 1000 && gteMs <= afterMs + 1000,
+      `expected now-anchored start for "${q}", got ${gteValue}`,
+    );
+  }
+
+  const fullDay = await captureStartGte("mon emploi du temps aujourd'hui");
+  assert.match(fullDay.gteValue ?? '', /T00:00:00(?:\.000)?Z$/, 'full-day schedule starts at local midnight');
 });
