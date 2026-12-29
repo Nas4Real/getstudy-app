@@ -243,14 +243,16 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
     (input.endpoint.capabilityClass === 'vision_tutor' ||
       input.endpoint.capabilityClass === 'deep_tutor' ||
       input.endpoint.capabilityClass === 'decision');
-  const isRoutineTextEndpoint =
-    input.endpoint.modality === 'text' && input.endpoint.capabilityClass === 'routine_tutor';
+  const isTutorTextEndpoint =
+    input.endpoint.modality === 'text' &&
+    (input.endpoint.capabilityClass === 'routine_tutor' ||
+      input.endpoint.capabilityClass === 'deep_tutor');
 
   if (isVisionRequest && !isVisionEndpoint) {
     throw new OpenRouterGatewayError('image attachments require a vision-qualified endpoint');
   }
-  if (!isRoutineTextEndpoint && !isVisionEndpoint) {
-    throw new OpenRouterGatewayError('endpoint must be an approved routine_tutor text or vision endpoint');
+  if (!isTutorTextEndpoint && !isVisionEndpoint) {
+    throw new OpenRouterGatewayError('endpoint must be an approved routine_tutor/deep_tutor text or vision endpoint');
   }
   if (
     input.endpoint.modelRevision.trim() !== input.endpoint.modelRevision ||

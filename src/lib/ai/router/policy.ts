@@ -46,6 +46,8 @@ export interface PrimaryRouteEligibilityInput {
   readonly openRouterApiKey: string | null;
   readonly allowLoopbackMock?: boolean;
   readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
+  readonly requestedTier?: 'affordable' | 'premium';
+  readonly idempotencyPrefix?: 'default' | 'downgrade';
   readonly maxOutputTokens?: number;
   readonly aborted: boolean;
   readonly now: Date;
@@ -61,6 +63,7 @@ export type PrimaryRouteEligibilityDecision =
       readonly allowed: true;
       readonly mvpRoute: MvpRouteName;
       readonly primaryEndpoint: EndpointApprovalRecord;
+      readonly usingEscalationTier: boolean;
       readonly validatedOrigin: string;
       readonly apiKey: string;
       readonly primaryIdemKey: string;
@@ -107,6 +110,7 @@ export interface BackupFailoverDecisionInput {
   readonly timeoutMs?: number;
   readonly executionEnvelope?: ExecutionEnvelope;
   readonly nowMonotonicMs?: number;
+  readonly usingEscalationTier?: boolean;
   readonly aborted: boolean;
   readonly maxReservedMicroUsdOverride?: bigint;
   readonly hardSecondsOverride?: number;
@@ -137,7 +141,7 @@ export function makeFallbackResult(
   canonicalSpans: readonly CanonicalEvidenceSpan[],
   attempts: readonly AttemptTelemetry[],
   usedBackup = false,
-): RoutedTutorResult {
+): Extract<RoutedTutorResult, { readonly mode: 'fallback_excerpts_only' }> {
   return {
     mode: 'fallback_excerpts_only',
     reason,
@@ -165,10 +169,14 @@ export function isGeneratedDispatchResult(
 export function checkPrimaryEndpointApproval(
   endpoint: EndpointApprovalRecord,
   now: Date,
+  allowDeepTutor = false,
 ): string | null {
   const approval = validateEndpointApproval(endpoint, now);
   if (!approval.ok) return approval.reason;
-  if (endpoint.modality !== 'text' || endpoint.capabilityClass !== 'routine_tutor') {
+  const classAllowed = allowDeepTutor
+    ? endpoint.capabilityClass === 'routine_tutor' || endpoint.capabilityClass === 'deep_tutor'
+    : endpoint.capabilityClass === 'routine_tutor';
+  if (endpoint.modality !== 'text' || !classAllowed) {
     return 'primary_endpoint_wrong_class';
   }
   if (endpoint.modelRevision.trim() !== endpoint.modelRevision || FORBIDDEN_MODEL_SLUG_RE.test(endpoint.modelRevision)) {
@@ -233,6 +241,9 @@ export function evaluatePrimaryRouteEligibility(
   if (!state.configValid || !state.reviewCurrent || !publishedConfig) {
     return { allowed: false, reason: 'active_config_not_publish_valid', route: mvpRoute };
   }
+  if (publishedConfig.v83Policy?.activeProfile === 'lean') {
+    return { allowed: false, reason: 'lean_profile_local_only', route: mvpRoute };
+  }
   if (publishedConfig.routing.routineTutorEndpointId === null) {
     return { allowed: false, reason: 'local_retrieval_only', route: mvpRoute };
   }
@@ -259,17 +270,29 @@ export function evaluatePrimaryRouteEligibility(
     return { allowed: false, reason: 'aborted', route: mvpRoute };
   }
 
-  const primaryIdemKey = makeAttemptIdempotencyKey(input.baseIdempotencyKey, ':primary');
-  const backupIdemKey = makeAttemptIdempotencyKey(input.baseIdempotencyKey, ':backup');
+  const primarySuffix = input.idempotencyPrefix === 'downgrade' ? ':downgrade_primary' : ':primary';
+  const backupSuffix = input.idempotencyPrefix === 'downgrade' ? ':downgrade_backup' : ':backup';
+  const primaryIdemKey = makeAttemptIdempotencyKey(input.baseIdempotencyKey, primarySuffix);
+  const backupIdemKey = makeAttemptIdempotencyKey(input.baseIdempotencyKey, backupSuffix);
   if (!primaryIdemKey || !backupIdemKey) {
     return { allowed: false, reason: 'invalid_idempotency_key', route: mvpRoute };
   }
 
-  const primaryEndpoint = state.primaryEndpoint;
-  if (!primaryEndpoint || primaryEndpoint.endpointId !== publishedConfig.routing.routineTutorEndpointId) {
+  const activeProfile = publishedConfig.v83Policy?.activeProfile;
+  const usingEscalationTier =
+    input.requestedTier === 'premium' &&
+    (activeProfile === 'adaptive' || activeProfile === 'custom') &&
+    typeof publishedConfig.routing.escalationTutorEndpointId === 'string' &&
+    publishedConfig.routing.escalationTutorEndpointId.length > 0;
+
+  const primaryEndpoint = usingEscalationTier ? state.escalationEndpoint ?? null : state.primaryEndpoint;
+  const expectedEndpointId = usingEscalationTier
+    ? publishedConfig.routing.escalationTutorEndpointId
+    : publishedConfig.routing.routineTutorEndpointId;
+  if (!primaryEndpoint || primaryEndpoint.endpointId !== expectedEndpointId) {
     return { allowed: false, reason: 'primary_endpoint_missing', route: mvpRoute };
   }
-  const endpointErr = checkPrimaryEndpointApproval(primaryEndpoint, input.now);
+  const endpointErr = checkPrimaryEndpointApproval(primaryEndpoint, input.now, usingEscalationTier);
   if (endpointErr) {
     return { allowed: false, reason: endpointErr, route: mvpRoute };
   }
@@ -280,10 +303,11 @@ export function evaluatePrimaryRouteEligibility(
   }
 
   const rawMaxOut = input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
-  const fallbackMaxAllowedOutputTokens =
+  const isPremiumBudgetTier =
     mvpRoute === 'standard' &&
-    publishedConfig.v83Policy?.activeProfile === 'premium' &&
-    defaultRoutineReasoningControl(primaryEndpoint) !== undefined
+    (activeProfile === 'premium' || usingEscalationTier);
+  const fallbackMaxAllowedOutputTokens =
+    isPremiumBudgetTier && defaultRoutineReasoningControl(primaryEndpoint) !== undefined
       ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
       : MAX_ALLOWED_OUTPUT_TOKENS;
   const effectiveMaxAllowedOutputTokens = primaryEndpoint.capabilityProfile
@@ -302,6 +326,7 @@ export function evaluatePrimaryRouteEligibility(
     allowed: true,
     mvpRoute,
     primaryEndpoint,
+    usingEscalationTier,
     validatedOrigin: creds.validatedOrigin,
     apiKey: creds.apiKey,
     primaryIdemKey,
@@ -382,9 +407,15 @@ export function evaluateBackupFailoverDecision(
     return { allowed: false, reason: 'aborted' };
   }
 
-  const backupEndpoint =
-    input.publishedConfig.routing.routineTutorBackupEndpointId &&
-    input.routingState.backupEndpoint?.endpointId === input.publishedConfig.routing.routineTutorBackupEndpointId
+  const backupEndpoint = input.usingEscalationTier
+    ? input.publishedConfig.routing.escalationTutorBackupEndpointId &&
+      input.routingState.escalationBackupEndpoint?.endpointId ===
+        input.publishedConfig.routing.escalationTutorBackupEndpointId
+      ? input.routingState.escalationBackupEndpoint
+      : null
+    : input.publishedConfig.routing.routineTutorBackupEndpointId &&
+        input.routingState.backupEndpoint?.endpointId ===
+          input.publishedConfig.routing.routineTutorBackupEndpointId
       ? input.routingState.backupEndpoint
       : null;
   if (!backupEndpoint) {
@@ -398,7 +429,7 @@ export function evaluateBackupFailoverDecision(
   }
   const fallbackBackupMaxAllowedOutputTokens =
     input.mvpRoute === 'standard' &&
-    input.publishedConfig.v83Policy?.activeProfile === 'premium' &&
+    (input.publishedConfig.v83Policy?.activeProfile === 'premium' || input.usingEscalationTier) &&
     defaultRoutineReasoningControl(backupEndpoint) !== undefined
       ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
       : MAX_ALLOWED_OUTPUT_TOKENS;

@@ -27,6 +27,8 @@ export interface StudioConfigPayload {
   readonly routing: {
     readonly routineTutorEndpointId: string | null;
     readonly routineTutorBackupEndpointId: string | null;
+    readonly escalationTutorEndpointId?: string | null;
+    readonly escalationTutorBackupEndpointId?: string | null;
   };
   readonly retrieval: {
     readonly embeddingSpaceId: 'e5-small-v1';
@@ -126,6 +128,8 @@ export function validateStudioConfig(raw: unknown): { readonly valid: boolean; r
     const r = routing as Record<string, unknown>;
     const primary = r.routineTutorEndpointId;
     const backup = r.routineTutorBackupEndpointId;
+    const escPrimary = r.escalationTutorEndpointId;
+    const escBackup = r.escalationTutorBackupEndpointId;
     if (primary !== null && (!isTrimmedNonEmpty(primary, 128) || !ROUTING_ENDPOINT_ID_RE.test(primary))) {
       errors.push('routing.routineTutorEndpointId must be null or a valid endpoint ID');
     }
@@ -137,6 +141,30 @@ export function validateStudioConfig(raw: unknown): { readonly valid: boolean; r
     }
     if (backup !== null && primary !== null && backup === primary) {
       errors.push('routing.routineTutorBackupEndpointId must differ from primary endpoint');
+    }
+    if (
+      escPrimary !== undefined &&
+      escPrimary !== null &&
+      (!isTrimmedNonEmpty(escPrimary, 128) || !ROUTING_ENDPOINT_ID_RE.test(escPrimary))
+    ) {
+      errors.push('routing.escalationTutorEndpointId must be null or a valid endpoint ID');
+    }
+    if (
+      escBackup !== undefined &&
+      escBackup !== null &&
+      (!isTrimmedNonEmpty(escBackup, 128) || !ROUTING_ENDPOINT_ID_RE.test(escBackup))
+    ) {
+      errors.push('routing.escalationTutorBackupEndpointId must be null or a valid endpoint ID');
+    }
+    if (escBackup !== undefined && escBackup !== null && (escPrimary === undefined || escPrimary === null)) {
+      errors.push('routing.escalationTutorBackupEndpointId cannot be set without an escalation primary endpoint');
+    }
+    if (
+      typeof escBackup === 'string' &&
+      typeof escPrimary === 'string' &&
+      escBackup === escPrimary
+    ) {
+      errors.push('routing.escalationTutorBackupEndpointId must differ from escalation primary endpoint');
     }
   }
 
@@ -236,6 +264,16 @@ export function validateStudioConfig(raw: unknown): { readonly valid: boolean; r
       const p = obj.v83Policy as Record<string, unknown>;
       if (typeof p.activeProfile !== 'string' || !(AI_PROFILE_IDS as readonly string[]).includes(p.activeProfile)) {
         errors.push('v83Policy.activeProfile must be one of lean|affordable|premium|adaptive|custom');
+      }
+      if (
+        p.activeProfile === 'adaptive' &&
+        routing &&
+        typeof routing === 'object' &&
+        !Array.isArray(routing) &&
+        (routing as Record<string, unknown>).routineTutorEndpointId !== null &&
+        typeof (routing as Record<string, unknown>).escalationTutorEndpointId !== 'string'
+      ) {
+        errors.push('adaptive profile requires routing.escalationTutorEndpointId');
       }
       if (p.deciders !== undefined) {
         const dRes = validateDeciderPolicies(p.deciders);

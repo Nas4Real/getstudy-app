@@ -237,6 +237,12 @@ export function validateEndpointApproval(
   if (expiresMs <= now.getTime()) {
     return { ok: false, reason: 'approval_expired' };
   }
+  if (typeof endpoint.qualificationExpiresAt === 'string' && endpoint.qualificationExpiresAt.trim().length > 0) {
+    const qualExpiresMs = Date.parse(endpoint.qualificationExpiresAt);
+    if (!Number.isFinite(qualExpiresMs) || qualExpiresMs <= now.getTime()) {
+      return { ok: false, reason: 'endpoint_qualification_expired' };
+    }
+  }
   return { ok: true };
 }
 
