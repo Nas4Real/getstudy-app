@@ -84,7 +84,8 @@ export interface CompileTutorPromptInput {
     | 'formula_only'
     | 'hint_only'
     | 'full_solution'
-    | 'comparison_table';
+    | 'comparison_table'
+    | 'practice_exercises';
   readonly maxTotalChars: number;
 }
 
@@ -145,9 +146,9 @@ function neutralizePlaintextDelimiters(text: string): string {
 }
 
 const BASE_OUTPUT_SCHEMA_CONTRACT =
-  `Raw JSON only (no outer fence/HTML/SVG; inline markdown **bold**, \`code\`, fenced code ok in text_block): {"outcome":"answer"|"no_evidence"|"insufficient_evidence","reason":null|"<=400c","blocks":[1..${TUTOR_OUTPUT_LIMITS.maxBlocks}]}. ` +
+  `Raw JSON only (no HTML/SVG; inline markdown/code ok in text_block): {"outcome":"answer"|"no_evidence"|"insufficient_evidence","reason":null|"<=400c","blocks":[1..${TUTOR_OUTPUT_LIMITS.maxBlocks}]}. ` +
   `Blocks: text_block(text<=${TUTOR_OUTPUT_LIMITS.maxTextChars}c), formula_block(latex<=${TUTOR_OUTPUT_LIMITS.maxLatexChars}c,units?), steps_block(steps:[1..${TUTOR_OUTPUT_LIMITS.maxSteps}]), callout_block(variant:"note"|"warning"|"tip",title<=${TUTOR_OUTPUT_LIMITS.maxTitleChars}c,text), table_block(headers,rows). ` +
-  `GROUNDING: provenance:"source" requires exact spanId + verbatim source-language quote (>=${TUTOR_OUTPUT_LIMITS.preferredCitationQuoteChars}c, math>=${TUTOR_OUTPUT_LIMITS.minCitationQuoteChars}c) from evidence JSON; analogies use provenance:"general",citations:[]. Always include >=1 cited source block. ` +
+  `GROUNDING: provenance:"source" needs exact spanId + verbatim source-language quote (>=${TUTOR_OUTPUT_LIMITS.preferredCitationQuoteChars}c, math>=${TUTOR_OUTPUT_LIMITS.minCitationQuoteChars}c) from evidence JSON; analogies/practice exercises use provenance:"general",citations:[]. Include >=1 cited source block. ` +
   `Ex: {"outcome":"answer","reason":null,"blocks":[{"type":"text_block","provenance":"source","text":"...","citations":[{"spanId":"<id>","quote":"<verbatim>"}]}]}.`;
 
 const GRAPH_BLOCKS_SCHEMA_ADDON =
@@ -409,7 +410,12 @@ const TURN_CUE_ADDONS: Readonly<Record<NonNullable<CompileTutorPromptInput['turn
     ' TURN CUE: Provide the complete worked solution clearly step by step.',
   comparison_table:
     ' TURN CUE: Present the comparison cleanly using a concise table_block.',
+  practice_exercises:
+    ' TURN CUE: Student wants practice exercises on this page/topic. Emit 1 short provenance:"source" anchor block citing an exact verbatim quote copied character-for-character from evidence JSON (no invented exercise numbers inside it), then emit 2-4 original practice exercises in provenance:"general" blocks with citations:[].',
 };
+
+const GENERAL_PRACTICE_EXERCISES_CUE_ADDON =
+  ' TURN CUE: Student wants practice exercises on this topic. Emit 2-4 original practice exercises in provenance:"general" blocks with citations:[].';
 
 export function estimateTutorPromptFixedChars(
   input: Omit<CompileTutorPromptInput, 'evidence' | 'maxTotalChars'>,
@@ -527,7 +533,11 @@ export function compileTutorPrompt(input: CompileTutorPromptInput): CompiledTuto
     prefParts.push(`habits=${prefs.rigorHabits.join(',')}`);
   }
 
-  const cueAddon = input.turnIntentCue ? TURN_CUE_ADDONS[input.turnIntentCue] : '';
+  const cueAddon = input.turnIntentCue
+    ? groundingMode === 'general_no_evidence' && input.turnIntentCue === 'practice_exercises'
+      ? GENERAL_PRACTICE_EXERCISES_CUE_ADDON
+      : TURN_CUE_ADDONS[input.turnIntentCue]
+    : '';
   const skillInstructions = `${skill.instructions}${cueAddon}${
     GRAPH_INTENT_RE.test(safeQuestion) ? GRAPH_BLOCKS_SCHEMA_ADDON : ''
   }`;

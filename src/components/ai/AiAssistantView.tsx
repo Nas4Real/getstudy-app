@@ -30,6 +30,7 @@ import {
   V83ConversationRunGuard,
   type V83StudentRunSnapshot,
 } from '@/lib/ai/v83-run-recovery';
+import { shouldInheritConversationDocument } from '@/lib/ai/page-reference';
 import {
   ASK_WIRE_LIMITS,
   buildBoundedAskHistory,
@@ -1026,11 +1027,26 @@ export function AiAssistantView() {
     const allowGeneralFallback = replayPayload
       ? replayPayload.allowGeneralFallback === true
       : sendOptions?.allowGeneralFallback === true;
+    const inheritedFollowUpScope =
+      !replayPayload && !allowGeneralFallback && !scope && shouldInheritConversationDocument(question)
+        ? (() => {
+            for (let i = visibleMessages.length - 1; i >= 0; i -= 1) {
+              const prevMsg = visibleMessages[i];
+              const cit = prevMsg?.citations?.[0];
+              if (cit?.documentId && cit.title) {
+                return { id: cit.documentId, kind: 'document' as const, name: cit.title };
+              }
+              const att = prevMsg?.attachments?.find((a) => a.kind === 'document');
+              if (att) return att;
+            }
+            return undefined;
+          })()
+        : undefined;
     const effectiveScope = replayPayload
       ? replayPayload.source
       : allowGeneralFallback
         ? undefined
-        : scope;
+        : (scope ?? inheritedFollowUpScope);
     const id = active?.id ?? crypto.randomUUID();
     const conversationHasHadDocuments = Boolean(
       effectiveScope ||
@@ -1110,7 +1126,9 @@ export function AiAssistantView() {
         timestamp: time(),
         createdAt: active?.createdAt ?? Date.now(),
         messages: [...visibleMessages, message],
-        source: effectiveScope,
+        // Keep chat.source bound only to explicit user attachment so transient follow-up
+        // inheritance never permanently pins unrelated later turns to this document.
+        source: scope,
       };
       setConversations(list => [chat, ...list.filter(c => c.id !== id)]);
       setActiveConvId(id);

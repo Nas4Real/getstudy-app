@@ -234,6 +234,79 @@ export function parsePageReference(question: string): PageReferenceParseResult {
   return { kind: 'none' };
 }
 
+const ANAPHORIC_PAGE_LATIN_RE =
+  /\b(?:cette\s+(?:meme\s+)?page|la\s+meme\s+page|sur\s+cette\s+page|pour\s+cette\s+page|de\s+cette\s+page|this\s+(?:same\s+)?page|that\s+page|the\s+same\s+page|hadhi\s+(?:el\s+|l)?safha|nafs\s+(?:el\s+|l)?safha)\b/i;
+
+const ANAPHORIC_PAGE_AR_RE = /(?:هذه\s+الصفحة|هذي\s+الصفحة|نفس\s+الصفحة|تلك\s+الصفحة)/u;
+
+const ANAPHORIC_DOC_OR_PAGE_LATIN_RE =
+  /\b(?:cette\s+(?:meme\s+)?page|la\s+meme\s+page|ce\s+(?:cours|chapitre|document|pdf|fichier|support)|this\s+(?:same\s+)?page|that\s+page|the\s+same\s+page|this\s+(?:document|chapter|course|pdf|file)|hadhi\s+(?:el\s+|l)?safha|nafs\s+(?:el\s+|l)?safha)\b/i;
+
+const ANAPHORIC_DOC_OR_PAGE_AR_RE =
+  /(?:هذه\s+الصفحة|هذي\s+الصفحة|نفس\s+الصفحة|تلك\s+الصفحة|هذا\s+(?:الدرس|الفصل|الملف|المستند))/u;
+
+export function isAnaphoricPageReference(question: string): boolean {
+  if (typeof question !== 'string' || question.trim().length === 0) return false;
+  return (
+    ANAPHORIC_PAGE_LATIN_RE.test(foldLatinForPageMatch(question)) ||
+    ANAPHORIC_PAGE_AR_RE.test(question)
+  );
+}
+
+export function isAnaphoricDocumentOrPageFollowUp(question: string): boolean {
+  if (typeof question !== 'string' || question.trim().length === 0) return false;
+  return (
+    ANAPHORIC_DOC_OR_PAGE_LATIN_RE.test(foldLatinForPageMatch(question)) ||
+    ANAPHORIC_DOC_OR_PAGE_AR_RE.test(question)
+  );
+}
+
+const EXPLICIT_OTHER_DOC_MENTION_RE =
+  /[«»"“”]|(?<!\b(?:ce|cet|cette|this)\s+)\b(?:(?:chapitre|chapter|document|pdf|fichier|module|matiere|td|tp)\s+[a-z0-9]|cours\s+(?:de\s+|d['’])[a-z0-9])/i;
+
+const EXPLICIT_OTHER_DOC_AR_RE =
+  /(?<![\p{L}\p{N}])(?<!(?:هذا|هذه)\s+)(?:(?:الفصل|الملف|المستند|المادة|ملف|مستند|مادة)\s+[\p{L}\p{N}]|(?:في|من)\s+(?:الدرس|درس)\s+[\p{L}\p{N}])/u;
+
+/**
+ * Returns true when an unattached follow-up in an existing document conversation should
+ * inherit the most recent document scope (e.g. "pour cette page", "ce cours", or a
+ * standalone page shift like "explique la page 2" that does not name another document).
+ */
+export function shouldInheritConversationDocument(question: string): boolean {
+  if (typeof question !== 'string' || question.trim().length === 0) return false;
+  const folded = foldLatinForPageMatch(question);
+  if (EXPLICIT_OTHER_DOC_MENTION_RE.test(folded) || EXPLICIT_OTHER_DOC_AR_RE.test(question)) {
+    return false;
+  }
+  if (isAnaphoricDocumentOrPageFollowUp(question)) return true;
+  return parsePageReference(question).kind !== 'none';
+}
+
+/**
+ * Resolves an anaphoric page follow-up ("pour cette page", "this page", "هذه الصفحة")
+ * by scanning the most recent user turns in conversation history for an explicit page reference.
+ * Never invents a page when no prior user turn referenced one.
+ */
+export function resolveAnaphoricPageReference(
+  question: string,
+  history?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[],
+): PageReferenceParseResult {
+  if (!isAnaphoricPageReference(question) || !Array.isArray(history) || history.length === 0) {
+    return { kind: 'none' };
+  }
+  let checkedUserTurns = 0;
+  for (let i = history.length - 1; i >= 0 && checkedUserTurns < 6; i -= 1) {
+    const turn = history[i];
+    if (!turn || turn.role !== 'user' || typeof turn.content !== 'string') continue;
+    checkedUserTurns += 1;
+    const parsed = parsePageReference(turn.content);
+    if (parsed.kind === 'pages') {
+      return parsed;
+    }
+  }
+  return { kind: 'none' };
+}
+
 export interface PageBalancedSelectionResult<T> {
   readonly selected: T[];
   readonly omittedCount: number;

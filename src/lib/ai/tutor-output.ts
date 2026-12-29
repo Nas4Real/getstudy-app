@@ -670,26 +670,60 @@ function findCanonicalQuoteSlice(
   return { offset: origStart, matchedQuote };
 }
 
-function verifyCitations(
+type BlockRejectReason =
+  | 'invalid_provenance'
+  | 'invalid_block_meta'
+  | 'citation_span_unknown'
+  | 'citation_quote_miss'
+  | 'general_mode_forbidden'
+  | 'missing_source_cite'
+  | 'derived_unsupported'
+  | 'unsafe_content'
+  | 'invalid_block_fields';
+
+type VerifyCitationsResult =
+  | { readonly ok: true; readonly citations: VerifiedCitation[] }
+  | { readonly ok: false; readonly reason: 'citation_span_unknown' | 'citation_quote_miss' };
+
+function verifyCitationsDetailed(
   rawCitations: unknown,
   spanMap: Map<string, CanonicalEvidenceSpan>,
-): VerifiedCitation[] | null {
+  options?: { readonly dropUnverifiedForGeneral?: boolean },
+): VerifyCitationsResult {
   if (!Array.isArray(rawCitations) || rawCitations.length > MAX_CITATIONS_PER_BLOCK) {
-    return null;
+    return { ok: false, reason: 'citation_quote_miss' };
   }
   const verified: VerifiedCitation[] = [];
   for (const entry of rawCitations) {
-    if (!entry || typeof entry !== 'object') return null;
+    if (!entry || typeof entry !== 'object') {
+      if (options?.dropUnverifiedForGeneral) continue;
+      return { ok: false, reason: 'citation_quote_miss' };
+    }
     const spanId = (entry as { spanId?: unknown }).spanId;
     const quote = (entry as { quote?: unknown }).quote;
-    if (typeof spanId !== 'string' || typeof quote !== 'string') return null;
-    if (!isSafeBoundedText(quote, MAX_TEXT_CHARS)) return null;
+    if (typeof spanId !== 'string' || typeof quote !== 'string') {
+      if (options?.dropUnverifiedForGeneral) continue;
+      return { ok: false, reason: 'citation_quote_miss' };
+    }
+    if (!isSafeBoundedText(quote, MAX_TEXT_CHARS)) {
+      if (options?.dropUnverifiedForGeneral) continue;
+      return { ok: false, reason: 'citation_quote_miss' };
+    }
 
     const canonical = spanMap.get(spanId);
-    if (!canonical) return null;
-    if (!isSubstantiveQuote(quote, canonical.quote)) return null;
+    if (!canonical) {
+      if (options?.dropUnverifiedForGeneral) continue;
+      return { ok: false, reason: 'citation_span_unknown' };
+    }
+    if (!isSubstantiveQuote(quote, canonical.quote)) {
+      if (options?.dropUnverifiedForGeneral) continue;
+      return { ok: false, reason: 'citation_quote_miss' };
+    }
     const matched = findCanonicalQuoteSlice(canonical.quote, quote);
-    if (!matched) return null;
+    if (!matched) {
+      if (options?.dropUnverifiedForGeneral) continue;
+      return { ok: false, reason: 'citation_quote_miss' };
+    }
     const start = canonical.start + [...canonical.quote.slice(0, matched.offset)].length;
 
     verified.push({
@@ -707,7 +741,7 @@ function verifyCitations(
       quote: matched.matchedQuote,
     });
   }
-  return verified;
+  return { ok: true, citations: verified };
 }
 
 function parseOptionalBlockId(rawId: unknown, seenIds: Set<string>): string | undefined | null {
@@ -744,51 +778,66 @@ function validateBlock(
   seenBlockIds: Set<string>,
   groundedPriorBlockIds: ReadonlySet<string>,
   groundingMode: 'course_grounded' | 'general_no_evidence' = 'course_grounded',
+  onReject?: (reason: BlockRejectReason) => void,
 ): ValidatedTutorBlock | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const reject = (reason: BlockRejectReason): null => {
+    onReject?.(reason);
+    return null;
+  };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return reject('invalid_block_fields');
   const obj = raw as Record<string, unknown>;
   const provenance = obj.provenance;
-  if (typeof provenance !== 'string' || !ALLOWED_PROVENANCE.has(provenance)) return null;
+  if (typeof provenance !== 'string' || !ALLOWED_PROVENANCE.has(provenance)) {
+    return reject('invalid_provenance');
+  }
 
   const blockId = parseOptionalBlockId(obj.id, seenBlockIds);
-  if (blockId === null) return null;
+  if (blockId === null) return reject('invalid_block_meta');
 
   const derivedFrom = parseOptionalDerivedFrom(obj.derivedFrom);
-  if (derivedFrom === null) return null;
+  if (derivedFrom === null) return reject('invalid_block_meta');
 
   // Reject explicit null or non-array citations rather than silently coercing to [].
+  // In course_grounded mode ONLY, general blocks (e.g. invented practice exercises or analogies)
+  // do not claim course provenance, so unverified citation entries are dropped rather than
+  // discarding the entire general block. Source, derived, and general_no_evidence remain strictly fail-closed.
   const rawCitations = obj.citations === undefined ? [] : obj.citations;
-  const citations = verifyCitations(rawCitations, spanMap);
-  if (citations === null) return null;
+  const dropUnverifiedForGeneral =
+    groundingMode === 'course_grounded' && provenance === 'general';
+  const citeResult = verifyCitationsDetailed(rawCitations, spanMap, { dropUnverifiedForGeneral });
+  if (!citeResult.ok) return reject(citeResult.reason);
+  const citations = citeResult.citations;
 
   if (groundingMode === 'general_no_evidence') {
     if (provenance !== 'general' || citations.length > 0 || (derivedFrom && derivedFrom.length > 0)) {
-      return null;
+      return reject('general_mode_forbidden');
     }
   }
 
   if (provenance === 'source' && citations.length === 0) {
-    return null;
+    return reject('missing_source_cite');
   }
   // P1-01: Every derived claim must be explicitly grounded independently of rejectedBlockCount:
   // requires canonical spans AND either its own verified citations OR explicit derivedFrom referencing
   // earlier validated grounded block IDs (acyclic, never referencing rejected or ungrounded general blocks).
   if (provenance === 'derived') {
-    if (spanMap.size === 0) return null;
+    if (spanMap.size === 0) return reject('derived_unsupported');
     const hasOwnCitations = citations.length > 0;
     const hasValidSupportingBlocks =
       Array.isArray(derivedFrom) &&
       derivedFrom.length > 0 &&
       derivedFrom.every((refId) => groundedPriorBlockIds.has(refId));
     if (!hasOwnCitations && !hasValidSupportingBlocks) {
-      return null;
+      return reject('derived_unsupported');
     }
     if (Array.isArray(derivedFrom) && derivedFrom.some((refId) => !groundedPriorBlockIds.has(refId))) {
-      return null;
+      return reject('derived_unsupported');
     }
   }
   // Only the server may render account receipts from live, verified snapshots.
-  if (provenance === 'account_receipt' || 'snapshotSha256' in obj) return null;
+  if (provenance === 'account_receipt' || 'snapshotSha256' in obj) {
+    return reject('invalid_provenance');
+  }
 
   const meta = {
     ...(blockId ? { id: blockId } : {}),
@@ -797,7 +846,13 @@ function validateBlock(
 
   switch (obj.type) {
     case 'text_block': {
-      if (!isSafeBoundedText(obj.text, MAX_TEXT_CHARS)) return null;
+      if (!isSafeBoundedText(obj.text, MAX_TEXT_CHARS)) {
+        return reject(
+          typeof obj.text === 'string' && (hasUnsafeHtmlOrUri(obj.text) || UNSAFE_KATEX_RE.test(obj.text))
+            ? 'unsafe_content'
+            : 'invalid_block_fields',
+        );
+      }
       return {
         ...meta,
         type: 'text_block',
@@ -807,8 +862,10 @@ function validateBlock(
       };
     }
     case 'formula_block': {
-      if (!isSafeLatex(obj.latex)) return null;
-      if (obj.units !== undefined && obj.units !== null && !isSafeLatex(obj.units)) return null;
+      if (!isSafeLatex(obj.latex)) return reject('invalid_block_fields');
+      if (obj.units !== undefined && obj.units !== null && !isSafeLatex(obj.units)) {
+        return reject('invalid_block_fields');
+      }
       // Never trust model-authored verified:true; server always forces verified:false until deterministic AST verification.
       return {
         ...meta,
@@ -822,11 +879,17 @@ function validateBlock(
     }
     case 'steps_block': {
       if (!Array.isArray(obj.steps) || obj.steps.length < 1 || obj.steps.length > MAX_STEPS) {
-        return null;
+        return reject('invalid_block_fields');
       }
       const cleanSteps: string[] = [];
       for (const step of obj.steps) {
-        if (!isSafeBoundedText(step, MAX_STEP_CHARS)) return null;
+        if (!isSafeBoundedText(step, MAX_STEP_CHARS)) {
+          return reject(
+            typeof step === 'string' && (hasUnsafeHtmlOrUri(step) || UNSAFE_KATEX_RE.test(step))
+              ? 'unsafe_content'
+              : 'invalid_block_fields',
+          );
+        }
         cleanSteps.push(step);
       }
       return {
@@ -839,9 +902,11 @@ function validateBlock(
       };
     }
     case 'callout_block': {
-      if (typeof obj.variant !== 'string' || !ALLOWED_CALLOUT_VARIANTS.has(obj.variant)) return null;
+      if (typeof obj.variant !== 'string' || !ALLOWED_CALLOUT_VARIANTS.has(obj.variant)) {
+        return reject('invalid_block_fields');
+      }
       if (!isSafeBoundedText(obj.title, MAX_TITLE_CHARS) || !isSafeBoundedText(obj.text, MAX_TEXT_CHARS)) {
-        return null;
+        return reject('invalid_block_fields');
       }
       return {
         ...meta,
@@ -853,29 +918,35 @@ function validateBlock(
         citations,
       };
     }
-    case 'table_block':
-      return validateTableBlock(
+    case 'table_block': {
+      const tbl = validateTableBlock(
         obj,
         meta,
         provenance as Exclude<ClaimProvenance, 'account_receipt'>,
         citations,
       );
-    case 'variation_table_block':
-      return validateVariationTableBlock(
+      return tbl ?? reject('invalid_block_fields');
+    }
+    case 'variation_table_block': {
+      const vt = validateVariationTableBlock(
         obj,
         meta,
         provenance as Exclude<ClaimProvenance, 'account_receipt'>,
         citations,
       );
-    case 'plot_block':
-      return validatePlotBlock(
+      return vt ?? reject('invalid_block_fields');
+    }
+    case 'plot_block': {
+      const pl = validatePlotBlock(
         obj,
         meta,
         provenance as Exclude<ClaimProvenance, 'account_receipt'>,
         citations,
       );
+      return pl ?? reject('invalid_block_fields');
+    }
     default:
-      return null;
+      return reject('invalid_block_fields');
   }
 }
 
@@ -937,8 +1008,18 @@ export function validateTutorDraft(
   const seenBlockIds = new Set<string>();
   const groundedPriorBlockIds = new Set<string>();
   let rejectedBlockCount = 0;
+  let firstRejectReason: BlockRejectReason | null = null;
   for (const rawBlock of obj.blocks) {
-    const validated = validateBlock(rawBlock, spanMap, seenBlockIds, groundedPriorBlockIds, groundingMode);
+    const validated = validateBlock(
+      rawBlock,
+      spanMap,
+      seenBlockIds,
+      groundedPriorBlockIds,
+      groundingMode,
+      (reason) => {
+        if (firstRejectReason === null) firstRejectReason = reason;
+      },
+    );
     if (validated) {
       validBlocks.push(validated);
       if (validated.id) {
@@ -958,7 +1039,7 @@ export function validateTutorDraft(
       status: 'validation_failed',
       blocks: [],
       rejectedBlockCount,
-      reason: 'all_blocks_rejected',
+      reason: firstRejectReason ? `all_blocks_rejected:${firstRejectReason}` : 'all_blocks_rejected',
     };
   }
 
