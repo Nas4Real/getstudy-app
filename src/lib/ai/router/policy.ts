@@ -39,6 +39,7 @@ export interface PrimaryRouteEligibilityInput {
   readonly openRouterOrigin: string | null;
   readonly openRouterApiKey: string | null;
   readonly allowLoopbackMock?: boolean;
+  readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
   readonly maxOutputTokens?: number;
   readonly aborted: boolean;
   readonly now: Date;
@@ -222,6 +223,12 @@ export function evaluatePrimaryRouteEligibility(
   }
   if (publishedConfig.routing.routineTutorEndpointId === null) {
     return { allowed: false, reason: 'local_retrieval_only', route: mvpRoute };
+  }
+  if (
+    input.groundingMode === 'general_no_evidence' &&
+    !publishedConfig.skills.enabledBuiltins.includes('general_tutor_v1')
+  ) {
+    return { allowed: false, reason: 'general_skill_not_approved', route: mvpRoute };
   }
   if (
     !state.budget.policyConfigured ||

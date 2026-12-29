@@ -43,6 +43,9 @@ export type Message = {
   citations?: Citation[];
   pageCoverageIncomplete?: boolean;
   generation?: AskGenerationResult;
+  groundingKind?: 'course_grounded' | 'general_no_evidence' | 'local';
+  answeredLocally?: boolean;
+  canAskGenerally?: boolean;
   choices?: Extract<AskResult, { status: 'choose_document' }>['documents'];
   workspaceSnapshot?: InlineWorkspaceSnapshot;
   actionProposal?: InlineActionProposal;

@@ -288,6 +288,12 @@ export function AiStudioControlsClient({
     if (parsedRrfK === null) errors.push('RRF K must be an integer between 1 and 200');
     if (parsedMaxSpans === null) errors.push('Max evidence spans must be an integer between 1 and 12');
 
+    const sourceRevForSkills =
+      editingRevision ?? revisions.find((r) => r.status === 'published') ?? null;
+    const preservedEnabledBuiltins = sourceRevForSkills
+      ? normalizeStudioConfig(sourceRevForSkills.configJson).skills.enabledBuiltins
+      : ['course_explainer_v1'];
+
     const config: StudioConfigPayload = {
       schemaVersion: 'ai-studio-config-v1',
       routing: {
@@ -304,7 +310,7 @@ export function AiStudioControlsClient({
         courseExplainerVersion: promptVersion.trim(),
       },
       skills: {
-        enabledBuiltins: ['course_explainer_v1'],
+        enabledBuiltins: preservedEnabledBuiltins,
       },
       cachePolicy: {
         privateResponseCacheEnabled: false,
@@ -334,6 +340,8 @@ export function AiStudioControlsClient({
     maxSpansInput,
     promptVersion,
     epochCacheEnabled,
+    editingRevision,
+    revisions,
   ]);
 
   function resetDraftEditor() {

@@ -43,6 +43,7 @@ export interface AttemptTelemetry {
 export interface ExecuteRoutedTutorInput {
   readonly question: string;
   readonly route: RouteName;
+  readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
   readonly routingState: ActiveRoutingState | null;
   readonly openRouterOrigin: string | null;
   readonly openRouterApiKey: string | null;
@@ -427,6 +428,7 @@ export function finalizeAcademicVerification(args: {
   readonly attempts: readonly AttemptTelemetry[];
   readonly courseFirst: boolean;
   readonly question: string;
+  readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
 }): RoutedTutorResult {
   const verifyStart = performance.now();
   let verification: AcademicVerificationReport;
@@ -434,6 +436,7 @@ export function finalizeAcademicVerification(args: {
     verification = verifyAcademicAnswer(args.dispatchResult.projection, args.canonicalSpans, {
       courseFirst: args.courseFirst,
       question: args.question,
+      groundingMode: args.groundingMode,
     });
   } catch {
     const verifyMs = Math.max(0, Math.round((performance.now() - verifyStart) * 100) / 100);

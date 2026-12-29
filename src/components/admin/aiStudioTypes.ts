@@ -339,6 +339,16 @@ export function normalizeStudioConfig(raw: unknown): StudioConfigPayload {
       ? cachePolicy.retrievalEpochCacheEnabled
       : DEFAULT_LOCAL_DRAFT_CONFIG.cachePolicy.retrievalEpochCacheEnabled;
 
+  const skillsObj =
+    obj.skills && typeof obj.skills === 'object' && !Array.isArray(obj.skills)
+      ? (obj.skills as Record<string, unknown>)
+      : {};
+  const rawSkills = Array.isArray(skillsObj.enabledBuiltins) ? skillsObj.enabledBuiltins : [];
+  const enabledBuiltins: string[] = ['course_explainer_v1'];
+  if (rawSkills.includes('general_tutor_v1')) {
+    enabledBuiltins.push('general_tutor_v1');
+  }
+
   return {
     schemaVersion: 'ai-studio-config-v1',
     routing: {
@@ -355,7 +365,7 @@ export function normalizeStudioConfig(raw: unknown): StudioConfigPayload {
       courseExplainerVersion,
     },
     skills: {
-      enabledBuiltins: ['course_explainer_v1'],
+      enabledBuiltins,
     },
     cachePolicy: {
       privateResponseCacheEnabled: false,

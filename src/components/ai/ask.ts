@@ -34,6 +34,9 @@ export type AskReplyPatch = Pick<
   | 'citations'
   | 'pageCoverageIncomplete'
   | 'generation'
+  | 'groundingKind'
+  | 'answeredLocally'
+  | 'canAskGenerally'
   | 'choices'
   | 'workspaceSnapshot'
   | 'actionProposal'
@@ -79,10 +82,27 @@ export async function ask(
   if (result.status === 'chat') {
     return {
       text: result.reply,
+      ...(result.answeredLocally ? { answeredLocally: true, groundingKind: 'local' as const } : {}),
       proactiveOffer: result.proactiveOffer ?? null,
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+    };
+  }
+  if (result.status === 'general_answer') {
+    const retryableGeneralFailure =
+      result.generation.mode === 'fallback_excerpts_only' &&
+      result.generation.reason !== 'ai_disabled' &&
+      result.generation.reason !== 'budget_limit';
+    return {
+      text: '',
+      generation: result.generation,
+      groundingKind: 'general_no_evidence',
+      activeSkill: result.activeSkill,
+      detectedLanguage: result.detectedLanguage,
+      suggestedMemory: result.suggestedMemory,
+      autoSavedMemory: result.autoSavedMemory,
+      ...(retryableGeneralFailure ? { retry: true } : {}),
     };
   }
   if (result.status === 'workspace_snapshot') {
@@ -138,6 +158,7 @@ export async function ask(
     return {
       text: discovered ? `Found matching passages in «${discovered}»` : 'Matching passages from your course',
       citations: result.citations,
+      groundingKind: 'course_grounded',
       ...(result.pageCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
       generation: result.generation,
       activeSkill: result.activeSkill,
@@ -150,6 +171,7 @@ export async function ask(
     return {
       text: 'Multiple documents matched — which one did you mean?',
       choices: result.documents,
+      canAskGenerally: true,
       detectedLanguage: result.detectedLanguage,
     };
   }
@@ -199,6 +221,7 @@ export async function ask(
   }
   return {
     text: statusText[result.status],
+    ...(result.status === 'no_evidence' ? { canAskGenerally: true } : {}),
     detectedLanguage: result.detectedLanguage,
     suggestedMemory: result.suggestedMemory,
     autoSavedMemory: result.autoSavedMemory,

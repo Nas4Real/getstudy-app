@@ -256,7 +256,10 @@ export function validateBilledTutorChoice(
   parsed: Record<string, unknown>,
   receipt: BilledOpenRouterReceipt,
   canonicalSpans: readonly CanonicalEvidenceSpan[],
-  options: { readonly useStrictSchema?: boolean } = {},
+  options: {
+    readonly useStrictSchema?: boolean;
+    readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
+  } = {},
 ): DispatchTutorResult {
   const baseFallback = {
     status: 'fallback_excerpts_only' as const,
@@ -309,7 +312,10 @@ export function validateBilledTutorChoice(
   const adaptedDraft = options.useStrictSchema
     ? adaptStrictProviderTutorDraft(draftJson)
     : draftJson;
-  const projection = validateTutorDraft(adaptedDraft, { canonicalSpans });
+  const projection = validateTutorDraft(adaptedDraft, {
+    canonicalSpans,
+    groundingMode: options.groundingMode,
+  });
   if (projection.status === 'validation_failed') {
     return { ...baseFallback, reason: projection.reason ?? 'draft_validation_failed' };
   }

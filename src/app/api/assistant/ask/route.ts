@@ -18,6 +18,10 @@ import {
 } from '@/lib/ai/live-tutor';
 import {
   detectPromptLanguage,
+  filterTrustedProviderHistory,
+  formatLocalProfileSelfReply,
+  isDocumentReferentialWithoutScope,
+  isWorkspaceContextRelevantQuestion,
   routeStudentChatIntent,
   type PedagogicalSkillId,
 } from '@/lib/ai/chat-intent-router';
@@ -495,6 +499,22 @@ export async function POST(request: Request) {
       autoRouteIntent = route.intent;
       autoSuggestedSkill = route.suggestedSkill;
 
+      // Zero-LLM local deterministic profile response ("do you know me?" / "tu me connais?" / "تعرفني").
+      // Zero external AI inference, zero external data disclosure, Guardrail G5 accurate memory wording.
+      if (route.intent === 'profile_self_query') {
+        const reply = formatLocalProfileSelfReply(studentMemory, detectedLanguage);
+        emitEarlyAskOk('ask_profile_self_query', 'profile_self_query');
+        return Response.json(
+          {
+            status: 'chat',
+            reply,
+            answeredLocally: true,
+            detectedLanguage,
+          },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
+
       scheduleContextAutoDetection();
 
       if (route.intent === 'workspace_workflow' && route.workflowKind) {
@@ -684,36 +704,49 @@ export async function POST(request: Request) {
       }
     }
 
+    const hasExplicitScope = Boolean(input.documentId || input.chapterId || input.documentName);
+    const skipRetrievalForExplicitGeneral =
+      isAutoMode &&
+      autoRouteIntent === 'course_tutor' &&
+      !hasExplicitScope &&
+      input.allowGeneralFallback === true;
+
     const retrievalStartedAtMs = performance.now();
     let embedMs = 0;
     let lexicalFallbackReason: EmbeddingFallbackReason = 'none';
     let embedSource: string = 'none';
     let embedCalled = false;
     const incomingOidcToken = request.headers.get('x-vercel-oidc-token');
-    const response = await retrieveAssistantEvidence(
-      client,
-      input,
-      async (question) => {
-        // Reserve at least 4,000 ms for Postgres lexical FTS fallback + generation settlement.
-        const embedBudgetMs = Math.min(2_500, remainingRouteMs() - 4_000);
-        if (embedBudgetMs < 200) {
-          embedCalled = true;
-          lexicalFallbackReason = 'timeout';
-          return undefined;
-        }
-        embedCalled = true;
-        const outcome = await getLocalAssistantEmbeddingDetailed(question, signal, {
-          oidcToken: incomingOidcToken,
-          timeoutMs: embedBudgetMs,
-        });
-        embedMs = Math.round((embedMs + outcome.durationMs) * 100) / 100;
-        lexicalFallbackReason = outcome.fallbackReason;
-        embedSource = outcome.source;
-        return outcome.vector;
-      },
-    );
-    const retrievalTotalMs = Math.max(0, Math.round((performance.now() - retrievalStartedAtMs) * 100) / 100);
-    const retrievalMs = Math.max(0, Math.round((retrievalTotalMs - embedMs) * 100) / 100);
+    const response = skipRetrievalForExplicitGeneral
+      ? ({ status: 'no_evidence' } as const)
+      : await retrieveAssistantEvidence(
+          client,
+          input,
+          async (question) => {
+            // Reserve at least 4,000 ms for Postgres lexical FTS fallback + generation settlement.
+            const embedBudgetMs = Math.min(2_500, remainingRouteMs() - 4_000);
+            if (embedBudgetMs < 200) {
+              embedCalled = true;
+              lexicalFallbackReason = 'timeout';
+              return undefined;
+            }
+            embedCalled = true;
+            const outcome = await getLocalAssistantEmbeddingDetailed(question, signal, {
+              oidcToken: incomingOidcToken,
+              timeoutMs: embedBudgetMs,
+            });
+            embedMs = Math.round((embedMs + outcome.durationMs) * 100) / 100;
+            lexicalFallbackReason = outcome.fallbackReason;
+            embedSource = outcome.source;
+            return outcome.vector;
+          },
+        );
+    const retrievalTotalMs = skipRetrievalForExplicitGeneral
+      ? 0
+      : Math.max(0, Math.round((performance.now() - retrievalStartedAtMs) * 100) / 100);
+    const retrievalMs = skipRetrievalForExplicitGeneral
+      ? 0
+      : Math.max(0, Math.round((retrievalTotalMs - embedMs) * 100) / 100);
     if (embedCalled && lexicalFallbackReason !== 'none') {
       emitServerMetric('ai.ask.lexical_fallback', 1, {
         scope: 'assistant.ask',
@@ -773,18 +806,49 @@ export async function POST(request: Request) {
       }
     };
 
-    const shouldGenerate =
-      response.status === 'evidence' &&
-      (isAutoMode ? autoRouteIntent === 'course_tutor' : input.generate === true);
+    // Server-derived discriminated grounding contract:
+    // - Course-grounded when evidence was retrieved for tutoring.
+    // - General Tutor Mode ONLY when auto mode has no explicit PDF scope, retrieval returned no
+    //   matching document (`needs_scope` / `no_evidence`), and either the student explicitly opted
+    //   into General Mode (`allowGeneralFallback: true`) OR the prompt does not refer to a specific PDF/page/exercise.
+    // - DB/retrieval errors throw to catch (HTTP 503), and indexing/not_indexed/index_failed/not_found
+    //   always return honest document status (NEVER silent General Mode).
+    const groundingContract =
+      response.status === 'evidence' && (isAutoMode ? autoRouteIntent === 'course_tutor' : input.generate === true)
+        ? ({ kind: 'course_grounded', citations: response.citations } as const)
+        : isAutoMode &&
+            autoRouteIntent === 'course_tutor' &&
+            !hasExplicitScope &&
+            (response.status === 'needs_scope' || response.status === 'no_evidence') &&
+            (input.allowGeneralFallback === true || !isDocumentReferentialWithoutScope(input.question))
+          ? ({ kind: 'general_no_evidence', citations: [] as const } as const)
+          : null;
 
     // Invoke the fail-closed ledger + ZDR OpenRouter + academic verifier router when tutoring is needed.
-    if (shouldGenerate && response.status === 'evidence') {
+    if (groundingContract !== null) {
+      const isGeneralMode = groundingContract.kind === 'general_no_evidence';
       const generationStartedAtMs = performance.now();
       const elapsedSecondsBeforeGeneration = Math.max(0, (generationStartedAtMs - routeStartMs) / 1000);
-      const activeSkill = isAutoMode
-        ? resolveSkillForTurn(input.skillOverride, autoSuggestedSkill, studentMemory)
-        : undefined;
-      const basePrefs = toTutorPreferences(studentMemory);
+      const activeSkill = isGeneralMode
+        ? 'general_tutor_v1'
+        : isAutoMode
+          ? resolveSkillForTurn(input.skillOverride, autoSuggestedSkill, studentMemory)
+          : undefined;
+
+      // Fail-closed personal-context matrix (Slice 3 §4.3.4):
+      // Personal memory fields (academicLevel, studyGoal, studyNotes, scopedMemoryNotes, accountContextJson)
+      // require `studentMemory.memoryEnabled === true` strictly (unknown/false = omit). Never read profiles.full_name.
+      const memoryStrictlyEnabled = studentMemory.memoryEnabled === true;
+      const rawBasePrefs = toTutorPreferences(studentMemory);
+      const basePrefs = memoryStrictlyEnabled
+        ? rawBasePrefs
+        : {
+            language: rawBasePrefs.language,
+            depth: rawBasePrefs.depth,
+            courseFirst: rawBasePrefs.courseFirst,
+            ...(rawBasePrefs.teachingMode ? { teachingMode: rawBasePrefs.teachingMode } : {}),
+            ...(rawBasePrefs.rigorHabits ? { rigorHabits: rawBasePrefs.rigorHabits } : {}),
+          };
       // Keep internal pedagogical style and answer depth cleanly separated while honoring explicit composer selection (G7).
       const turnDepthOverride =
         input.skillOverride === 'direct_v1'
@@ -796,11 +860,19 @@ export async function POST(request: Request) {
         ? {
             ...basePrefs,
             language: detectedLanguage,
+            ...(isGeneralMode ? { courseFirst: false } : {}),
             ...(turnDepthOverride ? { depth: turnDepthOverride } : {}),
           }
         : basePrefs;
       const discoveredSubject =
-        response.discoveredDocuments?.[0]?.subjectName?.trim() || null;
+        response.status === 'evidence'
+          ? response.discoveredDocuments?.[0]?.subjectName?.trim() || null
+          : null;
+
+      const allowWorkspaceContextRead =
+        isAutoMode &&
+        memoryStrictlyEnabled &&
+        isWorkspaceContextRelevantQuestion(input.question);
 
       // H20: Run optional pre-generation workspace context & scoped memory reads in parallel
       // via fail-fast helper (non-fatal optional reads sharing the request deadline signal).
@@ -808,12 +880,12 @@ export async function POST(request: Request) {
         {
           accountContextJson: {
             fatal: false,
-            run: async () => (isAutoMode ? await buildCompactWorkspaceContextJson(client) : null),
+            run: async () => (allowWorkspaceContextRead ? await buildCompactWorkspaceContextJson(client) : null),
           },
           scopedMemoryNotes: {
             fatal: false,
             run: async () => {
-              if (!isAutoMode || studentMemory.memoryEnabled === false) return [] as string[];
+              if (!isAutoMode || !memoryStrictlyEnabled) return [] as string[];
               const dynRpc = client as unknown as {
                 rpc: (fn: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;
               };
@@ -821,7 +893,7 @@ export async function POST(request: Request) {
               const memObj = memRes.data as
                 | { memoryEnabled?: boolean; items?: Array<{ subjectLabel?: string | null; summary?: string }> }
                 | null;
-              if (memRes.error || !memObj || memObj.memoryEnabled === false || !Array.isArray(memObj.items)) {
+              if (memRes.error || !memObj || memObj.memoryEnabled !== true || !Array.isArray(memObj.items)) {
                 return [] as string[];
               }
               const subjectLower = discoveredSubject?.toLowerCase() ?? null;
@@ -844,13 +916,18 @@ export async function POST(request: Request) {
       const scopedMemoryNotes =
         preGenReads.results.scopedMemoryNotes.ok ? preGenReads.results.scopedMemoryNotes.value : [];
 
+      // Guardrail G1: Fail-closed provider history filtering — never replay unverified client-supplied
+      // assistant turns (and exclude ALL unverified history in General Mode under an empty manifest).
+      const safeRecentTurns = filterTrustedProviderHistory(input.history, groundingContract.kind);
+
       // Capture the complete immutable input manifest covering ALL citations supplied to the model
-      // and returned in response.citations (bounded at <= 10, within the RPC's 20-doc limit),
-      // plus privacy epoch and ANY memory field (scoped notes, studyGoal, studyNotes) entering the prompt (C44, Q09).
-      const manifestCitations = response.citations;
+      // (empty `{}` in General Mode), plus privacy epoch and ANY memory-gated field entering the prompt (C44, Q09).
+      const manifestCitations = groundingContract.citations;
       const manifestPrivacyEpoch = studentMemory.privacyEpoch ?? 0;
       const manifestRequireMemory = Boolean(
         scopedMemoryNotes.length > 0 ||
+          accountContextJson !== null ||
+          (memoryStrictlyEnabled && Boolean(effectivePrefs.academicLevel)) ||
           (typeof effectivePrefs.studyGoal === 'string' && effectivePrefs.studyGoal.trim().length > 0) ||
           (typeof effectivePrefs.studyNotes === 'string' && effectivePrefs.studyNotes.trim().length > 0),
       );
@@ -894,7 +971,7 @@ export async function POST(request: Request) {
             ? gen.status === 'no_evidence' || gen.status === 'insufficient_evidence'
               ? 'abstained'
               : 'generated_answer'
-            : gen.authorizationRevoked
+            : isGeneralMode || gen.authorizationRevoked
               ? 'error'
               : 'fallback_excerpts');
 
@@ -930,7 +1007,12 @@ export async function POST(request: Request) {
               ms: embedCalled ? embedMs : null,
               ok: !embedCalled || lexicalFallbackReason === 'none',
             },
-            { stage: 'retrieve', executed: true, ms: retrievalMs, ok: true },
+            {
+              stage: 'retrieve',
+              executed: !skipRetrievalForExplicitGeneral,
+              ms: skipRetrievalForExplicitGeneral ? null : retrievalMs,
+              ok: true,
+            },
             {
               stage: 'routing_state',
               executed: telemetry !== null,
@@ -1037,12 +1119,14 @@ export async function POST(request: Request) {
               }
 
               const ttfCitationsMs = elapsedMsSince(startedAtMs);
-              safeEnqueue(
-                sseEvent('citations', {
-                  citations: response.citations,
-                  elapsedMs: ttfCitationsMs,
-                }),
-              );
+              if (!isGeneralMode && response.status === 'evidence') {
+                safeEnqueue(
+                  sseEvent('citations', {
+                    citations: response.citations,
+                    elapsedMs: ttfCitationsMs,
+                  }),
+                );
+              }
               safeEnqueue(sseEvent('stage', { stage: 'generating', elapsedMs: elapsedMsSince(startedAtMs) }));
 
               let ssePreReleaseChecked = false;
@@ -1050,12 +1134,13 @@ export async function POST(request: Request) {
               let sseGen = await runLiveRoutedTutorForAsk({
                 question: input.question,
                 userId: data.user.id,
-                citations: response.citations,
-                requestedPages: response.requestedPages,
+                grounding: { kind: groundingContract.kind },
+                citations: manifestCitations,
+                requestedPages: response.status === 'evidence' ? response.requestedPages : undefined,
                 preferences: effectivePrefs,
                 skillId: activeSkill,
                 accountContextJson,
-                recentTurns: input.history,
+                recentTurns: safeRecentTurns,
                 scopedMemoryNotes,
                 idempotencyKey,
                 elapsedSecondsBeforeGeneration,
@@ -1086,6 +1171,7 @@ export async function POST(request: Request) {
                 if (!fallbackFence.authorized) {
                   sseGen = {
                     mode: 'fallback_excerpts_only',
+                    groundingMode: groundingContract.kind,
                     reason: 'no_evidence',
                     authorizationRevoked: true,
                     authorizationRevokedReason: fallbackFence.reason ?? 'evidence_revoked',
@@ -1111,13 +1197,15 @@ export async function POST(request: Request) {
               }
 
               // H21: Persist optional learner signal ONLY AFTER successful authorized completion.
-              if (sseGen.mode === 'generated' || response.citations.length > 0) {
+              if (sseGen.mode === 'generated' || (!isGeneralMode && manifestCitations.length > 0)) {
                 await persistLearnerSignalIfAny(discoveredSubject);
               }
 
               const ttVerifiedAnswerMs = elapsedMsSince(startedAtMs);
               emitServerMetric('ai.ask.ttfp_ms', ttfpMs, { scope: 'assistant.ask', route: '/api/assistant/ask' });
-              emitServerMetric('ai.ask.ttf_citations_ms', ttfCitationsMs, { scope: 'assistant.ask', route: '/api/assistant/ask' });
+              if (!isGeneralMode) {
+                emitServerMetric('ai.ask.ttf_citations_ms', ttfCitationsMs, { scope: 'assistant.ask', route: '/api/assistant/ask' });
+              }
               emitServerMetric('ai.ask.tt_verified_answer_ms', ttVerifiedAnswerMs, {
                 scope: 'assistant.ask',
                 route: '/api/assistant/ask',
@@ -1126,12 +1214,14 @@ export async function POST(request: Request) {
               const tSse = sseTelemetry as LiveTutorServerTelemetry | null;
               const sseMetricsSummary = summarizeAskStageMetrics(sseGen, tSse, ttVerifiedAnswerMs);
               const sseCoverageIncomplete = Boolean(
-                response.pageDirect && (response.pageCoverageIncomplete || tSse?.pageCoverageIncomplete),
+                response.status === 'evidence' &&
+                  response.pageDirect &&
+                  (response.pageCoverageIncomplete || tSse?.pageCoverageIncomplete),
               );
               logServerEvent({
                 level: sseGen.mode === 'generated' ? 'info' : 'warn',
                 scope: 'assistant.ask',
-                event: 'ask_course_tutor_sse',
+                event: isGeneralMode ? 'ask_general_tutor_sse' : 'ask_course_tutor_sse',
                 status: 200,
                 durationMs: ttVerifiedAnswerMs,
                 outcome: sseGen.mode === 'generated' ? 'ok' : 'fallback',
@@ -1146,7 +1236,7 @@ export async function POST(request: Request) {
                 financialOutcome: sseMetricsSummary.financialOutcome,
                 validationOutcome: sseMetricsSummary.validationOutcome,
                 studentOutcome: sseMetricsSummary.studentOutcome,
-                ...(response.pageDirect ? { pageDirect: true } : {}),
+                ...(response.status === 'evidence' && response.pageDirect ? { pageDirect: true } : {}),
                 stages: {
                   authMs,
                   rateLimitMs,
@@ -1154,7 +1244,7 @@ export async function POST(request: Request) {
                   ...(embedCalled ? { embedMs } : {}),
                   retrievalMs,
                   ttfpMs,
-                  ttfCitationsMs,
+                  ...(!isGeneralMode ? { ttfCitationsMs } : {}),
                   ...(tSse?.settleExecuted ? { settleMs: tSse.settleMs } : {}),
                   ...(tSse?.verifyExecuted ? { verifyMs: tSse.verifyMs } : {}),
                 },
@@ -1163,21 +1253,29 @@ export async function POST(request: Request) {
               // Enqueue the verified SSE answer AND close the stream EOF BEFORE awaiting telemetry DB
               // persistence so readAskSseStream() returns immediately without waiting on DB writes;
               // scheduleAfterResponse(() => settlementDone) keeps the runtime alive until persistence completes.
-              safeEnqueue(
-                sseEvent('answer', {
-                  ...response,
-                  ...(sseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
-                  generation: sseGen,
-                  ...(isAutoMode
-                    ? {
-                        detectedLanguage,
-                        ...(activeSkill ? { activeSkill } : {}),
-                        ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
-                        ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
-                      }
-                    : {}),
-                }),
-              );
+              const sseAnswerPayload = isGeneralMode
+                ? {
+                    status: 'general_answer' as const,
+                    generation: sseGen,
+                    detectedLanguage,
+                    activeSkill: activeSkill ?? 'general_tutor_v1',
+                    ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+                    ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+                  }
+                : {
+                    ...response,
+                    ...(sseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
+                    generation: sseGen,
+                    ...(isAutoMode
+                      ? {
+                          detectedLanguage,
+                          ...(activeSkill ? { activeSkill } : {}),
+                          ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+                          ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+                        }
+                      : {}),
+                  };
+              safeEnqueue(sseEvent('answer', sseAnswerPayload));
               safeClose();
               await persistAskStageMetrics(sseMetricsSummary.rpcPayload);
             } catch {
@@ -1206,12 +1304,13 @@ export async function POST(request: Request) {
       const nonSseGenerationPromise = runLiveRoutedTutorForAsk({
         question: input.question,
         userId: data.user.id,
-        citations: response.citations,
-        requestedPages: response.requestedPages,
+        grounding: { kind: groundingContract.kind },
+        citations: manifestCitations,
+        requestedPages: response.status === 'evidence' ? response.requestedPages : undefined,
         preferences: effectivePrefs,
         skillId: activeSkill,
         accountContextJson,
-        recentTurns: input.history,
+        recentTurns: safeRecentTurns,
         scopedMemoryNotes,
         idempotencyKey,
         elapsedSecondsBeforeGeneration,
@@ -1244,6 +1343,7 @@ export async function POST(request: Request) {
         if (!fallbackFence.authorized) {
           generation = {
             mode: 'fallback_excerpts_only',
+            groundingMode: groundingContract.kind,
             reason: 'no_evidence',
             authorizationRevoked: true,
             authorizationRevokedReason: fallbackFence.reason ?? 'evidence_revoked',
@@ -1305,7 +1405,9 @@ export async function POST(request: Request) {
       };
       const nonSseMetricsSummary = summarizeAskStageMetrics(generation, t, totalMs);
       const nonSseCoverageIncomplete = Boolean(
-        response.pageDirect && (response.pageCoverageIncomplete || t?.pageCoverageIncomplete),
+        response.status === 'evidence' &&
+          response.pageDirect &&
+          (response.pageCoverageIncomplete || t?.pageCoverageIncomplete),
       );
       // Non-blocking content-free, access-controlled pipeline stage metric via service_role inside after()
       scheduleAfterResponse(async () => {
@@ -1336,7 +1438,7 @@ export async function POST(request: Request) {
       }
       // H21: Persist optional learner signal ONLY AFTER the tutor turn reaches an authorized,
       // non-conflicting successful response state (never on aborted, failed, or revoked turns).
-      if (generation.mode === 'generated' || (!signal.aborted && response.citations.length > 0)) {
+      if (generation.mode === 'generated' || (!isGeneralMode && !signal.aborted && manifestCitations.length > 0)) {
         await persistLearnerSignalIfAny(discoveredSubject);
       }
       const suggestedMemory = turnSuggestedMemory;
@@ -1345,7 +1447,7 @@ export async function POST(request: Request) {
       logServerEvent({
         level: generation.mode === 'generated' ? 'info' : 'warn',
         scope: 'assistant.ask',
-        event: isAutoMode ? 'ask_course_tutor' : 'ask_request',
+        event: isGeneralMode ? 'ask_general_tutor' : isAutoMode ? 'ask_course_tutor' : 'ask_request',
         status: 200,
         durationMs: totalMs,
         outcome: generation.mode === 'generated' ? 'ok' : 'fallback',
@@ -1360,7 +1462,7 @@ export async function POST(request: Request) {
         financialOutcome: nonSseMetricsSummary.financialOutcome,
         validationOutcome: nonSseMetricsSummary.validationOutcome,
         studentOutcome: nonSseMetricsSummary.studentOutcome,
-        ...(response.pageDirect ? { pageDirect: true } : {}),
+        ...(response.status === 'evidence' && response.pageDirect ? { pageDirect: true } : {}),
         stages: stageTimings,
       });
       emitServerMetric('ai.ask.requests', 1, {
@@ -1369,7 +1471,7 @@ export async function POST(request: Request) {
         status_class: '2xx',
         outcome: 'ok',
         mode: generation.mode,
-        intent: autoRouteIntent,
+        intent: isGeneralMode ? 'general_tutor' : autoRouteIntent,
       });
       emitServerMetric('ai.ask.duration_ms', totalMs, {
         scope: 'assistant.ask',
@@ -1384,27 +1486,36 @@ export async function POST(request: Request) {
           stage: 'generate_verify',
         });
       }
-      emitServerMetric('ai.ask.stage_duration_ms', retrievalTotalMs, {
-        scope: 'assistant.ask',
-        route: '/api/assistant/ask',
-        stage: 'retrieve',
-      });
-      return Response.json(
-        {
-          ...response,
-          ...(nonSseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
-          generation,
-          ...(isAutoMode
-            ? {
-                detectedLanguage,
-                ...(activeSkill ? { activeSkill } : {}),
-                ...(suggestedMemory ? { suggestedMemory } : {}),
-                ...(autoSavedMemory ? { autoSavedMemory } : {}),
-              }
-            : {}),
-        },
-        { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-      );
+      if (!skipRetrievalForExplicitGeneral) {
+        emitServerMetric('ai.ask.stage_duration_ms', retrievalTotalMs, {
+          scope: 'assistant.ask',
+          route: '/api/assistant/ask',
+          stage: 'retrieve',
+        });
+      }
+      const nonSsePayload = isGeneralMode
+        ? {
+            status: 'general_answer' as const,
+            generation,
+            detectedLanguage,
+            activeSkill: activeSkill ?? 'general_tutor_v1',
+            ...(suggestedMemory ? { suggestedMemory } : {}),
+            ...(autoSavedMemory ? { autoSavedMemory } : {}),
+          }
+        : {
+            ...response,
+            ...(nonSseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
+            generation,
+            ...(isAutoMode
+              ? {
+                  detectedLanguage,
+                  ...(activeSkill ? { activeSkill } : {}),
+                  ...(suggestedMemory ? { suggestedMemory } : {}),
+                  ...(autoSavedMemory ? { autoSavedMemory } : {}),
+                }
+              : {}),
+          };
+      return Response.json(nonSsePayload, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
     }
 
     if (response.status === 'evidence') {

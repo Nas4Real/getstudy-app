@@ -71,6 +71,7 @@ export interface AskWireRequestPayload {
   readonly documentId?: string;
   readonly documentName?: string;
   readonly generate?: boolean;
+  readonly allowGeneralFallback?: boolean;
   readonly skillOverride?: string;
   readonly history?: readonly ContractAskHistoryTurn[];
   readonly timeZone?: string;
@@ -85,6 +86,7 @@ export interface BuildAskWirePayloadParams {
   readonly documentId?: string;
   readonly documentName?: string;
   readonly generate?: boolean;
+  readonly allowGeneralFallback?: boolean;
   readonly skillOverride?: string;
   readonly history?: readonly ContractAskHistoryTurn[];
   readonly timeZone?: string;
@@ -94,6 +96,7 @@ export interface BuildAskWirePayloadParams {
 export interface ImmutableAskRetryPayload {
   readonly question: string;
   readonly source?: ContractAskSource;
+  readonly allowGeneralFallback?: boolean;
   readonly history: readonly ContractAskHistoryTurn[];
   readonly skillOverride?: string;
   readonly timeZone?: string;
@@ -185,6 +188,7 @@ export function buildAskWirePayload(params: BuildAskWirePayloadParams): AskWireR
     ...(documentId ? { documentId } : {}),
     ...(params.documentName ? { documentName: params.documentName } : {}),
     ...(params.generate !== undefined ? { generate: params.generate } : {}),
+    ...(params.allowGeneralFallback === true ? { allowGeneralFallback: true } : {}),
     ...(skillOverride ? { skillOverride } : {}),
     ...(history ? { history } : {}),
     ...(timeZone ? { timeZone } : {}),
@@ -347,6 +351,7 @@ export function createImmutableRetryPayload(
     documentId: params.documentId,
     documentName: params.documentName,
     generate: params.generate,
+    allowGeneralFallback: params.allowGeneralFallback,
     skillOverride,
     history: frozenHistory,
     timeZone,
@@ -356,6 +361,7 @@ export function createImmutableRetryPayload(
   return Object.freeze({
     question: params.question,
     ...(frozenSource ? { source: frozenSource } : {}),
+    ...(params.allowGeneralFallback === true ? { allowGeneralFallback: true } : {}),
     history: frozenHistory,
     ...(skillOverride ? { skillOverride } : {}),
     ...(timeZone ? { timeZone } : {}),

@@ -4,7 +4,7 @@ import {
   validatePolicyGraph,
 } from './policy-compiler.ts';
 
-const APPROVED_BUILTIN_SKILL_IDS = new Set<string>(['course_explainer_v1']);
+const APPROVED_BUILTIN_SKILL_IDS = new Set<string>(['course_explainer_v1', 'general_tutor_v1']);
 const ROUTING_ENDPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export type AdminRole = 'owner' | 'config_editor' | 'evaluator' | 'observer';
@@ -189,6 +189,9 @@ export function validateStudioConfig(raw: unknown): { readonly valid: boolean; r
         } else {
           seenSkills.add(skillId);
         }
+      }
+      if (!seenSkills.has('course_explainer_v1')) {
+        errors.push('skills.enabledBuiltins must include course_explainer_v1');
       }
     }
   }

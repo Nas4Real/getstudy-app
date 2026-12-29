@@ -56,6 +56,7 @@ export type {
 
 export interface ValidateTutorDraftContext {
   readonly canonicalSpans: readonly CanonicalEvidenceSpan[];
+  readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
 }
 
 export interface ValidatedTutorProjection {
@@ -742,6 +743,7 @@ function validateBlock(
   spanMap: Map<string, CanonicalEvidenceSpan>,
   seenBlockIds: Set<string>,
   groundedPriorBlockIds: ReadonlySet<string>,
+  groundingMode: 'course_grounded' | 'general_no_evidence' = 'course_grounded',
 ): ValidatedTutorBlock | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
@@ -758,6 +760,12 @@ function validateBlock(
   const rawCitations = obj.citations === undefined ? [] : obj.citations;
   const citations = verifyCitations(rawCitations, spanMap);
   if (citations === null) return null;
+
+  if (groundingMode === 'general_no_evidence') {
+    if (provenance !== 'general' || citations.length > 0 || (derivedFrom && derivedFrom.length > 0)) {
+      return null;
+    }
+  }
 
   if (provenance === 'source' && citations.length === 0) {
     return null;
@@ -895,6 +903,11 @@ export function validateTutorDraft(
     spanMap.set(span.id, span);
   }
 
+  const groundingMode = context.groundingMode ?? 'course_grounded';
+  if (groundingMode === 'general_no_evidence' && spanMap.size > 0) {
+    throw new TutorOutputError('general_no_evidence mode cannot include canonical spans');
+  }
+
   const obj = draft as Record<string, unknown>;
   const outcome = obj.outcome;
 
@@ -925,7 +938,7 @@ export function validateTutorDraft(
   const groundedPriorBlockIds = new Set<string>();
   let rejectedBlockCount = 0;
   for (const rawBlock of obj.blocks) {
-    const validated = validateBlock(rawBlock, spanMap, seenBlockIds, groundedPriorBlockIds);
+    const validated = validateBlock(rawBlock, spanMap, seenBlockIds, groundedPriorBlockIds, groundingMode);
     if (validated) {
       validBlocks.push(validated);
       if (validated.id) {
