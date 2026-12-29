@@ -5,6 +5,7 @@ import { canRolePerform } from '@/lib/ai/studio';
 import type { StudioAnalyticsSummary } from '@/components/admin/AiStudioAnalyticsClient';
 import type {
   AdminOverviewPayload,
+  StageMetricsSummaryPayload,
   StudioRevisionItem,
   StudioUncertainAttemptItem,
 } from '@/components/admin/aiStudioTypes';
@@ -27,6 +28,7 @@ export interface AdminDashboardInitialData {
   readonly revisions: readonly StudioRevisionItem[];
   readonly uncertainAttempts: readonly StudioUncertainAttemptItem[];
   readonly analyticsSummary: StudioAnalyticsSummary | null;
+  readonly stageMetrics: StageMetricsSummaryPayload | null;
 }
 
 export function resolveAdminEnvironment(): 'local' | 'staging' | 'production' | null {
@@ -122,9 +124,10 @@ export const loadAdminDashboardData = cache(async (): Promise<AdminDashboardInit
 
     const { supabase, studioEnv, actor, overview } = core;
     const canReconcile = canRolePerform(overview.actorRole, 'ai.reconcile');
-    const [revisionsRes, analyticsRes, recRes] = await Promise.all([
+    const [revisionsRes, analyticsRes, stageMetricsRes, recRes] = await Promise.all([
       supabase.rpc('course_ai_admin_list_revisions', { p_environment: studioEnv, p_limit: 50 }),
       supabase.rpc('course_ai_admin_get_analytics_summary', {}),
+      supabase.rpc('course_ai_admin_stage_metrics_summary', { p_window_days: 30 }),
       canReconcile
         ? supabase.rpc('course_ai_admin_list_uncertain_attempts', { p_limit: 50 })
         : Promise.resolve({ data: null, error: null }),
@@ -166,12 +169,22 @@ export const loadAdminDashboardData = cache(async (): Promise<AdminDashboardInit
         ? (analyticsRes.data as unknown as StudioAnalyticsSummary)
         : null;
 
+    const stageMetrics =
+      !stageMetricsRes.error &&
+      stageMetricsRes.data &&
+      typeof stageMetricsRes.data === 'object' &&
+      !Array.isArray(stageMetricsRes.data) &&
+      !('error' in stageMetricsRes.data)
+        ? (stageMetricsRes.data as unknown as StageMetricsSummaryPayload)
+        : null;
+
     return {
       actor,
       overview,
       revisions: Array.isArray(revObj.revisions) ? (revObj.revisions as StudioRevisionItem[]) : [],
       uncertainAttempts,
       analyticsSummary,
+      stageMetrics,
     };
   } catch {
     return null;

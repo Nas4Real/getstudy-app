@@ -7,6 +7,7 @@ import { AdminMetricStrip, type AdminMetricItem } from './AdminMetricStrip';
 import { AiStudioAnalyticsClient, type StudioAnalyticsSummary } from './AiStudioAnalyticsClient';
 import { AiStudioOperationsClient } from './AiStudioOperationsClient';
 import type {
+  StageMetricsSummaryPayload,
   StudioBudgetItem,
   StudioEndpointItem,
   StudioUncertainAttemptItem,
@@ -22,6 +23,7 @@ interface AdminBusinessPagesClientProps {
   readonly budget: StudioBudgetItem;
   readonly uncertainAttempts: readonly StudioUncertainAttemptItem[];
   readonly analyticsSummary: StudioAnalyticsSummary | null;
+  readonly stageMetrics?: StageMetricsSummaryPayload | null;
   readonly externalBlocked: boolean;
 }
 
@@ -99,6 +101,7 @@ export function AdminBusinessPagesClient({
   budget,
   uncertainAttempts,
   analyticsSummary,
+  stageMetrics = null,
   externalBlocked,
 }: AdminBusinessPagesClientProps) {
   const [notice, setNotice] = useState<string | null>(null);
@@ -608,6 +611,7 @@ export function AdminBusinessPagesClient({
               variant="editorial"
               actorRole={actorRole}
               initialSummary={analyticsSummary}
+              initialStageMetrics={stageMetrics}
               fetchedAtUtc={fetchedAtUtc}
             />
 

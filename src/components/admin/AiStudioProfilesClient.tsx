@@ -359,33 +359,60 @@ export function AiStudioProfilesClient({
           ? backupEndpointId.trim()
           : null;
 
-      const sourceRevForSkills =
+      const sourceRev =
         editingRevision ?? revisions.find((r) => r.status === 'published') ?? null;
-      const preservedEnabledBuiltins = sourceRevForSkills
-        ? normalizeStudioConfig(sourceRevForSkills.configJson).skills.enabledBuiltins
-        : ['course_explainer_v1'];
+      const preservedBase = sourceRev
+        ? normalizeStudioConfig(sourceRev.configJson)
+        : DEFAULT_LOCAL_DRAFT_CONFIG;
+      const preservedEnabledBuiltins = preservedBase.skills.enabledBuiltins;
+      const effectivePrimary =
+        payload.forceLocalOnly || selectedProfile === 'lean'
+          ? null
+          : primary ?? preservedBase.routing.routineTutorEndpointId;
+      const effectiveBackup =
+        effectivePrimary !== null
+          ? (backup ??
+            (preservedBase.routing.routineTutorBackupEndpointId &&
+            preservedBase.routing.routineTutorBackupEndpointId !== effectivePrimary
+              ? preservedBase.routing.routineTutorBackupEndpointId
+              : null))
+          : null;
+      const preservedEscPrimary =
+        selectedProfile === 'adaptive' || selectedProfile === 'custom'
+          ? (preservedBase.routing.escalationTutorEndpointId ?? null)
+          : null;
+      const preservedEscBackup =
+        preservedEscPrimary !== null
+          ? (preservedBase.routing.escalationTutorBackupEndpointId ?? null)
+          : null;
 
       const config: StudioConfigPayload & { readonly v83Policy: unknown } = {
         schemaVersion: 'ai-studio-config-v1',
         routing: {
-          routineTutorEndpointId: primary,
-          routineTutorBackupEndpointId: backup,
+          routineTutorEndpointId: effectivePrimary,
+          routineTutorBackupEndpointId: effectiveBackup,
+          ...(preservedEscPrimary !== null
+            ? { escalationTutorEndpointId: preservedEscPrimary }
+            : {}),
+          ...(preservedEscBackup !== null
+            ? { escalationTutorBackupEndpointId: preservedEscBackup }
+            : {}),
         },
         retrieval: {
           embeddingSpaceId: 'e5-small-v1',
-          denseFallbackEnabled: false,
+          denseFallbackEnabled: preservedBase.retrieval.denseFallbackEnabled,
           rrfK,
           maxEvidenceSpans: maxSpans,
         },
         prompts: {
-          courseExplainerVersion: '1.0.0',
+          courseExplainerVersion: preservedBase.prompts.courseExplainerVersion,
         },
         skills: {
           enabledBuiltins: preservedEnabledBuiltins,
         },
         cachePolicy: {
           privateResponseCacheEnabled: false,
-          retrievalEpochCacheEnabled: true,
+          retrievalEpochCacheEnabled: preservedBase.cachePolicy.retrievalEpochCacheEnabled,
         },
         deferredCapabilities: {
           accountWritesEnabled: false,
@@ -395,6 +422,7 @@ export function AiStudioProfilesClient({
           memoryEnabled: false,
         },
         v83Policy: {
+          ...(preservedBase.v83Policy ?? {}),
           activeProfile: selectedProfile,
           deciders: deciderPolicies,
         },

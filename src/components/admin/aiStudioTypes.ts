@@ -66,10 +66,79 @@ export interface StudioBudgetItem {
   readonly studentPoolMicroUsd: number;
   readonly sharedPoolMicroUsd: number;
   readonly defaultAccountCapMicroUsd: number;
+  readonly dailyProbeCapMicroUsd?: number;
+  readonly probeSpentTodayMicroUsd?: number;
   readonly settledMicroUsd: number;
   readonly reservedMicroUsd: number;
   readonly uncertainMicroUsd: number;
   readonly totalExposureMicroUsd: number;
+}
+
+export interface ReleasePostureSummary {
+  readonly environment: string;
+  readonly posture: 'NO_GO' | 'CANARY' | 'GO';
+  readonly reason: string;
+  readonly updatedAt: string;
+  readonly runtimeContractSha256?: string | null;
+  readonly goConfigRevisionId?: string | null;
+  readonly goEvaluationRunId?: string | null;
+  readonly goCommercialHostingAttested?: boolean;
+  readonly goKillSwitchDrillAttested?: boolean;
+  readonly goPromotedAt?: string | null;
+  readonly lastDriftCheckAt?: string | null;
+  readonly lastDriftStatus?: 'unchecked' | 'healthy' | 'drifted_reverted' | 'drifted_blocked';
+  readonly lastDriftReasons?: readonly string[];
+}
+
+export interface CanaryAllowlistEntry {
+  readonly userId: string;
+  readonly reason: string;
+  readonly grantedAt: string;
+  readonly expiresAt: string | null;
+}
+
+export interface StageMetricsSummaryPayload {
+  readonly windowDays: number;
+  readonly asOfUtc: string;
+  readonly technicalMetrics: {
+    readonly totalTurns: number;
+    readonly validatedAnswers: number;
+    readonly failedOrFallbackTurns: number;
+    readonly retriedTurns: number;
+    readonly escalatedTurns: number;
+    readonly technicalSuccessRate: number | null;
+    readonly p50LatencyMs: number;
+    readonly p95LatencyMs: number;
+    readonly avgTtftMs: number;
+  };
+  readonly unitEconomics: {
+    readonly totalBilledMicroUsd: number;
+    readonly costPerTurnMicroUsd: number | null;
+    readonly costPerValidatedAnswerMicroUsd: number | null;
+  };
+  readonly explicitFeedback: {
+    readonly totalReports: number;
+    readonly thumbsDown: number;
+    readonly corrections: number;
+  };
+  readonly byTier: ReadonlyArray<{
+    readonly routeTier: string;
+    readonly turns: number;
+    readonly validatedAnswers: number;
+    readonly billedMicroUsd: number;
+  }>;
+  readonly byProfile: ReadonlyArray<{
+    readonly profileId: string;
+    readonly turns: number;
+    readonly validatedAnswers: number;
+    readonly billedMicroUsd: number;
+  }>;
+  readonly byIntent: ReadonlyArray<{
+    readonly intentKind: string;
+    readonly turns: number;
+    readonly validatedAnswers: number;
+    readonly billedMicroUsd: number;
+  }>;
 }
 
 export interface StudioUncertainAttemptItem {
@@ -88,6 +157,8 @@ export interface AdminOverviewPayload {
   readonly actorRole: string;
   readonly fetchedAtUtc: string;
   readonly activeConfig: ActiveConfigSummary;
+  readonly releasePosture?: ReleasePostureSummary | null;
+  readonly canaryAllowlist?: readonly CanaryAllowlistEntry[] | null;
   readonly emergencyControls: readonly StudioEmergencyControlItem[];
   readonly endpoints: readonly StudioEndpointItem[];
   readonly budget: StudioBudgetItem;
@@ -314,6 +385,22 @@ export function normalizeStudioConfig(raw: unknown): StudioConfigPayload {
       ? routing.routineTutorBackupEndpointId.trim()
       : null;
   const backup = primary !== null && rawBackup !== null && rawBackup !== primary ? rawBackup : null;
+  const escalationPrimary =
+    typeof routing.escalationTutorEndpointId === 'string' &&
+    routing.escalationTutorEndpointId.trim().length > 0
+      ? routing.escalationTutorEndpointId.trim()
+      : null;
+  const rawEscalationBackup =
+    typeof routing.escalationTutorBackupEndpointId === 'string' &&
+    routing.escalationTutorBackupEndpointId.trim().length > 0
+      ? routing.escalationTutorBackupEndpointId.trim()
+      : null;
+  const escalationBackup =
+    escalationPrimary !== null &&
+    rawEscalationBackup !== null &&
+    rawEscalationBackup !== escalationPrimary
+      ? rawEscalationBackup
+      : null;
 
   const rrfK =
     typeof retrieval.rrfK === 'number' && Number.isSafeInteger(retrieval.rrfK) && retrieval.rrfK >= 1 && retrieval.rrfK <= 200
@@ -345,15 +432,32 @@ export function normalizeStudioConfig(raw: unknown): StudioConfigPayload {
       : {};
   const rawSkills = Array.isArray(skillsObj.enabledBuiltins) ? skillsObj.enabledBuiltins : [];
   const enabledBuiltins: string[] = ['course_explainer_v1'];
-  if (rawSkills.includes('general_tutor_v1')) {
-    enabledBuiltins.push('general_tutor_v1');
+  for (const s of rawSkills) {
+    if (
+      typeof s === 'string' &&
+      (s === 'general_tutor_v1' || s === 'course_explainer_v1') &&
+      !enabledBuiltins.includes(s)
+    ) {
+      enabledBuiltins.push(s);
+    }
   }
+
+  const rawV83Policy =
+    obj.v83Policy && typeof obj.v83Policy === 'object' && !Array.isArray(obj.v83Policy)
+      ? (obj.v83Policy as StudioConfigPayload['v83Policy'])
+      : undefined;
 
   return {
     schemaVersion: 'ai-studio-config-v1',
     routing: {
       routineTutorEndpointId: primary,
       routineTutorBackupEndpointId: backup,
+      ...(escalationPrimary !== null || routing.escalationTutorEndpointId !== undefined
+        ? { escalationTutorEndpointId: escalationPrimary }
+        : {}),
+      ...(escalationBackup !== null || routing.escalationTutorBackupEndpointId !== undefined
+        ? { escalationTutorBackupEndpointId: escalationBackup }
+        : {}),
     },
     retrieval: {
       embeddingSpaceId: 'e5-small-v1',
@@ -378,5 +482,6 @@ export function normalizeStudioConfig(raw: unknown): StudioConfigPayload {
       voiceEnabled: false,
       memoryEnabled: false,
     },
+    ...(rawV83Policy !== undefined ? { v83Policy: rawV83Policy } : {}),
   };
 }

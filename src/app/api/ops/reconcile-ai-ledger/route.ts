@@ -4,9 +4,12 @@ import { getServiceRoleSupabase } from '@/lib/supabase/service';
 import {
   DEFAULT_STALE_RESERVED_SECONDS,
   DEFAULT_STALE_SENDING_SECONDS,
+  runContinuousGoDriftCheck,
   runLedgerReconciliationSweep,
   type ReconcileRpcClient,
 } from '@/lib/ai/reconcile-runner';
+import { computeAiRuntimeContractSha256 } from '@/lib/ai/runtime-contract';
+import { resolveLiveTutorRuntimeConfig } from '@/lib/ai/live-tutor';
 import { logServerEvent } from '@/lib/observability';
 import { captureServerError, emitServerMetric } from '@/lib/observability-server';
 
@@ -167,6 +170,35 @@ async function handleReconcile(request: Request) {
       });
     }
 
+    // Continuous post-GO drift enforcement (F14 / A03) piggybacked on existing */15 schedule (0 extra schedules).
+    const runtimeEnv = resolveLiveTutorRuntimeConfig().environment;
+    const driftCheck = runtimeEnv
+      ? await runContinuousGoDriftCheck(rpcClient, {
+          environment: runtimeEnv,
+          runtimeContractSha256: computeAiRuntimeContractSha256(),
+        })
+      : null;
+
+    if (driftCheck) {
+      emitServerMetric('ai.reconcile.drift_check', 1, {
+        scope: 'ops.reconcile',
+        route: '/api/ops/reconcile-ai-ledger',
+        outcome: driftCheck.ok ? driftCheck.driftStatus : 'unavailable',
+      });
+      if (driftCheck.ok && driftCheck.reverted) {
+        logServerEvent({
+          level: 'error',
+          scope: 'ops.reconcile',
+          event: 'continuous_go_drift_reverted',
+          status: 200,
+          durationMs,
+          outcome: 'error',
+          errorCode: driftCheck.driftReasons[0]?.slice(0, 48) ?? 'go_drift_reverted',
+          entryPoint: 'cron',
+        });
+      }
+    }
+
     return NextResponse.json(
       {
         ok: true,
@@ -181,6 +213,17 @@ async function handleReconcile(request: Request) {
         oldestUncertainAgeSeconds: sweep.oldestUncertainAgeSeconds,
         oldestSendingAgeSeconds: sweep.oldestSendingAgeSeconds,
         oldestReservedAgeSeconds: sweep.oldestReservedAgeSeconds,
+        driftCheck:
+          driftCheck && driftCheck.ok
+            ? {
+                environment: driftCheck.environment,
+                posture: driftCheck.posture,
+                reverted: driftCheck.reverted,
+                driftStatus: driftCheck.driftStatus,
+                driftReasons: driftCheck.driftReasons,
+                checkedAtUtc: driftCheck.checkedAtUtc,
+              }
+            : { driftStatus: 'unavailable' },
       },
       { status: 200, headers: NO_STORE_HEADERS },
     );
