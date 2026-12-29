@@ -77,6 +77,9 @@ export interface ContractHistoryMessageLike {
 export interface AskWireRequestPayload {
   readonly question: string;
   readonly mode?: 'auto';
+  readonly conversationId?: string;
+  readonly workingSetAction?: 'attach' | 'detach' | 'inherit';
+  readonly expectedWorkingSetVersion?: number;
   readonly chapterId?: string;
   readonly documentId?: string;
   readonly documentName?: string;
@@ -92,6 +95,9 @@ export interface AskWireRequestPayload {
 export interface BuildAskWirePayloadParams {
   readonly question: string;
   readonly mode?: 'auto';
+  readonly conversationId?: string;
+  readonly workingSetAction?: 'attach' | 'detach' | 'inherit';
+  readonly expectedWorkingSetVersion?: number;
   readonly source?: ContractAskSource;
   readonly chapterId?: string;
   readonly documentId?: string;
@@ -107,6 +113,9 @@ export interface BuildAskWirePayloadParams {
 
 export interface ImmutableAskRetryPayload {
   readonly question: string;
+  readonly conversationId?: string;
+  readonly workingSetAction?: 'attach' | 'detach' | 'inherit';
+  readonly expectedWorkingSetVersion?: number;
   readonly source?: ContractAskSource;
   readonly allowGeneralFallback?: boolean;
   readonly conversationHasHadDocuments?: boolean;
@@ -185,6 +194,19 @@ function countCodePoints(text: string): number {
 export function buildAskWirePayload(params: BuildAskWirePayloadParams): AskWireRequestPayload {
   const chapterId = params.source?.kind === 'chapter' ? params.source.id : params.chapterId;
   const documentId = params.source?.kind === 'document' ? params.source.id : params.documentId;
+  const conversationId = params.conversationId?.trim() || undefined;
+  const workingSetAction =
+    params.workingSetAction === 'attach' ||
+    params.workingSetAction === 'detach' ||
+    params.workingSetAction === 'inherit'
+      ? params.workingSetAction
+      : undefined;
+  const expectedWorkingSetVersion =
+    typeof params.expectedWorkingSetVersion === 'number' &&
+    Number.isSafeInteger(params.expectedWorkingSetVersion) &&
+    params.expectedWorkingSetVersion >= 0
+      ? params.expectedWorkingSetVersion
+      : undefined;
   const timeZone = params.timeZone?.trim() || undefined;
   const clientRequestId = params.clientRequestId?.trim() || undefined;
   const skillOverride =
@@ -197,6 +219,9 @@ export function buildAskWirePayload(params: BuildAskWirePayloadParams): AskWireR
   return {
     question: params.question,
     ...(params.mode ? { mode: params.mode } : {}),
+    ...(conversationId ? { conversationId } : {}),
+    ...(workingSetAction ? { workingSetAction } : {}),
+    ...(expectedWorkingSetVersion !== undefined ? { expectedWorkingSetVersion } : {}),
     ...(chapterId ? { chapterId } : {}),
     ...(documentId ? { documentId } : {}),
     ...(params.documentName ? { documentName: params.documentName } : {}),
@@ -224,6 +249,16 @@ export function serializeAskWirePayload(params: BuildAskWirePayloadParams): {
     serializedBody,
     serializedByteLength: utf8ByteLength(serializedBody),
   };
+}
+
+export function canonicalizeHistoryTurnText(rawText: string): string {
+  const normalized = rawText.replace(/\s+/g, ' ').trim().normalize('NFC');
+  if (!normalized) return '';
+  return sliceByCodePoints(normalized, ASK_WIRE_LIMITS.maxSingleHistoryTurnChars).trim();
+}
+
+export function extractCanonicalHistoryTurnText(message: ContractHistoryMessageLike): string {
+  return canonicalizeHistoryTurnText(extractHistoryText(message));
 }
 
 function extractHistoryText(message: ContractHistoryMessageLike): string {
@@ -362,6 +397,9 @@ export function createImmutableRetryPayload(
   const { serializedBody, serializedByteLength } = serializeAskWirePayload({
     question: params.question,
     mode: params.mode ?? 'auto',
+    conversationId: params.conversationId,
+    workingSetAction: params.workingSetAction,
+    expectedWorkingSetVersion: params.expectedWorkingSetVersion,
     source: frozenSource,
     chapterId: params.chapterId,
     documentId: params.documentId,
@@ -377,6 +415,11 @@ export function createImmutableRetryPayload(
 
   return Object.freeze({
     question: params.question,
+    ...(params.conversationId ? { conversationId: params.conversationId.trim() } : {}),
+    ...(params.workingSetAction ? { workingSetAction: params.workingSetAction } : {}),
+    ...(params.expectedWorkingSetVersion !== undefined
+      ? { expectedWorkingSetVersion: params.expectedWorkingSetVersion }
+      : {}),
     ...(frozenSource ? { source: frozenSource } : {}),
     ...(params.allowGeneralFallback === true ? { allowGeneralFallback: true } : {}),
     ...(params.conversationHasHadDocuments !== undefined

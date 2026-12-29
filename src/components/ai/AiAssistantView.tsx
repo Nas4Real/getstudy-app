@@ -248,6 +248,7 @@ export function AiAssistantView() {
   const postAnswerDraftInFlightRef = useRef(false);
   const request = useRef<AbortController | null>(null);
   const activeConvIdRef = useRef(activeConvId);
+  const explicitDetachForConvRef = useRef<string | null>(null);
   const streamGuardRef = useRef<TransientStreamGuard<Citation> | null>(null);
   const [v83Guard] = useState(() => new V83ConversationRunGuard());
   const [activeV83Run, setActiveV83Run] = useState<V83StudentRunSnapshot | null>(null);
@@ -477,6 +478,11 @@ export function AiAssistantView() {
   }, [activeConvId, visibleMessages.length, isThinking]);
 
   function selectSource(next?: Source) {
+    if (next) {
+      explicitDetachForConvRef.current = null;
+    } else if (active?.id) {
+      explicitDetachForConvRef.current = active.id;
+    }
     if (!active) setDraftSource(next);
     else setConversations(list => list.map(c => c.id === active.id ? { ...c, source: next } : c));
   }
@@ -1028,11 +1034,18 @@ export function AiAssistantView() {
     const question = (replayPayload ? replayPayload.question : (rawQuestion ?? '')).trim();
     if (!question || request.current) return;
     const replaceMessageId = sendOptions?.replaceMessageId;
+    const id = active?.id ?? crypto.randomUUID();
     const allowGeneralFallback = replayPayload
       ? replayPayload.allowGeneralFallback === true
       : sendOptions?.allowGeneralFallback === true;
+    const isExplicitDetach =
+      allowGeneralFallback || explicitDetachForConvRef.current === id;
     const inheritedFollowUpScope =
-      !replayPayload && !allowGeneralFallback && !scope && shouldInheritConversationDocument(question)
+      !replayPayload &&
+      !isExplicitDetach &&
+      !scope &&
+      active?.workingSetVersion === undefined &&
+      shouldInheritConversationDocument(question)
         ? (() => {
             for (let i = visibleMessages.length - 1; i >= 0; i -= 1) {
               const prevMsg = visibleMessages[i];
@@ -1048,10 +1061,18 @@ export function AiAssistantView() {
         : undefined;
     const effectiveScope = replayPayload
       ? replayPayload.source
-      : allowGeneralFallback
+      : isExplicitDetach
         ? undefined
         : (scope ?? inheritedFollowUpScope);
-    const id = active?.id ?? crypto.randomUUID();
+    const expectedWorkingSetVersion = active?.workingSetVersion ?? 0;
+    const workingSetAction: 'attach' | 'detach' | 'inherit' = isExplicitDetach
+      ? 'detach'
+      : scope
+        ? 'attach'
+        : 'inherit';
+    if (explicitDetachForConvRef.current === id) {
+      explicitDetachForConvRef.current = null;
+    }
     const conversationHasHadDocuments = Boolean(
       effectiveScope ||
         active?.source ||
@@ -1087,6 +1108,9 @@ export function AiAssistantView() {
             : buildBoundedAskHistory(historySourceMessages, {
                 question,
                 mode: 'auto',
+                conversationId: id,
+                workingSetAction,
+                expectedWorkingSetVersion,
                 source: effectiveScope,
                 conversationHasHadDocuments,
                 skillOverride,
@@ -1096,6 +1120,9 @@ export function AiAssistantView() {
         return createImmutableRetryPayload({
           question,
           mode: 'auto',
+          conversationId: id,
+          workingSetAction,
+          expectedWorkingSetVersion,
           source: effectiveScope,
           allowGeneralFallback: allowGeneralFallback ? true : undefined,
           conversationHasHadDocuments,
@@ -1134,6 +1161,7 @@ export function AiAssistantView() {
         // Keep chat.source bound only to explicit user attachment so transient follow-up
         // inheritance never permanently pins unrelated later turns to this document.
         source: scope,
+        workingSetVersion: active?.workingSetVersion,
       };
       setConversations(list => [chat, ...list.filter(c => c.id !== id)]);
       setActiveConvId(id);
@@ -1196,13 +1224,27 @@ export function AiAssistantView() {
     setConversations((list) =>
       list.map((c) => {
         if (c.id !== id) return c;
+        const nextWorkingSetVersion =
+          result.workingSet?.version !== undefined ? result.workingSet.version : c.workingSetVersion;
+        const shouldClearSource = Boolean(
+          result.workingSet?.invalidated ||
+            (result.workingSet?.scopeKind === 'none' && !scope),
+        );
+        const nextSource = shouldClearSource ? undefined : c.source;
         if (replaceMessageId && c.messages.some((m) => m.id === replaceMessageId)) {
           return {
             ...c,
+            source: nextSource,
+            workingSetVersion: nextWorkingSetVersion,
             messages: c.messages.map((m) => (m.id === replaceMessageId ? reply : m)),
           };
         }
-        return { ...c, messages: [...c.messages, reply] };
+        return {
+          ...c,
+          source: nextSource,
+          workingSetVersion: nextWorkingSetVersion,
+          messages: [...c.messages, reply],
+        };
       }),
     );
   }
@@ -1221,7 +1263,10 @@ export function AiAssistantView() {
 
   const handleRemoveAttachment = useCallback(() => {
     if (!activeId) setDraftSource(undefined);
-    else setConversations((list) => list.map((c) => (c.id === activeId ? { ...c, source: undefined } : c)));
+    else {
+      explicitDetachForConvRef.current = activeId;
+      setConversations((list) => list.map((c) => (c.id === activeId ? { ...c, source: undefined } : c)));
+    }
   }, [activeId, setConversations]);
 
   const handleSendRef = useRef(handleSend);

@@ -1953,6 +1953,10 @@ export type Database = {
       get_ai_privacy_state: { Args: never; Returns: Json }
       get_ai_tutor_preferences: { Args: never; Returns: Json }
       get_ai_ui_preferences_v1: { Args: never; Returns: Json }
+      get_assistant_conversation_working_set: {
+        Args: { p_conversation_id: string }
+        Returns: Json
+      }
       get_assistant_document_page_summary: {
         Args: { p_chapter_id?: string; p_document_id: string }
         Returns: {
@@ -2381,6 +2385,19 @@ export type Database = {
         Args: { p_event_kind: string; p_route_template: string }
         Returns: undefined
       }
+      record_assistant_turn_provenance: {
+        Args: {
+          p_content_sha256: string
+          p_conversation_id: string
+          p_grounding_kind: string
+          p_input_manifest_sha256: string
+          p_owner_id: string
+          p_privacy_epoch?: number
+          p_role: string
+          p_source_documents?: Json
+        }
+        Returns: Json
+      }
       record_flashcard_reviews: {
         Args: { p_results: Json; p_today: string }
         Returns: {
@@ -2795,6 +2812,24 @@ export type Database = {
           p_kind: string
           p_run_id?: string
           p_summary: string
+        }
+        Returns: Json
+      }
+      upsert_assistant_conversation_working_set: {
+        Args: {
+          p_active_chapter_id?: string
+          p_conversation_id: string
+          p_documents?: Json
+          p_expected_version?: number
+          p_scope_kind: string
+        }
+        Returns: Json
+      }
+      verify_assistant_conversation_history: {
+        Args: {
+          p_conversation_id: string
+          p_target_grounding_mode: string
+          p_turns: Json
         }
         Returns: Json
       }

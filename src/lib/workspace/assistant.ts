@@ -21,6 +21,10 @@ import {
 import type { AskGenerationResult } from '../ai/tutor-types.ts';
 import type { ProactiveCoachOffer } from '../ai/proactive-study-coach.ts';
 import { ASK_WIRE_LIMITS } from '../ai/ask-client-contract.ts';
+import type {
+  ClientWorkingSetSummary,
+  WorkingSetAction,
+} from '../ai/conversation-context-resolver.ts';
 import {
   endsMidSentence,
   MAX_PAGES_PER_QUERY,
@@ -47,6 +51,15 @@ export type AskSkillOverride =
 
 export type AskInput = {
   question: string;
+  conversationId?: string;
+  workingSetAction?: WorkingSetAction;
+  expectedWorkingSetVersion?: number;
+  /** Server-internal only (never parsed from untrusted request JSON): per-document pages inherited from verified server working set. */
+  workingSetPages?: readonly number[];
+  /** Server-internal only (never parsed from untrusted request JSON): multi-document IDs inherited from verified server working set. */
+  workingSetMultiDocumentIds?: readonly string[];
+  /** Server-internal only (never parsed from untrusted request JSON): per-document page scopes for multi_document working sets (F04). */
+  workingSetPerDocumentPages?: Readonly<Record<string, readonly number[] | null>>;
   chapterId?: string;
   documentId?: string;
   documentName?: string;
@@ -120,6 +133,7 @@ export type AskResult =
       pageOutOfRange?: { readonly requestedPages: readonly number[]; readonly maxPhysicalPage: number };
       pageRangeTooWide?: { readonly requestedCount: number; readonly maxAllowed: number };
       invalidPageReference?: boolean;
+      workingSet?: ClientWorkingSetSummary;
     }
   | {
       status: 'chat';
@@ -129,6 +143,7 @@ export type AskResult =
       proactiveOffer?: ProactiveCoachOffer | null;
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
+      workingSet?: ClientWorkingSetSummary;
     }
   | {
       status: 'general_answer';
@@ -137,6 +152,7 @@ export type AskResult =
       detectedLanguage?: 'fr' | 'en' | 'ar';
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
+      workingSet?: ClientWorkingSetSummary;
     }
   | { status: 'choose_document'; documents: DocumentChoice[]; detectedLanguage?: 'fr' | 'en' | 'ar' }
   | {
@@ -191,6 +207,7 @@ export type AskResult =
       activeSkill?: string;
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
+      workingSet?: ClientWorkingSetSummary;
     };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -224,6 +241,9 @@ export function parseAskInput(value: unknown): AskInput | null {
   const question = body.question.trim().normalize('NFC');
   if (!question || [...question].length > MAX_QUESTION_CHARS || question.includes('\0')) return null;
   const {
+    conversationId,
+    workingSetAction,
+    expectedWorkingSetVersion,
     chapterId,
     documentId,
     documentName,
@@ -236,6 +256,24 @@ export function parseAskInput(value: unknown): AskInput | null {
     timeZone,
     clientRequestId,
   } = body;
+  if (conversationId !== undefined && (typeof conversationId !== 'string' || !uuid.test(conversationId))) return null;
+  if (
+    workingSetAction !== undefined &&
+    workingSetAction !== 'attach' &&
+    workingSetAction !== 'detach' &&
+    workingSetAction !== 'inherit'
+  ) {
+    return null;
+  }
+  if (
+    expectedWorkingSetVersion !== undefined &&
+    (typeof expectedWorkingSetVersion !== 'number' ||
+      !Number.isSafeInteger(expectedWorkingSetVersion) ||
+      expectedWorkingSetVersion < 0 ||
+      expectedWorkingSetVersion > 9_000_000_000)
+  ) {
+    return null;
+  }
   if (chapterId !== undefined && (typeof chapterId !== 'string' || !uuid.test(chapterId))) return null;
   if (documentId !== undefined && (typeof documentId !== 'string' || !uuid.test(documentId))) return null;
   if (documentName !== undefined && typeof documentName !== 'string') return null;
@@ -285,6 +323,9 @@ export function parseAskInput(value: unknown): AskInput | null {
   const trimmedTz = timeZone?.trim();
   return {
     question,
+    ...(conversationId ? { conversationId } : {}),
+    ...(workingSetAction ? { workingSetAction } : {}),
+    ...(expectedWorkingSetVersion !== undefined ? { expectedWorkingSetVersion } : {}),
     chapterId,
     documentId,
     documentName: name,
@@ -829,6 +870,95 @@ export async function retrieveAssistantEvidence(
   const explicitName = input.documentName ?? namedInQuestion;
 
   const wantsProvenance = input.generate === true || input.mode === 'auto';
+
+  // PR 2A F04: Bounded multi-document working-set retrieval (up to 4 server-verified documents,
+  // honoring each document's own per-document page scope rather than one global page list).
+  if (
+    !input.chapterId &&
+    !explicitName &&
+    input.workingSetMultiDocumentIds &&
+    input.workingSetMultiDocumentIds.length >= 2
+  ) {
+    const question = reference ? input.question.replace(reference[0], ' ') : input.question;
+    const exercise = exerciseReference.exec(question);
+    const terms = searchTerms(question, exercise);
+    const explicitPageRef = parsePageReference(question);
+    // Preserve explicit page diagnostics cleanly before iterating documents.
+    if (explicitPageRef.kind === 'invalid_page') {
+      return { status: 'no_evidence', invalidPageReference: true };
+    }
+    if (explicitPageRef.kind === 'range_too_wide') {
+      return {
+        status: 'no_evidence',
+        pageRangeTooWide: {
+          requestedCount: explicitPageRef.requestedCount,
+          maxAllowed: MAX_PAGES_PER_QUERY,
+        },
+      };
+    }
+
+    const docIds = input.workingSetMultiDocumentIds.slice(0, 4);
+    let embedding: string | undefined;
+    let embeddingComputed = false;
+    const mergedCitations: Citation[] = [];
+    let anyPageDirect = false;
+    let retrievalMode: 'hybrid' | 'lexical' = 'lexical';
+
+    for (const docId of docIds) {
+      const perDocPages = input.workingSetPerDocumentPages?.[docId];
+      const docPageRef =
+        explicitPageRef.kind !== 'none'
+          ? explicitPageRef
+          : perDocPages && perDocPages.length > 0
+            ? ({ kind: 'pages', pages: perDocPages, rawMatch: 'working_set_multi' } as const)
+            : ({ kind: 'none' } as const);
+
+      if (docPageRef.kind !== 'none') {
+        const directRes = await retrieveDocumentPagesDirect(client, {
+          documentId: docId,
+          pageRef: docPageRef,
+          includeProvenance: wantsProvenance,
+        });
+        if (directRes.status === 'evidence' && directRes.citations.length > 0) {
+          anyPageDirect = true;
+          mergedCitations.push(...directRes.citations.slice(0, 4));
+        }
+      } else if (terms) {
+        if (!embeddingComputed && !exercise && embed) {
+          embeddingComputed = true;
+          embedding = await embed(question.trim());
+        }
+        const { passages, retrievalMode: docMode } = await searchScoredPassages(client, {
+          question,
+          terms,
+          exercise,
+          documentId: docId,
+          embedding,
+        });
+        if (docMode === 'hybrid') retrievalMode = 'hybrid';
+        if (passages.length > 0) {
+          const docCits = await expandCitationsWithNeighbors(
+            client,
+            mapCitations(passages.slice(0, 3)),
+            { isExerciseQuery: Boolean(exercise), includeProvenance: wantsProvenance },
+          );
+          mergedCitations.push(...docCits.slice(0, 4));
+        }
+      }
+      if (mergedCitations.length >= 12) break;
+    }
+
+    if (mergedCitations.length > 0) {
+      return {
+        status: 'evidence',
+        citations: mergedCitations.slice(0, 12),
+        retrievalMode,
+        ...(anyPageDirect ? { pageDirect: true } : {}),
+      };
+    }
+    return { status: 'no_evidence' };
+  }
+
   if (!input.documentId && !input.chapterId && !explicitName) {
     return discoverAndRetrieve(client, input.question, embed, wantsProvenance, input.history);
   }
@@ -839,13 +969,19 @@ export async function retrieveAssistantEvidence(
   const question = reference ? input.question.replace(reference[0], ' ') : input.question;
   const exercise = exerciseReference.exec(question);
 
-  // Slice 1 + anaphoric follow-up: Explicit or history-resolved physical PDF page retrieval (0 embedding calls).
+  // Slice 1 + PR 2A working-set/anaphoric follow-up: physical PDF page retrieval (0 embedding calls).
   if ('documentId' in scope) {
     const explicitPageRef = parsePageReference(question);
+    const workingSetPageRef =
+      input.workingSetPages && input.workingSetPages.length > 0
+        ? ({ kind: 'pages', pages: input.workingSetPages, rawMatch: 'working_set' } as const)
+        : ({ kind: 'none' } as const);
     const pageRef =
       explicitPageRef.kind !== 'none'
         ? explicitPageRef
-        : resolveAnaphoricPageReference(question, input.history);
+        : workingSetPageRef.kind !== 'none'
+          ? workingSetPageRef
+          : resolveAnaphoricPageReference(question, input.history);
     if (pageRef.kind !== 'none') {
       return retrieveDocumentPagesDirect(client, {
         documentId: scope.documentId,
