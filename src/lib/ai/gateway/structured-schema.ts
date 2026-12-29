@@ -137,7 +137,25 @@ export const TUTOR_ANSWER_STRICT_SCHEMA_TOKENS = Math.ceil(
 const LIVE_ZDR_QUALIFIED_STRUCTURED_OUTPUT_PAIRS = new Set<string>([
   'openai/gpt-4o-mini-2024-07-18|OpenAI',
   'mistralai/mistral-small-3.2-24b-instruct|DeepInfra',
+  'anthropic/claude-sonnet-5.6|Google',
+  'openai/gpt-5.4|OpenAI',
 ]);
+
+/**
+ * Live-qualified strict-ZDR endpoints whose OpenRouter parameter manifest omits
+ * `"temperature"` (so sending `temperature` alongside `require_parameters: true`
+ * fails routing with HTTP 404).
+ */
+const LIVE_ZDR_OMIT_TEMPERATURE_PAIRS = new Set<string>([
+  'anthropic/claude-sonnet-5.6|Google',
+  'openai/gpt-5.4|OpenAI',
+]);
+
+export function doesEndpointOmitTemperature(
+  endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider'>,
+): boolean {
+  return LIVE_ZDR_OMIT_TEMPERATURE_PAIRS.has(`${endpoint.modelRevision}|${endpoint.provider}`);
+}
 
 export function isStructuredOutputQualified(
   endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider' | 'supportsStructuredOutputs'>,

@@ -297,16 +297,22 @@ export async function dispatchTutorViaOpenRouter(
   }
 
   const estReserve = computeReserveMicroUsd(input.estInputTokens, input.maxOutputTokens, input.endpoint);
-  const envCheck = validateRouteEnvelope(input.route, {
-    elapsedSeconds:
-      typeof input.elapsedSeconds === 'number' && Number.isFinite(input.elapsedSeconds) && input.elapsedSeconds >= 0
-        ? input.elapsedSeconds
-        : 0,
-    plansPerRound: [1],
-    newSubquestions: 0,
-    remoteAttempts: 1,
-    reservedMicroUsd: estReserve,
-  });
+  const envCheck = validateRouteEnvelope(
+    input.route,
+    {
+      elapsedSeconds:
+        typeof input.elapsedSeconds === 'number' && Number.isFinite(input.elapsedSeconds) && input.elapsedSeconds >= 0
+          ? input.elapsedSeconds
+          : 0,
+      plansPerRound: [1],
+      newSubquestions: 0,
+      remoteAttempts: 1,
+      reservedMicroUsd: estReserve,
+    },
+    input.maxReservedMicroUsdOverride !== undefined
+      ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+      : undefined,
+  );
   if (!envCheck.ok) {
     return { status: 'denied', reason: envCheck.reason, backupEligible: false };
   }

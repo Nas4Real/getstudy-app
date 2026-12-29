@@ -105,6 +105,14 @@ export const MVP_ROUTE_ENVELOPES: Readonly<Record<MvpRouteName, RouteEnvelopeSpe
   },
 };
 
+/**
+ * Maximum per-turn reserve ceiling (30,000 micro-USD = $0.03) strictly for the
+ * `standard` route when the published Studio config activates the V8.3 `premium`
+ * profile (flagship strict-ZDR models such as Claude Sonnet 5.6 / GPT-5.4).
+ * Non-premium configs remain capped at `MVP_ROUTE_ENVELOPES.standard.maxReservedMicroUsd` ($0.003).
+ */
+export const PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD = 30_000n;
+
 const DEFERRED_ROUTES = new Set<string>(['visual', 'deep', 'single_action', 'compound']);
 
 function isTrimmedNonEmpty(value: unknown): value is string {
@@ -286,6 +294,7 @@ export function evaluateBackupEligibility(
 export function validateRouteEnvelope(
   route: string,
   usage: RouteUsageSnapshot,
+  options?: { readonly maxReservedMicroUsdOverride?: bigint },
 ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
   if (DEFERRED_ROUTES.has(route)) {
     return { ok: false, reason: 'route_deferred' };
@@ -294,6 +303,19 @@ export function validateRouteEnvelope(
     return { ok: false, reason: 'unknown_route' };
   }
   const spec = MVP_ROUTE_ENVELOPES[route as MvpRouteName];
+  let effectiveMaxReservedMicroUsd = spec.maxReservedMicroUsd;
+  if (options?.maxReservedMicroUsdOverride !== undefined) {
+    const override = options.maxReservedMicroUsdOverride;
+    if (
+      route !== 'standard' ||
+      typeof override !== 'bigint' ||
+      override < spec.maxReservedMicroUsd ||
+      override > PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD
+    ) {
+      throw new GatewayPolicyError('invalid maxReservedMicroUsdOverride for route');
+    }
+    effectiveMaxReservedMicroUsd = override;
+  }
   if (
     !usage ||
     typeof usage.elapsedSeconds !== 'number' ||
@@ -332,7 +354,7 @@ export function validateRouteEnvelope(
   if (usage.remoteAttempts > spec.maxRemoteAttempts) {
     return { ok: false, reason: 'remote_attempts_exceeded' };
   }
-  if (usage.reservedMicroUsd > spec.maxReservedMicroUsd) {
+  if (usage.reservedMicroUsd > effectiveMaxReservedMicroUsd) {
     return { ok: false, reason: 'route_cost_cap_exceeded' };
   }
   return { ok: true };

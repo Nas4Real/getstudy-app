@@ -56,7 +56,7 @@ export interface BuiltOpenRouterRequest {
       { readonly role: 'user'; readonly content: OpenRouterUserMessageContent },
     ];
     readonly max_tokens: number;
-    readonly temperature: number;
+    readonly temperature?: number;
     readonly response_format: OpenRouterResponseFormat;
     readonly reasoning?:
       | { readonly max_tokens: number }
@@ -202,6 +202,7 @@ export interface DispatchTutorInput {
   readonly reasoning?: OpenRouterReasoningControl;
   readonly useStrictSchema?: boolean;
   readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
+  readonly maxReservedMicroUsdOverride?: bigint;
   readonly timeoutMs?: number;
   readonly elapsedSeconds?: number;
   readonly maxResponseBytes?: number;
