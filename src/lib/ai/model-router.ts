@@ -1,4 +1,10 @@
 import {
+  computeAttemptProviderTimeoutMs,
+  elapsedEnvelopeSeconds,
+  remainingProviderBudgetMs,
+  resolveBoundedOutputTokens,
+} from './execution-envelope.ts';
+import {
   PREMIUM_STANDARD_HARD_SECONDS,
   PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD,
 } from './gateway-policy.ts';
@@ -222,6 +228,36 @@ export async function executeRoutedTutorTurn(
 
   // 5. Reconcile complete serialized prompt payload with operation/model token budgets and evaluate route envelope before egress.
   // Keep `json_object` when graph/variation visual blocks are advertised so strict decoding does not block `variation_table_block`/`plot_block`.
+  const primaryElapsedBefore = input.executionEnvelope
+    ? elapsedEnvelopeSeconds(input.executionEnvelope)
+    : input.elapsedSecondsBeforeGeneration;
+  const preferredPrimaryTimeoutMs =
+    primaryEndpoint.capabilityProfile?.providerTimeoutMs ?? input.timeoutMs;
+  const rawPrimaryTimeoutFromEnvelope = input.executionEnvelope
+    ? computeAttemptProviderTimeoutMs(input.executionEnvelope, preferredPrimaryTimeoutMs)
+    : undefined;
+  if (input.executionEnvelope && rawPrimaryTimeoutFromEnvelope === null) {
+    return makeFallbackResult(mvpRoute, 'time_budget_exhausted', canonicalSpans, []);
+  }
+  const primaryTimeoutFromEnvelope =
+    rawPrimaryTimeoutFromEnvelope !== undefined && rawPrimaryTimeoutFromEnvelope !== null
+      ? typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+        ? Math.min(rawPrimaryTimeoutFromEnvelope, Math.floor(input.timeoutMs))
+        : rawPrimaryTimeoutFromEnvelope
+      : undefined;
+  const effectivePrimaryMaxOutputTokens =
+    input.executionEnvelope && primaryEndpoint.capabilityProfile
+      ? Math.min(
+          maxOutputTokens,
+          resolveBoundedOutputTokens({
+            requestedMaxOutputTokens: maxOutputTokens,
+            endpointMaxOutputTokens: primaryEndpoint.capabilityProfile.maxOutputTokens,
+            measuredTokensPerSec: primaryEndpoint.capabilityProfile.measuredTokensPerSec,
+            remainingProviderMs: remainingProviderBudgetMs(input.executionEnvelope),
+          }),
+        )
+      : maxOutputTokens;
+
   const graphIntent = isGraphIntentQuestion(input.question);
   const useStrictSchemaPrimary = !graphIntent && isStructuredOutputQualified(primaryEndpoint);
   const effectiveStructuredSchemaTokens =
@@ -231,8 +267,9 @@ export async function executeRoutedTutorTurn(
   const tokenCheck = reconcilePromptTokenBudget({
     promptText: serializedPromptPayload,
     operationId: input.operationId,
-    maxOutputTokens,
-    modelContextWindowTokens: input.modelContextWindowTokens,
+    maxOutputTokens: effectivePrimaryMaxOutputTokens,
+    modelContextWindowTokens:
+      input.modelContextWindowTokens ?? primaryEndpoint.capabilityProfile?.maxInputContextTokens,
     toolSchemaTokens: input.toolSchemaTokens,
     structuredSchemaTokens: effectiveStructuredSchemaTokens,
   });
@@ -255,8 +292,8 @@ export async function executeRoutedTutorTurn(
     mvpRoute,
     primaryEndpoint,
     estInputTokens,
-    maxOutputTokens,
-    elapsedSecondsBeforeGeneration: input.elapsedSecondsBeforeGeneration,
+    maxOutputTokens: effectivePrimaryMaxOutputTokens,
+    elapsedSecondsBeforeGeneration: primaryElapsedBefore,
     plansPerRound: input.plansPerRound,
     newSubquestions: input.newSubquestions,
     remainingBudgetMicroUsd: eligibility.remainingBudgetMicroUsd,
@@ -307,14 +344,14 @@ export async function executeRoutedTutorTurn(
         idempotencyKey: primaryIdemKey,
       },
       route: mvpRoute,
-      maxOutputTokens,
+      maxOutputTokens: effectivePrimaryMaxOutputTokens,
       estInputTokens,
       maxReservedMicroUsdOverride: standardMaxReserveOverride,
       hardSecondsOverride: standardHardSecondsOverride,
       temperature: input.temperature,
       useStrictSchema: useStrictSchemaPrimary,
       groundingMode,
-      timeoutMs: input.timeoutMs,
+      timeoutMs: primaryTimeoutFromEnvelope ?? input.timeoutMs,
       elapsedSeconds: primaryBudget.elapsedBefore,
       maxResponseBytes: input.maxResponseBytes,
       signal: input.signal,
@@ -354,18 +391,34 @@ export async function executeRoutedTutorTurn(
     (useStrictSchemaBackup && candidateBackupEndpoint
       ? estimateStrictSchemaOverheadTokens(candidateBackupEndpoint)
       : 0);
+  const effectiveBackupMaxOutputTokens = candidateBackupEndpoint?.capabilityProfile
+    ? input.executionEnvelope
+      ? Math.min(
+          maxOutputTokens,
+          resolveBoundedOutputTokens({
+            requestedMaxOutputTokens: maxOutputTokens,
+            endpointMaxOutputTokens: candidateBackupEndpoint.capabilityProfile.maxOutputTokens,
+            measuredTokensPerSec: candidateBackupEndpoint.capabilityProfile.measuredTokensPerSec,
+            remainingProviderMs: remainingProviderBudgetMs(input.executionEnvelope),
+          }),
+        )
+      : Math.min(maxOutputTokens, candidateBackupEndpoint.capabilityProfile.maxOutputTokens)
+    : maxOutputTokens;
+
   let backupEstInputTokens = estInputTokens;
   if (
     primaryResult.status === 'provider_failed' &&
     primaryResult.backupEligible &&
     candidateBackupEndpoint !== null &&
-    backupStructuredSchemaTokens !== effectiveStructuredSchemaTokens
+    (backupStructuredSchemaTokens !== effectiveStructuredSchemaTokens ||
+      effectiveBackupMaxOutputTokens !== effectivePrimaryMaxOutputTokens)
   ) {
     const backupTokenCheck = reconcilePromptTokenBudget({
       promptText: serializedPromptPayload,
       operationId: input.operationId,
-      maxOutputTokens,
-      modelContextWindowTokens: input.modelContextWindowTokens,
+      maxOutputTokens: effectiveBackupMaxOutputTokens,
+      modelContextWindowTokens:
+        input.modelContextWindowTokens ?? candidateBackupEndpoint.capabilityProfile?.maxInputContextTokens,
       toolSchemaTokens: input.toolSchemaTokens,
       structuredSchemaTokens: backupStructuredSchemaTokens,
     });
@@ -386,13 +439,14 @@ export async function executeRoutedTutorTurn(
     publishedConfig: publishedConfig!,
     routingState: state!,
     estInputTokens: backupEstInputTokens,
-    maxOutputTokens,
+    maxOutputTokens: effectiveBackupMaxOutputTokens,
     elapsedBefore: primaryBudget.elapsedBefore,
     plansPerRound: primaryBudget.plansPerRound,
     newSubquestions: primaryBudget.newSubquestions,
     startMs,
     nowBackup,
     timeoutMs: input.timeoutMs,
+    executionEnvelope: input.executionEnvelope,
     aborted: Boolean(input.signal?.aborted),
     maxReservedMicroUsdOverride: standardMaxReserveOverride,
     hardSecondsOverride: standardHardSecondsOverride,
@@ -440,7 +494,7 @@ export async function executeRoutedTutorTurn(
         idempotencyKey: backupIdemKey,
       },
       route: mvpRoute,
-      maxOutputTokens,
+      maxOutputTokens: effectiveBackupMaxOutputTokens,
       estInputTokens: backupEstInputTokens,
       maxReservedMicroUsdOverride: standardMaxReserveOverride,
       hardSecondsOverride: standardHardSecondsOverride,

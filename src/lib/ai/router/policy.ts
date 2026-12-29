@@ -19,6 +19,11 @@ import {
   type AiReleasePosture,
 } from '../runtime-ledger.ts';
 import {
+  computeAttemptProviderTimeoutMs,
+  elapsedEnvelopeSeconds,
+  type ExecutionEnvelope,
+} from '../execution-envelope.ts';
+import {
   DEFAULT_MAX_OUTPUT_TOKENS,
   FORBIDDEN_MODEL_SLUG_RE,
   MAX_ALLOWED_OUTPUT_TOKENS,
@@ -100,6 +105,8 @@ export interface BackupFailoverDecisionInput {
   readonly startMs: number;
   readonly nowBackup: Date;
   readonly timeoutMs?: number;
+  readonly executionEnvelope?: ExecutionEnvelope;
+  readonly nowMonotonicMs?: number;
   readonly aborted: boolean;
   readonly maxReservedMicroUsdOverride?: bigint;
   readonly hardSecondsOverride?: number;
@@ -273,12 +280,15 @@ export function evaluatePrimaryRouteEligibility(
   }
 
   const rawMaxOut = input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
-  const effectiveMaxAllowedOutputTokens =
+  const fallbackMaxAllowedOutputTokens =
     mvpRoute === 'standard' &&
     publishedConfig.v83Policy?.activeProfile === 'premium' &&
     defaultRoutineReasoningControl(primaryEndpoint) !== undefined
       ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
       : MAX_ALLOWED_OUTPUT_TOKENS;
+  const effectiveMaxAllowedOutputTokens = primaryEndpoint.capabilityProfile
+    ? primaryEndpoint.capabilityProfile.maxOutputTokens
+    : fallbackMaxAllowedOutputTokens;
   if (
     typeof rawMaxOut !== 'number' ||
     !Number.isSafeInteger(rawMaxOut) ||
@@ -386,19 +396,24 @@ export function evaluateBackupFailoverDecision(
   ) {
     return { allowed: false, reason: 'backup_forbidden_model_revision' };
   }
-  const backupMaxAllowedOutputTokens =
+  const fallbackBackupMaxAllowedOutputTokens =
     input.mvpRoute === 'standard' &&
     input.publishedConfig.v83Policy?.activeProfile === 'premium' &&
     defaultRoutineReasoningControl(backupEndpoint) !== undefined
       ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
       : MAX_ALLOWED_OUTPUT_TOKENS;
+  const backupMaxAllowedOutputTokens = backupEndpoint.capabilityProfile
+    ? backupEndpoint.capabilityProfile.maxOutputTokens
+    : fallbackBackupMaxAllowedOutputTokens;
   if (input.maxOutputTokens > backupMaxAllowedOutputTokens) {
     return { allowed: false, reason: 'backup_max_output_tokens_exceeded' };
   }
 
   let backupDecision: { readonly allowed: true } | { readonly allowed: false; readonly reason: string };
   let backupEnvCheck: { readonly ok: true } | { readonly ok: false; readonly reason: string };
-  const backupElapsedSec = input.elapsedBefore + Math.max(0, (input.nowBackup.getTime() - input.startMs) / 1000);
+  const backupElapsedSec = input.executionEnvelope
+    ? elapsedEnvelopeSeconds(input.executionEnvelope, input.nowMonotonicMs)
+    : input.elapsedBefore + Math.max(0, (input.nowBackup.getTime() - input.startMs) / 1000);
   try {
     const backupReserveMicroUsd = computeReserveMicroUsd(input.estInputTokens, input.maxOutputTokens, backupEndpoint);
     backupDecision = evaluateBackupEligibility(
@@ -444,6 +459,18 @@ export function evaluateBackupFailoverDecision(
   }
   if (!backupEnvCheck.ok) {
     return { allowed: false, reason: backupEnvCheck.reason };
+  }
+
+  if (input.executionEnvelope) {
+    const sharedTimeoutMs = computeAttemptProviderTimeoutMs(
+      input.executionEnvelope,
+      backupEndpoint.capabilityProfile?.providerTimeoutMs,
+      input.nowMonotonicMs,
+    );
+    if (sharedTimeoutMs === null) {
+      return { allowed: false, reason: 'backup_route_deadline_exceeded' };
+    }
+    return { allowed: true, backupEndpoint, backupElapsedSec, backupTimeoutMs: sharedTimeoutMs };
   }
 
   const effectiveHardSeconds = input.hardSecondsOverride ?? MVP_ROUTE_ENVELOPES[input.mvpRoute].hardSeconds;

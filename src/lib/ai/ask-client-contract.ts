@@ -17,10 +17,10 @@ export const ASK_WIRE_LIMITS = Object.freeze({
   maxSingleHistoryTurnChars: 400,
   serverDeadlineMs: 15_000,
   /**
-   * Outer server route ceiling for V8.3 `premium` reasoning turns (inside maxDuration=30s).
-   * Non-premium profiles remain strictly bounded to `serverDeadlineMs` (15s) inside live-tutor.
+   * Outer server route ceiling for V8.3 `premium` / `adaptive` reasoning turns (inside maxDuration=45s).
+   * Non-premium profiles remain strictly bounded to `serverDeadlineMs` inside live-tutor.
    */
-  premiumServerDeadlineMs: 25_000,
+  premiumServerDeadlineMs: 26_000,
   serverSearchDeadlineMs: 8_000,
   serverBodyReadTimeoutMs: 2_500,
   /**
@@ -29,10 +29,10 @@ export const ASK_WIRE_LIMITS = Object.freeze({
    */
   clientTimeoutMs: 22_000,
   /**
-   * Coordinated client wait budget accommodating premium reasoning turns:
-   * 2.5s max server body-read + 25.0s premium server budget + 4.5s nominal RTT/TLS/SSE margin.
+   * Coordinated client wait budget accommodating longest adaptive/premium reasoning route + SSE close (F13):
+   * 26.0s HTTP-entry server ceiling + 8.0s nominal RTT/TLS/SSE close margin.
    */
-  premiumClientTimeoutMs: 32_000,
+  premiumClientTimeoutMs: 34_000,
 });
 
 export interface ContractAskHistoryTurn {

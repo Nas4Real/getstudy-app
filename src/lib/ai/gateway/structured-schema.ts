@@ -152,9 +152,22 @@ const LIVE_ZDR_OMIT_TEMPERATURE_PAIRS = new Set<string>([
 ]);
 
 export function doesEndpointOmitTemperature(
-  endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider'>,
+  endpoint: Pick<
+    EndpointApprovalRecord,
+    'modelRevision' | 'provider' | 'capabilityProfile' | 'qualificationReceiptId'
+  >,
 ): boolean {
-  return LIVE_ZDR_OMIT_TEMPERATURE_PAIRS.has(`${endpoint.modelRevision}|${endpoint.provider}`);
+  const knownOmitPair = LIVE_ZDR_OMIT_TEMPERATURE_PAIRS.has(
+    `${endpoint.modelRevision}|${endpoint.provider}`,
+  );
+  if (endpoint.capabilityProfile) {
+    if (!endpoint.capabilityProfile.temperatureSupported) return true;
+    // Only allow a baseline-seeded flagship pair to re-enable temperature once a live
+    // server-issued qualification receipt has verified temperature support on OpenRouter.
+    if (knownOmitPair && !endpoint.qualificationReceiptId) return true;
+    return false;
+  }
+  return knownOmitPair;
 }
 
 /**
@@ -168,8 +181,17 @@ const LIVE_ZDR_DEFAULT_LOW_REASONING_PAIRS = new Set<string>([
 ]);
 
 export function defaultRoutineReasoningControl(
-  endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider'>,
+  endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider' | 'capabilityProfile'>,
 ): { readonly effort: 'low' } | undefined {
+  if (endpoint.capabilityProfile) {
+    if (
+      endpoint.capabilityProfile.reasoningMode !== 'none' &&
+      endpoint.capabilityProfile.reasoningEffortSupported
+    ) {
+      return { effort: 'low' };
+    }
+    return undefined;
+  }
   return LIVE_ZDR_DEFAULT_LOW_REASONING_PAIRS.has(`${endpoint.modelRevision}|${endpoint.provider}`)
     ? { effort: 'low' }
     : undefined;
@@ -197,10 +219,16 @@ export function estimateStrictSchemaOverheadTokens(
 }
 
 export function isStructuredOutputQualified(
-  endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider' | 'supportsStructuredOutputs'>,
+  endpoint: Pick<
+    EndpointApprovalRecord,
+    'modelRevision' | 'provider' | 'supportsStructuredOutputs' | 'capabilityProfile'
+  >,
 ): boolean {
   if (endpoint.supportsStructuredOutputs === false) return false;
   if (endpoint.supportsStructuredOutputs === true) return true;
+  if (endpoint.capabilityProfile) {
+    return endpoint.capabilityProfile.strictJsonSchemaSupported;
+  }
   return LIVE_ZDR_QUALIFIED_STRUCTURED_OUTPUT_PAIRS.has(
     `${endpoint.modelRevision}|${endpoint.provider}`,
   );

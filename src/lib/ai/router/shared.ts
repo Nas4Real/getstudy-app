@@ -23,6 +23,7 @@ import {
 } from '../academic-verifier.ts';
 import type { ValidatedTutorProjection } from '../tutor-output.ts';
 import type { ActiveRoutingState } from '../runtime-ledger.ts';
+import type { ExecutionEnvelope } from '../execution-envelope.ts';
 
 export interface AttemptTelemetry {
   readonly role: 'primary' | 'backup';
@@ -84,6 +85,8 @@ export interface ExecuteRoutedTutorInput {
   readonly structuredSchemaTokens?: number;
   readonly temperature?: number;
   readonly timeoutMs?: number;
+  /** Canonical monotonic HTTP-entry execution envelope shared across primary & backup (F08 / F13). */
+  readonly executionEnvelope?: ExecutionEnvelope;
   readonly maxResponseBytes?: number;
   readonly elapsedSecondsBeforeGeneration?: number;
   readonly plansPerRound?: readonly number[];

@@ -301,7 +301,7 @@ test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + j
   );
 });
 
-test('validateRouteEnvelope enforces 3000n/15s by default and strictly bounds premium standard overrides to 60,000n/25s', () => {
+test('validateRouteEnvelope enforces 3000n/15s by default and strictly bounds premium standard overrides to 60,000n/26s', () => {
   const baseUsage = {
     elapsedSeconds: 1,
     plansPerRound: [1],
@@ -333,7 +333,7 @@ test('validateRouteEnvelope enforces 3000n/15s by default and strictly bounds pr
   assert.deepEqual(
     validateRouteEnvelope(
       'standard',
-      { ...baseUsage, reservedMicroUsd: 60_000n, elapsedSeconds: 25 },
+      { ...baseUsage, reservedMicroUsd: 60_000n, elapsedSeconds: 26 },
       {
         maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD,
         hardSecondsOverride: PREMIUM_STANDARD_HARD_SECONDS,
@@ -352,7 +352,7 @@ test('validateRouteEnvelope enforces 3000n/15s by default and strictly bounds pr
   assert.deepEqual(
     validateRouteEnvelope(
       'standard',
-      { ...baseUsage, elapsedSeconds: 26 },
+      { ...baseUsage, elapsedSeconds: 27 },
       { hardSecondsOverride: PREMIUM_STANDARD_HARD_SECONDS },
     ),
     { ok: false, reason: 'hard_deadline_exceeded' },
@@ -363,7 +363,7 @@ test('validateRouteEnvelope enforces 3000n/15s by default and strictly bounds pr
     GatewayPolicyError,
   );
   assert.throws(
-    () => validateRouteEnvelope('standard', baseUsage, { hardSecondsOverride: 26 }),
+    () => validateRouteEnvelope('standard', baseUsage, { hardSecondsOverride: 27 }),
     GatewayPolicyError,
   );
   assert.throws(
