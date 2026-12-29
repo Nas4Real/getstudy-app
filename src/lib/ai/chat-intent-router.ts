@@ -201,7 +201,8 @@ export type TurnCompositionCue =
   | 'formula_only'
   | 'hint_only'
   | 'full_solution'
-  | 'comparison_table';
+  | 'comparison_table'
+  | 'practice_exercises';
 
 export interface TurnCompositionSignals {
   readonly intentCue?: TurnCompositionCue;
@@ -220,6 +221,8 @@ const CUE_FULL_SOLUTION_RE =
   /\b(?:correction\s+complete|solution\s+complete|full\s+(?:worked\s+)?solution|complete\s+solution)\b|الحل\s+الكامل/iu;
 const CUE_COMPARISON_TABLE_RE =
   /\b(?:tableau\s+comparatif|fais(?:-moi)?\s+un\s+tableau|comparison\s+table|compare\s+.+\s+in\s+a\s+table)\b|جدول\s+مقارنة/iu;
+const CUE_PRACTICE_EXERCISES_RE =
+  /\b(?:exercices?\s+d['’]?entrainement|donne(?:s)?(?:-moi)?\s+(?:des|quelques|\d+)\s+exercices?|propose(?:-moi)?\s+(?:des|quelques|\d+)\s+exercices?|fais(?:-moi)?\s+(?:des|un)\s+(?:exercices?|quiz|qcm)|entrainement\s+sur|practice\s+(?:exercises?|problems?|questions?)|give\s+me\s+(?:some\s+|\d+\s+)?(?:exercises?|practice|quiz)|quiz\s+me|a3tini\s+exercic(?:e|es))\b|تمارين\s+(?:تطبيقية|تدريبية)|(?:اعطني|أعطني|اقترح)\s+تمارين/iu;
 
 const OVERRIDE_CONCISE_RE =
   /\b(?:brievement|en\s+bref|court|courte|en\s+\d+\s+lignes?|concis|concise|briefly|short\s+answer|tl;?dr)\b|باختصار/iu;
@@ -250,6 +253,8 @@ export function detectTurnCompositionCues(question: string): TurnCompositionSign
     intentCue = 'full_solution';
   } else if (CUE_COMPARISON_TABLE_RE.test(folded) || CUE_COMPARISON_TABLE_RE.test(trimmed)) {
     intentCue = 'comparison_table';
+  } else if (CUE_PRACTICE_EXERCISES_RE.test(folded) || CUE_PRACTICE_EXERCISES_RE.test(trimmed)) {
+    intentCue = 'practice_exercises';
   }
 
   const depthOverride =

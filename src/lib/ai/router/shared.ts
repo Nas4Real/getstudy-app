@@ -76,7 +76,8 @@ export interface ExecuteRoutedTutorInput {
     | 'formula_only'
     | 'hint_only'
     | 'full_solution'
-    | 'comparison_table';
+    | 'comparison_table'
+    | 'practice_exercises';
   readonly maxPromptChars?: number;
   readonly maxOutputTokens?: number;
   readonly operationId?: V83OperationId;

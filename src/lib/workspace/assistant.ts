@@ -21,7 +21,12 @@ import {
 import type { AskGenerationResult } from '../ai/tutor-types.ts';
 import type { ProactiveCoachOffer } from '../ai/proactive-study-coach.ts';
 import { ASK_WIRE_LIMITS } from '../ai/ask-client-contract.ts';
-import { endsMidSentence, MAX_PAGES_PER_QUERY, parsePageReference } from '../ai/page-reference.ts';
+import {
+  endsMidSentence,
+  MAX_PAGES_PER_QUERY,
+  parsePageReference,
+  resolveAnaphoricPageReference,
+} from '../ai/page-reference.ts';
 export type { ProactiveCoachOffer };
 
 type Client = SupabaseClient<Database>;
@@ -527,11 +532,156 @@ async function searchScoredPassages(
   };
 }
 
+async function retrieveDocumentPagesDirect(
+  client: Client,
+  params: {
+    readonly documentId: string;
+    readonly chapterId?: string;
+    readonly pageRef: Exclude<ReturnType<typeof parsePageReference>, { readonly kind: 'none' }>;
+    readonly includeProvenance: boolean;
+    readonly autoDiscovered?: boolean;
+    readonly discoveredDocuments?: DocumentChoice[];
+  },
+): Promise<AskResult> {
+  if (params.pageRef.kind === 'invalid_page') {
+    return { status: 'no_evidence', invalidPageReference: true };
+  }
+  if (params.pageRef.kind === 'range_too_wide') {
+    return {
+      status: 'no_evidence',
+      pageRangeTooWide: {
+        requestedCount: params.pageRef.requestedCount,
+        maxAllowed: MAX_PAGES_PER_QUERY,
+      },
+    };
+  }
+
+  const { data: pageRows } = await client
+    .rpc('get_assistant_document_pages', {
+      p_document_id: params.documentId,
+      p_pages: [...params.pageRef.pages],
+      ...(params.chapterId ? { p_chapter_id: params.chapterId } : {}),
+      p_limit: 12,
+    })
+    .throwOnError();
+
+  if (pageRows && pageRows.length > 0) {
+    const returnedByPage = new Map<number, number>();
+    let pageCoverageIncomplete = false;
+    const rawCitations: Citation[] = pageRows.map((row) => {
+      returnedByPage.set(row.page_number, (returnedByPage.get(row.page_number) ?? 0) + 1);
+      return {
+        documentId: row.document_id,
+        title: row.title,
+        page: row.page_number,
+        passageNumber: row.passage_number,
+        excerpt: row.passage,
+        mimeType: row.mime_type,
+        extractionMethod: row.extraction_method,
+        ...(row.storage_version ? { sourceVersion: row.storage_version } : {}),
+      };
+    });
+    for (const row of pageRows) {
+      if ((returnedByPage.get(row.page_number) ?? 0) < row.page_total_passages) {
+        pageCoverageIncomplete = true;
+        break;
+      }
+    }
+
+    // Optional bounded single-page continuation (<= 400 chars from page N+1 passage 1)
+    // ONLY when a single page was requested and its last passage ends mid-sentence.
+    let finalCitations = rawCitations;
+    if (params.pageRef.pages.length === 1 && rawCitations.length > 0 && rawCitations.length < 6) {
+      const last = rawCitations[rawCitations.length - 1]!;
+      if (endsMidSentence(last.excerpt)) {
+        const { data: neighbors } = await client
+          .rpc('get_assistant_passage_neighbors', {
+            p_anchors: [
+              {
+                document_id: last.documentId,
+                page_number: last.page,
+                passage_number: last.passageNumber,
+              },
+            ],
+            ...(params.chapterId ? { p_chapter_id: params.chapterId } : {}),
+          })
+          .throwOnError();
+        const nextStart = neighbors?.find(
+          (n) =>
+            n.relation === 'next_page_start' &&
+            n.document_id === last.documentId &&
+            n.page_number === last.page + 1 &&
+            n.passage_number === 1 &&
+            typeof n.passage === 'string' &&
+            n.passage.trim().length > 0 &&
+            n.passage.trim().length <= 400,
+        );
+        if (nextStart) {
+          finalCitations = rawCitations.map((c, idx) =>
+            idx === rawCitations.length - 1
+              ? {
+                  ...c,
+                  continuations: [
+                    {
+                      position: 'after' as const,
+                      page: nextStart.page_number,
+                      passageNumber: nextStart.passage_number,
+                      excerpt: nextStart.passage,
+                      extractionMethod: nextStart.extraction_method,
+                    },
+                  ],
+                }
+              : c,
+          );
+        }
+      }
+    }
+
+    const citations = params.includeProvenance
+      ? await hydrateCitationProvenance(client, finalCitations)
+      : finalCitations;
+    return {
+      status: 'evidence',
+      citations,
+      ...(params.autoDiscovered ? { autoDiscovered: true } : {}),
+      ...(params.discoveredDocuments ? { discoveredDocuments: params.discoveredDocuments } : {}),
+      retrievalMode: 'lexical',
+      pageDirect: true,
+      requestedPages: params.pageRef.pages,
+      ...(pageCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
+    };
+  }
+
+  const { data: indexStatus } = await client
+    .rpc('get_assistant_index_status', { p_document_id: params.documentId })
+    .throwOnError();
+  if (indexStatus !== 'ready') return { status: indexStatus };
+
+  const { data: summaryRows } = await client
+    .rpc('get_assistant_document_page_summary', {
+      p_document_id: params.documentId,
+      ...(params.chapterId ? { p_chapter_id: params.chapterId } : {}),
+    })
+    .throwOnError();
+  const summary = summaryRows?.[0];
+  if (summary && summary.max_page > 0) {
+    return {
+      status: 'no_evidence',
+      pageOutOfRange: {
+        requestedPages: params.pageRef.pages,
+        maxPhysicalPage: summary.max_page,
+      },
+    };
+  }
+  return { status: 'no_evidence' };
+}
+
 async function discoverAndRetrieve(
   client: Client,
   question: string,
   embed?: (question: string) => Promise<string | undefined>,
   includeProvenance = false,
+  history?: readonly AskHistoryTurn[],
 ): Promise<AskResult> {
   const exercise = exerciseReference.exec(question);
   const terms = searchTerms(question, exercise);
@@ -625,6 +775,21 @@ async function discoverAndRetrieve(
     };
   }
 
+  const explicitDiscoveredPageRef = parsePageReference(question);
+  const discoveredPageRef =
+    explicitDiscoveredPageRef.kind !== 'none'
+      ? explicitDiscoveredPageRef
+      : resolveAnaphoricPageReference(question, history);
+  if (discoveredPageRef.kind !== 'none') {
+    return retrieveDocumentPagesDirect(client, {
+      documentId: decision.documentId,
+      pageRef: discoveredPageRef,
+      includeProvenance,
+      autoDiscovered: true,
+      discoveredDocuments: [toDocumentChoice(decision.candidate)],
+    });
+  }
+
   const { passages, retrievalMode, correctiveApplied } = await searchScoredPassages(client, {
     question,
     terms,
@@ -665,7 +830,7 @@ export async function retrieveAssistantEvidence(
 
   const wantsProvenance = input.generate === true || input.mode === 'auto';
   if (!input.documentId && !input.chapterId && !explicitName) {
-    return discoverAndRetrieve(client, input.question, embed, wantsProvenance);
+    return discoverAndRetrieve(client, input.question, embed, wantsProvenance, input.history);
   }
 
   const scope = await resolveScope(client, input, explicitName);
@@ -674,135 +839,20 @@ export async function retrieveAssistantEvidence(
   const question = reference ? input.question.replace(reference[0], ' ') : input.question;
   const exercise = exerciseReference.exec(question);
 
-  // Slice 1: Explicit physical PDF page-directed retrieval for single-document scopes (0 embedding calls).
+  // Slice 1 + anaphoric follow-up: Explicit or history-resolved physical PDF page retrieval (0 embedding calls).
   if ('documentId' in scope) {
-    const pageRef = parsePageReference(question);
-    if (pageRef.kind === 'invalid_page') {
-      return { status: 'no_evidence', invalidPageReference: true };
-    }
-    if (pageRef.kind === 'range_too_wide') {
-      return {
-        status: 'no_evidence',
-        pageRangeTooWide: { requestedCount: pageRef.requestedCount, maxAllowed: MAX_PAGES_PER_QUERY },
-      };
-    }
-    if (pageRef.kind === 'pages') {
-      const { data: pageRows } = await client
-        .rpc('get_assistant_document_pages', {
-          p_document_id: scope.documentId,
-          p_pages: [...pageRef.pages],
-          ...(input.chapterId ? { p_chapter_id: input.chapterId } : {}),
-          p_limit: 12,
-        })
-        .throwOnError();
-
-      if (pageRows && pageRows.length > 0) {
-        const returnedByPage = new Map<number, number>();
-        let pageCoverageIncomplete = false;
-        const rawCitations: Citation[] = pageRows.map((row) => {
-          returnedByPage.set(row.page_number, (returnedByPage.get(row.page_number) ?? 0) + 1);
-          return {
-            documentId: row.document_id,
-            title: row.title,
-            page: row.page_number,
-            passageNumber: row.passage_number,
-            excerpt: row.passage,
-            mimeType: row.mime_type,
-            extractionMethod: row.extraction_method,
-            ...(row.storage_version ? { sourceVersion: row.storage_version } : {}),
-          };
-        });
-        for (const row of pageRows) {
-          if ((returnedByPage.get(row.page_number) ?? 0) < row.page_total_passages) {
-            pageCoverageIncomplete = true;
-            break;
-          }
-        }
-
-        // Optional bounded single-page continuation (<= 400 chars from page N+1 passage 1)
-        // ONLY when a single page was requested and its last passage ends mid-sentence.
-        let finalCitations = rawCitations;
-        if (pageRef.pages.length === 1 && rawCitations.length > 0 && rawCitations.length < 6) {
-          const last = rawCitations[rawCitations.length - 1]!;
-          if (endsMidSentence(last.excerpt)) {
-            const { data: neighbors } = await client
-              .rpc('get_assistant_passage_neighbors', {
-                p_anchors: [
-                  {
-                    document_id: last.documentId,
-                    page_number: last.page,
-                    passage_number: last.passageNumber,
-                  },
-                ],
-                ...(input.chapterId ? { p_chapter_id: input.chapterId } : {}),
-              })
-              .throwOnError();
-            const nextStart = neighbors?.find(
-              (n) =>
-                n.relation === 'next_page_start' &&
-                n.document_id === last.documentId &&
-                n.page_number === last.page + 1 &&
-                n.passage_number === 1 &&
-                typeof n.passage === 'string' &&
-                n.passage.trim().length > 0 &&
-                n.passage.trim().length <= 400,
-            );
-            if (nextStart) {
-              finalCitations = rawCitations.map((c, idx) =>
-                idx === rawCitations.length - 1
-                  ? {
-                      ...c,
-                      continuations: [
-                        {
-                          position: 'after' as const,
-                          page: nextStart.page_number,
-                          passageNumber: nextStart.passage_number,
-                          excerpt: nextStart.passage,
-                          extractionMethod: nextStart.extraction_method,
-                        },
-                      ],
-                    }
-                  : c,
-              );
-            }
-          }
-        }
-
-        const citations = wantsProvenance
-          ? await hydrateCitationProvenance(client, finalCitations)
-          : finalCitations;
-        return {
-          status: 'evidence',
-          citations,
-          retrievalMode: 'lexical',
-          pageDirect: true,
-          requestedPages: pageRef.pages,
-          ...(pageCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
-        };
-      }
-
-      const { data: indexStatus } = await client
-        .rpc('get_assistant_index_status', { p_document_id: scope.documentId })
-        .throwOnError();
-      if (indexStatus !== 'ready') return { status: indexStatus };
-
-      const { data: summaryRows } = await client
-        .rpc('get_assistant_document_page_summary', {
-          p_document_id: scope.documentId,
-          ...(input.chapterId ? { p_chapter_id: input.chapterId } : {}),
-        })
-        .throwOnError();
-      const summary = summaryRows?.[0];
-      if (summary && summary.max_page > 0) {
-        return {
-          status: 'no_evidence',
-          pageOutOfRange: {
-            requestedPages: pageRef.pages,
-            maxPhysicalPage: summary.max_page,
-          },
-        };
-      }
-      return { status: 'no_evidence' };
+    const explicitPageRef = parsePageReference(question);
+    const pageRef =
+      explicitPageRef.kind !== 'none'
+        ? explicitPageRef
+        : resolveAnaphoricPageReference(question, input.history);
+    if (pageRef.kind !== 'none') {
+      return retrieveDocumentPagesDirect(client, {
+        documentId: scope.documentId,
+        chapterId: input.chapterId,
+        pageRef,
+        includeProvenance: wantsProvenance,
+      });
     }
   }
 

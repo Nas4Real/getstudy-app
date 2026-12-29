@@ -1,14 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   endsMidSentence,
   parsePageReference,
+  resolveAnaphoricPageReference,
   selectPageBalancedCitations,
+  shouldInheritConversationDocument,
 } from '../src/lib/ai/page-reference.ts';
 import {
   classifyClosedFailureCode,
   sanitizePublicFallbackReason,
 } from '../src/lib/ai/live-tutor.ts';
+import { detectTurnCompositionCues } from '../src/lib/ai/chat-intent-router.ts';
+import { compileTutorPrompt } from '../src/lib/ai/tutor-context.ts';
+import { validateTutorDraft } from '../src/lib/ai/tutor-output.ts';
+import { verifyAcademicAnswer } from '../src/lib/ai/academic-verifier.ts';
 import { retrieveAssistantEvidence } from '../src/lib/workspace/assistant.ts';
 import { buildStructuredLogEvent } from '../src/lib/observability.ts';
 
@@ -372,4 +379,382 @@ test('buildStructuredLogEvent emits closed 4-outcome SSE fields cleanly', () => 
   assert.equal(rec.studentOutcome, 'fallback_excerpts');
   assert.equal(rec.pageDirect, true);
   assert.equal('verifyMs' in (rec.stages ?? {}), false);
+});
+
+test('resolveAnaphoricPageReference and shouldInheritConversationDocument preserve follow-up page/document scope', () => {
+  const history = [
+    { role: 'user', content: "J'ai pas compris la 1ère page" },
+    { role: 'assistant', content: 'Un pointeur stocke une adresse mémoire.' },
+  ];
+
+  // FR / EN / AR / Darija anaphoric follow-ups inherit page 1 from prior user turn
+  for (const q of [
+    "donnes moi des exercices d'entrainement pour cette page",
+    'give me practice exercises for this page',
+    'أعطني تمارين لهذه الصفحة',
+    'a3tini exercices 3la hadhi safha',
+  ]) {
+    const resolved = resolveAnaphoricPageReference(q, history);
+    assert.equal(resolved.kind, 'pages', `Expected anaphoric page resolve for "${q}"`);
+    assert.deepEqual(resolved.pages, [1]);
+    assert.equal(shouldInheritConversationDocument(q), true, `Expected doc inheritance for "${q}"`);
+  }
+
+  // Standalone explicit page shift, "the same page", and demonstrative follow-ups with trailing words inherit conversation doc,
+  // while explicit other-document mentions (even combined with anaphora) do NOT.
+  assert.equal(shouldInheritConversationDocument('explique la page 2 maintenant'), true);
+  assert.equal(shouldInheritConversationDocument('give me practice exercises on the same page'), true);
+  assert.equal(shouldInheritConversationDocument('explique ce chapitre stp'), true);
+  assert.equal(shouldInheritConversationDocument('summarize this document please'), true);
+  assert.equal(shouldInheritConversationDocument('résume ce pdf en bref'), true);
+  assert.equal(shouldInheritConversationDocument('اشرح هذا الملف باختصار'), true);
+  assert.equal(shouldInheritConversationDocument('أعطني تمارين من هذا الفصل حول المصفوفات'), true);
+  assert.equal(shouldInheritConversationDocument('أعطني تمارين من هذا الدرس'), true);
+  assert.equal(shouldInheritConversationDocument('explique cette page dans «Algèbre»'), false);
+  assert.equal(shouldInheritConversationDocument('explique la page 2 du chapitre 3'), false);
+  assert.equal(shouldInheritConversationDocument("explique la page 2 du cours d'algèbre"), false);
+  assert.equal(shouldInheritConversationDocument('اشرح الصفحة 2 من الفصل 3'), false);
+  assert.equal(shouldInheritConversationDocument('اشرح الصفحة 2 في ملف الفيزياء'), false);
+  assert.equal(shouldInheritConversationDocument('explique la page 2 dans «Algèbre»'), false);
+  assert.equal(shouldInheritConversationDocument('do you know me?'), false);
+
+  // Never invents a page when no prior user turn referenced an explicit page
+  assert.deepEqual(
+    resolveAnaphoricPageReference('exercices pour cette page', [
+      { role: 'user', content: 'explique les pointeurs' },
+      { role: 'assistant', content: 'Voir page 7 du cours.' },
+    ]),
+    { kind: 'none' },
+  );
+});
+
+test('retrieveAssistantEvidence resolves anaphoric "pour cette page" follow-up to exact prior page with 0 embeddings', async () => {
+  let embedCalls = 0;
+  let requestedPagesArg = null;
+  const docId = '25f89188-e111-4b67-ad91-033ef5ebea97';
+  const sha = 'a'.repeat(64);
+
+  const mockClient = {
+    from() {
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                maybeSingle() {
+                  return { throwOnError: async () => ({ data: { id: docId } }) };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+    rpc(fn, args) {
+      if (fn === 'get_assistant_document_pages') {
+        requestedPagesArg = args.p_pages;
+        return {
+          throwOnError: async () => ({
+            data: [
+              {
+                document_id: docId,
+                title: 'Chapitre 5 Les pointeurs',
+                page_number: 1,
+                passage_number: 1,
+                passage:
+                  '1. Une variable possède une adresse et une valeur. Un pointeur contient une adresse mémoire. int x = 8; int *p = &x;',
+                mime_type: 'application/pdf',
+                extraction_method: 'embedded_text',
+                storage_version: 'v-live-1',
+                page_total_passages: 1,
+                document_max_page: 9,
+              },
+            ],
+          }),
+        };
+      }
+      if (fn === 'get_assistant_document_provenance') {
+        return Promise.resolve({
+          data: [{ document_id: docId, storage_version: 'v-live-1', source_sha256: sha }],
+          error: null,
+        });
+      }
+      throw new Error(`Unexpected RPC call: ${fn}`);
+    },
+  };
+
+  const res = await retrieveAssistantEvidence(
+    mockClient,
+    {
+      question: "donnes moi des exercices d'entrainement pour cette page",
+      documentId: docId,
+      mode: 'auto',
+      history: [
+        { role: 'user', content: "J'ai pas compris la 1ère page" },
+        { role: 'assistant', content: 'Un pointeur est une variable qui contient une adresse mémoire.' },
+      ],
+    },
+    async () => {
+      embedCalls += 1;
+      return '[0]';
+    },
+  );
+  assert.equal(embedCalls, 0);
+  assert.deepEqual(requestedPagesArg, [1]);
+  assert.equal(res.status, 'evidence');
+  assert.equal(res.pageDirect, true);
+  assert.deepEqual(res.requestedPages, [1]);
+  assert.equal(res.citations[0].page, 1);
+});
+
+test('detectTurnCompositionCues routes practice exercises without hijacking work correction', () => {
+  assert.equal(
+    detectTurnCompositionCues("donnes moi des exercices d'entrainement pour cette page").intentCue,
+    'practice_exercises',
+  );
+  assert.equal(detectTurnCompositionCues('give me 3 practice exercises on pointers').intentCue, 'practice_exercises');
+  assert.equal(detectTurnCompositionCues('أعطني تمارين تدريبية على هذه الصفحة').intentCue, 'practice_exercises');
+  assert.equal(detectTurnCompositionCues('corrige mon exercice 2 stp').intentCue, undefined);
+  assert.equal(detectTurnCompositionCues('صحح لي تمارين الصفحة 2').intentCue, undefined);
+  assert.equal(detectTurnCompositionCues('حل تمارين هذا الدرس').intentCue, undefined);
+
+  // General mode practice_exercises cue must NEVER instruct provenance:"source"
+  const generalCompiled = compileTutorPrompt({
+    question: 'give me 3 practice exercises on pointers',
+    skillId: 'general_tutor_v1',
+    groundingMode: 'general_no_evidence',
+    preferences: { language: 'en', depth: 'standard', courseFirst: false },
+    evidence: [],
+    turnIntentCue: 'practice_exercises',
+    maxTotalChars: 4000,
+  });
+  const skillSection = generalCompiled.sections.find((s) => s.layer === 'builtin_skill');
+  assert.ok(skillSection?.content.includes('original practice exercises in provenance:"general"'));
+  assert.equal(skillSection?.content.includes('provenance:"source" anchor block'), false);
+});
+
+test('discoverAndRetrieve fails closed on invalid_page, range_too_wide, and pageOutOfRange without falling back to unrelated passages', async () => {
+  const docId = '25f89188-e111-4b67-ad91-033ef5ebea97';
+  const mockClient = {
+    rpc(fn) {
+      if (fn === 'discover_assistant_documents') {
+        return {
+          throwOnError: async () => ({
+            data: [
+              {
+                document_id: docId,
+                title: 'Chapitre 5 Les pointeurs',
+                file_name: 'chapitre-5-pointeurs.pdf',
+                subject_name: 'Programmation C',
+                match_score: 9.5,
+                passage_hits: 6,
+                metadata_match: true,
+                has_passages: true,
+              },
+            ],
+          }),
+        };
+      }
+      if (fn === 'get_assistant_document_pages') {
+        return { throwOnError: async () => ({ data: [] }) };
+      }
+      if (fn === 'get_assistant_index_status') {
+        return { throwOnError: async () => ({ data: 'ready' }) };
+      }
+      if (fn === 'get_assistant_document_page_summary') {
+        return {
+          throwOnError: async () => ({
+            data: [{ document_id: docId, max_page: 9, passage_count: 16 }],
+          }),
+        };
+      }
+      throw new Error(`Should never fall back to unrelated search RPC: ${fn}`);
+    },
+  };
+
+  const invalid = await retrieveAssistantEvidence(mockClient, {
+    question: 'explique la page 0 des pointeurs',
+    mode: 'auto',
+  });
+  assert.equal(invalid.status, 'no_evidence');
+  assert.equal(invalid.invalidPageReference, true);
+
+  const wide = await retrieveAssistantEvidence(mockClient, {
+    question: 'résume les pages 1 à 10 des pointeurs',
+    mode: 'auto',
+  });
+  assert.equal(wide.status, 'no_evidence');
+  assert.deepEqual(wide.pageRangeTooWide, { requestedCount: 10, maxAllowed: 3 });
+
+  const oob = await retrieveAssistantEvidence(mockClient, {
+    question: 'explique la page 50 des pointeurs',
+    mode: 'auto',
+  });
+  assert.equal(oob.status, 'no_evidence');
+  assert.deepEqual(oob.pageOutOfRange, { requestedPages: [50], maxPhysicalPage: 9 });
+});
+
+test('practice exercises pass validateTutorDraft + verifyAcademicAnswer while source/derived/general_no_evidence remain strictly fail-closed', () => {
+  const docId = '25f89188-e111-4b67-ad91-033ef5ebea97';
+  const spanQuote =
+    'Une variable normale contient une valeur ; un pointeur contient une adresse mémoire. Exemple : int x = 8; int *p = &x;';
+  const canonicalSpan = {
+    id: `${docId}:p1:n1`,
+    documentId: docId,
+    sourceVersion: 'v-live-1',
+    sourceSha256: 'a'.repeat(64),
+    parser: 'pdfium',
+    page: 1,
+    start: 0,
+    end: [...spanQuote].length,
+    quote: spanQuote,
+    quoteSha256: createHash('sha256').update(spanQuote, 'utf8').digest('hex'),
+  };
+
+  // 1. Real practice-exercise payload: 1 cited source anchor + 2 original general exercises (even if model accidentally adds a paraphrased citation on general block)
+  const draft = {
+    outcome: 'answer',
+    reason: null,
+    blocks: [
+      {
+        type: 'text_block',
+        provenance: 'source',
+        text: 'D’après la page 1, un pointeur stocke une adresse mémoire (par exemple `int *p = &x;`). Voici 2 exercices d’entraînement :',
+        citations: [
+          {
+            spanId: canonicalSpan.id,
+            quote: 'un pointeur contient une adresse mémoire.',
+          },
+        ],
+      },
+      {
+        type: 'text_block',
+        provenance: 'general',
+        text: '**Exercice 1 :** Soit `int a = 12; int *p = &a;`. Que vaut `*p` et comment modifier `a` à 20 via `p` ?',
+        citations: [{ spanId: canonicalSpan.id, quote: 'paraphrased quote not verbatim' }],
+      },
+      {
+        type: 'text_block',
+        provenance: 'general',
+        text: '**Exercice 2 :** Écris un court programme C avec `#include <stdio.h>` qui échange deux entiers via deux pointeurs.',
+        citations: [],
+      },
+    ],
+  };
+
+  const validated = validateTutorDraft(draft, {
+    canonicalSpans: [canonicalSpan],
+    groundingMode: 'course_grounded',
+  });
+  assert.equal(validated.status, 'completed');
+  assert.equal(validated.blocks.length, 3);
+  assert.equal(validated.blocks[0].citations.length, 1);
+  // Unverified citation on general block was cleanly dropped rather than discarding the exercise
+  assert.equal(validated.blocks[1].citations.length, 0);
+  assert.equal(validated.blocks[2].citations.length, 0);
+
+  const verified = verifyAcademicAnswer(validated, [canonicalSpan], {
+    courseFirst: true,
+    groundingMode: 'course_grounded',
+  });
+  assert.equal(verified.passed, true);
+  assert.equal(verified.verifiedBlocks.length, 3);
+
+  // 2. Source block with paraphrased quote STILL fails closed with exact sub-reason
+  const badSource = validateTutorDraft(
+    {
+      outcome: 'answer',
+      reason: null,
+      blocks: [
+        {
+          type: 'text_block',
+          provenance: 'source',
+          text: 'Un pointeur stocke une adresse.',
+          citations: [{ spanId: canonicalSpan.id, quote: 'this quote does not exist in pdf' }],
+        },
+      ],
+    },
+    { canonicalSpans: [canonicalSpan], groundingMode: 'course_grounded' },
+  );
+  assert.equal(badSource.status, 'validation_failed');
+  assert.equal(badSource.reason, 'all_blocks_rejected:citation_quote_miss');
+
+  // 3. Unknown spanId on source block STILL fails closed with citation_span_unknown
+  const badSpan = validateTutorDraft(
+    {
+      outcome: 'answer',
+      reason: null,
+      blocks: [
+        {
+          type: 'text_block',
+          provenance: 'source',
+          text: 'Un pointeur stocke une adresse.',
+          citations: [{ spanId: 'unknown-span-id', quote: 'un pointeur contient une adresse mémoire.' }],
+        },
+      ],
+    },
+    { canonicalSpans: [canonicalSpan], groundingMode: 'course_grounded' },
+  );
+  assert.equal(badSpan.status, 'validation_failed');
+  assert.equal(badSpan.reason, 'all_blocks_rejected:citation_span_unknown');
+
+  // 4. general_no_evidence mode STILL strictly rejects any citation or source provenance
+  const badGeneralModeCite = validateTutorDraft(
+    {
+      outcome: 'answer',
+      reason: null,
+      blocks: [
+        {
+          type: 'text_block',
+          provenance: 'general',
+          text: 'General answer with illegal citation',
+          citations: [{ spanId: canonicalSpan.id, quote: 'un pointeur contient une adresse mémoire.' }],
+        },
+      ],
+    },
+    { canonicalSpans: [], groundingMode: 'general_no_evidence' },
+  );
+  assert.equal(badGeneralModeCite.status, 'validation_failed');
+  assert.equal(badGeneralModeCite.reason, 'all_blocks_rejected:citation_span_unknown');
+
+  const badGeneralModeSource = validateTutorDraft(
+    {
+      outcome: 'answer',
+      reason: null,
+      blocks: [
+        {
+          type: 'text_block',
+          provenance: 'source',
+          text: 'Illegal source block in general mode',
+          citations: [],
+        },
+      ],
+    },
+    { canonicalSpans: [], groundingMode: 'general_no_evidence' },
+  );
+  assert.equal(badGeneralModeSource.status, 'validation_failed');
+  assert.equal(badGeneralModeSource.reason, 'all_blocks_rejected:general_mode_forbidden');
+
+  // 5. Sub-reason telemetry classification stays closed & zero-PII
+  assert.equal(sanitizePublicFallbackReason('all_blocks_rejected:citation_quote_miss'), 'output_format_fallback');
+  assert.equal(
+    sanitizePublicFallbackReason('backup_all_blocks_rejected:citation_span_unknown'),
+    'output_format_fallback',
+  );
+  assert.equal(
+    classifyClosedFailureCode('all_blocks_rejected:citation_quote_miss'),
+    'all_blocks_rejected_citation_quote_miss',
+  );
+  assert.equal(
+    classifyClosedFailureCode('backup_all_blocks_rejected:missing_source_cite'),
+    'all_blocks_rejected_missing_source_cite',
+  );
+  assert.equal(
+    classifyClosedFailureCode('all_blocks_rejected:unlisted_snake_case'),
+    'other_fallback',
+  );
+  assert.equal(
+    classifyClosedFailureCode('all_blocks_rejected:secret student PII with spaces'),
+    'other_fallback',
+  );
 });

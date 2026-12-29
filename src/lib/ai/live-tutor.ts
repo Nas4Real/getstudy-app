@@ -124,6 +124,8 @@ export function sanitizePublicFallbackReason(rawReason: string): PublicFallbackR
   if (
     OUTPUT_FORMAT_REASONS.has(rawReason) ||
     OUTPUT_FORMAT_REASONS.has(inner) ||
+    rawReason.startsWith('all_blocks_rejected:') ||
+    inner.startsWith('all_blocks_rejected:') ||
     rawReason.startsWith('incomplete_finish_reason:') ||
     inner.startsWith('incomplete_finish_reason:')
   ) {
@@ -141,6 +143,10 @@ const CLOSED_FAILURE_CODE_MAP: ReadonlyArray<readonly [RegExp, string]> = [
   [/^(?:(?:primary|backup)_fallback:|backup_)?empty_model_content$/, 'empty_model_content'],
   [/^(?:(?:primary|backup)_fallback:|backup_)?invalid_model_json$/, 'invalid_model_json'],
   [/^(?:(?:primary|backup)_fallback:|backup_)?invalid_draft_envelope$/, 'invalid_draft_envelope'],
+  [
+    /^(?:(?:primary|backup)_fallback:|backup_)?all_blocks_rejected:(invalid_provenance|invalid_block_meta|citation_span_unknown|citation_quote_miss|general_mode_forbidden|missing_source_cite|derived_unsupported|unsafe_content|invalid_block_fields)$/,
+    'all_blocks_rejected_$1',
+  ],
   [/^(?:(?:primary|backup)_fallback:|backup_)?all_blocks_rejected$/, 'all_blocks_rejected'],
   [/^(?:(?:primary|backup)_fallback:|backup_)?draft_validation_failed$/, 'draft_validation_failed'],
   [/^(?:(?:primary|backup)_fallback:|backup_)?provider_drift_blocked$/, 'provider_drift_blocked'],
@@ -565,7 +571,8 @@ export async function runLiveRoutedTutorForAsk(input: {
     | 'formula_only'
     | 'hint_only'
     | 'full_solution'
-    | 'comparison_table';
+    | 'comparison_table'
+    | 'practice_exercises';
   readonly idempotencyKey?: string | null;
   readonly elapsedSecondsBeforeGeneration?: number;
   readonly reserveSettlementBudgetMs?: number;
@@ -978,7 +985,8 @@ export async function runLiveRoutedTutorForAsk(input: {
         : verifyExecuted
           ? 'failed_academic'
           : providerOutcome === 'ok'
-            ? internalFailureCode === 'all_blocks_rejected'
+            ? internalFailureCode === 'all_blocks_rejected' ||
+              Boolean(internalFailureCode?.startsWith('all_blocks_rejected_'))
               ? 'failed_citations'
               : internalFailureCode !== null && SCHEMA_VALIDATION_FAILURE_CODES.has(internalFailureCode)
                 ? 'failed_schema'
