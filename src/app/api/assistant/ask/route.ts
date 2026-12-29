@@ -1253,7 +1253,20 @@ export async function POST(request: Request) {
               // Enqueue the verified SSE answer AND close the stream EOF BEFORE awaiting telemetry DB
               // persistence so readAskSseStream() returns immediately without waiting on DB writes;
               // scheduleAfterResponse(() => settlementDone) keeps the runtime alive until persistence completes.
-              const sseAnswerPayload = isGeneralMode
+              const sseImplicitGeneralDisabled =
+                isGeneralMode &&
+                !input.allowGeneralFallback &&
+                response.status === 'needs_scope' &&
+                sseGen.mode === 'fallback_excerpts_only' &&
+                sseGen.reason === 'ai_disabled';
+              const sseAnswerPayload = sseImplicitGeneralDisabled
+                ? {
+                    ...response,
+                    detectedLanguage,
+                    ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+                    ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+                  }
+                : isGeneralMode
                 ? {
                     status: 'general_answer' as const,
                     generation: sseGen,
@@ -1493,7 +1506,20 @@ export async function POST(request: Request) {
           stage: 'retrieve',
         });
       }
-      const nonSsePayload = isGeneralMode
+      const nonSseImplicitGeneralDisabled =
+        isGeneralMode &&
+        !input.allowGeneralFallback &&
+        response.status === 'needs_scope' &&
+        generation.mode === 'fallback_excerpts_only' &&
+        generation.reason === 'ai_disabled';
+      const nonSsePayload = nonSseImplicitGeneralDisabled
+        ? {
+            ...response,
+            detectedLanguage,
+            ...(suggestedMemory ? { suggestedMemory } : {}),
+            ...(autoSavedMemory ? { autoSavedMemory } : {}),
+          }
+        : isGeneralMode
         ? {
             status: 'general_answer' as const,
             generation,
