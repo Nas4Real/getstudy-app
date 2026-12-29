@@ -253,7 +253,7 @@ begin
 
   if v_memory_enabled is false then
     return jsonb_build_object(
-      'language', case when v_has_ui then v_ui.language else 'auto' end,
+      'language', case when v_has_ui then v_ui.language else 'fr' end,
       'depth', case when v_has_ui then v_ui.depth else 'auto' end,
       'depthSource', case when v_has_ui then v_ui.depth_source else 'default' end,
       'examplesFrequency', case when v_has_ui then v_ui.examples_frequency else 'when_useful' end,
@@ -283,7 +283,7 @@ begin
 
   if not found then
     return jsonb_build_object(
-      'language', case when v_has_ui then v_ui.language else 'auto' end,
+      'language', case when v_has_ui then v_ui.language else 'fr' end,
       'depth', case when v_has_ui then v_ui.depth else 'auto' end,
       'depthSource', case when v_has_ui then v_ui.depth_source else 'default' end,
       'examplesFrequency', case when v_has_ui then v_ui.examples_frequency else 'when_useful' end,
@@ -328,7 +328,7 @@ begin
     'memoryEnabled', true,
     'privacyEpoch', v_privacy_epoch,
     'hasCustomMemory', (
-      (case when v_has_ui then v_ui.language else v_row.language end) <> 'auto'
+      (case when v_has_ui then v_ui.language else v_row.language end) <> 'fr'
       or (case when v_has_ui then v_ui.depth_source else v_row.depth_source end) = 'user_selected'
       or (v_has_ui and v_ui.examples_frequency <> 'when_useful')
       or v_row.course_first is not true

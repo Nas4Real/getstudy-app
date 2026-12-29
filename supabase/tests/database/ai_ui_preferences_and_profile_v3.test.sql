@@ -1,18 +1,19 @@
 begin;
+create extension if not exists pgtap with schema extensions;
+set local search_path = public, extensions;
 select plan(8);
 
--- Setup test user
-do $$
-declare
-  v_uid uuid := '33333333-3333-4333-8333-333333333301';
-begin
-  insert into auth.users (id, email, encrypted_password, email_confirmed_at, created_at, updated_at, raw_app_meta_data, raw_user_meta_data, aud, role)
-  values (v_uid, 'pr1-uipref-test@getstudy.app', 'hash', now(), now(), now(), '{}'::jsonb, '{}'::jsonb, 'authenticated', 'authenticated')
-  on conflict (id) do nothing;
-end $$;
+-- Seed test student and live session for course_ai.live_account_actor()
+insert into auth.users (id, created_at, is_anonymous)
+values ('33333333-3333-4333-8333-333333333301', now(), false)
+on conflict (id) do nothing;
 
-select set_config('role', 'authenticated', true);
-select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333301","role":"authenticated"}', true);
+insert into auth.sessions (id, user_id, not_after)
+values ('33333333-3333-4333-8333-aaaaaaaaaaaa', '33333333-3333-4333-8333-333333333301', now() + interval '1 hour')
+on conflict (id) do nothing;
+
+set local role authenticated;
+set local request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333301","session_id":"33333333-3333-4333-8333-aaaaaaaaaaaa","is_anonymous":false}';
 
 -- 1. save_ai_tutor_profile_v3 persists language, depth, examples_frequency and preserves auto_detected track when override=false
 select is(
