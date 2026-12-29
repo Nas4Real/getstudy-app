@@ -505,7 +505,13 @@ const WORKSPACE_READ_TASKS_RE =
   /\b(?:my\s+(?:pending\s+|overdue\s+|today['’]?s?\s+|upcoming\s+)?(?:tasks?|todos?|to-dos?|assignments?|deadlines?|homework)|what\s+(?:tasks?|assignments?|homework)\s+(?:do\s+i\s+have|are\s+due)|mes\s+(?:taches?|devoirs?)|quelles?\s+sont\s+mes\s+(?:taches?|devoirs?)|a\s+faire\s+(?:aujourd['’]?hui|cette\s+semaine|demain))\b|مهامي|واجباتي/iu;
 
 const WORKSPACE_READ_SCHEDULE_RE =
-  /\b(?:my\s+(?:schedule|calendar|timetable|classes?|sessions?)|what\s+(?:classes?|sessions?)\s+do\s+i\s+have|mon\s+(?:emploi\s+du\s+temps|calendrier|planning|horaire)|mes\s+(?:seances?|cours)\s+(?:aujourd['’]?hui|demain|cette\s+semaine)|qu['’]est-ce\s+que\s+j['’]ai\s+(?:aujourd['’]?hui|demain))\b|جدولي|حصصي/iu;
+  /\b(?:my\s+(?:schedule|calendar|timetable|classes?|sessions?)|when\s+is\s+my\s+(?:next|upcoming)\s+(?:class|session|lecture)|what\s+is\s+my\s+(?:next|upcoming)\s+(?:class|session|lecture)|what\s+(?:classes?|sessions?)\s+do\s+i\s+have|mon\s+(?:emploi\s+du\s+temps|calendrier|planning|horaire)|quel(?:le)?\s+est\s+(?:ma\s+(?:prochaine\s+(?:seance|classe)|seance\s+suivante)|mon\s+prochain\s+(?:cours|td|tp))|quand\s+(?:est\s+)?(?:ma\s+(?:prochaine\s+)?seance(?:\s+suivante)?|mon\s+prochain\s+(?:cours|td|tp)|ma\s+prochaine\s+classe)|c['’]est\s+quand\s+(?:ma\s+(?:prochaine\s+)?seance(?:\s+suivante)?|mon\s+prochain\s+(?:cours|td|tp))|j['’]ai\s+(?:cours|seance|classe)\s+quand|mes\s+(?:prochaines?\s+)?(?:seances?|cours)\s+(?:aujourd['’]?hui|demain|cette\s+semaine)|qu['’]est-ce\s+que\s+j['’]ai\s+(?:aujourd['’]?hui|demain)|waqtech\s+(?:el\s+|l['’])?(?:hessa|seance|cours|classe))\b|جدولي|حصصي|متى\s+(?:ال)?(?:حصة|جلسة|درس)\s+(?:القادمة|القادم|التالية|التالي)/iu;
+
+const WORKSPACE_READ_DOC_GUARD_RE =
+  /\b(?:pdf|document|doc|fichier|diapo|diapos?|poly|polycopie|chapitre|chapter|page)\b|الملف|المستند|صفحة|الفصل/iu;
+
+const WORKSPACE_READ_TUTOR_HELP_GUARD_RE =
+  /^(?:help\s+me|solve|explain|explique[rz]?|aide-moi|aidez-moi|resous|resoudre|prepare|revise|study|etudie[rz]?|corrige[rz]?|verifie[rz]?|resume[rz]?)\b|\b(?:for\s+my\s+(?:next\s+)?(?:exam|class|midterm|ds)|pour\s+mon\s+(?:prochain\s+)?(?:examen|cours|ds|td|tp)|solve\s+my\s+(?:homework|assignment|task)|help\s+(?:me\s+)?with\s+my\s+(?:homework|assignment))\b/i;
 
 const PASSAGE_LOOKUP_RE =
   /\b(?:where\s+(?:in\s+(?:my|the)\s+(?:pdf|doc|document|course|notes)\s+)?(?:is|are|does|mentions?)|which\s+page|what\s+page|find\s+(?:the\s+)?(?:exact\s+)?(?:passage|page|quote|excerpt)|ou\s+(?:se\s+trouve|est\s+mentionne|est\s+l['’]exercice)|quelle\s+page|trouve\s+(?:la\s+page|le\s+passage(?:\s+exact)?|l['’]extrait))\b|في\s+اي\s+صفحة|أين\s+يوجد/iu;
@@ -698,9 +704,18 @@ export function routeStudentChatIntent(
     };
   }
 
-  // Live read-only workspace queries (exams, tasks, schedule) — only when not explicitly
-  // scoped to a specific uploaded PDF/chapter.
-  if (!hasExplicitScope) {
+  // Live read-only workspace queries (exams, tasks, schedule) — allow even when a PDF chip is
+  // attached in the composer, while ALWAYS refusing to hijack document-referential or pedagogical
+  // tutoring prompts (e.g. "Explain Gauss for my next exam", "Help me solve my homework",
+  // "What are my tasks in this PDF?").
+  const blockedFromWorkspaceRead =
+    isPedagogicalFalseAction ||
+    isDocumentReferentialWithoutScope(trimmed) ||
+    WORKSPACE_READ_DOC_GUARD_RE.test(folded) ||
+    WORKSPACE_READ_DOC_GUARD_RE.test(trimmed) ||
+    WORKSPACE_READ_TUTOR_HELP_GUARD_RE.test(folded);
+
+  if (!blockedFromWorkspaceRead) {
     if (WORKSPACE_READ_EXAMS_RE.test(folded) || WORKSPACE_READ_EXAMS_RE.test(trimmed)) {
       return {
         intent: 'workspace_read',

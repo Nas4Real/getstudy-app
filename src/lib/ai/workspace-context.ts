@@ -154,6 +154,10 @@ export async function loadWorkspaceReadSnapshot(
   } catch {
     startOfTodayIso = `${todayIso}T00:00:00Z`;
   }
+  const asksSpecificallyForNext =
+    /\b(?:next|upcoming|prochains?|prochaines?|suivants?|suivantes?|jeya)\b/i.test(folded) ||
+    /(?:القادمة|القادم|التالية|التالي)/u.test(question);
+  const eventsStartIso = asksSpecificallyForNext ? new Date().toISOString() : startOfTodayIso;
   const horizonMs = Date.parse(startOfTodayIso) + (wantsExamsOnly ? 30 : 14) * 24 * 60 * 60 * 1000;
   const horizonIso = new Date(horizonMs).toISOString();
 
@@ -161,7 +165,7 @@ export async function loadWorkspaceReadSnapshot(
     let q = client
       .from('calendar_events')
       .select('id,title,kind,starts_at,room,subject_id')
-      .gte('starts_at', startOfTodayIso)
+      .gte('starts_at', eventsStartIso)
       .lte('starts_at', horizonIso)
       .order('starts_at', { ascending: true })
       .limit(8);
