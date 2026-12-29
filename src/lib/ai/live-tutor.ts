@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getServiceRoleSupabase } from '../supabase/service.ts';
 import { executeRoutedTutorTurn } from './model-router.ts';
+import { defaultRoutineReasoningControl } from './gateway/structured-schema.ts';
 import {
   createCourseAiLedgerPort,
   defaultReleasePostureForEnvironment,
@@ -658,6 +659,34 @@ export async function runLiveRoutedTutorForAsk(input: {
     releasePosture: intersectReleasePosture(deploymentPosture, dbPosture),
   };
 
+  const rawActiveProfile =
+    effectiveRoutingState.configJson &&
+    typeof effectiveRoutingState.configJson === 'object' &&
+    !Array.isArray(effectiveRoutingState.configJson) &&
+    'v83Policy' in effectiveRoutingState.configJson &&
+    effectiveRoutingState.configJson.v83Policy &&
+    typeof effectiveRoutingState.configJson.v83Policy === 'object' &&
+    !Array.isArray(effectiveRoutingState.configJson.v83Policy)
+      ? (effectiveRoutingState.configJson.v83Policy as Record<string, unknown>).activeProfile
+      : undefined;
+  const activeProfileId =
+    rawActiveProfile === 'lean' ||
+    rawActiveProfile === 'affordable' ||
+    rawActiveProfile === 'premium' ||
+    rawActiveProfile === 'adaptive' ||
+    rawActiveProfile === 'custom'
+      ? rawActiveProfile
+      : 'affordable';
+
+  const usePremiumReasoningHeadroom =
+    activeProfileId === 'premium' &&
+    Boolean(
+      effectiveRoutingState.primaryEndpoint &&
+        defaultRoutineReasoningControl(effectiveRoutingState.primaryEndpoint),
+    ) &&
+    (!effectiveRoutingState.backupEndpoint ||
+      Boolean(defaultRoutineReasoningControl(effectiveRoutingState.backupEndpoint)));
+
   // Fence 1 (pre-disclosure) is forwarded directly into executeRoutedTutorTurn so BOTH primary
   // AND backup dispatches enforce a fresh live manifest check immediately prior to provider egress.
   const routed = await executeRoutedTutorTurn({
@@ -681,7 +710,7 @@ export async function runLiveRoutedTutorForAsk(input: {
     accountContextJson: input.accountContextJson ?? null,
     recentTurns: input.recentTurns,
     scopedMemoryNotes: input.scopedMemoryNotes,
-    maxOutputTokens: 1150,
+    maxOutputTokens: usePremiumReasoningHeadroom ? 1600 : 1150,
     timeoutMs,
     elapsedSecondsBeforeGeneration: elapsedSec,
     authorizePreDisclosure: input.authorizeInputManifest
@@ -690,25 +719,6 @@ export async function runLiveRoutedTutorForAsk(input: {
     signal: input.signal,
     now: nowFn,
   });
-
-  const rawActiveProfile =
-    effectiveRoutingState.configJson &&
-    typeof effectiveRoutingState.configJson === 'object' &&
-    !Array.isArray(effectiveRoutingState.configJson) &&
-    'v83Policy' in effectiveRoutingState.configJson &&
-    effectiveRoutingState.configJson.v83Policy &&
-    typeof effectiveRoutingState.configJson.v83Policy === 'object' &&
-    !Array.isArray(effectiveRoutingState.configJson.v83Policy)
-      ? (effectiveRoutingState.configJson.v83Policy as Record<string, unknown>).activeProfile
-      : undefined;
-  const activeProfileId =
-    rawActiveProfile === 'lean' ||
-    rawActiveProfile === 'affordable' ||
-    rawActiveProfile === 'premium' ||
-    rawActiveProfile === 'adaptive' ||
-    rawActiveProfile === 'custom'
-      ? rawActiveProfile
-      : 'affordable';
 
   // Emit telemetry before checking authorizationRevoked so any settled primary attempt is recorded.
   if (input.onServerTelemetry) {

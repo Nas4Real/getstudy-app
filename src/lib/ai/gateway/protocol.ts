@@ -7,6 +7,7 @@ import { validateVisionCropAttachment } from '../vision-crop-guard.ts';
 import {
   TUTOR_ANSWER_STRICT_JSON_SCHEMA,
   TUTOR_ANSWER_STRICT_SCHEMA_NAME,
+  defaultRoutineReasoningControl,
   doesEndpointOmitTemperature,
   isStructuredOutputQualified,
 } from './structured-schema.ts';
@@ -17,6 +18,7 @@ import {
   MAX_RETRY_AFTER_SEC,
   MAX_STANDARD_OUTPUT_TOKENS,
   OpenRouterGatewayError,
+  PREMIUM_REASONING_MAX_OUTPUT_TOKENS,
   isTrimmedNonEmpty,
   isValidPgNonNegativeInt,
   sha256Hex,
@@ -257,8 +259,14 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
       'free-tier, auto-router, and dynamic routing/egress OpenRouter model slugs are forbidden',
     );
   }
-  // Phase 0B proven ceiling: routine text keeps legacy <= 1200 cap; vision/reasoning endpoints allow up to 8000.
-  const maxAllowedOutputTokens = isVisionEndpoint ? 8000 : MAX_STANDARD_OUTPUT_TOKENS;
+  // Phase 0B proven ceiling: legacy routine text stays <= 1200; live-qualified flagship
+  // reasoning endpoints allow up to 1800 for bounded reasoning + JSON headroom; vision <= 8000.
+  const defaultReasoning = defaultRoutineReasoningControl(input.endpoint);
+  const maxAllowedOutputTokens = isVisionEndpoint
+    ? 8000
+    : defaultReasoning
+      ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
+      : MAX_STANDARD_OUTPUT_TOKENS;
   if (
     !Number.isSafeInteger(input.maxOutputTokens) ||
     input.maxOutputTokens < 1 ||
@@ -273,7 +281,8 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
 
   const { systemContent, userText } = validateCompiledPromptSections(input.compiledPrompt);
   const userContent = buildUserMessageContent(userText, input.images, input.endpoint.modality);
-  const reasoningField = buildReasoningControlField(input.reasoning, input.maxOutputTokens);
+  const effectiveReasoning = input.reasoning ?? defaultReasoning;
+  const reasoningField = buildReasoningControlField(effectiveReasoning, input.maxOutputTokens);
 
   const useStrictJsonSchema =
     input.useStrictSchema === true && isStructuredOutputQualified(input.endpoint);

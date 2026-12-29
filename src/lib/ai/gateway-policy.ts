@@ -106,12 +106,13 @@ export const MVP_ROUTE_ENVELOPES: Readonly<Record<MvpRouteName, RouteEnvelopeSpe
 };
 
 /**
- * Maximum per-turn reserve ceiling (30,000 micro-USD = $0.03) strictly for the
+ * Maximum per-turn reserve ceiling (36,000 micro-USD = $0.036) strictly for the
  * `standard` route when the published Studio config activates the V8.3 `premium`
- * profile (flagship strict-ZDR models such as Claude Sonnet 5.6 / GPT-5.4).
+ * profile (flagship strict-ZDR reasoning models such as Claude Sonnet 5.6 / GPT-5.4
+ * with bounded `effort: 'low'` and 1600-token structured-output headroom).
  * Non-premium configs remain capped at `MVP_ROUTE_ENVELOPES.standard.maxReservedMicroUsd` ($0.003).
  */
-export const PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD = 30_000n;
+export const PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD = 36_000n;
 
 const DEFERRED_ROUTES = new Set<string>(['visual', 'deep', 'single_action', 'compound']);
 
