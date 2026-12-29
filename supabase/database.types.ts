@@ -1583,6 +1583,18 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_service_mint_qualification_receipt_v2: {
+        Args: {
+          p_capability_profile: Json
+          p_financial_limits?: Json
+          p_probe_matrix_summary?: Json
+          p_reasoning_behavior?: Json
+          p_run_id: string
+          p_supported_parameters?: Json
+          p_ttl_days?: number
+        }
+        Returns: Json
+      }
       course_ai_service_record_qualification_probe: {
         Args: {
           p_account_guardrail_id?: string
@@ -1596,6 +1608,25 @@ export type Database = {
           p_run_id: string
           p_safety_retention?: boolean
           p_schema_fingerprint?: string
+          p_verified_zdr_status?: string
+        }
+        Returns: Json
+      }
+      course_ai_service_record_qualification_probe_v2: {
+        Args: {
+          p_account_guardrail_id?: string
+          p_actor_user_id: string
+          p_byok_private_policy?: string
+          p_endpoint_id: string
+          p_exact_endpoint_slug?: string
+          p_probe_key: string
+          p_probe_result: Json
+          p_prompt_contract_version?: string
+          p_region_or_tier?: string
+          p_run_id: string
+          p_safety_retention?: boolean
+          p_schema_fingerprint?: string
+          p_schema_version?: string
           p_verified_zdr_status?: string
         }
         Returns: Json

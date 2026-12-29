@@ -16,6 +16,14 @@ import {
   TUTOR_ANSWER_STRICT_JSON_SCHEMA,
   adaptStrictProviderTutorDraft,
 } from '../gateway/structured-schema.ts';
+import {
+  TUTOR_ANSWER_V2_STRICT_JSON_SCHEMA,
+  type TutorSchemaVersion,
+} from '../gateway/structured-schema-v2.ts';
+import { parseStrictSingleJsonEnvelope } from '../gateway/local-json-repair.ts';
+import { buildMicroSpanIndex } from '../micro-spans.ts';
+import { normalizeAndValidateV2Draft } from '../semantic-normalizer.ts';
+import { verifyAcademicAnswer } from '../academic-verifier.ts';
 import { stripMarkdownJsonFence } from '../gateway/transport.ts';
 import { UNBILLED_HTTP_STATUSES, isValidPgNonNegativeInt } from '../gateway/types.ts';
 import { canRolePerform } from '../studio.ts';
@@ -43,6 +51,11 @@ const ALLOWED_BYOK_POLICIES = new Set<string>(['none', 'byok_disallowed', 'priva
 const STRICT_SCHEMA_FINGERPRINT_SHA256 = createHash('sha256')
   .update(JSON.stringify(TUTOR_ANSWER_STRICT_JSON_SCHEMA), 'utf8')
   .digest('hex');
+const STRICT_SCHEMA_V2_FINGERPRINT_SHA256 = createHash('sha256')
+  .update(JSON.stringify(TUTOR_ANSWER_V2_STRICT_JSON_SCHEMA), 'utf8')
+  .digest('hex');
+export const PROMPT_CONTRACT_VERSION_V1 = 'prompt-v1';
+export const PROMPT_CONTRACT_VERSION_V2 = 'prompt-v5.1-v2';
 const PROBE1_CANONICAL_QUOTE =
   "Chapitre 5 — Les pointeurs. Une variable normale contient une valeur (ex: int x = 8 à l'adresse 1008). Un pointeur int *p = &x stocke l'adresse mémoire 1008 de x. L'opérateur & récupère l'adresse, et *p accède à la valeur pointée (8).";
 
@@ -106,6 +119,25 @@ function extractRetryAfterSeconds(res: Response): number | null {
   return Number.isSafeInteger(n) && n > 0 && n <= 3600 ? n : null;
 }
 
+function resolveProbePrompts(
+  probeKey: QualificationProbeKey,
+  schemaVersion: TutorSchemaVersion,
+): { readonly systemPrompt: string; readonly userPrompt: string } {
+  const def = QUALIFICATION_PROBES[probeKey];
+  if (schemaVersion !== 'v2') {
+    return { systemPrompt: def.systemPrompt, userPrompt: def.userPrompt };
+  }
+  const systemPrompt =
+    probeKey === 'probe_1'
+      ? 'Return ONLY JSON {"status":"answer","reason":null,"sections":[{"kind":"course"|"general"|"practice"|"callout","body":"markdown","cites":["S1"]}]}. Cite ONLY provided S-ids (S1) for kind:"course"; use cites:[] for kind:"general"/"practice".'
+      : 'Return ONLY JSON {"status":"answer","reason":null,"sections":[{"kind":"general"|"practice"|"callout","body":"markdown","cites":[]}]}. Answer clearly in the student language with exact formulas.';
+  const userPrompt =
+    probeKey === 'probe_1'
+      ? `EVIDENCE:\n[S1 | p.1] ${PROBE1_CANONICAL_QUOTE}\n\nQUESTION: Explique simplement ce que contient un pointeur et ce que fait *p.`
+      : def.userPrompt;
+  return { systemPrompt, userPrompt };
+}
+
 function buildProbeChatBody(input: {
   readonly probeKey: QualificationProbeKey;
   readonly modelRevision: string;
@@ -113,25 +145,37 @@ function buildProbeChatBody(input: {
   readonly supportsTemperature: boolean;
   readonly supportsReasoningEffort: boolean;
   readonly useStrictSchema: boolean;
+  readonly schemaVersion: TutorSchemaVersion;
 }): Record<string, unknown> {
   const def = QUALIFICATION_PROBES[input.probeKey];
+  const useV2 = input.schemaVersion === 'v2';
+  const { systemPrompt, userPrompt } = resolveProbePrompts(input.probeKey, input.schemaVersion);
   const body: Record<string, unknown> = {
     model: input.modelRevision,
     max_tokens: def.maxOutputTokens,
     stream: false,
     messages: [
-      { role: 'system', content: def.systemPrompt },
-      { role: 'user', content: def.userPrompt },
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
     ],
     response_format: input.useStrictSchema
-      ? {
-          type: 'json_schema',
-          json_schema: {
-            name: 'getstudy_tutor_answer_v1',
-            strict: true,
-            schema: TUTOR_ANSWER_STRICT_JSON_SCHEMA,
-          },
-        }
+      ? useV2
+        ? {
+            type: 'json_schema',
+            json_schema: {
+              name: 'getstudy_tutor_answer_v2',
+              strict: true,
+              schema: TUTOR_ANSWER_V2_STRICT_JSON_SCHEMA,
+            },
+          }
+        : {
+            type: 'json_schema',
+            json_schema: {
+              name: 'getstudy_tutor_answer_v1',
+              strict: true,
+              schema: TUTOR_ANSWER_STRICT_JSON_SCHEMA,
+            },
+          }
       : { type: 'json_object' },
     provider: {
       order: [input.exactEndpointSlug],
@@ -146,6 +190,7 @@ function buildProbeChatBody(input: {
     body.temperature = 0.1;
   }
   if (input.supportsReasoningEffort) {
+    // Never send reasoning.max_tokens to endpoints advertising effort-only reasoning (PR 3 §3.2).
     body.reasoning = { effort: 'low' };
   }
   return body;
@@ -155,16 +200,8 @@ function validateProbeOutput(
   probeKey: QualificationProbeKey,
   rawContent: string,
   usedStrictSchema: boolean,
+  schemaVersion: TutorSchemaVersion,
 ): { readonly ok: true } | { readonly ok: false; readonly failureCode: string } {
-  const trimmed = stripMarkdownJsonFence(rawContent);
-  if (!trimmed) return { ok: false, failureCode: 'empty_model_content' };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return { ok: false, failureCode: 'invalid_model_json' };
-  }
-  const normalized = usedStrictSchema ? adaptStrictProviderTutorDraft(parsed) : parsed;
   const spans =
     probeKey === 'probe_1'
       ? [
@@ -182,6 +219,59 @@ function validateProbeOutput(
           },
         ]
       : [];
+
+  if (schemaVersion === 'v2') {
+    const parsedEnv = parseStrictSingleJsonEnvelope(rawContent);
+    if (!parsedEnv.ok) {
+      return { ok: false, failureCode: parsedEnv.reason };
+    }
+    const groundingMode = probeKey === 'probe_1' ? 'course_grounded' : 'general_no_evidence';
+    const microSpanIndex = groundingMode === 'course_grounded' ? buildMicroSpanIndex(spans) : null;
+    const projection = normalizeAndValidateV2Draft(parsedEnv.value, {
+      groundingMode,
+      microSpanIndex,
+    });
+    if (projection.status === 'validation_failed') {
+      return { ok: false, failureCode: projection.reason ?? 'draft_validation_failed' };
+    }
+    if (projection.blocks.length === 0) {
+      return { ok: false, failureCode: 'all_blocks_rejected' };
+    }
+    const { userPrompt: sentUserPrompt } = resolveProbePrompts(probeKey, 'v2');
+    const verified = verifyAcademicAnswer(projection, spans, {
+      groundingMode,
+      courseFirst: probeKey === 'probe_1',
+      question: sentUserPrompt,
+    });
+    if (
+      !verified.passed ||
+      verified.verifiedBlocks.length === 0 ||
+      verified.rejectedBlockCount > 0 ||
+      (probeKey === 'probe_1' && verified.groundedBlockCount === 0)
+    ) {
+      return {
+        ok: false,
+        failureCode:
+          verified.failureCode ??
+          (verified.rejectedBlockCount > 0
+            ? 'partial_block_rejection'
+            : probeKey === 'probe_1' && verified.groundedBlockCount === 0
+              ? 'course_first_ungrounded'
+              : 'verification_rejected'),
+      };
+    }
+    return { ok: true };
+  }
+
+  const trimmed = stripMarkdownJsonFence(rawContent);
+  if (!trimmed) return { ok: false, failureCode: 'empty_model_content' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, failureCode: 'invalid_model_json' };
+  }
+  const normalized = usedStrictSchema ? adaptStrictProviderTutorDraft(parsed) : parsed;
   const projection = validateTutorDraft(normalized, {
     canonicalSpans: spans,
     groundingMode: probeKey === 'probe_1' ? 'course_grounded' : 'general_no_evidence',
@@ -346,6 +436,7 @@ export async function handleQualifyEndpointAction(
       endpoints: catalog.endpoints,
       backupResilience,
       schemaFingerprintSha256: STRICT_SCHEMA_FINGERPRINT_SHA256,
+      schemaV2FingerprintSha256: STRICT_SCHEMA_V2_FINGERPRINT_SHA256,
     });
   }
 
@@ -361,6 +452,7 @@ export async function handleQualifyEndpointAction(
     byokPrivatePolicy,
     backupExactSlug,
     ttlDays,
+    schemaVersion: rawSchemaVersion,
     stepUpConfirmed,
     reason,
   } = parsed.value;
@@ -384,11 +476,20 @@ export async function handleQualifyEndpointAction(
       backupExactSlug !== null &&
       !isValidExactEndpointSlug(backupExactSlug)) ||
     (ttlDays !== undefined && !isSafeIntRange(ttlDays, 1, 90)) ||
+    (rawSchemaVersion !== undefined && rawSchemaVersion !== 'v1' && rawSchemaVersion !== 'v2') ||
     typeof stepUpConfirmed !== 'boolean' ||
     !isTrimmedString(reason, 1, 500)
   ) {
     return jsonNoStore(400, { error: 'invalid_request' });
   }
+
+  const effectiveSchemaVersion: TutorSchemaVersion = rawSchemaVersion === 'v2' ? 'v2' : 'v1';
+  const effectiveSchemaFingerprint =
+    effectiveSchemaVersion === 'v2'
+      ? STRICT_SCHEMA_V2_FINGERPRINT_SHA256
+      : STRICT_SCHEMA_FINGERPRINT_SHA256;
+  const effectivePromptContractVersion =
+    effectiveSchemaVersion === 'v2' ? PROMPT_CONTRACT_VERSION_V2 : PROMPT_CONTRACT_VERSION_V1;
 
   // P0: Load authoritative provider & modelRevision strictly from `course_ai.endpoint_approvals` via DB RPC.
   const overviewRes = await supabase.rpc('course_ai_admin_overview', { p_environment: 'local' });
@@ -520,6 +621,7 @@ export async function handleQualifyEndpointAction(
       supportsTemperature: effectiveSupportsTemp,
       supportsReasoningEffort: effectiveSupportsReasoning,
       useStrictSchema: def.useStrictSchema,
+      schemaVersion: effectiveSchemaVersion,
     });
     const serializedBody = JSON.stringify(requestBody);
     const payloadSha256 = sha256Hex(serializedBody);
@@ -856,7 +958,12 @@ export async function handleQualifyEndpointAction(
             } else if (finishReason === 'length') {
               failureCode = 'truncated_output';
             } else {
-              const check = validateProbeOutput(probeKey, rawContent, def.useStrictSchema);
+              const check = validateProbeOutput(
+                probeKey,
+                rawContent,
+                def.useStrictSchema,
+                effectiveSchemaVersion,
+              );
               if (!check.ok) failureCode = check.failureCode;
             }
           } catch {
@@ -884,10 +991,14 @@ export async function handleQualifyEndpointAction(
             servedModelRevision: servedModel,
             providerDrift,
             modelRevisionDrift,
-            schemaOverheadTokens: Math.max(
-              0,
-              promptTokens - Math.ceil((def.systemPrompt.length + def.userPrompt.length) / 3),
-            ),
+            schemaOverheadTokens: (() => {
+              const sentPrompts = resolveProbePrompts(probeKey, effectiveSchemaVersion);
+              return Math.max(
+                0,
+                promptTokens -
+                  Math.ceil((sentPrompts.systemPrompt.length + sentPrompts.userPrompt.length) / 3),
+              );
+            })(),
             billedMicroUsd: Number.isFinite(settledMicroUsd) ? settledMicroUsd : 0,
             failureCode,
           };
@@ -897,21 +1008,39 @@ export async function handleQualifyEndpointAction(
 
     outcomes.push(outcome);
 
-    // Step 4: Record server-verified probe result into server-owned `endpoint_qualification_runs` (A02).
-    const stageRes = await serviceRpc.rpc('course_ai_service_record_qualification_probe', {
-      p_run_id: runId,
-      p_endpoint_id: endpointId,
-      p_actor_user_id: actorUserId,
-      p_probe_key: probeKey,
-      p_probe_result: outcome,
-      p_exact_endpoint_slug: exactEndpointSlug,
-      p_region_or_tier: typeof regionOrTier === 'string' ? regionOrTier : null,
-      p_safety_retention: effectiveSafetyRetention,
-      p_schema_fingerprint: STRICT_SCHEMA_FINGERPRINT_SHA256,
-      p_verified_zdr_status: effectiveVerifiedZdr,
-      p_account_guardrail_id: typeof accountGuardrailId === 'string' ? accountGuardrailId : null,
-      p_byok_private_policy: effectiveByok,
-    });
+    // Step 4: Record server-verified probe result into server-owned `endpoint_qualification_runs` (A02 / F08).
+    const stageRes: { readonly data: unknown; readonly error: { readonly message?: string } | null } =
+      effectiveSchemaVersion === 'v2'
+        ? await serviceRpc.rpc('course_ai_service_record_qualification_probe_v2', {
+            p_run_id: runId,
+            p_endpoint_id: endpointId,
+            p_actor_user_id: actorUserId,
+            p_probe_key: probeKey,
+            p_probe_result: outcome,
+            p_exact_endpoint_slug: exactEndpointSlug,
+            p_region_or_tier: typeof regionOrTier === 'string' ? regionOrTier : null,
+            p_safety_retention: effectiveSafetyRetention,
+            p_schema_fingerprint: effectiveSchemaFingerprint,
+            p_verified_zdr_status: effectiveVerifiedZdr,
+            p_account_guardrail_id: typeof accountGuardrailId === 'string' ? accountGuardrailId : null,
+            p_byok_private_policy: effectiveByok,
+            p_schema_version: effectiveSchemaVersion,
+            p_prompt_contract_version: effectivePromptContractVersion,
+          })
+        : await serviceRpc.rpc('course_ai_service_record_qualification_probe', {
+            p_run_id: runId,
+            p_endpoint_id: endpointId,
+            p_actor_user_id: actorUserId,
+            p_probe_key: probeKey,
+            p_probe_result: outcome,
+            p_exact_endpoint_slug: exactEndpointSlug,
+            p_region_or_tier: typeof regionOrTier === 'string' ? regionOrTier : null,
+            p_safety_retention: effectiveSafetyRetention,
+            p_schema_fingerprint: effectiveSchemaFingerprint,
+            p_verified_zdr_status: effectiveVerifiedZdr,
+            p_account_guardrail_id: typeof accountGuardrailId === 'string' ? accountGuardrailId : null,
+            p_byok_private_policy: effectiveByok,
+          });
     if (
       stageRes.error ||
       !stageRes.data ||
@@ -958,7 +1087,11 @@ export async function handleQualifyEndpointAction(
     contextLength: effectiveContextLength,
   });
 
-  const mintRes = await serviceRpc.rpc('course_ai_service_mint_qualification_receipt', {
+  const mintRpcName =
+    effectiveSchemaVersion === 'v2'
+      ? 'course_ai_service_mint_qualification_receipt_v2'
+      : 'course_ai_service_mint_qualification_receipt';
+  const mintRes = await serviceRpc.rpc(mintRpcName, {
     p_run_id: runId,
     p_capability_profile: capabilityProfile,
     p_supported_parameters: cleanSupportedParams,
@@ -975,6 +1108,8 @@ export async function handleQualifyEndpointAction(
     p_probe_matrix_summary: {
       probeCount: 3,
       allPassed: true,
+      schemaVersion: effectiveSchemaVersion,
+      promptContractVersion: effectivePromptContractVersion,
       measuredTokensPerSec: capabilityProfile.measuredTokensPerSec,
       p95LatencyMs: Math.max(...outcomes.map((o) => o.latencyMs)),
       totalBilledMicroUsd: outcomes.reduce((sum, o) => sum + o.billedMicroUsd, 0),
@@ -994,6 +1129,8 @@ export async function handleQualifyEndpointAction(
   return jsonNoStore(200, {
     mode: 'run_matrix',
     qualified: true,
+    schemaVersion: effectiveSchemaVersion,
+    promptContractVersion: effectivePromptContractVersion,
     runId,
     receipt: mintRes.data,
     capabilityProfile,
