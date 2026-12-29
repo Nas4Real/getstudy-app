@@ -683,7 +683,7 @@ export function AiAssistantView() {
   async function runChainedFollowUpPrompt(convId: string, followUpPrompt: string) {
     request.current?.abort();
     const controller = new AbortController();
-    const timeoutSignal = AbortSignal.timeout(ASK_WIRE_LIMITS.clientTimeoutMs);
+    const timeoutSignal = AbortSignal.timeout(ASK_WIRE_LIMITS.premiumClientTimeoutMs);
     request.current = controller;
     setIsThinking(true);
     try {
@@ -1038,7 +1038,7 @@ export function AiAssistantView() {
       })();
 
     const userController = new AbortController();
-    const timeoutSignal = AbortSignal.timeout(ASK_WIRE_LIMITS.clientTimeoutMs);
+    const timeoutSignal = AbortSignal.timeout(ASK_WIRE_LIMITS.premiumClientTimeoutMs);
     request.current = userController;
     activeConvIdRef.current = id;
 

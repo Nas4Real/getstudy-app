@@ -106,13 +106,19 @@ export const MVP_ROUTE_ENVELOPES: Readonly<Record<MvpRouteName, RouteEnvelopeSpe
 };
 
 /**
- * Maximum per-turn reserve ceiling (36,000 micro-USD = $0.036) strictly for the
+ * Maximum per-turn reserve ceiling (60,000 micro-USD = $0.06) strictly for the
  * `standard` route when the published Studio config activates the V8.3 `premium`
  * profile (flagship strict-ZDR reasoning models such as Claude Sonnet 5.6 / GPT-5.4
- * with bounded `effort: 'low'` and 1600-token structured-output headroom).
+ * with bounded `effort: 'low'` and 2800-token structured-output headroom).
  * Non-premium configs remain capped at `MVP_ROUTE_ENVELOPES.standard.maxReservedMicroUsd` ($0.003).
  */
-export const PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD = 36_000n;
+export const PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD = 60_000n;
+
+/**
+ * Maximum wall-clock route deadline (25s, inside ask/route.ts maxDuration=30s) strictly
+ * for the `standard` route when the V8.3 `premium` profile is active.
+ */
+export const PREMIUM_STANDARD_HARD_SECONDS = 25;
 
 const DEFERRED_ROUTES = new Set<string>(['visual', 'deep', 'single_action', 'compound']);
 
@@ -295,7 +301,10 @@ export function evaluateBackupEligibility(
 export function validateRouteEnvelope(
   route: string,
   usage: RouteUsageSnapshot,
-  options?: { readonly maxReservedMicroUsdOverride?: bigint },
+  options?: {
+    readonly maxReservedMicroUsdOverride?: bigint;
+    readonly hardSecondsOverride?: number;
+  },
 ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
   if (DEFERRED_ROUTES.has(route)) {
     return { ok: false, reason: 'route_deferred' };
@@ -317,6 +326,20 @@ export function validateRouteEnvelope(
     }
     effectiveMaxReservedMicroUsd = override;
   }
+  let effectiveHardSeconds = spec.hardSeconds;
+  if (options?.hardSecondsOverride !== undefined) {
+    const overrideSec = options.hardSecondsOverride;
+    if (
+      route !== 'standard' ||
+      typeof overrideSec !== 'number' ||
+      !Number.isSafeInteger(overrideSec) ||
+      overrideSec < spec.hardSeconds ||
+      overrideSec > PREMIUM_STANDARD_HARD_SECONDS
+    ) {
+      throw new GatewayPolicyError('invalid hardSecondsOverride for route');
+    }
+    effectiveHardSeconds = overrideSec;
+  }
   if (
     !usage ||
     typeof usage.elapsedSeconds !== 'number' ||
@@ -330,7 +353,7 @@ export function validateRouteEnvelope(
   ) {
     throw new GatewayPolicyError('invalid route usage snapshot');
   }
-  if (usage.elapsedSeconds > spec.hardSeconds) {
+  if (usage.elapsedSeconds > effectiveHardSeconds) {
     return { ok: false, reason: 'hard_deadline_exceeded' };
   }
   if (usage.plansPerRound.length > spec.maxRounds) {

@@ -1,4 +1,7 @@
-import { PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD } from './gateway-policy.ts';
+import {
+  PREMIUM_STANDARD_HARD_SECONDS,
+  PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD,
+} from './gateway-policy.ts';
 import {
   dispatchTutorViaOpenRouter,
   type DispatchTutorResult,
@@ -239,10 +242,14 @@ export async function executeRoutedTutorTurn(
     estimatePromptTokens(compiledPrompt.totalChars) + effectiveStructuredSchemaTokens,
     tokenCheck.totalInputTokens,
   );
-  const standardMaxReserveOverride =
-    mvpRoute === 'standard' && publishedConfig?.v83Policy?.activeProfile === 'premium'
-      ? PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD
-      : undefined;
+  const isPremiumStandard =
+    mvpRoute === 'standard' && publishedConfig?.v83Policy?.activeProfile === 'premium';
+  const standardMaxReserveOverride = isPremiumStandard
+    ? PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD
+    : undefined;
+  const standardHardSecondsOverride = isPremiumStandard
+    ? PREMIUM_STANDARD_HARD_SECONDS
+    : undefined;
   const primaryBudget = evaluatePrimaryBudgetAndEnvelope({
     mvpRoute,
     primaryEndpoint,
@@ -253,6 +260,7 @@ export async function executeRoutedTutorTurn(
     newSubquestions: input.newSubquestions,
     remainingBudgetMicroUsd: eligibility.remainingBudgetMicroUsd,
     maxReservedMicroUsdOverride: standardMaxReserveOverride,
+    hardSecondsOverride: standardHardSecondsOverride,
   });
   if (!primaryBudget.allowed) {
     return makeFallbackResult(mvpRoute, primaryBudget.reason, canonicalSpans, []);
@@ -301,6 +309,7 @@ export async function executeRoutedTutorTurn(
       maxOutputTokens,
       estInputTokens,
       maxReservedMicroUsdOverride: standardMaxReserveOverride,
+      hardSecondsOverride: standardHardSecondsOverride,
       temperature: input.temperature,
       useStrictSchema: useStrictSchemaPrimary,
       groundingMode,
@@ -385,6 +394,7 @@ export async function executeRoutedTutorTurn(
     timeoutMs: input.timeoutMs,
     aborted: Boolean(input.signal?.aborted),
     maxReservedMicroUsdOverride: standardMaxReserveOverride,
+    hardSecondsOverride: standardHardSecondsOverride,
   });
   if (!backupDecision.allowed) {
     return makeFallbackResult(mvpRoute, backupDecision.reason, canonicalSpans, attempts);
@@ -432,6 +442,7 @@ export async function executeRoutedTutorTurn(
       maxOutputTokens,
       estInputTokens: backupEstInputTokens,
       maxReservedMicroUsdOverride: standardMaxReserveOverride,
+      hardSecondsOverride: standardHardSecondsOverride,
       temperature: input.temperature,
       useStrictSchema: useStrictSchemaBackup,
       groundingMode,

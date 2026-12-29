@@ -74,6 +74,7 @@ export interface PrimaryBudgetCheckInput {
   readonly newSubquestions?: number;
   readonly remainingBudgetMicroUsd: bigint;
   readonly maxReservedMicroUsdOverride?: bigint;
+  readonly hardSecondsOverride?: number;
 }
 
 export type PrimaryBudgetCheckDecision =
@@ -101,6 +102,7 @@ export interface BackupFailoverDecisionInput {
   readonly timeoutMs?: number;
   readonly aborted: boolean;
   readonly maxReservedMicroUsdOverride?: bigint;
+  readonly hardSecondsOverride?: number;
 }
 
 export type BackupFailoverDecision =
@@ -334,8 +336,15 @@ export function evaluatePrimaryBudgetAndEnvelope(
         remoteAttempts: 1,
         reservedMicroUsd: primaryReserveMicroUsd,
       },
-      input.maxReservedMicroUsdOverride !== undefined
-        ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+      input.maxReservedMicroUsdOverride !== undefined || input.hardSecondsOverride !== undefined
+        ? {
+            ...(input.maxReservedMicroUsdOverride !== undefined
+              ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+              : {}),
+            ...(input.hardSecondsOverride !== undefined
+              ? { hardSecondsOverride: input.hardSecondsOverride }
+              : {}),
+          }
         : undefined,
     );
   } catch {
@@ -416,8 +425,15 @@ export function evaluateBackupFailoverDecision(
         remoteAttempts: 2,
         reservedMicroUsd: backupReserveMicroUsd,
       },
-      input.maxReservedMicroUsdOverride !== undefined
-        ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+      input.maxReservedMicroUsdOverride !== undefined || input.hardSecondsOverride !== undefined
+        ? {
+            ...(input.maxReservedMicroUsdOverride !== undefined
+              ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+              : {}),
+            ...(input.hardSecondsOverride !== undefined
+              ? { hardSecondsOverride: input.hardSecondsOverride }
+              : {}),
+          }
         : undefined,
     );
   } catch {
@@ -430,7 +446,8 @@ export function evaluateBackupFailoverDecision(
     return { allowed: false, reason: backupEnvCheck.reason };
   }
 
-  const routeHardMs = MVP_ROUTE_ENVELOPES[input.mvpRoute].hardSeconds * 1000;
+  const effectiveHardSeconds = input.hardSecondsOverride ?? MVP_ROUTE_ENVELOPES[input.mvpRoute].hardSeconds;
+  const routeHardMs = effectiveHardSeconds * 1000;
   const remainingBackupBudgetMs = Math.floor(routeHardMs - backupElapsedSec * 1000);
   if (remainingBackupBudgetMs < 1_500) {
     return { allowed: false, reason: 'backup_route_deadline_exceeded' };

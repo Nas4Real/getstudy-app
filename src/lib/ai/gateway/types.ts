@@ -203,6 +203,7 @@ export interface DispatchTutorInput {
   readonly useStrictSchema?: boolean;
   readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
   readonly maxReservedMicroUsdOverride?: bigint;
+  readonly hardSecondsOverride?: number;
   readonly timeoutMs?: number;
   readonly elapsedSeconds?: number;
   readonly maxResponseBytes?: number;
@@ -277,9 +278,10 @@ export const MAX_STANDARD_OUTPUT_TOKENS = 1200;
 /**
  * Output token ceiling for live-qualified flagship reasoning endpoints under the V8.3
  * `premium` profile, preserving headroom for bounded `'low'` reasoning tokens alongside
- * structured JSON output while keeping all non-reasoning endpoints capped at 1200.
+ * rich structured JSON answers (including `exam_rigor`) while keeping all non-reasoning
+ * endpoints capped at 1200.
  */
-export const PREMIUM_REASONING_MAX_OUTPUT_TOKENS = 1800;
+export const PREMIUM_REASONING_MAX_OUTPUT_TOKENS = 3200;
 export const DEFAULT_MAX_RESPONSE_BYTES = 65536;
 export const DEFAULT_TIMEOUT_MS = 10000;
 export const PG_INT32_MAX = 2_147_483_647;

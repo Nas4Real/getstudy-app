@@ -4,6 +4,7 @@ import http from 'node:http';
 import { test } from 'node:test';
 import {
   GatewayPolicyError,
+  PREMIUM_STANDARD_HARD_SECONDS,
   PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD,
   validateRouteEnvelope,
 } from '../src/lib/ai/gateway-policy.ts';
@@ -242,13 +243,13 @@ test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + j
   const claudeReq = buildOpenRouterTutorRequest({
     endpoint: FLAGSHIP_PRIMARY,
     compiledPrompt,
-    maxOutputTokens: 1600,
+    maxOutputTokens: 2800,
     temperature: 0.1,
     useStrictSchema: true,
     now: NOW,
   });
   assert.equal('temperature' in claudeReq.body, false);
-  assert.equal(claudeReq.body.max_tokens, 1600);
+  assert.equal(claudeReq.body.max_tokens, 2800);
   assert.deepEqual(claudeReq.body.reasoning, { effort: 'low' });
   assert.equal(claudeReq.body.response_format.type, 'json_schema');
   assert.equal(claudeReq.body.response_format.json_schema.strict, true);
@@ -264,13 +265,13 @@ test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + j
   const gptReq = buildOpenRouterTutorRequest({
     endpoint: FLAGSHIP_BACKUP,
     compiledPrompt,
-    maxOutputTokens: 1600,
+    maxOutputTokens: 2800,
     temperature: 0.1,
     useStrictSchema: true,
     now: NOW,
   });
   assert.equal('temperature' in gptReq.body, false);
-  assert.equal(gptReq.body.max_tokens, 1600);
+  assert.equal(gptReq.body.max_tokens, 2800);
   assert.deepEqual(gptReq.body.reasoning, { effort: 'low' });
   assert.equal(gptReq.body.response_format.type, 'json_schema');
   assert.equal(gptReq.body.provider.only[0], 'OpenAI');
@@ -291,7 +292,7 @@ test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + j
       buildOpenRouterTutorRequest({
         endpoint: STANDARD_GPT4O_MINI,
         compiledPrompt,
-        maxOutputTokens: 1600,
+        maxOutputTokens: 2800,
         temperature: 0.1,
         useStrictSchema: true,
         now: NOW,
@@ -300,7 +301,7 @@ test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + j
   );
 });
 
-test('validateRouteEnvelope enforces 3000n by default and strictly bounds premium standard override to 36,000n', () => {
+test('validateRouteEnvelope enforces 3000n/15s by default and strictly bounds premium standard overrides to 60,000n/25s', () => {
   const baseUsage = {
     elapsedSeconds: 1,
     plansPerRound: [1],
@@ -313,34 +314,73 @@ test('validateRouteEnvelope enforces 3000n by default and strictly bounds premiu
     ok: false,
     reason: 'route_cost_cap_exceeded',
   });
+  assert.deepEqual(validateRouteEnvelope('standard', { ...baseUsage, elapsedSeconds: 16 }), {
+    ok: false,
+    reason: 'hard_deadline_exceeded',
+  });
 
   assert.deepEqual(
     validateRouteEnvelope(
       'standard',
-      { ...baseUsage, reservedMicroUsd: 24_000n },
-      { maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD },
+      { ...baseUsage, reservedMicroUsd: 49_500n, elapsedSeconds: 20 },
+      {
+        maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD,
+        hardSecondsOverride: PREMIUM_STANDARD_HARD_SECONDS,
+      },
     ),
     { ok: true },
   );
   assert.deepEqual(
     validateRouteEnvelope(
       'standard',
-      { ...baseUsage, reservedMicroUsd: 36_000n },
-      { maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD },
+      { ...baseUsage, reservedMicroUsd: 60_000n, elapsedSeconds: 25 },
+      {
+        maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD,
+        hardSecondsOverride: PREMIUM_STANDARD_HARD_SECONDS,
+      },
     ),
     { ok: true },
   );
   assert.deepEqual(
     validateRouteEnvelope(
       'standard',
-      { ...baseUsage, reservedMicroUsd: 36_001n },
+      { ...baseUsage, reservedMicroUsd: 60_001n },
       { maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD },
     ),
     { ok: false, reason: 'route_cost_cap_exceeded' },
   );
+  assert.deepEqual(
+    validateRouteEnvelope(
+      'standard',
+      { ...baseUsage, elapsedSeconds: 26 },
+      { hardSecondsOverride: PREMIUM_STANDARD_HARD_SECONDS },
+    ),
+    { ok: false, reason: 'hard_deadline_exceeded' },
+  );
 
   assert.throws(
-    () => validateRouteEnvelope('standard', baseUsage, { maxReservedMicroUsdOverride: 36_001n }),
+    () => validateRouteEnvelope('standard', baseUsage, { maxReservedMicroUsdOverride: 60_001n }),
+    GatewayPolicyError,
+  );
+  assert.throws(
+    () => validateRouteEnvelope('standard', baseUsage, { hardSecondsOverride: 26 }),
+    GatewayPolicyError,
+  );
+  assert.throws(
+    () => validateRouteEnvelope('standard', baseUsage, { hardSecondsOverride: 14 }),
+    GatewayPolicyError,
+  );
+  assert.throws(
+    () => validateRouteEnvelope('standard', baseUsage, { hardSecondsOverride: 20.5 }),
+    GatewayPolicyError,
+  );
+  assert.throws(
+    () =>
+      validateRouteEnvelope(
+        'discovery',
+        { ...baseUsage, reservedMicroUsd: 2000n },
+        { hardSecondsOverride: PREMIUM_STANDARD_HARD_SECONDS },
+      ),
     GatewayPolicyError,
   );
   assert.throws(
@@ -396,7 +436,7 @@ test('executeRoutedTutorTurn gates flagship reserve ceiling strictly on v83Polic
   assert.equal(calls, 0, 'non-premium config must never dispatch flagship endpoint');
 });
 
-test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under premium profile and enforces 36k hard cap', async () => {
+test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under premium profile and enforces 60k hard cap', async () => {
   const span = makeSpan();
   const seenBodies = [];
   let failPrimary = false;
@@ -459,7 +499,7 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
           baseIdempotencyKey: 'ask:premium-primary-ok',
         },
         canonicalSpans: [span],
-        maxOutputTokens: 1600,
+        maxOutputTokens: 2800,
         now: () => NOW,
       });
       assert.equal(primaryOk.mode, 'generated');
@@ -467,11 +507,11 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
       assert.equal(seenBodies.length, 1);
       assert.equal(seenBodies[0].model, FLAGSHIP_PRIMARY.modelRevision);
       assert.equal('temperature' in seenBodies[0], false);
-      assert.equal(seenBodies[0].max_tokens, 1600);
+      assert.equal(seenBodies[0].max_tokens, 2800);
       assert.deepEqual(seenBodies[0].reasoning, { effort: 'low' });
       assert.equal(seenBodies[0].response_format.type, 'json_schema');
 
-      // 2. Primary 503 fails over cleanly to GPT-5.4 flagship backup at 1600 tokens + low reasoning
+      // 2. Primary 503 fails over cleanly to GPT-5.4 flagship backup at 2800 tokens + low reasoning
       //    and drops Anthropic's +2000 strict-schema input reserve buffer on OpenAI backup.
       failPrimary = true;
       const failoverLedger = makeMemoryLedger();
@@ -490,7 +530,7 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
           baseIdempotencyKey: 'ask:premium-backup-ok',
         },
         canonicalSpans: [span],
-        maxOutputTokens: 1600,
+        maxOutputTokens: 2800,
         now: () => NOW,
       });
       assert.equal(backupOk.mode, 'generated');
@@ -503,7 +543,7 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
       assert.equal(seenBodies.length, 3);
       assert.equal(seenBodies[2].model, FLAGSHIP_BACKUP.modelRevision);
       assert.equal('temperature' in seenBodies[2], false);
-      assert.equal(seenBodies[2].max_tokens, 1600);
+      assert.equal(seenBodies[2].max_tokens, 2800);
       assert.deepEqual(seenBodies[2].reasoning, { effort: 'low' });
       assert.equal(seenBodies[2].provider.only[0], 'OpenAI');
 
@@ -682,6 +722,193 @@ test('non-backup-eligible primary failure preserves true reason even when backup
       });
       assert.equal(res.mode, 'fallback_excerpts_only');
       assert.equal(res.reason, 'primary_rate_limited');
+    },
+  );
+});
+
+test('runLiveRoutedTutorForAsk enforces 25s/2800t headroom + Fence 2 under premium and keeps 15s/1150t under affordable', async () => {
+  const quote = 'Un pointeur est une variable qui stocke une adresse memoire.';
+  const citation = {
+    documentId: '11111111-1111-4111-8111-111111111111',
+    title: 'Chapitre 5 Les pointeurs',
+    page: 1,
+    passageNumber: 1,
+    excerpt: quote,
+    mimeType: 'application/pdf',
+    extractionMethod: 'embedded_text',
+    sourceVersion: '22222222-2222-4222-8222-222222222222',
+    sourceSha256: 'a'.repeat(64),
+  };
+  const expectedSpanId = '11111111-1111-4111-8111-111111111111:p1:n1';
+  const validDraft = JSON.stringify({
+    outcome: 'answer',
+    reason: null,
+    blocks: [
+      {
+        id: null,
+        type: 'text_block',
+        provenance: 'source',
+        derivedFrom: null,
+        text: 'Un pointeur stocke une adresse memoire.',
+        latex: null,
+        units: null,
+        steps: null,
+        variant: null,
+        title: null,
+        caption: null,
+        headers: null,
+        rows: null,
+        citations: [{ spanId: expectedSpanId, quote }],
+      },
+    ],
+  });
+
+  const seenBodies = [];
+  await withMockOpenRouter(
+    (_req, body, res) => {
+      seenBodies.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id: `gen-live-${seenBodies.length}`,
+          model: body.model,
+          choices: [{ finish_reason: 'stop', message: { content: validDraft } }],
+          usage: { prompt_tokens: 450, completion_tokens: 90 },
+        }),
+      );
+    },
+    async (origin) => {
+      const makeRpc = (configJson, primaryEndpoint, backupEndpoint) => ({
+        async rpc(fn) {
+          if (fn === 'get_active_routing_state') {
+            return {
+              data: {
+                environment: 'local',
+                generation: 3,
+                activeRevisionId: '33333333-3333-4333-8333-333333333333',
+                configSha256: 'c'.repeat(64),
+                configJson,
+                reviewCurrent: true,
+                configValid: true,
+                releasePosture: 'GO',
+                canaryEligible: true,
+                emergencyControls: {
+                  globalAiDisabled: false,
+                  externalInferenceDisabled: false,
+                  ingestionDisabled: false,
+                },
+                primaryEndpoint,
+                backupEndpoint,
+                budget: {
+                  periodKey: PERIOD,
+                  policyConfigured: true,
+                  accountPaused: false,
+                  remainingBudgetMicroUsd: '500000',
+                },
+              },
+              error: null,
+            };
+          }
+          if (fn === 'reserve_attempt') {
+            return { data: { attemptId: 'att-live-1', reservedMicroUsd: '25000' }, error: null };
+          }
+          if (fn === 'claim_dispatch') {
+            return { data: { attemptId: 'att-live-1', state: 'sending' }, error: null };
+          }
+          if (fn === 'settle_attempt') {
+            return { data: { attemptId: 'att-live-1', state: 'settled', settledMicroUsd: '14000' }, error: null };
+          }
+          throw new Error(`unexpected rpc: ${fn}`);
+        },
+      });
+
+      // 1. Premium profile accepts elapsedSecondsBeforeGeneration=16 (inside 25s premium ceiling),
+      //    requests max_tokens=2800 + low reasoning, and passes both Fence 1 and Fence 2.
+      const phases = [];
+      const premiumRes = await runLiveRoutedTutorForAsk({
+        question: 'Explique la premiere page.',
+        userId: '2ee0c0ca-53fc-4523-b4ca-d2ff113d37c3',
+        citations: [citation],
+        preferences: { language: 'fr', style: 'step_by_step', depth: 'standard', courseFirst: true },
+        elapsedSecondsBeforeGeneration: 16,
+        reserveSettlementBudgetMs: 2500,
+        authorizeInputManifest: async (phase) => {
+          phases.push(phase);
+          return { authorized: true };
+        },
+        runtimeConfig: {
+          supabaseUrl: 'https://example.supabase.co',
+          serviceRoleKey: 'sr-key',
+          openRouterApiKey: 'sk-or-test-key',
+          openRouterOrigin: origin,
+          allowLoopbackMock: true,
+          environment: 'local',
+          releasePosture: 'GO',
+        },
+        serviceRpcClient: makeRpc(makeConfig({ activeProfile: 'premium' }), FLAGSHIP_PRIMARY, FLAGSHIP_BACKUP),
+        now: () => NOW,
+      });
+      assert.equal(premiumRes.mode, 'generated');
+      assert.deepEqual(phases, ['pre_disclosure', 'pre_release']);
+      assert.equal(seenBodies.length, 1);
+      assert.equal(seenBodies[0].max_tokens, 2800);
+      assert.deepEqual(seenBodies[0].reasoning, { effort: 'low' });
+
+      // 2. Non-premium profile still rejects elapsedSecondsBeforeGeneration=16 (15s cap) with 0 provider calls
+      const affordableConfig = {
+        ...makeConfig({ activeProfile: 'affordable' }),
+        routing: {
+          routineTutorEndpointId: STANDARD_GPT4O_MINI.endpointId,
+          routineTutorBackupEndpointId: null,
+        },
+      };
+      const affordableExpired = await runLiveRoutedTutorForAsk({
+        question: 'Explique la premiere page.',
+        userId: '2ee0c0ca-53fc-4523-b4ca-d2ff113d37c3',
+        citations: [citation],
+        preferences: { language: 'fr', style: 'step_by_step', depth: 'standard', courseFirst: true },
+        elapsedSecondsBeforeGeneration: 16,
+        reserveSettlementBudgetMs: 2500,
+        runtimeConfig: {
+          supabaseUrl: 'https://example.supabase.co',
+          serviceRoleKey: 'sr-key',
+          openRouterApiKey: 'sk-or-test-key',
+          openRouterOrigin: origin,
+          allowLoopbackMock: true,
+          environment: 'local',
+          releasePosture: 'GO',
+        },
+        serviceRpcClient: makeRpc(affordableConfig, STANDARD_GPT4O_MINI, null),
+        now: () => NOW,
+      });
+      assert.equal(affordableExpired.mode, 'fallback_excerpts_only');
+      assert.equal(affordableExpired.reason, 'temporarily_unavailable');
+      assert.equal(seenBodies.length, 1);
+
+      // 3. Non-premium profile within 15s stays capped at max_tokens=1150 with no reasoning field
+      const affordableOk = await runLiveRoutedTutorForAsk({
+        question: 'Explique la premiere page.',
+        userId: '2ee0c0ca-53fc-4523-b4ca-d2ff113d37c3',
+        citations: [citation],
+        preferences: { language: 'fr', style: 'step_by_step', depth: 'standard', courseFirst: true },
+        elapsedSecondsBeforeGeneration: 1,
+        reserveSettlementBudgetMs: 2500,
+        runtimeConfig: {
+          supabaseUrl: 'https://example.supabase.co',
+          serviceRoleKey: 'sr-key',
+          openRouterApiKey: 'sk-or-test-key',
+          openRouterOrigin: origin,
+          allowLoopbackMock: true,
+          environment: 'local',
+          releasePosture: 'GO',
+        },
+        serviceRpcClient: makeRpc(affordableConfig, STANDARD_GPT4O_MINI, null),
+        now: () => NOW,
+      });
+      assert.equal(affordableOk.mode, 'generated');
+      assert.equal(seenBodies.length, 2);
+      assert.equal(seenBodies[1].max_tokens, 1150);
+      assert.equal('reasoning' in seenBodies[1], false);
     },
   );
 });
