@@ -38,17 +38,26 @@ export interface StudentChatRouteDecision {
 }
 
 const ARABIC_CHAR_RE = /[\u0600-\u06FF]/g;
-const EXPLICIT_EN_RE = /\b(?:in\s+english|en\s+anglais|english\s+please|answer\s+in\s+en|reponds?\s+en\s+en)\b|بالانجليز|بالإنجليزية/i;
-const EXPLICIT_FR_RE = /\b(?:in\s+french|en\s+fran[cç]ais|french\s+please|reponds?\s+en\s+fr|bel\s+fran[cç]ais)\b|بالفرنسي/i;
-const EXPLICIT_AR_RE = /\b(?:in\s+arabic|en\s+arabe|arabic\s+please|bel\s+arbi|bil\s+arbi|b\s+el\s+arbi)\b|بالعربي/i;
+const EXPLICIT_EN_RE =
+  /\b(?:in\s+english|en\s+anglais|english\s+please|answer\s+in\s+en|reponds?\s+en\s+en)\b|بالانجليز|بالإنجليزية/i;
+const EXPLICIT_FR_RE =
+  /\b(?:in\s+french|en\s+fran[cç]ais|french\s+please|reponds?\s+en\s+fr|bel\s+fran[cç]ais)\b|بالفرنسي/i;
+const EXPLICIT_AR_RE =
+  /\b(?:in\s+arabic|en\s+arabe|arabic\s+please|bel\s+arbi|bil\s+arbi|b\s+el\s+arbi|b\s+darja|bel\s+darja|en\s+darija)\b|بالعربي|بالدارجة/i;
 
 const FRENCH_DIACRITIC_RE = /[àâäéèêëîïôöùûüçœæ«»]/i;
+// Unambiguous French words (explicitly excluding English-French cognates like `page`, `notes`, `code`, `signal`, `table`).
 const FRENCH_WORD_RE =
-  /\b(?:bonjour|bonsoir|salut|coucou|merci|explique|expliquer|montre|calcule|calculer|comment|pourquoi|quels?|quelles?|qu['’]est|est-ce|dans|avec|pour|mes|mon|ma|taches?|devoirs?|seances?|examens?|cours|exercice|chapitre|matiere|demain|aujourd['’]hui|semaine|stp|svp|peux-tu|pouvez-vous|fais|ajoute|planifie|cree|verifie|decoupe|planning)\b/gi;
+  /\b(?:bonjour|bonsoir|salut|coucou|merci|explique|expliquer|explique-moi|montre|montre-moi|calcule|calculer|comment|pourquoi|quels?|quelles?|qu['’]est|est-ce|c['’]est|j['’]ai|n['’]ai|pas|compris|comprends|premiere|1ere|1er|2eme|3eme|toujours|autrement|bri[eè]vement|sans|exemple|exemples|donne-moi|juste|formule|indice|solution|corrige|correction|complete|resume|prepare-moi|tableau|comparatif|pointeur|pointeurs|derivee|dans|avec|pour|mes|mon|ma|taches?|devoirs?|seances?|examens?|cours|exercice|chapitre|matiere|demain|aujourd['’]hui|semaine|stp|svp|peux-tu|pouvez-vous|fais|fais-moi|ajoute|planifie|cree|verifie|decoupe|planning|quoi|un|une|les|des|du|au|aux|sur|cette|ce|cet)\b/gi;
 const ENGLISH_WORD_RE =
-  /\b(?:hello|hey|hi|thanks|thank|please|explain|show|solve|calculate|derive|prove|check|what|why|how|where|when|which|my|tasks?|todos?|assignments?|deadlines?|schedule|calendar|classes?|exams?|midterm|tomorrow|today|week|help|can\s+you|could\s+you|add|create|make|schedule|flashcards?|hints?|steps?|intuitively|subject|chapter|quiz)\b/gi;
+  /\b(?:hello|hey|hi|thanks|thank|please|explain|show|solve|calculate|derive|prove|check|what|why|how|where|when|which|the|this|that|my|your|tasks?|todos?|assignments?|deadlines?|schedule|calendar|classes?|exams?|midterm|tomorrow|today|week|help|can\s+you|could\s+you|add|create|make|flashcards?|hints?|steps?|intuitively|subject|chapter|quiz|without|briefly|formula|summary|understand|didn['’]t)\b/gi;
 const DARIJA_ARABIC_CUES_RE =
-  /\b(?:aslema|marhba|ahla|salam|chnowa|chneya|chnouwa|kifech|fasarli|fasserli|fassarli|jawebni|a3tini|3andi|ghodwa|3lech|alech|houni|derja|darija|nesta3mlou|kif\s*ma|famma|behi|yesser)\b/i;
+  /\b(?:aslema|marhba|ahla|salam|chnowa|chneya|chnouwa|kifech|fasarli|fasserli|fassarli|tfasserli|jawebni|a3tini|3andi|ghodwa|3lech|alech|houni|derja|darija|nesta3mlou|kif\s*ma|famma|behi|yesser|mazelt|mafhemtch|ma\s*fhemtch|najem|na3mel|naaml|tari9a|o5ra|okhra|ta3rafni|chkoun|ena|3liya|barcha|chwaya)\b/i;
+
+export interface PromptLanguageDetection {
+  readonly language: ResolvedTutorLanguage;
+  readonly confidence: 'explicit' | 'confident' | 'fallback';
+}
 
 function foldLatin(text: string): string {
   return text
@@ -61,6 +70,60 @@ function foldLatin(text: string): string {
 }
 
 /**
+ * Strips fenced/inline code blocks and quoted excerpts before language scoring so
+ * pasted English C/Python code (`int *p = NULL; printf("hello world")`) never hijacks
+ * a French or Arabic conversational question.
+ */
+function stripCodeAndQuotedPassages(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ')
+    .replace(/[«"][^»"\n]{40,}[»"]/g, ' ')
+    .trim();
+}
+
+export function detectPromptLanguageDetailed(
+  question: string,
+  fallback: ResolvedTutorLanguage = 'en',
+): PromptLanguageDetection {
+  const trimmed = question.trim();
+  if (!trimmed) return { language: fallback, confidence: 'fallback' };
+
+  const proseOnly = stripCodeAndQuotedPassages(trimmed) || trimmed;
+  const folded = foldLatin(proseOnly);
+
+  if (EXPLICIT_EN_RE.test(folded) || EXPLICIT_EN_RE.test(proseOnly)) {
+    return { language: 'en', confidence: 'explicit' };
+  }
+  if (EXPLICIT_FR_RE.test(folded) || EXPLICIT_FR_RE.test(proseOnly)) {
+    return { language: 'fr', confidence: 'explicit' };
+  }
+  if (EXPLICIT_AR_RE.test(folded) || EXPLICIT_AR_RE.test(proseOnly)) {
+    return { language: 'ar', confidence: 'explicit' };
+  }
+
+  const arabicMatches = proseOnly.match(ARABIC_CHAR_RE);
+  if (arabicMatches && arabicMatches.length >= 2) {
+    return { language: 'ar', confidence: 'confident' };
+  }
+  if (DARIJA_ARABIC_CUES_RE.test(folded)) {
+    return { language: 'ar', confidence: 'confident' };
+  }
+
+  const frHits = (folded.match(FRENCH_WORD_RE)?.length ?? 0) + (FRENCH_DIACRITIC_RE.test(proseOnly) ? 2 : 0);
+  const enHits = folded.match(ENGLISH_WORD_RE)?.length ?? 0;
+
+  if (frHits > enHits) return { language: 'fr', confidence: 'confident' };
+  if (enHits > frHits) return { language: 'en', confidence: 'confident' };
+  if (frHits > 0 && enHits === frHits) {
+    return FRENCH_DIACRITIC_RE.test(proseOnly)
+      ? { language: 'fr', confidence: 'confident' }
+      : { language: fallback, confidence: 'fallback' };
+  }
+  return { language: fallback, confidence: 'fallback' };
+}
+
+/**
  * Deterministically resolves the response language ('fr' | 'en' | 'ar') directly
  * from the student's prompt, honoring explicit language requests first.
  */
@@ -68,31 +131,146 @@ export function detectPromptLanguage(
   question: string,
   fallback: ResolvedTutorLanguage = 'en',
 ): ResolvedTutorLanguage {
+  return detectPromptLanguageDetailed(question, fallback).language;
+}
+
+export interface ResolveConversationLanguageInput {
+  readonly question: string;
+  readonly savedUiLanguage?: 'auto' | ResolvedTutorLanguage;
+  readonly recentHistory?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
+  readonly evidenceTextSample?: string;
+  readonly defaultLanguage?: ResolvedTutorLanguage;
+}
+
+/**
+ * 6-Step Language Resolution Priority Chain (v4.2 PR 1):
+ * 1. Explicit language instruction in current message
+ * 2. Confident detection of student's conversational text (code & quoted passages stripped; Darija supported)
+ * 3. Saved UI language preference (honored even when learning memory is disabled)
+ * 4. Recent authorized conversation language
+ * 5. Attached document language (bounded 2 KB sample)
+ * 6. Application default
+ */
+export function resolveConversationLanguage(
+  input: ResolveConversationLanguageInput,
+): ResolvedTutorLanguage {
+  const defaultLang = input.defaultLanguage ?? 'fr';
+
+  // Steps 1 & 2: Explicit instruction or confident conversational detection
+  const promptDetect = detectPromptLanguageDetailed(input.question, defaultLang);
+  if (promptDetect.confidence === 'explicit' || promptDetect.confidence === 'confident') {
+    return promptDetect.language;
+  }
+
+  // Step 3: Saved UI language preference
+  if (
+    input.savedUiLanguage === 'fr' ||
+    input.savedUiLanguage === 'en' ||
+    input.savedUiLanguage === 'ar'
+  ) {
+    return input.savedUiLanguage;
+  }
+
+  // Step 4: Recent authorized conversation language (newest first)
+  if (Array.isArray(input.recentHistory) && input.recentHistory.length > 0) {
+    for (let i = input.recentHistory.length - 1; i >= 0; i -= 1) {
+      const turn = input.recentHistory[i];
+      if (!turn || typeof turn.content !== 'string' || !turn.content.trim()) continue;
+      const histDetect = detectPromptLanguageDetailed(turn.content, defaultLang);
+      if (histDetect.confidence === 'explicit' || histDetect.confidence === 'confident') {
+        return histDetect.language;
+      }
+    }
+  }
+
+  // Step 5: Attached document language (bounded 2 KB sample)
+  if (typeof input.evidenceTextSample === 'string' && input.evidenceTextSample.trim().length > 0) {
+    const sample = input.evidenceTextSample.slice(0, 2000);
+    const docDetect = detectPromptLanguageDetailed(sample, defaultLang);
+    if (docDetect.confidence === 'explicit' || docDetect.confidence === 'confident') {
+      return docDetect.language;
+    }
+  }
+
+  // Step 6: Application default
+  return defaultLang;
+}
+
+export type TurnCompositionCue =
+  | 'reexplain_different_strategy'
+  | 'formula_only'
+  | 'hint_only'
+  | 'full_solution'
+  | 'comparison_table';
+
+export interface TurnCompositionSignals {
+  readonly intentCue?: TurnCompositionCue;
+  readonly depthOverride?: 'concise' | 'detailed';
+  readonly examplesOverride?: 'minimal' | 'always';
+}
+
+const CUE_REEXPLAIN_LATIN_RE =
+  /\b(?:toujours\s+pas\s+compris|pas\s+encore\s+compris|explique(?:-moi)?\s+(?:encore|autrement|differemment)|autre\s+(?:maniere|facon|analogie|exemple)|still\s+don['’]t\s+understand|explain\s+(?:again|differently)|another\s+(?:way|analogy)|mazelt\s+mafhemtch|ma\s*fhemtch|b\s*tari9a\s+o5ra|tari9a\s+okhra)\b/i;
+const CUE_REEXPLAIN_AR_RE = /(?:لم\s+أفهم|مازلت\s+مافهمتش|بطريقة\s+أخرى|اشرح\s+مرة\s+أخرى)/u;
+const CUE_FORMULA_ONLY_RE =
+  /\b(?:juste\s+la\s+formule|seulement\s+la\s+formule|just\s+the\s+formula|only\s+the\s+formula|formula\s+only)\b|القانون\s+فقط|الصيغة\s+فقط/iu;
+const CUE_HINT_ONLY_RE =
+  /\b(?:donne(?:-moi)?\s+un\s+indice|juste\s+un\s+indice|pas\s+la\s+solution|sans\s+la\s+solution|give\s+me\s+a\s+hint|just\s+a\s+hint|no\s+spoilers?|don['’]t\s+give\s+(?:me\s+)?the\s+(?:full\s+)?(?:answer|solution))\b|تلميح\s+فقط|اعطني\s+تلميح/iu;
+const CUE_FULL_SOLUTION_RE =
+  /\b(?:correction\s+complete|solution\s+complete|full\s+(?:worked\s+)?solution|complete\s+solution)\b|الحل\s+الكامل/iu;
+const CUE_COMPARISON_TABLE_RE =
+  /\b(?:tableau\s+comparatif|fais(?:-moi)?\s+un\s+tableau|comparison\s+table|compare\s+.+\s+in\s+a\s+table)\b|جدول\s+مقارنة/iu;
+
+const OVERRIDE_CONCISE_RE =
+  /\b(?:brievement|en\s+bref|court|courte|en\s+\d+\s+lignes?|concis|concise|briefly|short\s+answer|tl;?dr)\b|باختصار/iu;
+const OVERRIDE_DETAILED_RE =
+  /\b(?:en\s+detail|detaille|detaillee|en\s+profondeur|in\s+detail|detailed\s+explanation|deep\s+dive)\b|بالتفصيل/iu;
+const OVERRIDE_NO_EXAMPLES_RE =
+  /\b(?:sans\s+exemples?|without\s+examples?|no\s+examples?)\b|بدون\s+أمثلة/iu;
+const OVERRIDE_MORE_EXAMPLES_RE =
+  /\b(?:avec\s+(?:des\s+|plus\s+d['’])?exemples?|avec\s+une\s+analogie|with\s+(?:more\s+)?examples?|with\s+an\s+analogy)\b|مع\s+أمثلة/iu;
+
+/**
+ * Pure zero-LLM Level-1 message cue & non-sticky turn-override detector.
+ * Never mutates persistent student preferences.
+ */
+export function detectTurnCompositionCues(question: string): TurnCompositionSignals {
   const trimmed = question.trim();
-  if (!trimmed) return fallback;
-
+  if (!trimmed) return {};
   const folded = foldLatin(trimmed);
-  if (EXPLICIT_EN_RE.test(folded) || EXPLICIT_EN_RE.test(trimmed)) return 'en';
-  if (EXPLICIT_FR_RE.test(folded) || EXPLICIT_FR_RE.test(trimmed)) return 'fr';
-  if (EXPLICIT_AR_RE.test(folded) || EXPLICIT_AR_RE.test(trimmed)) return 'ar';
 
-  const arabicMatches = trimmed.match(ARABIC_CHAR_RE);
-  if (arabicMatches && arabicMatches.length >= 2) {
-    return 'ar';
-  }
-  if (DARIJA_ARABIC_CUES_RE.test(folded)) {
-    return 'ar';
+  let intentCue: TurnCompositionCue | undefined;
+  if (CUE_REEXPLAIN_LATIN_RE.test(folded) || CUE_REEXPLAIN_AR_RE.test(trimmed)) {
+    intentCue = 'reexplain_different_strategy';
+  } else if (CUE_FORMULA_ONLY_RE.test(folded) || CUE_FORMULA_ONLY_RE.test(trimmed)) {
+    intentCue = 'formula_only';
+  } else if (CUE_HINT_ONLY_RE.test(folded) || CUE_HINT_ONLY_RE.test(trimmed)) {
+    intentCue = 'hint_only';
+  } else if (CUE_FULL_SOLUTION_RE.test(folded) || CUE_FULL_SOLUTION_RE.test(trimmed)) {
+    intentCue = 'full_solution';
+  } else if (CUE_COMPARISON_TABLE_RE.test(folded) || CUE_COMPARISON_TABLE_RE.test(trimmed)) {
+    intentCue = 'comparison_table';
   }
 
-  const frHits = (folded.match(FRENCH_WORD_RE)?.length ?? 0) + (FRENCH_DIACRITIC_RE.test(trimmed) ? 2 : 0);
-  const enHits = folded.match(ENGLISH_WORD_RE)?.length ?? 0;
+  const depthOverride =
+    OVERRIDE_CONCISE_RE.test(folded) || OVERRIDE_CONCISE_RE.test(trimmed)
+      ? 'concise'
+      : OVERRIDE_DETAILED_RE.test(folded) || OVERRIDE_DETAILED_RE.test(trimmed)
+        ? 'detailed'
+        : undefined;
 
-  if (frHits > enHits) return 'fr';
-  if (enHits > frHits) return 'en';
-  if (frHits > 0 && enHits === frHits) {
-    return FRENCH_DIACRITIC_RE.test(trimmed) ? 'fr' : fallback;
-  }
-  return fallback;
+  const examplesOverride =
+    OVERRIDE_NO_EXAMPLES_RE.test(folded) || OVERRIDE_NO_EXAMPLES_RE.test(trimmed)
+      ? 'minimal'
+      : OVERRIDE_MORE_EXAMPLES_RE.test(folded) || OVERRIDE_MORE_EXAMPLES_RE.test(trimmed)
+        ? 'always'
+        : undefined;
+
+  return {
+    ...(intentCue ? { intentCue } : {}),
+    ...(depthOverride ? { depthOverride } : {}),
+    ...(examplesOverride ? { examplesOverride } : {}),
+  };
 }
 
 const GREETING_RE =
@@ -221,17 +399,23 @@ export function formatLocalProfileSelfReply(
  * Guardrail G1 (fail-closed history privacy):
  * Because conversation transcripts live in client memory (no server-owned transcript table),
  * client-supplied history cannot prove whether a prior assistant turn quoted a now-deleted PDF.
- * - In `general_no_evidence` mode (Option A): excludes ALL unverified client history so no
- *   prior course-derived content can leak under an empty document manifest.
+ * - In `general_no_evidence` mode (Option A): excludes ALL unverified client history by default,
+ *   EXCEPT user-only turns when `conversationHasHadDocuments === false` is explicitly attested
+ *   (so pure general follow-ups like "Pourquoi ?" retain the student's own prior question without
+ *   any risk of replaying deleted PDF excerpts).
  * - In `course_grounded` mode: excludes all unverified assistant turns (keeping only bounded
- *   user turns, which are authored by the student) unless server-owned provenance is added later.
+ *   user turns authored by the student).
  */
 export function filterTrustedProviderHistory(
   history: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[] | undefined,
   groundingMode: 'course_grounded' | 'general_no_evidence',
+  options?: { readonly conversationHasHadDocuments?: boolean },
 ): readonly { readonly role: 'user' | 'assistant'; readonly content: string }[] {
   if (!Array.isArray(history) || history.length === 0) return [];
   if (groundingMode === 'general_no_evidence') {
+    if (options?.conversationHasHadDocuments === false) {
+      return history.filter((turn) => turn.role === 'user');
+    }
     return [];
   }
   // Course-grounded mode: never replay unverified client-supplied assistant turns that might

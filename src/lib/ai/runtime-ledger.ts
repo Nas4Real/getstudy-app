@@ -337,7 +337,12 @@ export function createCourseAiLedgerPort(client: ServiceRoleRpcClient): LedgerPo
           return { error: 'ledger_unavailable' };
         }
         const r = data as Record<string, unknown>;
-        if (typeof r.error === 'string') return { error: r.error };
+        if (typeof r.error === 'string') {
+          return {
+            error: r.error,
+            ...(typeof r.state === 'string' ? { state: r.state } : {}),
+          };
+        }
         if (typeof r.attemptId !== 'string' || typeof r.state !== 'string') {
           return { error: 'invalid_ledger_response' };
         }

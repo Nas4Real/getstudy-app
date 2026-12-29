@@ -16,6 +16,7 @@ import {
   normalizeStudentMemoryRow,
   validateTutorMemoryInput,
   validateTutorProfileV2Input,
+  validateUiPreferencesInput,
 } from '@/lib/ai/personalization';
 import {
   detectStudentContextFromChat,
@@ -33,7 +34,12 @@ function isMissingRpcError(err: { code?: string; message?: string } | null): boo
   return (
     err.code === 'PGRST202' ||
     err.code === '42883' ||
-    Boolean(err.message && /save_ai_tutor_profile_v2|apply_detected_student_context|could not find the function/i.test(err.message))
+    Boolean(
+      err.message &&
+        /save_ai_tutor_profile_v[23]|save_ai_ui_preferences_v1|apply_detected_student_context|could not find the function/i.test(
+          err.message,
+        ),
+    )
   );
 }
 
@@ -183,7 +189,12 @@ async function handlePut(request: Request, telemetry: ApiTelemetryContext) {
       : null;
   if (!raw) return toolProblem('invalid_request', 400);
 
-  const isProfileV2 = raw.profileV2 === true || (raw.academicLevel !== undefined && raw.language === undefined);
+  const isUiPreferencesOnly = raw.uiPreferencesOnly === true;
+  const isProfileV2 =
+    !isUiPreferencesOnly &&
+    (raw.profileV3 === true ||
+      raw.profileV2 === true ||
+      (raw.academicLevel !== undefined && raw.studyGoal === undefined && raw.studyNotes === undefined));
 
   try {
     const auth = await requireAuthenticatedStudent(signal);
@@ -191,6 +202,65 @@ async function handlePut(request: Request, telemetry: ApiTelemetryContext) {
 
     const gateErr = await enforceAssistantRateLimitAndGate(auth.client, signal, { skipRateLimit: true });
     if (gateErr) return gateErr;
+
+    if (isUiPreferencesOnly) {
+      let uiInput;
+      try {
+        uiInput = validateUiPreferencesInput(raw);
+      } catch (err) {
+        if (err instanceof PersonalizationError) return toolProblem(err.code, 400);
+        return toolProblem('invalid_request', 400);
+      }
+      const uiRes = await auth.client.rpc('save_ai_ui_preferences_v1', {
+        ...(uiInput.language ? { p_language: uiInput.language } : {}),
+        ...(uiInput.depth ? { p_depth: uiInput.depth } : {}),
+        ...(uiInput.teachingMode ? { p_teaching_mode: uiInput.teachingMode } : {}),
+        ...(uiInput.examplesFrequency ? { p_examples_frequency: uiInput.examplesFrequency } : {}),
+      });
+      if (uiRes.error) {
+        if (!isMissingRpcError(uiRes.error)) {
+          return toolProblem('temporarily_unavailable', 503);
+        }
+        // Rolling-deploy compatibility (new-FE / old-DB before 20261229050000 runs — F05):
+        const { data: currentRaw, error: currentErr } = await auth.client.rpc('get_ai_tutor_preferences');
+        if (currentErr) return toolProblem('temporarily_unavailable', 503);
+        if (currentRaw === null) return toolProblem('sign_in_required', 401);
+        const current = normalizeStudentMemoryRow(currentRaw);
+        if (current.memoryEnabled === false) {
+          return toolProblem('memory_disabled', mapProposalRpcErrorStatus('memory_disabled'));
+        }
+        const { data: legacyPrefData, error: legacyPrefErr } = await auth.client.rpc('save_ai_tutor_preferences', {
+          p_language: uiInput.language ?? current.language,
+          p_depth: uiInput.depth ?? current.depth,
+          p_course_first: current.courseFirst,
+          p_study_goal: current.studyGoal,
+          p_study_notes: current.studyNotes,
+        });
+        if (legacyPrefErr) return toolProblem('temporarily_unavailable', 503);
+        if (legacyPrefData === null) return toolProblem('sign_in_required', 401);
+        const merged = normalizeStudentMemoryRow(legacyPrefData);
+        return Response.json(
+          {
+            preferences: {
+              ...merged,
+              ...(uiInput.teachingMode ? { teachingMode: uiInput.teachingMode } : {}),
+              ...(uiInput.examplesFrequency ? { examplesFrequency: uiInput.examplesFrequency } : {}),
+            },
+            migrationPending: true,
+          },
+          { headers: NO_STORE_HEADERS },
+        );
+      }
+      if (uiRes.data === null) return toolProblem('sign_in_required', 401);
+      if (typeof uiRes.data === 'object' && uiRes.data !== null && 'error' in uiRes.data) {
+        const errCode = String((uiRes.data as Record<string, unknown>).error);
+        return toolProblem(errCode, mapProposalRpcErrorStatus(errCode));
+      }
+      return Response.json(
+        { preferences: normalizeStudentMemoryRow(uiRes.data) },
+        { headers: NO_STORE_HEADERS },
+      );
+    }
 
     if (isProfileV2) {
       let profileV2;
@@ -201,13 +271,29 @@ async function handlePut(request: Request, telemetry: ApiTelemetryContext) {
         return toolProblem('invalid_request', 400);
       }
 
-      const v2Res = await auth.client.rpc('save_ai_tutor_profile_v2', {
+      // Prefer additive 9-arg save_ai_tutor_profile_v3 (persisting language, depth, examples_frequency,
+      // and academic_level_override) with automatic rolling-deploy fallback to save_ai_tutor_profile_v2.
+      let profileRes = await auth.client.rpc('save_ai_tutor_profile_v3', {
         p_academic_level: profileV2.academicLevel,
         p_teaching_mode: profileV2.teachingMode,
         p_rigor_habits: [...profileV2.rigorHabits],
         p_auto_learn: profileV2.autoLearn,
         p_reset_level_auto: profileV2.resetLevelToAuto === true,
+        ...(profileV2.language ? { p_language: profileV2.language } : {}),
+        ...(profileV2.depth ? { p_depth: profileV2.depth } : {}),
+        ...(profileV2.examplesFrequency ? { p_examples_frequency: profileV2.examplesFrequency } : {}),
+        p_academic_level_override: profileV2.academicLevelOverride === true,
       });
+      if (profileRes.error && isMissingRpcError(profileRes.error)) {
+        profileRes = await auth.client.rpc('save_ai_tutor_profile_v2', {
+          p_academic_level: profileV2.academicLevel,
+          p_teaching_mode: profileV2.teachingMode,
+          p_rigor_habits: [...profileV2.rigorHabits],
+          p_auto_learn: profileV2.autoLearn,
+          p_reset_level_auto: profileV2.resetLevelToAuto === true,
+        });
+      }
+      const v2Res = profileRes;
 
       if (!v2Res.error) {
         if (v2Res.data === null) return toolProblem('sign_in_required', 401);

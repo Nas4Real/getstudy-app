@@ -37,6 +37,7 @@ export interface AttemptTelemetry {
   readonly reportedMicroUsd: bigint | null;
   readonly settledMicroUsd?: bigint | null;
   readonly reason: string | null;
+  readonly ledgerState?: string;
   readonly timings?: DispatchStageTimings;
 }
 
@@ -69,6 +70,12 @@ export interface ExecuteRoutedTutorInput {
   readonly accountContextJson?: string | null;
   readonly recentTurns?: readonly TutorHistoryTurn[];
   readonly scopedMemoryNotes?: readonly string[];
+  readonly turnIntentCue?:
+    | 'reexplain_different_strategy'
+    | 'formula_only'
+    | 'hint_only'
+    | 'full_solution'
+    | 'comparison_table';
   readonly maxPromptChars?: number;
   readonly maxOutputTokens?: number;
   readonly operationId?: V83OperationId;
@@ -375,6 +382,7 @@ export function toTelemetry(
         settledOutputTokens: 0,
         reportedMicroUsd: null,
         reason: result.reason,
+        ...(result.status === 'denied' && result.ledgerState ? { ledgerState: result.ledgerState } : {}),
         ...timingsOpt,
       };
   }

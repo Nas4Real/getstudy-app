@@ -22,6 +22,7 @@ import type {
   ProviderOutcome,
   PublicFallbackReason,
   ScopedVerificationSummary,
+  ServerRetryDisposition,
   StudentOutcome,
   ValidatedTutorBlock,
   ValidationOutcome,
@@ -32,6 +33,7 @@ export type {
   AskGenerationResult,
   PublicFallbackReason,
   ScopedVerificationSummary,
+  ServerRetryDisposition,
   ValidatedTutorBlock,
 };
 
@@ -481,6 +483,45 @@ export interface LiveTutorServerTelemetry {
   readonly attemptCount: number;
 }
 
+/**
+ * Server-authoritative retry disposition classifier (F06 / F10 / A10).
+ * Maps exact Postgres ledger state & outcome to an explicit browser retry action so the
+ * client NEVER infers billing eligibility from HTTP status codes or timeouts.
+ */
+export function classifyServerRetryDisposition(input: {
+  readonly fallbackReason: PublicFallbackReason;
+  readonly lastLedgerState: string | null;
+  readonly wasBilled: boolean;
+}): ServerRetryDisposition {
+  if (
+    input.fallbackReason === 'ai_disabled' ||
+    input.fallbackReason === 'budget_limit' ||
+    input.fallbackReason === 'no_evidence'
+  ) {
+    return 'not_retryable';
+  }
+  if (input.lastLedgerState === 'sending' || input.lastLedgerState === 'uncertain_quarantined') {
+    return 'uncertain_replay';
+  }
+  if (input.wasBilled || input.lastLedgerState === 'settled') {
+    if (
+      input.fallbackReason === 'output_format_fallback' ||
+      input.fallbackReason === 'verification_fallback'
+    ) {
+      return 'billed_explicit_new_attempt';
+    }
+    return 'billed_unrecoverable_new_attempt';
+  }
+  if (
+    input.lastLedgerState === 'failed_unbilled' ||
+    input.lastLedgerState === 'released' ||
+    input.lastLedgerState === null
+  ) {
+    return 'proven_unbilled';
+  }
+  return 'uncertain_replay';
+}
+
 export interface InputManifestAuthDecision {
   readonly authorized: boolean;
   readonly reason?: string;
@@ -499,6 +540,12 @@ export async function runLiveRoutedTutorForAsk(input: {
   readonly accountContextJson?: string | null;
   readonly recentTurns?: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[];
   readonly scopedMemoryNotes?: readonly string[];
+  readonly turnIntentCue?:
+    | 'reexplain_different_strategy'
+    | 'formula_only'
+    | 'hint_only'
+    | 'full_solution'
+    | 'comparison_table';
   readonly idempotencyKey?: string | null;
   readonly elapsedSecondsBeforeGeneration?: number;
   readonly reserveSettlementBudgetMs?: number;
@@ -638,7 +685,7 @@ export async function runLiveRoutedTutorForAsk(input: {
 
   const effectivePreferences: TutorPreferences =
     input.preferences.language === 'auto'
-      ? { ...input.preferences, language: detectPromptLanguage(input.question) }
+      ? { ...input.preferences, language: detectPromptLanguage(input.question, 'fr') }
       : input.preferences;
 
   // Enforce Hard Invariant: effective release posture is ALWAYS the intersection of
@@ -724,6 +771,7 @@ export async function runLiveRoutedTutorForAsk(input: {
     accountContextJson: input.accountContextJson ?? null,
     recentTurns: input.recentTurns,
     scopedMemoryNotes: input.scopedMemoryNotes,
+    ...(input.turnIntentCue ? { turnIntentCue: input.turnIntentCue } : {}),
     maxOutputTokens: usePremiumReasoningHeadroom ? 2800 : 1150,
     timeoutMs,
     elapsedSecondsBeforeGeneration: elapsedSec,
@@ -918,9 +966,39 @@ export async function runLiveRoutedTutorForAsk(input: {
     };
   }
 
+  const publicReason = sanitizePublicFallbackReason(routed.reason);
+  const finalAttempt = routed.attempts.length > 0 ? routed.attempts[routed.attempts.length - 1] : null;
+  const derivedLedgerState: string | null =
+    finalAttempt?.ledgerState ??
+    (finalAttempt?.status === 'denied' && finalAttempt.reason === 'already_dispatched'
+      ? 'uncertain_quarantined'
+      : finalAttempt?.status === 'uncertain_quarantined'
+      ? 'uncertain_quarantined'
+      : finalAttempt?.status === 'rate_limited' || finalAttempt?.status === 'provider_failed'
+        ? 'failed_unbilled'
+        : finalAttempt?.httpStatus === 200 ||
+            (finalAttempt && (finalAttempt.settledInputTokens > 0 || finalAttempt.settledOutputTokens > 0))
+          ? 'settled'
+          : null);
+  const wasBilled = Boolean(
+    finalAttempt &&
+      (finalAttempt.httpStatus === 200 ||
+        finalAttempt.settledInputTokens > 0 ||
+        finalAttempt.settledOutputTokens > 0 ||
+        (finalAttempt.settledMicroUsd !== undefined &&
+          finalAttempt.settledMicroUsd !== null &&
+          finalAttempt.settledMicroUsd > BigInt(0))),
+  );
+  const retryDisposition = classifyServerRetryDisposition({
+    fallbackReason: publicReason,
+    lastLedgerState: derivedLedgerState,
+    wasBilled,
+  });
+
   return {
     mode: 'fallback_excerpts_only',
     ...generalTag,
-    reason: sanitizePublicFallbackReason(routed.reason),
+    reason: publicReason,
+    retryDisposition,
   };
 }

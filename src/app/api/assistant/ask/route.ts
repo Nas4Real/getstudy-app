@@ -18,10 +18,12 @@ import {
 } from '@/lib/ai/live-tutor';
 import {
   detectPromptLanguage,
+  detectTurnCompositionCues,
   filterTrustedProviderHistory,
   formatLocalProfileSelfReply,
   isDocumentReferentialWithoutScope,
   isWorkspaceContextRelevantQuestion,
+  resolveConversationLanguage,
   routeStudentChatIntent,
   type PedagogicalSkillId,
 } from '@/lib/ai/chat-intent-router';
@@ -847,25 +849,51 @@ export async function POST(request: Request) {
         : {
             language: rawBasePrefs.language,
             depth: rawBasePrefs.depth,
+            ...(rawBasePrefs.examplesFrequency ? { examplesFrequency: rawBasePrefs.examplesFrequency } : {}),
             courseFirst: rawBasePrefs.courseFirst,
             ...(rawBasePrefs.teachingMode ? { teachingMode: rawBasePrefs.teachingMode } : {}),
             ...(rawBasePrefs.rigorHabits ? { rigorHabits: rawBasePrefs.rigorHabits } : {}),
           };
-      // Keep internal pedagogical style and answer depth cleanly separated while honoring explicit composer selection (G7).
+      // Keep internal pedagogical style and answer depth cleanly separated while honoring explicit composer selection (G7)
+      // and non-sticky Level-1 current-message overrides (v4.2 PR 1).
+      const turnCues = detectTurnCompositionCues(input.question);
       const turnDepthOverride =
-        input.skillOverride === 'direct_v1'
+        turnCues.depthOverride ??
+        (input.skillOverride === 'direct_v1'
           ? ('concise' as const)
           : input.skillOverride === 'concept_intuition_v1'
             ? ('detailed' as const)
-            : undefined;
+            : undefined);
+      const safeRecentTurns = filterTrustedProviderHistory(input.history, groundingContract.kind, {
+        conversationHasHadDocuments: input.conversationHasHadDocuments,
+      });
+      const evidenceTextSample =
+        groundingContract.kind === 'course_grounded' && groundingContract.citations.length > 0
+          ? groundingContract.citations
+              .slice(0, 3)
+              .map((c) => c.excerpt)
+              .join(' ')
+              .slice(0, 2000)
+          : undefined;
+      const resolvedLanguage = resolveConversationLanguage({
+        question: input.question,
+        savedUiLanguage: studentMemory.language,
+        recentHistory: safeRecentTurns,
+        evidenceTextSample,
+        defaultLanguage: 'fr',
+      });
       const effectivePrefs = isAutoMode
         ? {
             ...basePrefs,
-            language: detectedLanguage,
+            language: resolvedLanguage,
             ...(isGeneralMode ? { courseFirst: false } : {}),
             ...(turnDepthOverride ? { depth: turnDepthOverride } : {}),
+            ...(turnCues.examplesOverride ? { examplesFrequency: turnCues.examplesOverride } : {}),
           }
-        : basePrefs;
+        : {
+            ...basePrefs,
+            ...(basePrefs.language === 'auto' ? { language: resolvedLanguage } : {}),
+          };
       const discoveredSubject =
         response.status === 'evidence'
           ? response.discoveredDocuments?.[0]?.subjectName?.trim() || null
@@ -918,12 +946,7 @@ export async function POST(request: Request) {
       const scopedMemoryNotes =
         preGenReads.results.scopedMemoryNotes.ok ? preGenReads.results.scopedMemoryNotes.value : [];
 
-      // Guardrail G1: Fail-closed provider history filtering — never replay unverified client-supplied
-      // assistant turns (and exclude ALL unverified history in General Mode under an empty manifest).
-      const safeRecentTurns = filterTrustedProviderHistory(input.history, groundingContract.kind);
-
-      // Capture the complete immutable input manifest covering ALL citations supplied to the model
-      // (empty `{}` in General Mode), plus privacy epoch and ANY memory-gated field entering the prompt (C44, Q09).
+      // Guardrail G1: safeRecentTurns already filtered above with conversationHasHadDocuments.
       const manifestCitations = groundingContract.citations;
       const manifestPrivacyEpoch = studentMemory.privacyEpoch ?? 0;
       const manifestRequireMemory = Boolean(
@@ -1103,7 +1126,12 @@ export async function POST(request: Request) {
             };
             try {
               const ttfpMs = elapsedMsSince(startedAtMs);
-              safeEnqueue(sseEvent('stage', { stage: 'verifying_sources', elapsedMs: ttfpMs }));
+              safeEnqueue(
+                sseEvent('stage', {
+                  stage: isGeneralMode ? 'generating' : 'verifying_sources',
+                  elapsedMs: ttfpMs,
+                }),
+              );
 
               // Fence 1 BEFORE emitting citations or calling external provider (C44)
               const fence1 = await verifyCompleteInputManifest(
@@ -1128,8 +1156,8 @@ export async function POST(request: Request) {
                     elapsedMs: ttfCitationsMs,
                   }),
                 );
+                safeEnqueue(sseEvent('stage', { stage: 'generating', elapsedMs: elapsedMsSince(startedAtMs) }));
               }
-              safeEnqueue(sseEvent('stage', { stage: 'generating', elapsedMs: elapsedMsSince(startedAtMs) }));
 
               let ssePreReleaseChecked = false;
               let sseTelemetry: LiveTutorServerTelemetry | null = null;
@@ -1144,6 +1172,7 @@ export async function POST(request: Request) {
                 accountContextJson,
                 recentTurns: safeRecentTurns,
                 scopedMemoryNotes,
+                ...(turnCues.intentCue ? { turnIntentCue: turnCues.intentCue } : {}),
                 idempotencyKey,
                 elapsedSecondsBeforeGeneration,
                 reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,
@@ -1264,7 +1293,7 @@ export async function POST(request: Request) {
               const sseAnswerPayload = sseImplicitGeneralDisabled
                 ? {
                     ...response,
-                    detectedLanguage,
+                    detectedLanguage: resolvedLanguage,
                     ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                     ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
                   }
@@ -1272,7 +1301,7 @@ export async function POST(request: Request) {
                 ? {
                     status: 'general_answer' as const,
                     generation: sseGen,
-                    detectedLanguage,
+                    detectedLanguage: resolvedLanguage,
                     activeSkill: activeSkill ?? 'general_tutor_v1',
                     ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                     ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
@@ -1283,7 +1312,7 @@ export async function POST(request: Request) {
                     generation: sseGen,
                     ...(isAutoMode
                       ? {
-                          detectedLanguage,
+                          detectedLanguage: resolvedLanguage,
                           ...(activeSkill ? { activeSkill } : {}),
                           ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                           ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
@@ -1327,6 +1356,7 @@ export async function POST(request: Request) {
         accountContextJson,
         recentTurns: safeRecentTurns,
         scopedMemoryNotes,
+        ...(turnCues.intentCue ? { turnIntentCue: turnCues.intentCue } : {}),
         idempotencyKey,
         elapsedSecondsBeforeGeneration,
         reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,
@@ -1517,7 +1547,7 @@ export async function POST(request: Request) {
       const nonSsePayload = nonSseImplicitGeneralDisabled
         ? {
             ...response,
-            detectedLanguage,
+            detectedLanguage: resolvedLanguage,
             ...(suggestedMemory ? { suggestedMemory } : {}),
             ...(autoSavedMemory ? { autoSavedMemory } : {}),
           }
@@ -1525,7 +1555,7 @@ export async function POST(request: Request) {
         ? {
             status: 'general_answer' as const,
             generation,
-            detectedLanguage,
+            detectedLanguage: resolvedLanguage,
             activeSkill: activeSkill ?? 'general_tutor_v1',
             ...(suggestedMemory ? { suggestedMemory } : {}),
             ...(autoSavedMemory ? { autoSavedMemory } : {}),
@@ -1536,7 +1566,7 @@ export async function POST(request: Request) {
             generation,
             ...(isAutoMode
               ? {
-                  detectedLanguage,
+                  detectedLanguage: resolvedLanguage,
                   ...(activeSkill ? { activeSkill } : {}),
                   ...(suggestedMemory ? { suggestedMemory } : {}),
                   ...(autoSavedMemory ? { autoSavedMemory } : {}),
