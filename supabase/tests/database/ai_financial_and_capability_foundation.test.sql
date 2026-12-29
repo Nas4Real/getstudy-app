@@ -42,8 +42,9 @@ select ok(
   'authenticated admin wrappers enforce least privilege and deny anon'
 );
 
--- Seed owner, observer, student, live sessions, MFA factor, budget policy, and test endpoints
+-- Seed owner, observer, student, live sessions, budget policy, and test endpoints
 create temp table _pr2a_vars (k text primary key, v text) on commit drop;
+grant select on _pr2a_vars to authenticated;
 insert into _pr2a_vars values ('period', to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM'));
 
 insert into auth.users (id, email, created_at, is_anonymous, raw_user_meta_data) values
@@ -55,9 +56,6 @@ insert into auth.sessions (id, user_id, not_after) values
   ('7b000000-0000-4000-8000-000000000001', '7a000000-0000-4000-8000-000000000001', now() + interval '1 hour'),
   ('7b000000-0000-4000-8000-000000000002', '7a000000-0000-4000-8000-000000000002', now() + interval '1 hour'),
   ('7b000000-0000-4000-8000-000000000003', '7a000000-0000-4000-8000-000000000003', now() + interval '1 hour');
-
-insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
-  ('7c000000-0000-4000-8000-000000000001', '7a000000-0000-4000-8000-000000000001', 'totp', 'verified', now(), now(), 'totp-secret');
 
 insert into course_ai.admin_roles (user_id, role, active, granted_by) values
   ('7a000000-0000-4000-8000-000000000001', 'owner', true, 'pr2a-seed'),
@@ -119,6 +117,10 @@ select is((public.course_ai_admin_authorize_probe_request('ep-pr2a-aff', true, '
 set local request.jwt.claims = '{"sub":"7a000000-0000-4000-8000-000000000001","session_id":"7b000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}';
 select is((public.course_ai_admin_authorize_probe_request('ep-pr2a-aff', true, 'owner aal1 probe'))->>'error', 'step_up_required', 'owner probe authorization requires live aal2');
 
+reset role;
+insert into auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at, secret) values
+  ('7c000000-0000-4000-8000-000000000001', '7a000000-0000-4000-8000-000000000001', 'totp', 'verified', now(), now(), 'totp-secret');
+set local role authenticated;
 set local request.jwt.claims = '{"sub":"7a000000-0000-4000-8000-000000000001","session_id":"7b000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal2"}';
 select is((public.course_ai_admin_authorize_probe_request('ep-pr2a-aff', true, 'probe 1'))->>'ok', 'true', 'owner aal2 probe auth #1 succeeds');
 select ok(
