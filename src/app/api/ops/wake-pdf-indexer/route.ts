@@ -4,6 +4,7 @@ import {
   constantTimeBearerEquals,
   triggerPdfIndexerWake,
 } from '@/lib/ai/pdf-indexer-client';
+import { warmRemoteEmbeddingService } from '@/lib/ai/local-embeddings';
 import { logServerEvent } from '@/lib/observability';
 import { captureServerError, emitServerMetric } from '@/lib/observability-server';
 
@@ -104,7 +105,29 @@ async function handleWakePdfIndexer(request: Request) {
       );
     }
 
+    // Piggyback zero-PII embedding container warm-up onto the existing 30-min schedule (0 new schedules).
+    // Strictly isolated in local try/catch so embedding warm-up can never fail the PDF indexer wake.
+    const warmEmbeddings = async () => {
+      try {
+        const warm = await warmRemoteEmbeddingService({
+          oidcToken: request.headers.get('x-vercel-oidc-token'),
+          timeoutMs: 12_000,
+        });
+        if (warm.outcome !== 'unconfigured') {
+          emitServerMetric('embeddings.warm_ping', 1, {
+            scope: 'ops.wake_pdf_indexer',
+            route: '/api/ops/wake-pdf-indexer',
+            outcome: warm.outcome,
+          });
+        }
+        return warm.outcome;
+      } catch {
+        return 'unavailable' as const;
+      }
+    };
+
     if (queuedCount <= 0) {
+      const embeddingsWarm = await warmEmbeddings();
       emitServerMetric('pdf.queue.wake_runs', 1, {
         scope: 'ops.wake_pdf_indexer',
         route: '/api/ops/wake-pdf-indexer',
@@ -118,17 +141,21 @@ async function handleWakePdfIndexer(request: Request) {
           inFlightCount,
           oldestQueuedAgeSeconds: oldestAgeSec,
           queueAgeAlert: false,
+          embeddingsWarm,
         },
         { status: 200, headers: NO_STORE_HEADERS },
       );
     }
 
-    const wake = await triggerPdfIndexerWake({
-      oidcToken: request.headers.get('x-vercel-oidc-token'),
-      maxJobs: 6,
-      wallBudgetSeconds: 200,
-      timeoutMs: 220_000,
-    });
+    const [wake, embeddingsWarm] = await Promise.all([
+      triggerPdfIndexerWake({
+        oidcToken: request.headers.get('x-vercel-oidc-token'),
+        maxJobs: 6,
+        wallBudgetSeconds: 200,
+        timeoutMs: 220_000,
+      }),
+      warmEmbeddings(),
+    ]);
     const outcome = wake.ok
       ? 'woken'
       : wake.outcome === 'unconfigured'
@@ -161,6 +188,7 @@ async function handleWakePdfIndexer(request: Request) {
         oldestQueuedAgeSeconds: oldestAgeSec,
         queueAgeAlert,
         processed: wake.processed ?? 0,
+        embeddingsWarm,
       },
       { status: 200, headers: NO_STORE_HEADERS },
     );
