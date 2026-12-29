@@ -56,6 +56,7 @@ import {
 } from '@/lib/observability-server';
 import { parseAskInput, retrieveAssistantEvidence } from '@/lib/workspace/assistant';
 import { ASK_WIRE_LIMITS } from '@/lib/ai/ask-client-contract';
+import { classifyTelemetryIntentKind } from '@/lib/ai/router/adaptive-tier';
 import {
   EXECUTION_ENVELOPE_DEFAULTS,
   createExecutionEnvelope,
@@ -1008,7 +1009,14 @@ export async function POST(request: Request) {
               ? 'error'
               : 'fallback_excerpts');
 
-        const rpcPayload = {
+        const intentKind = classifyTelemetryIntentKind({
+          autoRouteIntent,
+          activeSkill,
+          question: input.question,
+          isGeneralMode,
+        });
+        const validatedAnswer = gen.mode === 'generated';
+        const v2RpcPayload = {
           p_owner_id: data.user.id,
           p_profile_id: telemetry?.profileId ?? 'affordable',
           p_ttft_ms: Math.min(
@@ -1073,6 +1081,14 @@ export async function POST(request: Request) {
               ok: validationOutcome === 'passed',
             },
           ],
+          p_intent_kind: intentKind,
+          p_route_tier: telemetry?.routeTier ?? undefined,
+          p_endpoint_id: telemetry?.endpointId ?? undefined,
+          p_is_retry: Boolean(telemetry && telemetry.attemptCount > 1),
+          p_escalated: telemetry?.escalated === true,
+          p_escalation_reason: telemetry?.escalationReason ?? undefined,
+          p_validated_answer: validatedAnswer,
+          p_billed_micro_usd: settledMicroUsd,
         };
 
         return {
@@ -1081,7 +1097,7 @@ export async function POST(request: Request) {
           financialOutcome,
           validationOutcome,
           studentOutcome,
-          rpcPayload,
+          rpcPayload: v2RpcPayload,
         };
       };
 
@@ -1091,7 +1107,21 @@ export async function POST(request: Request) {
         try {
           const serviceClient = getServiceRoleSupabase();
           if (serviceClient) {
-            await serviceClient.rpc('record_ai_run_stage_metric', rpcPayload);
+            const res = await serviceClient.rpc('record_ai_run_stage_metric_v2', rpcPayload);
+            if (res.error) {
+              // Rolling-deploy fallback if v2 RPC is temporarily absent during migration rollout
+              await serviceClient.rpc('record_ai_run_stage_metric', {
+                p_owner_id: rpcPayload.p_owner_id,
+                p_profile_id: rpcPayload.p_profile_id,
+                p_ttft_ms: rpcPayload.p_ttft_ms,
+                p_total_ms: rpcPayload.p_total_ms,
+                p_tokens_per_sec: rpcPayload.p_tokens_per_sec,
+                p_outcome: rpcPayload.p_outcome,
+                p_failure_code: rpcPayload.p_failure_code,
+                p_total_micro_usd: rpcPayload.p_total_micro_usd,
+                p_stages: rpcPayload.p_stages,
+              });
+            }
           }
         } catch {
           // Content-free access-controlled telemetry must never break student responses.

@@ -9,6 +9,12 @@ import {
 } from './execution-envelope.ts';
 import { PREMIUM_STANDARD_HARD_SECONDS } from './gateway-policy.ts';
 import { executeRoutedTutorTurn } from './model-router.ts';
+import {
+  resolveRuntimeDeciders,
+  scoreDifficultyRisk,
+  type RouteTier,
+} from './router/adaptive-tier.ts';
+import { parsePublishedStudioConfig } from './router/policy.ts';
 import { defaultRoutineReasoningControl } from './gateway/structured-schema.ts';
 import {
   createCourseAiLedgerPort,
@@ -75,6 +81,7 @@ export function sanitizePublicFallbackReason(rawReason: string): PublicFallbackR
     rawReason === 'release_posture_no_go' ||
     rawReason === 'canary_account_not_eligible' ||
     rawReason === 'local_retrieval_only' ||
+    rawReason === 'lean_profile_local_only' ||
     rawReason === 'general_skill_not_approved' ||
     rawReason === 'missing_openrouter_api_key' ||
     rawReason === 'missing_service_role_key' ||
@@ -161,6 +168,7 @@ const CLOSED_FAILURE_CODE_MAP: ReadonlyArray<readonly [RegExp, string]> = [
   [/^release_posture_no_go$/, 'release_posture_no_go'],
   [/^canary_account_not_eligible$/, 'canary_account_not_eligible'],
   [/^local_retrieval_only$/, 'local_retrieval_only'],
+  [/^lean_profile_local_only$/, 'lean_profile_local_only'],
   [/^general_skill_not_approved$/, 'general_skill_not_approved'],
   [/^authorization_revoked$/, 'authorization_revoked'],
   [/^(?:backup_)?idempotency_conflict|^(?:backup_)?idempotency_payload_mismatch/, 'idempotency_conflict'],
@@ -466,6 +474,11 @@ function currentUtcPeriodKey(now: Date = new Date()): string {
 
 export interface LiveTutorServerTelemetry {
   readonly profileId?: string;
+  readonly routeTier?: RouteTier;
+  readonly endpointId?: string | null;
+  readonly escalated?: boolean;
+  readonly escalationReason?: string | null;
+  readonly downgradedFromPremium?: boolean;
   readonly routingStateMs: number;
   readonly reserveMs: number;
   readonly claimMs: number;
@@ -726,18 +739,88 @@ export async function runLiveRoutedTutorForAsk(input: {
       ? rawActiveProfile
       : 'affordable';
 
-  const usePremiumReasoningHeadroom =
-    activeProfileId === 'premium' &&
-    Boolean(
-      effectiveRoutingState.primaryEndpoint &&
-        defaultRoutineReasoningControl(effectiveRoutingState.primaryEndpoint),
-    ) &&
-    (!effectiveRoutingState.backupEndpoint ||
-      Boolean(defaultRoutineReasoningControl(effectiveRoutingState.backupEndpoint)));
+  // PR 3: Enforce `lean` hard lock locally before any prompt compilation, reserve, or provider call.
+  if (activeProfileId === 'lean') {
+    if (input.onServerTelemetry) {
+      try {
+        input.onServerTelemetry({
+          profileId: 'lean',
+          routeTier: 'local',
+          endpointId: null,
+          escalated: false,
+          escalationReason: null,
+          routingStateMs,
+          reserveMs: 0,
+          claimMs: 0,
+          providerTtftMs: 0,
+          providerGenMs: 0,
+          settleMs: 0,
+          verifyMs: 0,
+          reserveExecuted: false,
+          claimExecuted: false,
+          providerExecuted: false,
+          settleExecuted: false,
+          verifyExecuted: false,
+          providerOutcome: 'not_called',
+          financialOutcome: 'not_reserved',
+          validationOutcome: 'not_reached',
+          studentOutcome: groundingMode === 'general_no_evidence' ? 'error' : 'fallback_excerpts',
+          internalFailureCode: 'lean_profile_local_only',
+          settledMicroUsd: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          attemptCount: 0,
+        });
+      } catch {
+        // Telemetry callbacks must never alter generation behavior.
+      }
+    }
+    return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'ai_disabled', retryDisposition: 'not_retryable' };
+  }
 
-  const effectiveHardSeconds = usePremiumReasoningHeadroom
-    ? PREMIUM_STANDARD_HARD_SECONDS
-    : STANDARD_ROUTE_HARD_SECONDS;
+  // PR 3: Calibrated `difficulty_risk` adaptive tier selection (task difficulty separated from depth/style).
+  const publishedConfig = parsePublishedStudioConfig(effectiveRoutingState);
+  const deciders = resolveRuntimeDeciders(publishedConfig);
+  const distinctCitedPages = new Set(canonicalSpans.map((s) => `${s.documentId}:${s.page}`)).size;
+  const distinctCitedDocs = new Set(canonicalSpans.map((s) => s.documentId)).size;
+  const adaptiveDecision =
+    activeProfileId === 'adaptive'
+      ? scoreDifficultyRisk({
+          question: input.question,
+          activeSkill: groundingMode === 'general_no_evidence' ? 'general_tutor_v1' : input.skillId,
+          groundingMode,
+          citationCount: canonicalSpans.length,
+          distinctCitedPages,
+          distinctCitedDocs,
+          recentTurnsCount: input.recentTurns?.length ?? 0,
+          academicLevel: effectivePreferences.academicLevel ?? null,
+          threshold: deciders.difficultyRisk.threshold,
+          deciderEnabled: deciders.difficultyRisk.enabled,
+          maxEscalations: deciders.difficultyRisk.maxEscalations,
+        })
+      : null;
+
+  const adaptiveEscalating = Boolean(
+    adaptiveDecision?.tier === 'premium' &&
+      effectiveRoutingState.escalationEndpoint &&
+      publishedConfig?.routing.escalationTutorEndpointId === effectiveRoutingState.escalationEndpoint.endpointId,
+  );
+  const selectedPrimaryEndpoint = adaptiveEscalating
+    ? effectiveRoutingState.escalationEndpoint
+    : effectiveRoutingState.primaryEndpoint;
+  const selectedBackupEndpoint = adaptiveEscalating
+    ? effectiveRoutingState.escalationBackupEndpoint
+    : effectiveRoutingState.backupEndpoint;
+
+  const usePremiumReasoningHeadroom =
+    (activeProfileId === 'premium' || adaptiveEscalating) &&
+    Boolean(selectedPrimaryEndpoint && defaultRoutineReasoningControl(selectedPrimaryEndpoint)) &&
+    (!selectedBackupEndpoint || Boolean(defaultRoutineReasoningControl(selectedBackupEndpoint)));
+
+  const effectiveHardSeconds =
+    usePremiumReasoningHeadroom || adaptiveEscalating
+      ? PREMIUM_STANDARD_HARD_SECONDS
+      : STANDARD_ROUTE_HARD_SECONDS;
   const settleReserveMs =
     typeof input.reserveSettlementBudgetMs === 'number' &&
     Number.isFinite(input.reserveSettlementBudgetMs) &&
@@ -746,7 +829,7 @@ export async function runLiveRoutedTutorForAsk(input: {
       : EXECUTION_ENVELOPE_DEFAULTS.settleAndFence2ReserveMs;
 
   // Bind a single monotonic ExecutionEnvelope bounded to the active profile's hard ceiling
-  // (15s standard / 26s premium) anchored to HTTP entry when provided.
+  // (15s standard / 26s premium or adaptive escalation) anchored to HTTP entry when provided.
   const effectiveEnvelope = input.executionEnvelope
     ? createExecutionEnvelope({
         requestStartedAtMs: input.executionEnvelope.requestStartedAtMs,
@@ -764,8 +847,8 @@ export async function runLiveRoutedTutorForAsk(input: {
 
   const currentElapsedSec = elapsedEnvelopeSeconds(effectiveEnvelope);
   const endpointTimeoutOverride =
-    effectiveRoutingState.primaryEndpoint?.capabilityProfile?.providerTimeoutMs ??
-    (usePremiumReasoningHeadroom
+    selectedPrimaryEndpoint?.capabilityProfile?.providerTimeoutMs ??
+    (usePremiumReasoningHeadroom || adaptiveEscalating
       ? settleReserveMs > 0
         ? 20_000
         : 22_000
@@ -776,8 +859,8 @@ export async function runLiveRoutedTutorForAsk(input: {
   if (timeoutMs === null) {
     return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
   }
-  const desiredMaxOutputTokens = effectiveRoutingState.primaryEndpoint?.capabilityProfile
-    ? effectiveRoutingState.primaryEndpoint.capabilityProfile.maxOutputTokens
+  const desiredMaxOutputTokens = selectedPrimaryEndpoint?.capabilityProfile
+    ? selectedPrimaryEndpoint.capabilityProfile.maxOutputTokens
     : usePremiumReasoningHeadroom
       ? 2800
       : 1150;
@@ -802,13 +885,20 @@ export async function runLiveRoutedTutorForAsk(input: {
     canonicalSpans,
     preferences: effectivePreferences,
     skillId: groundingMode === 'general_no_evidence' ? 'general_tutor_v1' : input.skillId,
-    accountContextJson: input.accountContextJson ?? null,
+    accountContextJson: deciders.memoryExtractUseAdminAllowed ? (input.accountContextJson ?? null) : null,
     recentTurns: input.recentTurns,
-    scopedMemoryNotes: input.scopedMemoryNotes,
+    scopedMemoryNotes: deciders.memoryExtractUseAdminAllowed ? input.scopedMemoryNotes : [],
     ...(input.turnIntentCue ? { turnIntentCue: input.turnIntentCue } : {}),
     maxOutputTokens: desiredMaxOutputTokens,
     timeoutMs,
     executionEnvelope: effectiveEnvelope,
+    ...(adaptiveEscalating
+      ? {
+          requestedTier: 'premium' as const,
+          allowPreDispatchDowngrade: true,
+          escalationReason: adaptiveDecision?.reason ?? 'adaptive_escalation',
+        }
+      : { requestedTier: activeProfileId === 'premium' ? ('premium' as const) : ('affordable' as const) }),
     elapsedSecondsBeforeGeneration: currentElapsedSec,
     authorizePreDisclosure: input.authorizeInputManifest
       ? async () => input.authorizeInputManifest!('pre_disclosure')
@@ -906,8 +996,27 @@ export async function runLiveRoutedTutorForAsk(input: {
           : 'fallback_excerpts';
 
     try {
+      const resolvedTier: RouteTier =
+        'routeTier' in routed && routed.routeTier
+          ? routed.routeTier
+          : activeProfileId === 'premium'
+            ? 'premium'
+            : 'affordable';
+      const resolvedEndpointId =
+        routed.mode === 'generated'
+          ? routed.endpointId
+          : 'endpointId' in routed && routed.endpointId
+            ? routed.endpointId
+            : lastAttempt?.endpointId ?? null;
       input.onServerTelemetry({
         profileId: activeProfileId,
+        routeTier: resolvedTier,
+        endpointId: resolvedEndpointId,
+        escalated: 'escalated' in routed ? Boolean(routed.escalated) : false,
+        escalationReason: 'escalationReason' in routed ? (routed.escalationReason ?? null) : null,
+        ...('downgradedFromPremium' in routed && routed.downgradedFromPremium
+          ? { downgradedFromPremium: true }
+          : {}),
         routingStateMs,
         reserveMs: Math.round(reserveMs * 100) / 100,
         claimMs: Math.round(claimMs * 100) / 100,

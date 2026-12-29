@@ -87,6 +87,12 @@ export interface ExecuteRoutedTutorInput {
   readonly timeoutMs?: number;
   /** Canonical monotonic HTTP-entry execution envelope shared across primary & backup (F08 / F13). */
   readonly executionEnvelope?: ExecutionEnvelope;
+  /** Target routing tier selected by adaptive difficulty_risk decider (PR 3). */
+  readonly requestedTier?: 'affordable' | 'premium';
+  /** Permits a single atomic pre-dispatch downgrade from premium to affordable before any claim (F03). */
+  readonly allowPreDispatchDowngrade?: boolean;
+  /** Zero-PII escalation reason code for attribution telemetry (A11). */
+  readonly escalationReason?: string | null;
   readonly maxResponseBytes?: number;
   readonly elapsedSecondsBeforeGeneration?: number;
   readonly plansPerRound?: readonly number[];
@@ -117,6 +123,10 @@ export type RoutedTutorResult =
       readonly canonicalSpans: readonly CanonicalEvidenceSpan[];
       readonly attempts: readonly AttemptTelemetry[];
       readonly verifyMs?: number;
+      readonly routeTier?: 'local' | 'affordable' | 'premium';
+      readonly escalated?: boolean;
+      readonly escalationReason?: string | null;
+      readonly downgradedFromPremium?: boolean;
     }
   | {
       readonly mode: 'fallback_excerpts_only';
@@ -127,6 +137,11 @@ export type RoutedTutorResult =
       readonly verification?: AcademicVerificationReport;
       readonly attempts: readonly AttemptTelemetry[];
       readonly verifyMs?: number;
+      readonly endpointId?: string | null;
+      readonly routeTier?: 'local' | 'affordable' | 'premium';
+      readonly escalated?: boolean;
+      readonly escalationReason?: string | null;
+      readonly downgradedFromPremium?: boolean;
       readonly authorizationRevoked?: boolean;
       readonly authorizationRevokedReason?: string;
     }
@@ -287,7 +302,10 @@ export function reconcilePromptTokenBudget(
   };
 }
 
-export function makeAttemptIdempotencyKey(baseKey: string, suffix: ':primary' | ':backup'): string | null {
+export function makeAttemptIdempotencyKey(
+  baseKey: string,
+  suffix: ':primary' | ':backup' | ':downgrade_primary' | ':downgrade_backup',
+): string | null {
   if (typeof baseKey !== 'string') return null;
   const trimmed = baseKey.trim();
   if (trimmed.length === 0 || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
@@ -440,7 +458,7 @@ export function finalizeAcademicVerification(args: {
   readonly courseFirst: boolean;
   readonly question: string;
   readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
-}): RoutedTutorResult {
+}): Exclude<RoutedTutorResult, { readonly mode: 'no_evidence' }> {
   const verifyStart = performance.now();
   let verification: AcademicVerificationReport;
   try {
