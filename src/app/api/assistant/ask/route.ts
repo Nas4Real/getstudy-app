@@ -5,6 +5,8 @@ import { requireVerifiedSession } from '@/lib/auth/session-assurance';
 import { getServiceRoleSupabase } from '@/lib/supabase/service';
 import {
   getLocalAssistantEmbeddingDetailed,
+  resolveInteractiveEmbeddingTimeoutMs,
+  warmRemoteEmbeddingService,
   type EmbeddingFallbackReason,
 } from '@/lib/ai/local-embeddings';
 import { verifySameOriginIfPresent } from '@/lib/ai/assistant-tools-http';
@@ -863,7 +865,11 @@ export async function POST(request: Request) {
           effectiveAskInput,
           async (question) => {
             // Reserve at least 4,000 ms for Postgres lexical FTS fallback + generation settlement.
-            const embedBudgetMs = Math.min(2_500, remainingRouteMs() - 4_000);
+            // PR 2B: Interactive remote timeout defaults to 800 ms (overridable via
+            // GETSTUDY_EMBEDDINGS_INTERACTIVE_TIMEOUT_MS) so warm ~260 ms calls succeed while
+            // scale-to-zero cold starts fail fast and trip the 60s circuit breaker.
+            const configuredInteractiveCapMs = resolveInteractiveEmbeddingTimeoutMs();
+            const embedBudgetMs = Math.min(configuredInteractiveCapMs, remainingRouteMs() - 4_000);
             if (embedBudgetMs < 200) {
               embedCalled = true;
               lexicalFallbackReason = 'timeout';
@@ -877,6 +883,16 @@ export async function POST(request: Request) {
             embedMs = Math.round((embedMs + outcome.durationMs) * 100) / 100;
             lexicalFallbackReason = outcome.fallbackReason;
             embedSource = outcome.source;
+            if (outcome.source === 'remote_https' && outcome.fallbackReason === 'timeout') {
+              // Non-blocking zero-PII /healthz wake-up via after() so the cold container is warm
+              // (~260 ms) for subsequent turns without adding latency to this request.
+              scheduleAfterResponse(() =>
+                warmRemoteEmbeddingService({ oidcToken: incomingOidcToken }).then(
+                  () => undefined,
+                  () => undefined,
+                ),
+              );
+            }
             return outcome.vector;
           },
         );
