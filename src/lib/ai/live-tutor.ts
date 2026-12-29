@@ -454,6 +454,7 @@ function currentUtcPeriodKey(now: Date = new Date()): string {
 }
 
 export interface LiveTutorServerTelemetry {
+  readonly profileId?: string;
   readonly routingStateMs: number;
   readonly reserveMs: number;
   readonly claimMs: number;
@@ -690,6 +691,25 @@ export async function runLiveRoutedTutorForAsk(input: {
     now: nowFn,
   });
 
+  const rawActiveProfile =
+    effectiveRoutingState.configJson &&
+    typeof effectiveRoutingState.configJson === 'object' &&
+    !Array.isArray(effectiveRoutingState.configJson) &&
+    'v83Policy' in effectiveRoutingState.configJson &&
+    effectiveRoutingState.configJson.v83Policy &&
+    typeof effectiveRoutingState.configJson.v83Policy === 'object' &&
+    !Array.isArray(effectiveRoutingState.configJson.v83Policy)
+      ? (effectiveRoutingState.configJson.v83Policy as Record<string, unknown>).activeProfile
+      : undefined;
+  const activeProfileId =
+    rawActiveProfile === 'lean' ||
+    rawActiveProfile === 'affordable' ||
+    rawActiveProfile === 'premium' ||
+    rawActiveProfile === 'adaptive' ||
+    rawActiveProfile === 'custom'
+      ? rawActiveProfile
+      : 'affordable';
+
   // Emit telemetry before checking authorizationRevoked so any settled primary attempt is recorded.
   if (input.onServerTelemetry) {
     let reserveMs = 0;
@@ -780,6 +800,7 @@ export async function runLiveRoutedTutorForAsk(input: {
 
     try {
       input.onServerTelemetry({
+        profileId: activeProfileId,
         routingStateMs,
         reserveMs: Math.round(reserveMs * 100) / 100,
         claimMs: Math.round(claimMs * 100) / 100,

@@ -72,6 +72,7 @@ export interface PrimaryBudgetCheckInput {
   readonly plansPerRound?: readonly number[];
   readonly newSubquestions?: number;
   readonly remainingBudgetMicroUsd: bigint;
+  readonly maxReservedMicroUsdOverride?: bigint;
 }
 
 export type PrimaryBudgetCheckDecision =
@@ -98,6 +99,7 @@ export interface BackupFailoverDecisionInput {
   readonly nowBackup: Date;
   readonly timeoutMs?: number;
   readonly aborted: boolean;
+  readonly maxReservedMicroUsdOverride?: bigint;
 }
 
 export type BackupFailoverDecision =
@@ -316,13 +318,19 @@ export function evaluatePrimaryBudgetAndEnvelope(
   let primaryEnvCheck: { readonly ok: true } | { readonly ok: false; readonly reason: string };
   try {
     primaryReserveMicroUsd = computeReserveMicroUsd(input.estInputTokens, input.maxOutputTokens, input.primaryEndpoint);
-    primaryEnvCheck = validateRouteEnvelope(input.mvpRoute, {
-      elapsedSeconds: elapsedBefore,
-      plansPerRound,
-      newSubquestions,
-      remoteAttempts: 1,
-      reservedMicroUsd: primaryReserveMicroUsd,
-    });
+    primaryEnvCheck = validateRouteEnvelope(
+      input.mvpRoute,
+      {
+        elapsedSeconds: elapsedBefore,
+        plansPerRound,
+        newSubquestions,
+        remoteAttempts: 1,
+        reservedMicroUsd: primaryReserveMicroUsd,
+      },
+      input.maxReservedMicroUsdOverride !== undefined
+        ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+        : undefined,
+    );
   } catch {
     return { allowed: false, reason: 'route_policy_error' };
   }
@@ -383,13 +391,19 @@ export function evaluateBackupFailoverDecision(
         now: input.nowBackup,
       },
     );
-    backupEnvCheck = validateRouteEnvelope(input.mvpRoute, {
-      elapsedSeconds: backupElapsedSec,
-      plansPerRound: input.plansPerRound,
-      newSubquestions: input.newSubquestions,
-      remoteAttempts: 2,
-      reservedMicroUsd: backupReserveMicroUsd,
-    });
+    backupEnvCheck = validateRouteEnvelope(
+      input.mvpRoute,
+      {
+        elapsedSeconds: backupElapsedSec,
+        plansPerRound: input.plansPerRound,
+        newSubquestions: input.newSubquestions,
+        remoteAttempts: 2,
+        reservedMicroUsd: backupReserveMicroUsd,
+      },
+      input.maxReservedMicroUsdOverride !== undefined
+        ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+        : undefined,
+    );
   } catch {
     return { allowed: false, reason: 'backup_policy_error' };
   }

@@ -977,7 +977,7 @@ export async function POST(request: Request) {
 
         const rpcPayload = {
           p_owner_id: data.user.id,
-          p_profile_id: 'affordable',
+          p_profile_id: telemetry?.profileId ?? 'affordable',
           p_ttft_ms: Math.min(
             totalDurationMs,
             Math.round(

@@ -51,6 +51,11 @@ export interface StudioConfigPayload {
     readonly voiceEnabled: false;
     readonly memoryEnabled: false;
   };
+  readonly v83Policy?: {
+    readonly activeProfile: 'lean' | 'affordable' | 'premium' | 'adaptive' | 'custom';
+    readonly deciders?: unknown;
+    readonly featureGraph?: unknown;
+  };
 }
 
 export class StudioPolicyError extends Error {

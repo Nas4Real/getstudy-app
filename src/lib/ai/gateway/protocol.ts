@@ -7,6 +7,7 @@ import { validateVisionCropAttachment } from '../vision-crop-guard.ts';
 import {
   TUTOR_ANSWER_STRICT_JSON_SCHEMA,
   TUTOR_ANSWER_STRICT_SCHEMA_NAME,
+  doesEndpointOmitTemperature,
   isStructuredOutputQualified,
 } from './structured-schema.ts';
 import {
@@ -287,6 +288,7 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
       }
     : { type: 'json_object' as const };
 
+  const omitTemperature = doesEndpointOmitTemperature(input.endpoint);
   const body: BuiltOpenRouterRequest['body'] = {
     model: input.endpoint.modelRevision,
     messages: [
@@ -294,7 +296,7 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
       { role: 'user' as const, content: userContent },
     ],
     max_tokens: input.maxOutputTokens,
-    temperature,
+    ...(!omitTemperature ? { temperature } : {}),
     response_format: responseFormat,
     ...(reasoningField ? { reasoning: reasoningField } : {}),
     provider: {
