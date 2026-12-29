@@ -81,6 +81,7 @@ insert into public.documents (id, owner_id, title, file_name, category) values
 insert into public.chapter_documents (owner_id, chapter_id, document_id) values
   ('a5000000-0000-4000-8000-000000000001', 'a5300000-0000-4000-8000-000000000001', 'a5400000-0000-4000-8000-000000000001');
 
+set local role service_role;
 insert into storage.objects (id, bucket_id, name, version, metadata)
   select
     case when d.id = 'a5400000-0000-4000-8000-000000000001'
@@ -92,6 +93,7 @@ insert into storage.objects (id, bucket_id, name, version, metadata)
     '{"mimetype":"application/pdf","size":1024}'::jsonb
   from public.documents d
   where d.id in ('a5400000-0000-4000-8000-000000000001', 'a5400000-0000-4000-8000-000000000002');
+reset role;
 
 -- Switch to Alice
 set local role authenticated;
