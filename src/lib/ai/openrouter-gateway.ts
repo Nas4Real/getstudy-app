@@ -309,8 +309,15 @@ export async function dispatchTutorViaOpenRouter(
       remoteAttempts: 1,
       reservedMicroUsd: estReserve,
     },
-    input.maxReservedMicroUsdOverride !== undefined
-      ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+    input.maxReservedMicroUsdOverride !== undefined || input.hardSecondsOverride !== undefined
+      ? {
+          ...(input.maxReservedMicroUsdOverride !== undefined
+            ? { maxReservedMicroUsdOverride: input.maxReservedMicroUsdOverride }
+            : {}),
+          ...(input.hardSecondsOverride !== undefined
+            ? { hardSecondsOverride: input.hardSecondsOverride }
+            : {}),
+        }
       : undefined,
   );
   if (!envCheck.ok) {

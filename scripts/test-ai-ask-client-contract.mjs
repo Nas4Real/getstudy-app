@@ -22,12 +22,19 @@ test('ASK_WIRE_LIMITS matches the single-source 16 KiB wire contract and coordin
   assert.equal(ASK_WIRE_LIMITS.maxHistoryTurns, 4);
   assert.equal(ASK_WIRE_LIMITS.maxHistoryTotalChars, 1600);
   assert.equal(ASK_WIRE_LIMITS.serverDeadlineMs, 15_000);
+  assert.equal(ASK_WIRE_LIMITS.premiumServerDeadlineMs, 25_000);
   assert.equal(ASK_WIRE_LIMITS.serverBodyReadTimeoutMs, 2_500);
   assert.equal(ASK_WIRE_LIMITS.clientTimeoutMs, 22_000);
+  assert.equal(ASK_WIRE_LIMITS.premiumClientTimeoutMs, 32_000);
   assert.ok(
     ASK_WIRE_LIMITS.clientTimeoutMs >=
       ASK_WIRE_LIMITS.serverBodyReadTimeoutMs + ASK_WIRE_LIMITS.serverDeadlineMs + 4_000,
     'client timeout must include >= 4s margin above body-read + server generation deadlines',
+  );
+  assert.ok(
+    ASK_WIRE_LIMITS.premiumClientTimeoutMs >=
+      ASK_WIRE_LIMITS.serverBodyReadTimeoutMs + ASK_WIRE_LIMITS.premiumServerDeadlineMs + 4_000,
+    'premium client timeout must include >= 4s margin above body-read + premium server generation deadlines',
   );
   assert.ok(Object.isFrozen(ASK_WIRE_LIMITS));
 });

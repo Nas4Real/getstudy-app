@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getServiceRoleSupabase } from '../supabase/service.ts';
+import { PREMIUM_STANDARD_HARD_SECONDS } from './gateway-policy.ts';
 import { executeRoutedTutorTurn } from './model-router.ts';
 import { defaultRoutineReasoningControl } from './gateway/structured-schema.ts';
 import {
@@ -529,7 +530,9 @@ export async function runLiveRoutedTutorForAsk(input: {
     input.elapsedSecondsBeforeGeneration >= 0
       ? input.elapsedSecondsBeforeGeneration
       : 0;
-  if (elapsedSec >= STANDARD_ROUTE_HARD_SECONDS) {
+  // Pre-RPC fail-fast ceiling uses PREMIUM_STANDARD_HARD_SECONDS (25s); post-routing-state
+  // budget check below strictly enforces 15s for non-premium and 25s for premium reasoning.
+  if (elapsedSec >= PREMIUM_STANDARD_HARD_SECONDS) {
     return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
   }
 
@@ -632,18 +635,6 @@ export async function runLiveRoutedTutorForAsk(input: {
 
   const ledger = createCourseAiLedgerPort(rpcClient);
   const runId = deriveDeterministicRunUuid(input.userId, cleanIdempotencyKey);
-  const remainingMs = Math.floor((STANDARD_ROUTE_HARD_SECONDS - elapsedSec) * 1000);
-  const settleReserveMs =
-    typeof input.reserveSettlementBudgetMs === 'number' &&
-    Number.isFinite(input.reserveSettlementBudgetMs) &&
-    input.reserveSettlementBudgetMs >= 0
-      ? Math.min(5_000, Math.floor(input.reserveSettlementBudgetMs))
-      : 0;
-  const providerBudgetMs = remainingMs - settleReserveMs;
-  if (providerBudgetMs < 4_000) {
-    return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
-  }
-  const timeoutMs = Math.min(settleReserveMs > 0 ? 11_500 : 14_000, providerBudgetMs);
 
   const effectivePreferences: TutorPreferences =
     input.preferences.language === 'auto'
@@ -687,6 +678,29 @@ export async function runLiveRoutedTutorForAsk(input: {
     (!effectiveRoutingState.backupEndpoint ||
       Boolean(defaultRoutineReasoningControl(effectiveRoutingState.backupEndpoint)));
 
+  const effectiveHardSeconds = usePremiumReasoningHeadroom
+    ? PREMIUM_STANDARD_HARD_SECONDS
+    : STANDARD_ROUTE_HARD_SECONDS;
+  const remainingMs = Math.floor((effectiveHardSeconds - elapsedSec) * 1000);
+  const settleReserveMs =
+    typeof input.reserveSettlementBudgetMs === 'number' &&
+    Number.isFinite(input.reserveSettlementBudgetMs) &&
+    input.reserveSettlementBudgetMs >= 0
+      ? Math.min(5_000, Math.floor(input.reserveSettlementBudgetMs))
+      : 0;
+  const providerBudgetMs = remainingMs - settleReserveMs;
+  if (providerBudgetMs < 4_000) {
+    return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
+  }
+  const maxProviderTimeoutMs = usePremiumReasoningHeadroom
+    ? settleReserveMs > 0
+      ? 20_000
+      : 22_000
+    : settleReserveMs > 0
+      ? 11_500
+      : 14_000;
+  const timeoutMs = Math.min(maxProviderTimeoutMs, providerBudgetMs);
+
   // Fence 1 (pre-disclosure) is forwarded directly into executeRoutedTutorTurn so BOTH primary
   // AND backup dispatches enforce a fresh live manifest check immediately prior to provider egress.
   const routed = await executeRoutedTutorTurn({
@@ -710,7 +724,7 @@ export async function runLiveRoutedTutorForAsk(input: {
     accountContextJson: input.accountContextJson ?? null,
     recentTurns: input.recentTurns,
     scopedMemoryNotes: input.scopedMemoryNotes,
-    maxOutputTokens: usePremiumReasoningHeadroom ? 1600 : 1150,
+    maxOutputTokens: usePremiumReasoningHeadroom ? 2800 : 1150,
     timeoutMs,
     elapsedSecondsBeforeGeneration: elapsedSec,
     authorizePreDisclosure: input.authorizeInputManifest

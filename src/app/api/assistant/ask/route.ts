@@ -58,7 +58,7 @@ import { ASK_WIRE_LIMITS } from '@/lib/ai/ask-client-contract';
 export const maxDuration = 30;
 
 const maxBodyBytes = ASK_WIRE_LIMITS.maxBodyBytes;
-const STANDARD_ROUTE_DEADLINE_MS = ASK_WIRE_LIMITS.serverDeadlineMs;
+const PREMIUM_ROUTE_DEADLINE_MS = ASK_WIRE_LIMITS.premiumServerDeadlineMs;
 const SEARCH_ROUTE_DEADLINE_MS = ASK_WIRE_LIMITS.serverSearchDeadlineMs;
 const SETTLE_VERIFY_RESERVE_MS = 2_500;
 const cacheHeaders = { 'Cache-Control': 'private, no-store' };
@@ -200,7 +200,9 @@ export async function POST(request: Request) {
   // so client-paced slow POST body trickling cannot shrink provider timeoutMs (#1).
   const routeStartMs = performance.now();
   // Single genuine monotonic route deadline (performance.now()) shared across auth, retrieval, Supabase retries, and generation (C10, C43).
-  const routeBudgetMs = input.generate === true || isAutoMode ? STANDARD_ROUTE_DEADLINE_MS : SEARCH_ROUTE_DEADLINE_MS;
+  // Outer HTTP signal uses the 25s premium ceiling (inside maxDuration=30s) so Fence 2 never aborts mid-verify
+  // during legitimate 15-22s flagship reasoning turns; non-premium turns remain strictly bounded to 15s inside runLiveRoutedTutorForAsk.
+  const routeBudgetMs = input.generate === true || isAutoMode ? PREMIUM_ROUTE_DEADLINE_MS : SEARCH_ROUTE_DEADLINE_MS;
   const routeDeadlineAtMs = routeStartMs + routeBudgetMs;
   const remainingRouteMs = () => Math.max(0, Math.floor(routeDeadlineAtMs - performance.now()));
   if (remainingRouteMs() < 250) return logAbortOrTimeout(AbortSignal.timeout(1));
