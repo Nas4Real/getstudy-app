@@ -21,6 +21,7 @@ import {
 import type { AskGenerationResult } from '../ai/tutor-types.ts';
 import type { ProactiveCoachOffer } from '../ai/proactive-study-coach.ts';
 import { ASK_WIRE_LIMITS } from '../ai/ask-client-contract.ts';
+import { endsMidSentence, MAX_PAGES_PER_QUERY, parsePageReference } from '../ai/page-reference.ts';
 export type { ProactiveCoachOffer };
 
 type Client = SupabaseClient<Database>;
@@ -109,6 +110,9 @@ export type AskResult =
       detectedLanguage?: 'fr' | 'en' | 'ar';
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
+      pageOutOfRange?: { readonly requestedPages: readonly number[]; readonly maxPhysicalPage: number };
+      pageRangeTooWide?: { readonly requestedCount: number; readonly maxAllowed: number };
+      invalidPageReference?: boolean;
     }
   | {
       status: 'chat';
@@ -163,6 +167,9 @@ export type AskResult =
       discoveredDocuments?: DocumentChoice[];
       retrievalMode?: 'hybrid' | 'lexical';
       correctiveApplied?: boolean;
+      pageDirect?: boolean;
+      requestedPages?: readonly number[];
+      pageCoverageIncomplete?: boolean;
       generation?: AskGenerationResult;
       detectedLanguage?: 'fr' | 'en' | 'ar';
       activeSkill?: string;
@@ -384,6 +391,13 @@ export async function hydrateCitationProvenance(
     return citations.map((c) => {
       const prov = byDoc.get(c.documentId);
       if (!prov) return c;
+      // Fail closed on version mismatch: never pair stale passages with a newer document hash.
+      if (c.sourceVersion && c.sourceVersion !== prov.storage_version) {
+        return {
+          ...c,
+          sourceSha256: undefined,
+        };
+      }
       return {
         ...c,
         sourceVersion: prov.storage_version,
@@ -632,6 +646,139 @@ export async function retrieveAssistantEvidence(
 
   const question = reference ? input.question.replace(reference[0], ' ') : input.question;
   const exercise = exerciseReference.exec(question);
+
+  // Slice 1: Explicit physical PDF page-directed retrieval for single-document scopes (0 embedding calls).
+  if ('documentId' in scope) {
+    const pageRef = parsePageReference(question);
+    if (pageRef.kind === 'invalid_page') {
+      return { status: 'no_evidence', invalidPageReference: true };
+    }
+    if (pageRef.kind === 'range_too_wide') {
+      return {
+        status: 'no_evidence',
+        pageRangeTooWide: { requestedCount: pageRef.requestedCount, maxAllowed: MAX_PAGES_PER_QUERY },
+      };
+    }
+    if (pageRef.kind === 'pages') {
+      const { data: pageRows } = await client
+        .rpc('get_assistant_document_pages', {
+          p_document_id: scope.documentId,
+          p_pages: [...pageRef.pages],
+          ...(input.chapterId ? { p_chapter_id: input.chapterId } : {}),
+          p_limit: 12,
+        })
+        .throwOnError();
+
+      if (pageRows && pageRows.length > 0) {
+        const returnedByPage = new Map<number, number>();
+        let pageCoverageIncomplete = false;
+        const rawCitations: Citation[] = pageRows.map((row) => {
+          returnedByPage.set(row.page_number, (returnedByPage.get(row.page_number) ?? 0) + 1);
+          return {
+            documentId: row.document_id,
+            title: row.title,
+            page: row.page_number,
+            passageNumber: row.passage_number,
+            excerpt: row.passage,
+            mimeType: row.mime_type,
+            extractionMethod: row.extraction_method,
+            ...(row.storage_version ? { sourceVersion: row.storage_version } : {}),
+          };
+        });
+        for (const row of pageRows) {
+          if ((returnedByPage.get(row.page_number) ?? 0) < row.page_total_passages) {
+            pageCoverageIncomplete = true;
+            break;
+          }
+        }
+
+        // Optional bounded single-page continuation (<= 400 chars from page N+1 passage 1)
+        // ONLY when a single page was requested and its last passage ends mid-sentence.
+        let finalCitations = rawCitations;
+        if (pageRef.pages.length === 1 && rawCitations.length > 0 && rawCitations.length < 6) {
+          const last = rawCitations[rawCitations.length - 1]!;
+          if (endsMidSentence(last.excerpt)) {
+            const { data: neighbors } = await client
+              .rpc('get_assistant_passage_neighbors', {
+                p_anchors: [
+                  {
+                    document_id: last.documentId,
+                    page_number: last.page,
+                    passage_number: last.passageNumber,
+                  },
+                ],
+                ...(input.chapterId ? { p_chapter_id: input.chapterId } : {}),
+              })
+              .throwOnError();
+            const nextStart = neighbors?.find(
+              (n) =>
+                n.relation === 'next_page_start' &&
+                n.document_id === last.documentId &&
+                n.page_number === last.page + 1 &&
+                n.passage_number === 1 &&
+                typeof n.passage === 'string' &&
+                n.passage.trim().length > 0 &&
+                n.passage.trim().length <= 400,
+            );
+            if (nextStart) {
+              finalCitations = rawCitations.map((c, idx) =>
+                idx === rawCitations.length - 1
+                  ? {
+                      ...c,
+                      continuations: [
+                        {
+                          position: 'after' as const,
+                          page: nextStart.page_number,
+                          passageNumber: nextStart.passage_number,
+                          excerpt: nextStart.passage,
+                          extractionMethod: nextStart.extraction_method,
+                        },
+                      ],
+                    }
+                  : c,
+              );
+            }
+          }
+        }
+
+        const citations = wantsProvenance
+          ? await hydrateCitationProvenance(client, finalCitations)
+          : finalCitations;
+        return {
+          status: 'evidence',
+          citations,
+          retrievalMode: 'lexical',
+          pageDirect: true,
+          requestedPages: pageRef.pages,
+          ...(pageCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
+        };
+      }
+
+      const { data: indexStatus } = await client
+        .rpc('get_assistant_index_status', { p_document_id: scope.documentId })
+        .throwOnError();
+      if (indexStatus !== 'ready') return { status: indexStatus };
+
+      const { data: summaryRows } = await client
+        .rpc('get_assistant_document_page_summary', {
+          p_document_id: scope.documentId,
+          ...(input.chapterId ? { p_chapter_id: input.chapterId } : {}),
+        })
+        .throwOnError();
+      const summary = summaryRows?.[0];
+      if (summary && summary.max_page > 0) {
+        return {
+          status: 'no_evidence',
+          pageOutOfRange: {
+            requestedPages: pageRef.pages,
+            maxPhysicalPage: summary.max_page,
+          },
+        };
+      }
+      return { status: 'no_evidence' };
+    }
+  }
+
   const terms = searchTerms(question, exercise);
   const embedding = !exercise && terms && embed ? await embed(question.trim()) : undefined;
   const { passages, retrievalMode, correctiveApplied } = terms

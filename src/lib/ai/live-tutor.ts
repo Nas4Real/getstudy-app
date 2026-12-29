@@ -13,11 +13,16 @@ import {
 import type { CanonicalEvidenceSpan } from './packing.ts';
 import type { TutorLanguage, TutorPreferences } from './tutor-context.ts';
 import { detectPromptLanguage } from './chat-intent-router.ts';
+import { selectPageBalancedCitations } from './page-reference.ts';
 import type {
   AskGenerationResult,
+  FinancialOutcome,
+  ProviderOutcome,
   PublicFallbackReason,
   ScopedVerificationSummary,
+  StudentOutcome,
   ValidatedTutorBlock,
+  ValidationOutcome,
 } from './tutor-types.ts';
 import type { Citation } from '../workspace/assistant.ts';
 
@@ -28,8 +33,32 @@ export type {
   ValidatedTutorBlock,
 };
 
+const OUTPUT_FORMAT_REASONS = new Set<string>([
+  'invalid_model_json',
+  'invalid_draft_envelope',
+  'all_blocks_rejected',
+  'truncated_output',
+  'empty_model_content',
+  'draft_validation_failed',
+  'output_format_fallback',
+]);
+
+const SCHEMA_VALIDATION_FAILURE_CODES = new Set<string>([
+  'invalid_model_json',
+  'invalid_draft_envelope',
+  'draft_validation_failed',
+]);
+
+function stripAttemptPrefix(rawReason: string): string {
+  return rawReason
+    .replace(/^(?:primary|backup)_(?:fallback|denied|uncertain|failed):/, '')
+    .replace(/^backup_/, '');
+}
+
 export function sanitizePublicFallbackReason(rawReason: string): PublicFallbackReason {
+  const inner = stripAttemptPrefix(rawReason);
   if (
+    rawReason === 'ai_disabled' ||
     rawReason === 'external_inference_disabled' ||
     rawReason === 'global_ai_disabled' ||
     rawReason === 'release_posture_no_go' ||
@@ -43,21 +72,112 @@ export function sanitizePublicFallbackReason(rawReason: string): PublicFallbackR
     return 'ai_disabled';
   }
   if (
+    rawReason === 'budget_limit' ||
+    rawReason === 'remaining_budget_insufficient' ||
     rawReason === 'budget_unavailable' ||
     rawReason === 'account_ai_paused' ||
     rawReason === 'budget_period_mismatch' ||
     rawReason.startsWith('budget_') ||
-    rawReason.startsWith('ledger_reserve_denied')
+    rawReason.startsWith('ledger_reserve_denied') ||
+    inner === 'remaining_budget_insufficient' ||
+    inner.startsWith('budget_') ||
+    inner.startsWith('ledger_reserve_denied')
   ) {
     return 'budget_limit';
   }
-  if (rawReason.startsWith('academic_verification_failed')) {
+  if (
+    rawReason === 'rate_limited' ||
+    rawReason === 'primary_rate_limited' ||
+    rawReason === 'backup_rate_limited' ||
+    rawReason.startsWith('rate_limited_') ||
+    inner === 'rate_limited' ||
+    inner.startsWith('rate_limited_')
+  ) {
+    return 'rate_limited';
+  }
+  if (
+    rawReason === 'verification_fallback' ||
+    rawReason.startsWith('academic_verification_failed') ||
+    rawReason === 'academic_verification_error'
+  ) {
     return 'verification_fallback';
+  }
+  if (
+    OUTPUT_FORMAT_REASONS.has(rawReason) ||
+    OUTPUT_FORMAT_REASONS.has(inner) ||
+    rawReason.startsWith('incomplete_finish_reason:') ||
+    inner.startsWith('incomplete_finish_reason:')
+  ) {
+    return 'output_format_fallback';
   }
   if (rawReason === 'no_evidence' || rawReason === 'required_evidence_incomplete') {
     return 'no_evidence';
   }
   return 'temporarily_unavailable';
+}
+
+const CLOSED_FAILURE_CODE_MAP: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^(?:(?:primary|backup)_fallback:|backup_)?truncated_output$/, 'truncated_output'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?incomplete_finish_reason:/, 'incomplete_finish_reason'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?empty_model_content$/, 'empty_model_content'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?invalid_model_json$/, 'invalid_model_json'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?invalid_draft_envelope$/, 'invalid_draft_envelope'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?all_blocks_rejected$/, 'all_blocks_rejected'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?draft_validation_failed$/, 'draft_validation_failed'],
+  [/^(?:(?:primary|backup)_fallback:|backup_)?provider_drift_blocked$/, 'provider_drift_blocked'],
+  [/^output_format_fallback$/, 'output_format_fallback'],
+  [/^verification_fallback$/, 'verification_fallback'],
+  [/^ai_disabled$/, 'ai_disabled'],
+  [/^temporarily_unavailable$/, 'temporarily_unavailable'],
+  [/^academic_verification_failed:([a-z0-9_]{2,40})$/, 'academic_verify_$1'],
+  [/^academic_verification_error$/, 'academic_verification_error'],
+  [/^(?:primary|backup)_rate_limited|^rate_limited/, 'rate_limited'],
+  [/^(?:primary|backup)_(?:http_|provider_failed:)(\d{3})$/, 'provider_http_$1'],
+  [/^(?:primary|backup)_dispatch_failed$/, 'provider_dispatch_failed'],
+  [/^(?:primary|backup)_gateway_validation_failed$/, 'gateway_validation_failed'],
+  [/^(?:(?:primary|backup)_uncertain:|backup_)?transport_timeout_or_uncertain_outcome$/, 'provider_timeout'],
+  [/^(?:(?:primary|backup)_uncertain:|backup_)?timeout$/, 'provider_timeout'],
+  [/^(?:(?:primary|backup)_denied:|backup_)?aborted_before_dispatch$|^aborted$/, 'aborted_before_dispatch'],
+  [/^(?:(?:primary|backup)_uncertain:|backup_)?malformed_200_envelope$/, 'malformed_200_envelope'],
+  [/^(?:(?:primary|backup)_uncertain:|backup_)?missing_generation_id_or_usage$/, 'missing_generation_id_or_usage'],
+  [/^(?:(?:primary|backup)_uncertain:|backup_)?oversized_or_unreadable_200_body$/, 'oversized_200_body'],
+  [/^(?:(?:primary|backup)_uncertain:|backup_)?ledger_settle_failed/, 'ledger_settle_failed'],
+  [/^(?:(?:primary|backup)_denied:|backup_)?ledger_reserve_denied/, 'ledger_reserve_denied'],
+  [/^(?:backup_)?(?:remaining_budget_insufficient|budget_unavailable|account_ai_paused|budget_period_mismatch|budget_limit)$|^budget_/, 'budget_limit'],
+  [/^external_inference_disabled$/, 'external_inference_disabled'],
+  [/^global_ai_disabled$/, 'global_ai_disabled'],
+  [/^release_posture_no_go$/, 'release_posture_no_go'],
+  [/^canary_account_not_eligible$/, 'canary_account_not_eligible'],
+  [/^local_retrieval_only$/, 'local_retrieval_only'],
+  [/^authorization_revoked$/, 'authorization_revoked'],
+  [/^(?:backup_)?idempotency_conflict|^(?:backup_)?idempotency_payload_mismatch/, 'idempotency_conflict'],
+  [/^required_evidence_incomplete$|^no_evidence$|^no_canonical_evidence$/, 'no_evidence'],
+  [/^prompt_compilation_failed$/, 'prompt_compilation_failed'],
+  [/^routing_state_unavailable$/, 'routing_state_unavailable'],
+  [/^time_budget_exhausted$/, 'time_budget_exhausted'],
+];
+
+/**
+ * Projects any internal failure string onto a closed, zero-PII snake_case metric code (<= 48 chars)
+ * BEFORE public fallback sanitization collapses distinct pre-verify failures into generic copy.
+ */
+export function classifyClosedFailureCode(rawReason: string | null | undefined): string {
+  if (typeof rawReason !== 'string' || rawReason.trim().length === 0) {
+    return 'unknown_fallback';
+  }
+  const trimmed = rawReason.trim();
+  for (const [pattern, replacement] of CLOSED_FAILURE_CODE_MAP) {
+    const match = pattern.exec(trimmed);
+    if (match) {
+      let code = replacement;
+      if (code.includes('$1')) {
+        const cap = match[1] ? match[1].toLowerCase().replace(/[^a-z0-9_]/g, '') : 'error';
+        code = code.replace('$1', cap || 'error');
+      }
+      return code.slice(0, 48);
+    }
+  }
+  return 'other_fallback';
 }
 
 export interface LiveTutorRuntimeConfig {
@@ -339,6 +459,17 @@ export interface LiveTutorServerTelemetry {
   readonly providerGenMs: number;
   readonly settleMs: number;
   readonly verifyMs: number;
+  readonly reserveExecuted?: boolean;
+  readonly claimExecuted?: boolean;
+  readonly providerExecuted?: boolean;
+  readonly settleExecuted?: boolean;
+  readonly verifyExecuted?: boolean;
+  readonly providerOutcome?: ProviderOutcome;
+  readonly financialOutcome?: FinancialOutcome;
+  readonly validationOutcome?: ValidationOutcome;
+  readonly studentOutcome?: StudentOutcome;
+  readonly internalFailureCode?: string | null;
+  readonly pageCoverageIncomplete?: boolean;
   readonly settledMicroUsd: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
@@ -354,6 +485,7 @@ export async function runLiveRoutedTutorForAsk(input: {
   readonly question: string;
   readonly userId: string;
   readonly citations: readonly Citation[];
+  readonly requestedPages?: readonly number[];
   readonly preferences: TutorPreferences;
   readonly skillId?: string;
   readonly accountContextJson?: string | null;
@@ -392,9 +524,10 @@ export async function runLiveRoutedTutorForAsk(input: {
     return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
   }
 
-  // Slice to top 6 highest-ranked citations BEFORE canonical packing so 7–10 normal passages
-  // do not overflow the 11,000-char evidence budget, while preserving fail-closed checks on the top 6.
-  const topCitations = input.citations.slice(0, 6);
+  // Balance citations fairly across requested pages (Slice 1 G2) or take top 6 highest-ranked
+  // BEFORE canonical packing so multi-page requests never drop later pages before budget checks.
+  const balancedSelection = selectPageBalancedCitations(input.citations, input.requestedPages, 6);
+  const topCitations = balancedSelection.selected;
   const builtEvidence = buildCanonicalEvidenceSpans(topCitations);
   if (builtEvidence.incompleteReason) {
     return { mode: 'fallback_excerpts_only', reason: 'no_evidence' };
@@ -458,6 +591,16 @@ export async function runLiveRoutedTutorForAsk(input: {
         providerGenMs: 0,
         settleMs: 0,
         verifyMs: 0,
+        reserveExecuted: false,
+        claimExecuted: false,
+        providerExecuted: false,
+        settleExecuted: false,
+        verifyExecuted: false,
+        providerOutcome: 'not_called',
+        financialOutcome: 'not_reserved',
+        validationOutcome: 'not_reached',
+        studentOutcome: 'fallback_excerpts',
+        internalFailureCode: 'routing_state_unavailable',
         settledMicroUsd: 0,
         inputTokens: 0,
         outputTokens: 0,
@@ -536,14 +679,30 @@ export async function runLiveRoutedTutorForAsk(input: {
     let claimMs = 0;
     let providerGenMs = 0;
     let settleMs = 0;
+    let reserveExecuted = false;
+    let claimExecuted = false;
+    let providerExecuted = false;
+    let settleExecuted = false;
     let settledMicroUsdBig = BigInt(0);
     let inputTokens = 0;
     let outputTokens = 0;
     for (const attempt of routed.attempts) {
-      reserveMs += attempt.timings?.reserveMs ?? 0;
-      claimMs += attempt.timings?.claimMs ?? 0;
-      providerGenMs += attempt.timings?.providerGenMs ?? 0;
-      settleMs += attempt.timings?.settleMs ?? 0;
+      if (attempt.timings?.reserveMs !== undefined) {
+        reserveMs += attempt.timings.reserveMs;
+        reserveExecuted = true;
+      }
+      if (attempt.timings?.claimMs !== undefined) {
+        claimMs += attempt.timings.claimMs;
+        claimExecuted = true;
+      }
+      if (attempt.timings?.providerGenMs !== undefined) {
+        providerGenMs += attempt.timings.providerGenMs;
+        providerExecuted = true;
+      }
+      if (attempt.timings?.settleMs !== undefined) {
+        settleMs += attempt.timings.settleMs;
+        settleExecuted = true;
+      }
       const authoritativeMicroUsd =
         attempt.settledMicroUsd !== undefined && attempt.settledMicroUsd !== null
           ? attempt.settledMicroUsd
@@ -554,8 +713,53 @@ export async function runLiveRoutedTutorForAsk(input: {
       inputTokens += attempt.settledInputTokens;
       outputTokens += attempt.settledOutputTokens;
     }
-    const verifyMs = 'verifyMs' in routed && typeof routed.verifyMs === 'number' ? routed.verifyMs : 0;
+    const verifyExecuted = 'verifyMs' in routed && typeof routed.verifyMs === 'number';
+    const verifyMs = verifyExecuted ? routed.verifyMs! : 0;
     const settledMicroUsd = Number(settledMicroUsdBig > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : settledMicroUsdBig);
+    const lastAttempt = routed.attempts.length > 0 ? routed.attempts[routed.attempts.length - 1] : null;
+    const internalFailureCode =
+      routed.mode === 'generated' ? null : classifyClosedFailureCode(routed.reason);
+
+    const providerOutcome: ProviderOutcome = !lastAttempt || lastAttempt.status === 'denied'
+      ? 'not_called'
+      : lastAttempt.httpStatus === 200
+        ? 'ok'
+        : lastAttempt.status === 'rate_limited'
+          ? 'rate_limited'
+          : lastAttempt.reason?.includes('timeout') || lastAttempt.reason?.includes('aborted')
+            ? 'timeout'
+            : 'http_error';
+
+    const financialOutcome: FinancialOutcome = !lastAttempt || lastAttempt.status === 'denied'
+      ? 'not_reserved'
+      : lastAttempt.status === 'uncertain_quarantined'
+        ? 'quarantined'
+        : lastAttempt.httpStatus === 200 || settledMicroUsd > 0 || inputTokens > 0 || outputTokens > 0
+          ? 'settled'
+          : 'released';
+
+    const validationOutcome: ValidationOutcome =
+      routed.mode === 'generated'
+        ? 'passed'
+        : verifyExecuted
+          ? 'failed_academic'
+          : providerOutcome === 'ok'
+            ? internalFailureCode === 'all_blocks_rejected'
+              ? 'failed_citations'
+              : internalFailureCode !== null && SCHEMA_VALIDATION_FAILURE_CODES.has(internalFailureCode)
+                ? 'failed_schema'
+                : 'not_reached'
+            : 'not_reached';
+
+    const studentOutcome: StudentOutcome =
+      routed.mode === 'generated'
+        ? routed.status === 'no_evidence' || routed.status === 'insufficient_evidence'
+          ? 'abstained'
+          : 'generated_answer'
+        : routed.mode === 'fallback_excerpts_only' && routed.authorizationRevoked
+          ? 'error'
+          : 'fallback_excerpts';
+
     try {
       input.onServerTelemetry({
         routingStateMs,
@@ -566,6 +770,19 @@ export async function runLiveRoutedTutorForAsk(input: {
         providerGenMs: Math.round(providerGenMs * 100) / 100,
         settleMs: Math.round(settleMs * 100) / 100,
         verifyMs: Math.round(verifyMs * 100) / 100,
+        reserveExecuted,
+        claimExecuted,
+        providerExecuted,
+        settleExecuted,
+        verifyExecuted,
+        providerOutcome,
+        financialOutcome,
+        validationOutcome,
+        studentOutcome,
+        internalFailureCode,
+        ...(input.requestedPages && input.requestedPages.length > 0 && balancedSelection.omittedCount > 0
+          ? { pageCoverageIncomplete: true }
+          : {}),
         settledMicroUsd,
         inputTokens,
         outputTokens,

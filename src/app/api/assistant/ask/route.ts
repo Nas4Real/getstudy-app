@@ -10,6 +10,7 @@ import {
 import { verifySameOriginIfPresent } from '@/lib/ai/assistant-tools-http';
 import { verifyBotIdIfHosted } from '@/lib/security/botid-server';
 import {
+  classifyClosedFailureCode,
   formatConversationalGreeting,
   matchConversationalGreeting,
   runLiveRoutedTutorForAsk,
@@ -843,6 +844,134 @@ export async function POST(request: Request) {
           (typeof effectivePrefs.studyNotes === 'string' && effectivePrefs.studyNotes.trim().length > 0),
       );
 
+      const summarizeAskStageMetrics = (
+        gen: Awaited<ReturnType<typeof runLiveRoutedTutorForAsk>>,
+        telemetry: LiveTutorServerTelemetry | null,
+        totalDurationMs: number,
+      ) => {
+        const routingStateMs = telemetry?.routingStateMs ?? 0;
+        const reserveMs = telemetry?.reserveMs ?? 0;
+        const claimMs = telemetry?.claimMs ?? 0;
+        const providerTtftMs = telemetry?.providerTtftMs ?? 0;
+        const providerGenMs = telemetry?.providerGenMs ?? 0;
+        const settleMs = telemetry?.settleMs ?? 0;
+        const verifyMs = telemetry?.verifyMs ?? 0;
+        const reserveExecuted = telemetry?.reserveExecuted ?? false;
+        const claimExecuted = telemetry?.claimExecuted ?? false;
+        const providerExecuted = telemetry?.providerExecuted ?? false;
+        const settleExecuted = telemetry?.settleExecuted ?? false;
+        const verifyExecuted = telemetry?.verifyExecuted ?? false;
+        const settledMicroUsd = telemetry?.settledMicroUsd ?? 0;
+        const outputTokens = telemetry?.outputTokens ?? 0;
+        const tokensPerSec =
+          outputTokens > 0 && providerGenMs > 0
+            ? Math.min(10_000, Math.round((outputTokens * 1000) / providerGenMs))
+            : 0;
+        const stageOutcome =
+          gen.mode === 'generated' ? (gen.usedBackup ? 'repaired' : 'verified') : 'failed';
+        const internalFailureCode =
+          gen.mode === 'generated'
+            ? null
+            : telemetry?.internalFailureCode ?? classifyClosedFailureCode(gen.reason);
+        const providerOutcome = telemetry?.providerOutcome ?? 'not_called';
+        const financialOutcome = telemetry?.financialOutcome ?? 'not_reserved';
+        const validationOutcome =
+          telemetry?.validationOutcome ?? (gen.mode === 'generated' ? 'passed' : 'not_reached');
+        const studentOutcome =
+          telemetry?.studentOutcome ??
+          (gen.mode === 'generated'
+            ? gen.status === 'no_evidence' || gen.status === 'insufficient_evidence'
+              ? 'abstained'
+              : 'generated_answer'
+            : gen.authorizationRevoked
+              ? 'error'
+              : 'fallback_excerpts');
+
+        const rpcPayload = {
+          p_owner_id: data.user.id,
+          p_profile_id: 'affordable',
+          p_ttft_ms: Math.min(
+            totalDurationMs,
+            Math.round(
+              authMs +
+                rateLimitMs +
+                prefsMs +
+                embedMs +
+                retrievalMs +
+                routingStateMs +
+                reserveMs +
+                claimMs +
+                providerTtftMs,
+            ),
+          ),
+          p_total_ms: totalDurationMs,
+          p_tokens_per_sec: tokensPerSec,
+          p_outcome: stageOutcome,
+          p_failure_code: internalFailureCode ?? undefined,
+          p_total_micro_usd: settledMicroUsd,
+          p_stages: [
+            { stage: 'auth', executed: true, ms: authMs, ok: true },
+            { stage: 'rate_limit', executed: true, ms: rateLimitMs, ok: true },
+            { stage: 'prefs', executed: true, ms: prefsMs, ok: true },
+            {
+              stage: 'embed',
+              executed: embedCalled,
+              ms: embedCalled ? embedMs : null,
+              ok: !embedCalled || lexicalFallbackReason === 'none',
+            },
+            { stage: 'retrieve', executed: true, ms: retrievalMs, ok: true },
+            {
+              stage: 'routing_state',
+              executed: telemetry !== null,
+              ms: telemetry !== null ? routingStateMs : null,
+              ok: telemetry !== null && internalFailureCode !== 'routing_state_unavailable',
+            },
+            { stage: 'reserve', executed: reserveExecuted, ms: reserveExecuted ? reserveMs : null, ok: reserveExecuted },
+            { stage: 'claim', executed: claimExecuted, ms: claimExecuted ? claimMs : null, ok: claimExecuted },
+            {
+              stage: 'provider_gen',
+              executed: providerExecuted,
+              ms: providerExecuted ? providerGenMs : null,
+              ok: providerOutcome === 'ok',
+            },
+            {
+              stage: 'settle',
+              executed: settleExecuted,
+              ms: settleExecuted ? settleMs : null,
+              ok: financialOutcome === 'settled' || financialOutcome === 'released',
+            },
+            {
+              stage: 'verify',
+              executed: verifyExecuted,
+              ms: verifyExecuted ? verifyMs : null,
+              ok: validationOutcome === 'passed',
+            },
+          ],
+        };
+
+        return {
+          internalFailureCode,
+          providerOutcome,
+          financialOutcome,
+          validationOutcome,
+          studentOutcome,
+          rpcPayload,
+        };
+      };
+
+      const persistAskStageMetrics = async (
+        rpcPayload: ReturnType<typeof summarizeAskStageMetrics>['rpcPayload'],
+      ): Promise<void> => {
+        try {
+          const serviceClient = getServiceRoleSupabase();
+          if (serviceClient) {
+            await serviceClient.rpc('record_ai_run_stage_metric', rpcPayload);
+          }
+        } catch {
+          // Content-free access-controlled telemetry must never break student responses.
+        }
+      };
+
       // Slice 3B.2 (C06, H08, H26): Opt-in Progress & Citation SSE with atomic verified answer delivery.
       // Emits stage indicators and Fence-1-authorized citations early while withholding answer prose
       // until settlement, academic verification, and Fence 2 all complete; registers after() synchronously.
@@ -859,7 +988,18 @@ export async function POST(request: Request) {
 
         const stream = new ReadableStream<Uint8Array>({
           async start(controller) {
+            let controllerClosed = false;
+            const safeClose = () => {
+              if (controllerClosed) return;
+              controllerClosed = true;
+              try {
+                controller.close();
+              } catch {
+                // ignore already-closed controller
+              }
+            };
             const safeEnqueue = (chunk: Uint8Array) => {
+              if (controllerClosed) return;
               try {
                 controller.enqueue(chunk);
               } catch {
@@ -900,6 +1040,7 @@ export async function POST(request: Request) {
                 question: input.question,
                 userId: data.user.id,
                 citations: response.citations,
+                requestedPages: response.requestedPages,
                 preferences: effectivePrefs,
                 skillId: activeSkill,
                 accountContextJson,
@@ -972,32 +1113,49 @@ export async function POST(request: Request) {
                 mode: sseGen.mode,
               });
               const tSse = sseTelemetry as LiveTutorServerTelemetry | null;
+              const sseMetricsSummary = summarizeAskStageMetrics(sseGen, tSse, ttVerifiedAnswerMs);
+              const sseCoverageIncomplete = Boolean(
+                response.pageDirect && (response.pageCoverageIncomplete || tSse?.pageCoverageIncomplete),
+              );
               logServerEvent({
-                level: 'info',
+                level: sseGen.mode === 'generated' ? 'info' : 'warn',
                 scope: 'assistant.ask',
                 event: 'ask_course_tutor_sse',
                 status: 200,
                 durationMs: ttVerifiedAnswerMs,
-                outcome: 'ok',
+                outcome: sseGen.mode === 'generated' ? 'ok' : 'fallback',
+                ...(sseMetricsSummary.internalFailureCode
+                  ? { errorCode: sseMetricsSummary.internalFailureCode }
+                  : {}),
                 correlationId: requestId,
                 entryPoint: 'http',
                 lexicalFallbackReason,
+                generationMode: sseGen.mode,
+                providerOutcome: sseMetricsSummary.providerOutcome,
+                financialOutcome: sseMetricsSummary.financialOutcome,
+                validationOutcome: sseMetricsSummary.validationOutcome,
+                studentOutcome: sseMetricsSummary.studentOutcome,
+                ...(response.pageDirect ? { pageDirect: true } : {}),
                 stages: {
                   authMs,
                   rateLimitMs,
                   prefsMs,
-                  embedMs,
+                  ...(embedCalled ? { embedMs } : {}),
                   retrievalMs,
                   ttfpMs,
                   ttfCitationsMs,
-                  settleMs: tSse?.settleMs ?? 0,
-                  verifyMs: tSse?.verifyMs ?? 0,
+                  ...(tSse?.settleExecuted ? { settleMs: tSse.settleMs } : {}),
+                  ...(tSse?.verifyExecuted ? { verifyMs: tSse.verifyMs } : {}),
                 },
               });
 
+              // Enqueue the verified SSE answer AND close the stream EOF BEFORE awaiting telemetry DB
+              // persistence so readAskSseStream() returns immediately without waiting on DB writes;
+              // scheduleAfterResponse(() => settlementDone) keeps the runtime alive until persistence completes.
               safeEnqueue(
                 sseEvent('answer', {
                   ...response,
+                  ...(sseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
                   generation: sseGen,
                   ...(isAutoMode
                     ? {
@@ -1009,15 +1167,13 @@ export async function POST(request: Request) {
                     : {}),
                 }),
               );
+              safeClose();
+              await persistAskStageMetrics(sseMetricsSummary.rpcPayload);
             } catch {
               safeEnqueue(sseEvent('error', { code: signal.aborted ? 'request_timeout' : 'temporarily_unavailable' }));
             } finally {
+              safeClose();
               resolveSettlementDone();
-              try {
-                controller.close();
-              } catch {
-                // ignore already-closed controller
-              }
             }
           },
         });
@@ -1040,6 +1196,7 @@ export async function POST(request: Request) {
         question: input.question,
         userId: data.user.id,
         citations: response.citations,
+        requestedPages: response.requestedPages,
         preferences: effectivePrefs,
         skillId: activeSkill,
         accountContextJson,
@@ -1122,62 +1279,26 @@ export async function POST(request: Request) {
       const providerGenMs = t?.providerGenMs ?? 0;
       const settleMs = t?.settleMs ?? 0;
       const verifyMs = t?.verifyMs ?? 0;
-      const settledMicroUsd = t?.settledMicroUsd ?? 0;
-      const outputTokens = t?.outputTokens ?? 0;
-      const tokensPerSec =
-        outputTokens > 0 && providerGenMs > 0
-          ? Math.min(10_000, Math.round((outputTokens * 1000) / providerGenMs))
-          : 0;
       const stageTimings = {
         authMs,
         rateLimitMs,
         prefsMs,
-        embedMs,
+        ...(embedCalled ? { embedMs } : {}),
         retrievalMs,
-        routingStateMs,
-        reserveMs,
-        claimMs,
-        providerTtftMs,
-        providerGenMs,
-        settleMs,
-        verifyMs,
+        ...(t !== null ? { routingStateMs } : {}),
+        ...(t?.reserveExecuted ? { reserveMs } : {}),
+        ...(t?.claimExecuted ? { claimMs } : {}),
+        ...(t?.providerExecuted ? { providerTtftMs, providerGenMs } : {}),
+        ...(t?.settleExecuted ? { settleMs } : {}),
+        ...(t?.verifyExecuted ? { verifyMs } : {}),
       };
-      const stageOutcome =
-        generation.mode === 'generated'
-          ? generation.usedBackup
-            ? 'repaired'
-            : 'verified'
-          : 'failed';
-      // Non-blocking zero-PII pipeline stage metric via service_role inside after() (never bound to request signal)
+      const nonSseMetricsSummary = summarizeAskStageMetrics(generation, t, totalMs);
+      const nonSseCoverageIncomplete = Boolean(
+        response.pageDirect && (response.pageCoverageIncomplete || t?.pageCoverageIncomplete),
+      );
+      // Non-blocking content-free, access-controlled pipeline stage metric via service_role inside after()
       scheduleAfterResponse(async () => {
-        const serviceClient = getServiceRoleSupabase();
-        if (!serviceClient) return;
-        await serviceClient.rpc('record_ai_run_stage_metric', {
-          p_owner_id: data.user.id,
-          p_profile_id: 'affordable',
-          p_ttft_ms: Math.min(
-            totalMs,
-            Math.round(authMs + rateLimitMs + prefsMs + embedMs + retrievalMs + routingStateMs + reserveMs + claimMs + providerTtftMs),
-          ),
-          p_total_ms: totalMs,
-          p_tokens_per_sec: tokensPerSec,
-          p_outcome: stageOutcome,
-          p_failure_code: generation.mode === 'fallback_excerpts_only' ? generation.reason : undefined,
-          p_total_micro_usd: settledMicroUsd,
-          p_stages: [
-            { stage: 'auth', ms: authMs, ok: true },
-            { stage: 'rate_limit', ms: rateLimitMs, ok: true },
-            { stage: 'prefs', ms: prefsMs, ok: true },
-            { stage: 'embed', ms: embedMs, ok: lexicalFallbackReason === 'none' },
-            { stage: 'retrieve', ms: retrievalMs, ok: true },
-            { stage: 'routing_state', ms: routingStateMs, ok: true },
-            { stage: 'reserve', ms: reserveMs, ok: true },
-            { stage: 'claim', ms: claimMs, ok: true },
-            { stage: 'provider_gen', ms: providerGenMs, ok: generation.mode === 'generated' },
-            { stage: 'settle', ms: settleMs, ok: true },
-            { stage: 'verify', ms: verifyMs, ok: generation.mode === 'generated' },
-          ],
-        });
+        await persistAskStageMetrics(nonSseMetricsSummary.rpcPayload);
       });
       if (generation.mode === 'fallback_excerpts_only' && generation.idempotencyConflict) {
         logServerEvent({
@@ -1211,15 +1332,24 @@ export async function POST(request: Request) {
       const autoSavedMemory = turnAutoSavedMemory;
 
       logServerEvent({
-        level: 'info',
+        level: generation.mode === 'generated' ? 'info' : 'warn',
         scope: 'assistant.ask',
         event: isAutoMode ? 'ask_course_tutor' : 'ask_request',
         status: 200,
         durationMs: totalMs,
-        outcome: 'ok',
+        outcome: generation.mode === 'generated' ? 'ok' : 'fallback',
+        ...(nonSseMetricsSummary.internalFailureCode
+          ? { errorCode: nonSseMetricsSummary.internalFailureCode }
+          : {}),
         correlationId: requestId,
         entryPoint: 'http',
         lexicalFallbackReason,
+        generationMode: generation.mode,
+        providerOutcome: nonSseMetricsSummary.providerOutcome,
+        financialOutcome: nonSseMetricsSummary.financialOutcome,
+        validationOutcome: nonSseMetricsSummary.validationOutcome,
+        studentOutcome: nonSseMetricsSummary.studentOutcome,
+        ...(response.pageDirect ? { pageDirect: true } : {}),
         stages: stageTimings,
       });
       emitServerMetric('ai.ask.requests', 1, {
@@ -1251,6 +1381,7 @@ export async function POST(request: Request) {
       return Response.json(
         {
           ...response,
+          ...(nonSseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
           generation,
           ...(isAutoMode
             ? {

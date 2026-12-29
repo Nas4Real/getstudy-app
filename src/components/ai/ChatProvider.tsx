@@ -41,6 +41,7 @@ export type Message = {
   timestamp: string;
   attachments?: Source[];
   citations?: Citation[];
+  pageCoverageIncomplete?: boolean;
   generation?: AskGenerationResult;
   choices?: Extract<AskResult, { status: 'choose_document' }>['documents'];
   workspaceSnapshot?: InlineWorkspaceSnapshot;
