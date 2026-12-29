@@ -212,8 +212,27 @@ export type PublicFallbackReason =
   | 'ai_disabled'
   | 'budget_limit'
   | 'verification_fallback'
+  | 'output_format_fallback'
+  | 'rate_limited'
   | 'no_evidence'
   | 'temporarily_unavailable';
+
+export type ProviderOutcome = 'ok' | 'http_error' | 'timeout' | 'rate_limited' | 'not_called';
+export type FinancialOutcome = 'settled' | 'released' | 'quarantined' | 'not_reserved';
+export type ValidationOutcome =
+  | 'passed'
+  | 'failed_schema'
+  | 'failed_citations'
+  | 'failed_academic'
+  | 'not_reached';
+export type StudentOutcome = 'generated_answer' | 'abstained' | 'fallback_excerpts' | 'error';
+
+export interface AskStageRecord {
+  readonly stage: string;
+  readonly executed: boolean;
+  readonly ms: number | null;
+  readonly ok: boolean;
+}
 
 export type VerificationBadgeScope =
   | 'none'

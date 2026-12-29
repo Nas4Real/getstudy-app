@@ -1587,9 +1587,19 @@ export function AiAssistantView() {
                                   ? 'Excerpts only · AI usage limit reached for this period.'
                                   : msg.generation.reason === 'verification_fallback'
                                     ? 'Excerpts only · Showing verified course passages.'
-                                    : msg.generation.reason === 'no_evidence'
-                                      ? 'Excerpts only · Not enough course evidence for a generated answer.'
-                                      : 'Excerpts only · Live AI answers are temporarily unavailable.'}
+                                    : msg.generation.reason === 'output_format_fallback'
+                                      ? 'Excerpts only · Could not format a verified AI answer for this turn. Showing the matching course passages instead.'
+                                      : msg.generation.reason === 'rate_limited'
+                                        ? 'Excerpts only · Live AI is busy right now — please try again in a moment.'
+                                        : msg.generation.reason === 'no_evidence'
+                                          ? 'Excerpts only · Not enough course evidence for a generated answer.'
+                                          : 'Excerpts only · Live AI answers are temporarily unavailable.'}
+                            </p>
+                          )}
+
+                          {msg.pageCoverageIncomplete && (
+                            <p className="text-[13.5px] text-amber-300/90">
+                              Showing a balanced selection from the requested pages; ask for one page at a time for complete coverage.
                             </p>
                           )}
 

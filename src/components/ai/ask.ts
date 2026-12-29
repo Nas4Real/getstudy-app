@@ -32,6 +32,7 @@ export type AskReplyPatch = Pick<
   Message,
   | 'text'
   | 'citations'
+  | 'pageCoverageIncomplete'
   | 'generation'
   | 'choices'
   | 'workspaceSnapshot'
@@ -137,6 +138,7 @@ export async function ask(
     return {
       text: discovered ? `Found matching passages in «${discovered}»` : 'Matching passages from your course',
       citations: result.citations,
+      ...(result.pageCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
       generation: result.generation,
       activeSkill: result.activeSkill,
       detectedLanguage: result.detectedLanguage,
@@ -162,6 +164,34 @@ export async function ask(
       retry: revoked.retry,
       errorKind: revoked.kind,
     };
+  }
+  if (result.status === 'no_evidence') {
+    if (result.invalidPageReference) {
+      return {
+        text: 'Please specify a valid physical PDF page number (between 1 and 500).',
+        detectedLanguage: result.detectedLanguage,
+        suggestedMemory: result.suggestedMemory,
+        autoSavedMemory: result.autoSavedMemory,
+      };
+    }
+    if (result.pageRangeTooWide) {
+      return {
+        text: `You asked for ${result.pageRangeTooWide.requestedCount} pages at once. Please narrow it to at most ${result.pageRangeTooWide.maxAllowed} pages (for example, pages 1–3).`,
+        detectedLanguage: result.detectedLanguage,
+        suggestedMemory: result.suggestedMemory,
+        autoSavedMemory: result.autoSavedMemory,
+      };
+    }
+    if (result.pageOutOfRange) {
+      const requested = result.pageOutOfRange.requestedPages.join(', ');
+      const maxPage = result.pageOutOfRange.maxPhysicalPage;
+      return {
+        text: `Page ${requested} was not found in this PDF (it has ${maxPage} physical viewer page${maxPage > 1 ? 's' : ''}). Try a page between 1 and ${maxPage}, or ask about the topic directly if you meant printed textbook numbering.`,
+        detectedLanguage: result.detectedLanguage,
+        suggestedMemory: result.suggestedMemory,
+        autoSavedMemory: result.autoSavedMemory,
+      };
+    }
   }
   if (!Object.hasOwn(statusText, result.status)) {
     const fallback = classifyAskFailure({});

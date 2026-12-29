@@ -2,6 +2,7 @@ export type LogLevel = 'info' | 'warn' | 'error';
 
 export type StructuredOutcome =
   | 'ok'
+  | 'fallback'
   | 'denied'
   | 'invalid'
   | 'timeout'
@@ -25,6 +26,12 @@ export interface StructuredEventInput {
   readonly retryCount?: number;
   readonly entryPoint?: TelemetryEntryPoint;
   readonly lexicalFallbackReason?: string;
+  readonly generationMode?: string;
+  readonly providerOutcome?: string;
+  readonly financialOutcome?: string;
+  readonly validationOutcome?: string;
+  readonly studentOutcome?: string;
+  readonly pageDirect?: boolean;
   readonly stages?: Readonly<Record<string, number>>;
 }
 
@@ -42,6 +49,12 @@ export interface StructuredLogRecord {
   readonly retryCount?: number;
   readonly entryPoint?: TelemetryEntryPoint;
   readonly lexicalFallbackReason?: string;
+  readonly generationMode?: string;
+  readonly providerOutcome?: string;
+  readonly financialOutcome?: string;
+  readonly validationOutcome?: string;
+  readonly studentOutcome?: string;
+  readonly pageDirect?: boolean;
   readonly stages?: Readonly<Record<string, number>>;
 }
 
@@ -176,6 +189,12 @@ export function buildStructuredLogEvent(
     retryCount?: number;
     entryPoint?: TelemetryEntryPoint;
     lexicalFallbackReason?: string;
+    generationMode?: string;
+    providerOutcome?: string;
+    financialOutcome?: string;
+    validationOutcome?: string;
+    studentOutcome?: string;
+    pageDirect?: boolean;
     stages?: Record<string, number>;
   } = {
     ts: nowIso,
@@ -221,6 +240,24 @@ export function buildStructuredLogEvent(
   }
   if (typeof input.lexicalFallbackReason === 'string' && input.lexicalFallbackReason.trim()) {
     record.lexicalFallbackReason = sanitizeToken(input.lexicalFallbackReason, 'unknown');
+  }
+  if (typeof input.generationMode === 'string' && input.generationMode.trim()) {
+    record.generationMode = sanitizeToken(input.generationMode, 'unknown');
+  }
+  if (typeof input.providerOutcome === 'string' && input.providerOutcome.trim()) {
+    record.providerOutcome = sanitizeToken(input.providerOutcome, 'unknown');
+  }
+  if (typeof input.financialOutcome === 'string' && input.financialOutcome.trim()) {
+    record.financialOutcome = sanitizeToken(input.financialOutcome, 'unknown');
+  }
+  if (typeof input.validationOutcome === 'string' && input.validationOutcome.trim()) {
+    record.validationOutcome = sanitizeToken(input.validationOutcome, 'unknown');
+  }
+  if (typeof input.studentOutcome === 'string' && input.studentOutcome.trim()) {
+    record.studentOutcome = sanitizeToken(input.studentOutcome, 'unknown');
+  }
+  if (typeof input.pageDirect === 'boolean') {
+    record.pageDirect = input.pageDirect;
   }
   const safeStages = sanitizeStages(input.stages);
   if (safeStages) {

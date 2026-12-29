@@ -1795,6 +1795,34 @@ export type Database = {
       flashcard_tags_valid: { Args: { p_tags: string[] }; Returns: boolean }
       get_ai_privacy_state: { Args: never; Returns: Json }
       get_ai_tutor_preferences: { Args: never; Returns: Json }
+      get_assistant_document_page_summary: {
+        Args: { p_chapter_id?: string; p_document_id: string }
+        Returns: {
+          document_id: string
+          max_page: number
+          passage_count: number
+        }[]
+      }
+      get_assistant_document_pages: {
+        Args: {
+          p_chapter_id?: string
+          p_document_id: string
+          p_limit?: number
+          p_pages: number[]
+        }
+        Returns: {
+          document_id: string
+          document_max_page: number
+          extraction_method: string
+          mime_type: string
+          page_number: number
+          page_total_passages: number
+          passage: string
+          passage_number: number
+          storage_version: string
+          title: string
+        }[]
+      }
       get_assistant_document_provenance: {
         Args: { p_document_ids: string[] }
         Returns: {
