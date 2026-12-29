@@ -158,12 +158,15 @@ const BASE_OUTPUT_SCHEMA_CONTRACT =
 const V2_COURSE_OUTPUT_SCHEMA_CONTRACT =
   `Raw JSON only (no HTML/SVG/external links or images; Markdown headings/lists/tables/code + $LaTeX$/$$LaTeX$$ ok in body): ` +
   `{"status":"answer"|"no_evidence"|"insufficient_evidence","reason":null|"<=400c","sections":[{"kind":"course"|"general"|"practice"|"callout","body":"...","cites":["S1"]}]}. ` +
-  `GROUNDING: kind:"course" MUST cite >=1 exact micro-span id (S1..Sn) from evidence JSON in cites (NEVER copy UUIDs or verbatim quotes); keep domain/negation conditions exact. ` +
-  `Original analogies use kind:"general",cites:[]; generated practice exercises use kind:"practice",cites:[]. NEVER make claims about the student's PDF/course inside general/practice. Include >=1 kind:"course" section.`;
+  `ABSTAIN RULE: Use status:"no_evidence"/"insufficient_evidence" ONLY when the question asks for specific facts absent from evidence; when abstaining, sections MUST be [] (empty) and put the short explanation in reason. ` +
+  `VAGUE PROMPTS: If the student sends a brief/vague message (e.g. "pas compris", "explain", "help") with excerpts attached, DO NOT abstain — use status:"answer" to clearly explain the core concept from the excerpts (citing S1..Sn) and ask which specific part or page they want to focus on. ` +
+  `GROUNDING: For status:"answer", set reason:null and include >=1 kind:"course" section citing >=1 exact micro-span id (S1..Sn) from evidence JSON in cites (NEVER copy UUIDs or verbatim quotes); keep domain/negation conditions exact. ` +
+  `Original analogies use kind:"general",cites:[]; generated practice exercises use kind:"practice",cites:[]. NEVER make claims about the student's PDF/course inside general/practice.`;
 
 const V2_GENERAL_OUTPUT_SCHEMA_CONTRACT =
   `Raw JSON only (no HTML/SVG/external links or images; Markdown headings/lists/tables/code + $LaTeX$/$$LaTeX$$ ok in body): ` +
   `{"status":"answer"|"insufficient_evidence","reason":null|"<=400c","sections":[{"kind":"general"|"practice"|"callout","body":"...","cites":[]}]}. ` +
+  `ABSTAIN RULE: When status is "insufficient_evidence", sections MUST be [] (empty) and put the short explanation in reason; for status:"answer", set reason:null. ` +
   `STRICT PROVENANCE: Use ONLY kind:"general", "practice", or "callout" with cites:[] on EVERY section. NEVER emit kind:"course" or any citations.`;
 
 const GRAPH_BLOCKS_SCHEMA_ADDON =
