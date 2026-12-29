@@ -157,6 +157,24 @@ export function doesEndpointOmitTemperature(
   return LIVE_ZDR_OMIT_TEMPERATURE_PAIRS.has(`${endpoint.modelRevision}|${endpoint.provider}`);
 }
 
+/**
+ * Live-qualified flagship strict-ZDR endpoints that run mandatory/default internal
+ * reasoning. Routine tutor turns bound reasoning effort to `'low'` so hidden thinking
+ * tokens do not starve structured JSON output and cause `truncated_output` fallbacks.
+ */
+const LIVE_ZDR_DEFAULT_LOW_REASONING_PAIRS = new Set<string>([
+  'anthropic/claude-sonnet-5.6|Google',
+  'openai/gpt-5.4|OpenAI',
+]);
+
+export function defaultRoutineReasoningControl(
+  endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider'>,
+): { readonly effort: 'low' } | undefined {
+  return LIVE_ZDR_DEFAULT_LOW_REASONING_PAIRS.has(`${endpoint.modelRevision}|${endpoint.provider}`)
+    ? { effort: 'low' }
+    : undefined;
+}
+
 export function isStructuredOutputQualified(
   endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider' | 'supportsStructuredOutputs'>,
 ): boolean {

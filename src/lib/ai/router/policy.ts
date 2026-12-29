@@ -9,7 +9,8 @@ import {
   type RouteName,
 } from '../gateway-policy.ts';
 import { validateOpenRouterOrigin } from '../gateway/protocol.ts';
-import type { DispatchTutorResult } from '../gateway/types.ts';
+import { defaultRoutineReasoningControl } from '../gateway/structured-schema.ts';
+import { PREMIUM_REASONING_MAX_OUTPUT_TOKENS, type DispatchTutorResult } from '../gateway/types.ts';
 import type { CanonicalEvidenceSpan } from '../packing.ts';
 import { validateStudioConfig, type StudioConfigPayload } from '../studio.ts';
 import {
@@ -270,11 +271,17 @@ export function evaluatePrimaryRouteEligibility(
   }
 
   const rawMaxOut = input.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
+  const effectiveMaxAllowedOutputTokens =
+    mvpRoute === 'standard' &&
+    publishedConfig.v83Policy?.activeProfile === 'premium' &&
+    defaultRoutineReasoningControl(primaryEndpoint) !== undefined
+      ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
+      : MAX_ALLOWED_OUTPUT_TOKENS;
   if (
     typeof rawMaxOut !== 'number' ||
     !Number.isSafeInteger(rawMaxOut) ||
     rawMaxOut < 1 ||
-    rawMaxOut > MAX_ALLOWED_OUTPUT_TOKENS
+    rawMaxOut > effectiveMaxAllowedOutputTokens
   ) {
     return { allowed: false, reason: 'invalid_max_output_tokens', route: mvpRoute };
   }
@@ -369,6 +376,15 @@ export function evaluateBackupFailoverDecision(
     FORBIDDEN_MODEL_SLUG_RE.test(backupEndpoint.modelRevision)
   ) {
     return { allowed: false, reason: 'backup_forbidden_model_revision' };
+  }
+  const backupMaxAllowedOutputTokens =
+    input.mvpRoute === 'standard' &&
+    input.publishedConfig.v83Policy?.activeProfile === 'premium' &&
+    defaultRoutineReasoningControl(backupEndpoint) !== undefined
+      ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
+      : MAX_ALLOWED_OUTPUT_TOKENS;
+  if (input.maxOutputTokens > backupMaxAllowedOutputTokens) {
+    return { allowed: false, reason: 'backup_max_output_tokens_exceeded' };
   }
 
   let backupDecision: { readonly allowed: true } | { readonly allowed: false; readonly reason: string };

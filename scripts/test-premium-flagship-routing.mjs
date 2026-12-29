@@ -9,9 +9,11 @@ import {
 } from '../src/lib/ai/gateway-policy.ts';
 import { buildOpenRouterTutorRequest } from '../src/lib/ai/gateway/protocol.ts';
 import {
+  defaultRoutineReasoningControl,
   doesEndpointOmitTemperature,
   isStructuredOutputQualified,
 } from '../src/lib/ai/gateway/structured-schema.ts';
+import { OpenRouterGatewayError } from '../src/lib/ai/gateway/types.ts';
 import { runLiveRoutedTutorForAsk } from '../src/lib/ai/live-tutor.ts';
 import { executeRoutedTutorTurn } from '../src/lib/ai/model-router.ts';
 import { compileTutorPrompt } from '../src/lib/ai/tutor-context.ts';
@@ -190,19 +192,23 @@ async function withMockOpenRouter(handler, fn) {
   }
 }
 
-test('structured output and temperature omission qualification are strictly provider-pair pinned', () => {
+test('structured output, temperature omission, and bounded reasoning defaults are strictly provider-pair pinned', () => {
   assert.equal(isStructuredOutputQualified(FLAGSHIP_PRIMARY), true);
   assert.equal(doesEndpointOmitTemperature(FLAGSHIP_PRIMARY), true);
+  assert.deepEqual(defaultRoutineReasoningControl(FLAGSHIP_PRIMARY), { effort: 'low' });
 
   assert.equal(isStructuredOutputQualified(FLAGSHIP_BACKUP), true);
   assert.equal(doesEndpointOmitTemperature(FLAGSHIP_BACKUP), true);
+  assert.deepEqual(defaultRoutineReasoningControl(FLAGSHIP_BACKUP), { effort: 'low' });
 
   assert.equal(isStructuredOutputQualified(STANDARD_GPT4O_MINI), true);
   assert.equal(doesEndpointOmitTemperature(STANDARD_GPT4O_MINI), false);
+  assert.equal(defaultRoutineReasoningControl(STANDARD_GPT4O_MINI), undefined);
 
   const wrongProvider = { ...FLAGSHIP_PRIMARY, provider: 'Anthropic' };
   assert.equal(isStructuredOutputQualified(wrongProvider), false);
   assert.equal(doesEndpointOmitTemperature(wrongProvider), false);
+  assert.equal(defaultRoutineReasoningControl(wrongProvider), undefined);
 });
 
 test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + json_schema for flagship pairs', () => {
@@ -224,12 +230,14 @@ test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + j
   const claudeReq = buildOpenRouterTutorRequest({
     endpoint: FLAGSHIP_PRIMARY,
     compiledPrompt,
-    maxOutputTokens: 1150,
+    maxOutputTokens: 1600,
     temperature: 0.1,
     useStrictSchema: true,
     now: NOW,
   });
   assert.equal('temperature' in claudeReq.body, false);
+  assert.equal(claudeReq.body.max_tokens, 1600);
+  assert.deepEqual(claudeReq.body.reasoning, { effort: 'low' });
   assert.equal(claudeReq.body.response_format.type, 'json_schema');
   assert.equal(claudeReq.body.response_format.json_schema.strict, true);
   assert.deepEqual(claudeReq.body.provider, {
@@ -244,12 +252,14 @@ test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + j
   const gptReq = buildOpenRouterTutorRequest({
     endpoint: FLAGSHIP_BACKUP,
     compiledPrompt,
-    maxOutputTokens: 1150,
+    maxOutputTokens: 1600,
     temperature: 0.1,
     useStrictSchema: true,
     now: NOW,
   });
   assert.equal('temperature' in gptReq.body, false);
+  assert.equal(gptReq.body.max_tokens, 1600);
+  assert.deepEqual(gptReq.body.reasoning, { effort: 'low' });
   assert.equal(gptReq.body.response_format.type, 'json_schema');
   assert.equal(gptReq.body.provider.only[0], 'OpenAI');
   assert.equal(gptReq.body.provider.require_parameters, true);
@@ -263,9 +273,22 @@ test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + j
     now: NOW,
   });
   assert.equal(standardReq.body.temperature, 0.1);
+  assert.equal('reasoning' in standardReq.body, false);
+  assert.throws(
+    () =>
+      buildOpenRouterTutorRequest({
+        endpoint: STANDARD_GPT4O_MINI,
+        compiledPrompt,
+        maxOutputTokens: 1600,
+        temperature: 0.1,
+        useStrictSchema: true,
+        now: NOW,
+      }),
+    OpenRouterGatewayError,
+  );
 });
 
-test('validateRouteEnvelope enforces 3000n by default and strictly bounds premium standard override to 30,000n', () => {
+test('validateRouteEnvelope enforces 3000n by default and strictly bounds premium standard override to 36,000n', () => {
   const baseUsage = {
     elapsedSeconds: 1,
     plansPerRound: [1],
@@ -282,7 +305,7 @@ test('validateRouteEnvelope enforces 3000n by default and strictly bounds premiu
   assert.deepEqual(
     validateRouteEnvelope(
       'standard',
-      { ...baseUsage, reservedMicroUsd: 18_000n },
+      { ...baseUsage, reservedMicroUsd: 24_000n },
       { maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD },
     ),
     { ok: true },
@@ -290,7 +313,7 @@ test('validateRouteEnvelope enforces 3000n by default and strictly bounds premiu
   assert.deepEqual(
     validateRouteEnvelope(
       'standard',
-      { ...baseUsage, reservedMicroUsd: 30_000n },
+      { ...baseUsage, reservedMicroUsd: 36_000n },
       { maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD },
     ),
     { ok: true },
@@ -298,14 +321,14 @@ test('validateRouteEnvelope enforces 3000n by default and strictly bounds premiu
   assert.deepEqual(
     validateRouteEnvelope(
       'standard',
-      { ...baseUsage, reservedMicroUsd: 30_001n },
+      { ...baseUsage, reservedMicroUsd: 36_001n },
       { maxReservedMicroUsdOverride: PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD },
     ),
     { ok: false, reason: 'route_cost_cap_exceeded' },
   );
 
   assert.throws(
-    () => validateRouteEnvelope('standard', baseUsage, { maxReservedMicroUsdOverride: 30_001n }),
+    () => validateRouteEnvelope('standard', baseUsage, { maxReservedMicroUsdOverride: 36_001n }),
     GatewayPolicyError,
   );
   assert.throws(
@@ -424,7 +447,7 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
           baseIdempotencyKey: 'ask:premium-primary-ok',
         },
         canonicalSpans: [span],
-        maxOutputTokens: 1150,
+        maxOutputTokens: 1600,
         now: () => NOW,
       });
       assert.equal(primaryOk.mode, 'generated');
@@ -432,9 +455,11 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
       assert.equal(seenBodies.length, 1);
       assert.equal(seenBodies[0].model, FLAGSHIP_PRIMARY.modelRevision);
       assert.equal('temperature' in seenBodies[0], false);
+      assert.equal(seenBodies[0].max_tokens, 1600);
+      assert.deepEqual(seenBodies[0].reasoning, { effort: 'low' });
       assert.equal(seenBodies[0].response_format.type, 'json_schema');
 
-      // 2. Primary 503 fails over cleanly to GPT-5.4 flagship backup
+      // 2. Primary 503 fails over cleanly to GPT-5.4 flagship backup at 1600 tokens + low reasoning
       failPrimary = true;
       const backupOk = await executeRoutedTutorTurn({
         question: 'Explique la premiere page.',
@@ -451,7 +476,7 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
           baseIdempotencyKey: 'ask:premium-backup-ok',
         },
         canonicalSpans: [span],
-        maxOutputTokens: 1150,
+        maxOutputTokens: 1600,
         now: () => NOW,
       });
       assert.equal(backupOk.mode, 'generated');
@@ -459,9 +484,41 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
       assert.equal(seenBodies.length, 3);
       assert.equal(seenBodies[2].model, FLAGSHIP_BACKUP.modelRevision);
       assert.equal('temperature' in seenBodies[2], false);
+      assert.equal(seenBodies[2].max_tokens, 1600);
+      assert.deepEqual(seenBodies[2].reasoning, { effort: 'low' });
       assert.equal(seenBodies[2].provider.only[0], 'OpenAI');
 
-      // 3. Even under premium profile, reserves > 30,000n are still denied before egress
+      // 3. Non-reasoning backup fails closed when maxOutputTokens > 1200
+      const mismatchedConfig = {
+        ...makeConfig({ activeProfile: 'premium' }),
+        routing: {
+          routineTutorEndpointId: FLAGSHIP_PRIMARY.endpointId,
+          routineTutorBackupEndpointId: STANDARD_GPT4O_MINI.endpointId,
+        },
+      };
+      const mismatchedBackup = await executeRoutedTutorTurn({
+        question: 'Explique la premiere page.',
+        route: 'standard',
+        routingState: makeRoutingState(mismatchedConfig, FLAGSHIP_PRIMARY, STANDARD_GPT4O_MINI),
+        openRouterOrigin: origin,
+        openRouterApiKey: 'sk-or-test-key',
+        allowLoopbackMock: true,
+        ledger: makeMemoryLedger(),
+        actor: {
+          userId: '2ee0c0ca-53fc-4523-b4ca-d2ff113d37c3',
+          runId: '66666666-6666-4666-8666-666666666667',
+          periodKey: PERIOD,
+          baseIdempotencyKey: 'ask:premium-backup-mismatch',
+        },
+        canonicalSpans: [span],
+        maxOutputTokens: 1600,
+        now: () => NOW,
+      });
+      assert.equal(mismatchedBackup.mode, 'fallback_excerpts_only');
+      assert.equal(mismatchedBackup.reason, 'backup_max_output_tokens_exceeded');
+      assert.equal(seenBodies.length, 4, 'primary failed 503 and non-reasoning backup must not be dispatched');
+
+      // 4. Even under premium profile, reserves > 36,000n are still denied before egress
       const overpriced = {
         ...FLAGSHIP_PRIMARY,
         inputNanoUsdPerToken: 15000,
@@ -482,12 +539,12 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
           baseIdempotencyKey: 'ask:premium-over-cap',
         },
         canonicalSpans: [span],
-        maxOutputTokens: 1150,
+        maxOutputTokens: 1600,
         now: () => NOW,
       });
       assert.equal(capped.mode, 'fallback_excerpts_only');
       assert.equal(capped.reason, 'route_cost_cap_exceeded');
-      assert.equal(seenBodies.length, 3);
+      assert.equal(seenBodies.length, 4);
     },
   );
 });
