@@ -175,6 +175,27 @@ export function defaultRoutineReasoningControl(
     : undefined;
 }
 
+/**
+ * Additional conservative input-token reserve buffer for providers whose strict
+ * `json_schema` compiler expands the schema into internal tool/grammar system prompts
+ * (measured live on `anthropic/claude-sonnet-5.6|Google`: +1,558 to +1,775 billed
+ * prompt tokens over OpenAI for identical requests). Adding +2,000 prevents false-positive
+ * `Over-reserve settlement` ledger circuit-breaker trips while never changing actual billed cost.
+ */
+const STRICT_SCHEMA_EXTRA_INPUT_TOKENS_BY_PAIR: Readonly<Record<string, number>> = Object.freeze({
+  'anthropic/claude-sonnet-5.6|Google': 2000,
+});
+
+export function estimateStrictSchemaOverheadTokens(
+  endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider'>,
+): number {
+  const pair = `${endpoint.modelRevision}|${endpoint.provider}`;
+  const extra = Object.hasOwn(STRICT_SCHEMA_EXTRA_INPUT_TOKENS_BY_PAIR, pair)
+    ? STRICT_SCHEMA_EXTRA_INPUT_TOKENS_BY_PAIR[pair]!
+    : 0;
+  return TUTOR_ANSWER_STRICT_SCHEMA_TOKENS + extra;
+}
+
 export function isStructuredOutputQualified(
   endpoint: Pick<EndpointApprovalRecord, 'modelRevision' | 'provider' | 'supportsStructuredOutputs'>,
 ): boolean {
