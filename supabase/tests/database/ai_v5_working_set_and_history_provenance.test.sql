@@ -310,7 +310,9 @@ select public.upsert_assistant_conversation_working_set(
 select is(:'ws_re'::jsonb#>>'{documents,0,version}', 'ver-2', 're-attach resolves updated version ver-2');
 
 reset role;
+set local storage.allow_delete_query = 'true';
 delete from storage.objects where id = 'a5500000-0000-4000-8000-000000000001';
+set local storage.allow_delete_query = 'false';
 delete from public.documents where id = 'a5400000-0000-4000-8000-000000000001';
 set local role authenticated;
 set local request.jwt.claims = '{"sub":"a5000000-0000-4000-8000-000000000001","session_id":"a5100000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}';
@@ -421,7 +423,9 @@ select is(
 
 -- Cleanup cascade check: delete auth.users succeeds cleanly with remaining working-set & provenance rows
 reset role;
+set local storage.allow_delete_query = 'true';
 delete from storage.objects where id = 'a5500000-0000-4000-8000-000000000002';
+set local storage.allow_delete_query = 'false';
 delete from public.documents where id = 'a5400000-0000-4000-8000-000000000002';
 delete from auth.users where id = 'a5000000-0000-4000-8000-000000000001';
 select is(
