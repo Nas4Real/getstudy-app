@@ -5,6 +5,11 @@ import {
 } from '../gateway-policy.ts';
 import { validateVisionCropAttachment } from '../vision-crop-guard.ts';
 import {
+  TUTOR_ANSWER_STRICT_JSON_SCHEMA,
+  TUTOR_ANSWER_STRICT_SCHEMA_NAME,
+  isStructuredOutputQualified,
+} from './structured-schema.ts';
+import {
   DECIMAL_USD_RE,
   EXPECTED_LAYER_ORDER,
   FORBIDDEN_MODEL_REVISION_RE,
@@ -22,6 +27,7 @@ import {
   type OpenRouterOriginOptions,
   type OpenRouterReasoningControl,
   type OpenRouterRequestInput,
+  type OpenRouterResponseFormat,
   type OpenRouterUserMessageContent,
 } from './types.ts';
 
@@ -268,6 +274,19 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
   const userContent = buildUserMessageContent(userText, input.images, input.endpoint.modality);
   const reasoningField = buildReasoningControlField(input.reasoning, input.maxOutputTokens);
 
+  const useStrictJsonSchema =
+    input.useStrictSchema === true && isStructuredOutputQualified(input.endpoint);
+  const responseFormat: OpenRouterResponseFormat = useStrictJsonSchema
+    ? {
+        type: 'json_schema' as const,
+        json_schema: {
+          name: TUTOR_ANSWER_STRICT_SCHEMA_NAME,
+          strict: true as const,
+          schema: TUTOR_ANSWER_STRICT_JSON_SCHEMA,
+        },
+      }
+    : { type: 'json_object' as const };
+
   const body: BuiltOpenRouterRequest['body'] = {
     model: input.endpoint.modelRevision,
     messages: [
@@ -276,7 +295,7 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
     ],
     max_tokens: input.maxOutputTokens,
     temperature,
-    response_format: { type: 'json_object' as const },
+    response_format: responseFormat,
     ...(reasoningField ? { reasoning: reasoningField } : {}),
     provider: {
       order: [input.endpoint.provider] as readonly [string],

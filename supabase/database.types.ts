@@ -67,6 +67,7 @@ export type Database = {
           auto_learn: boolean
           course_first: boolean
           depth: string
+          depth_source: string
           detected_confidence: number
           detected_source: string
           detected_source_key_hash: string | null
@@ -74,9 +75,11 @@ export type Database = {
           language: string
           owner_id: string
           rigor_habits: string[]
+          rigor_habits_source: string
           study_goal: string
           study_notes: string
           teaching_mode: string
+          teaching_mode_source: string
           updated_at: string
         }
         Insert: {
@@ -85,6 +88,7 @@ export type Database = {
           auto_learn?: boolean
           course_first?: boolean
           depth?: string
+          depth_source?: string
           detected_confidence?: number
           detected_source?: string
           detected_source_key_hash?: string | null
@@ -92,9 +96,11 @@ export type Database = {
           language?: string
           owner_id?: string
           rigor_habits?: string[]
+          rigor_habits_source?: string
           study_goal?: string
           study_notes?: string
           teaching_mode?: string
+          teaching_mode_source?: string
           updated_at?: string
         }
         Update: {
@@ -103,6 +109,7 @@ export type Database = {
           auto_learn?: boolean
           course_first?: boolean
           depth?: string
+          depth_source?: string
           detected_confidence?: number
           detected_source?: string
           detected_source_key_hash?: string | null
@@ -110,9 +117,11 @@ export type Database = {
           language?: string
           owner_id?: string
           rigor_habits?: string[]
+          rigor_habits_source?: string
           study_goal?: string
           study_notes?: string
           teaching_mode?: string
+          teaching_mode_source?: string
           updated_at?: string
         }
         Relationships: []

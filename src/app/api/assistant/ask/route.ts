@@ -785,8 +785,19 @@ export async function POST(request: Request) {
         ? resolveSkillForTurn(input.skillOverride, autoSuggestedSkill, studentMemory)
         : undefined;
       const basePrefs = toTutorPreferences(studentMemory);
+      // Keep internal pedagogical style and answer depth cleanly separated while honoring explicit composer selection (G7).
+      const turnDepthOverride =
+        input.skillOverride === 'direct_v1'
+          ? ('concise' as const)
+          : input.skillOverride === 'concept_intuition_v1'
+            ? ('detailed' as const)
+            : undefined;
       const effectivePrefs = isAutoMode
-        ? { ...basePrefs, language: detectedLanguage }
+        ? {
+            ...basePrefs,
+            language: detectedLanguage,
+            ...(turnDepthOverride ? { depth: turnDepthOverride } : {}),
+          }
         : basePrefs;
       const discoveredSubject =
         response.discoveredDocuments?.[0]?.subjectName?.trim() || null;

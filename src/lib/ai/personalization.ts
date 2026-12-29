@@ -8,10 +8,12 @@ import type {
 } from './tutor-context.ts';
 
 export type AcademicLevelSource = 'default' | 'auto_detected' | 'user_override';
+export type PreferenceFieldSource = 'default' | 'auto' | 'user_selected' | 'legacy_unknown';
 
 export interface StudentTutorMemory {
   readonly language: TutorLanguage;
   readonly depth: TutorDepth;
+  readonly depthSource?: PreferenceFieldSource;
   readonly courseFirst: boolean;
   readonly studyGoal: string;
   readonly studyNotes: string;
@@ -23,7 +25,9 @@ export interface StudentTutorMemory {
   readonly detectedSource?: string;
   readonly detectedConfidence?: number;
   readonly teachingMode?: TutorTeachingMode;
+  readonly teachingModeSource?: PreferenceFieldSource;
   readonly rigorHabits?: readonly TutorRigorHabit[];
+  readonly rigorHabitsSource?: PreferenceFieldSource;
   readonly autoLearn?: boolean;
   readonly memoryEnabled?: boolean;
   readonly privacyEpoch?: number;
@@ -63,10 +67,15 @@ export const MAX_DISPLAY_NAME_CHARS = 80;
 
 export const DEFAULT_STUDENT_TUTOR_MEMORY: StudentTutorMemory = Object.freeze({
   language: 'fr',
-  depth: 'standard',
+  depth: 'auto',
+  depthSource: 'default',
   courseFirst: true,
   studyGoal: '',
   studyNotes: '',
+  teachingMode: 'concept_first',
+  teachingModeSource: 'default',
+  rigorHabits: Object.freeze(['use_course_notation'] as const),
+  rigorHabitsSource: 'default',
   hasCustomMemory: false,
   updatedAt: null,
 });
@@ -75,6 +84,7 @@ const ALLOWED_LANGUAGES = new Set<string>(['auto', 'fr', 'en', 'ar']);
 const ALLOWED_DEPTHS = new Set<string>(['auto', 'concise', 'standard', 'detailed']);
 const ALLOWED_ACADEMIC_LEVELS = new Set<string>(['lycee', 'bac', 'prepa', 'licence', 'master', 'ingenieur']);
 const ALLOWED_TEACHING_MODES = new Set<string>(['exam_rigor', 'guided_hints', 'concept_first', 'direct']);
+const ALLOWED_PREF_SOURCES = new Set<string>(['default', 'auto', 'user_selected', 'legacy_unknown']);
 const ALLOWED_RIGOR_HABITS = new Set<string>([
   'show_all_steps',
   'verify_units_and_domain',
@@ -83,9 +93,6 @@ const ALLOWED_RIGOR_HABITS = new Set<string>([
 ]);
 
 export const DEFAULT_RIGOR_HABITS: readonly TutorRigorHabit[] = Object.freeze([
-  'show_all_steps',
-  'verify_units_and_domain',
-  'flag_common_mistakes',
   'use_course_notation',
 ]);
 
@@ -199,7 +206,11 @@ export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
   const depth: TutorDepth =
     typeof obj.depth === 'string' && ALLOWED_DEPTHS.has(obj.depth)
       ? (obj.depth as TutorDepth)
-      : 'standard';
+      : 'auto';
+  const depthSource: PreferenceFieldSource | undefined =
+    typeof obj.depthSource === 'string' && ALLOWED_PREF_SOURCES.has(obj.depthSource)
+      ? (obj.depthSource as PreferenceFieldSource)
+      : undefined;
   const courseFirst = typeof obj.courseFirst === 'boolean' ? obj.courseFirst : true;
   const studyGoal = typeof obj.studyGoal === 'string' ? obj.studyGoal.trim() : '';
   const studyNotes = typeof obj.studyNotes === 'string' ? obj.studyNotes.trim() : '';
@@ -229,9 +240,17 @@ export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
     typeof obj.teachingMode === 'string' && ALLOWED_TEACHING_MODES.has(obj.teachingMode)
       ? (obj.teachingMode as TutorTeachingMode)
       : undefined;
+  const teachingModeSource: PreferenceFieldSource | undefined =
+    typeof obj.teachingModeSource === 'string' && ALLOWED_PREF_SOURCES.has(obj.teachingModeSource)
+      ? (obj.teachingModeSource as PreferenceFieldSource)
+      : undefined;
   const rigorHabits = Array.isArray(obj.rigorHabits)
     ? (obj.rigorHabits.filter((h): h is TutorRigorHabit => typeof h === 'string' && ALLOWED_RIGOR_HABITS.has(h)) as TutorRigorHabit[])
     : undefined;
+  const rigorHabitsSource: PreferenceFieldSource | undefined =
+    typeof obj.rigorHabitsSource === 'string' && ALLOWED_PREF_SOURCES.has(obj.rigorHabitsSource)
+      ? (obj.rigorHabitsSource as PreferenceFieldSource)
+      : undefined;
   const autoLearn = typeof obj.autoLearn === 'boolean' ? obj.autoLearn : undefined;
   const memoryEnabled = typeof obj.memoryEnabled === 'boolean' ? obj.memoryEnabled : undefined;
   const privacyEpoch =
@@ -241,18 +260,21 @@ export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
 
   const hasCustomMemory =
     language !== 'fr' ||
-    depth !== 'standard' ||
+    depthSource === 'user_selected' ||
+    (depthSource === undefined && depth !== 'auto' && depth !== 'standard') ||
     !courseFirst ||
     studyGoal.length > 0 ||
     studyNotes.length > 0 ||
     (academicLevel !== undefined && academicLevel !== 'licence') ||
     academicLevelSource === 'user_override' ||
-    (teachingMode !== undefined && teachingMode !== 'exam_rigor');
+    teachingModeSource === 'user_selected' ||
+    rigorHabitsSource === 'user_selected';
   const updatedAt = typeof obj.updatedAt === 'string' && obj.updatedAt.trim().length > 0 ? obj.updatedAt : null;
 
   return {
     language,
     depth,
+    ...(depthSource ? { depthSource } : {}),
     courseFirst,
     studyGoal,
     studyNotes,
@@ -264,7 +286,9 @@ export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
     ...(detectedSource !== undefined ? { detectedSource } : {}),
     ...(detectedConfidence !== undefined ? { detectedConfidence } : {}),
     ...(teachingMode ? { teachingMode } : {}),
+    ...(teachingModeSource ? { teachingModeSource } : {}),
     ...(rigorHabits ? { rigorHabits } : {}),
+    ...(rigorHabitsSource ? { rigorHabitsSource } : {}),
     ...(autoLearn !== undefined ? { autoLearn } : {}),
     ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
     ...(privacyEpoch !== undefined ? { privacyEpoch } : {}),
@@ -310,7 +334,7 @@ export function formatStudentMemoryContext(memory: Pick<StudentTutorMemory, 'stu
 export interface StudentPreferenceInspectorEntry {
   readonly key: string;
   readonly value: string;
-  readonly source: 'explicit_saved' | 'default';
+  readonly source: 'explicit_saved' | 'default' | 'legacy_unknown';
   readonly whyUsed: string;
 }
 
@@ -321,6 +345,17 @@ export interface StudentPreferenceInspectorEntry {
 export function buildPreferenceInspectorSummary(
   memory: StudentTutorMemory,
 ): readonly StudentPreferenceInspectorEntry[] {
+  const depthInspectorSource: StudentPreferenceInspectorEntry['source'] =
+    memory.depthSource === 'user_selected'
+      ? 'explicit_saved'
+      : memory.depthSource === 'legacy_unknown'
+        ? 'legacy_unknown'
+        : memory.depthSource === 'default' || memory.depthSource === 'auto'
+          ? 'default'
+          : memory.depth !== 'auto'
+            ? 'explicit_saved'
+            : 'default';
+
   const entries: StudentPreferenceInspectorEntry[] = [
     {
       key: 'language',
@@ -331,8 +366,13 @@ export function buildPreferenceInspectorSummary(
     {
       key: 'depth',
       value: memory.depth,
-      source: memory.depth !== 'standard' ? 'explicit_saved' : 'default',
-      whyUsed: memory.depth !== 'standard' ? 'Explicitly saved by you in Study Memory' : 'Default explanation depth',
+      source: depthInspectorSource,
+      whyUsed:
+        depthInspectorSource === 'explicit_saved'
+          ? 'Explicitly saved by you in Study Memory'
+          : depthInspectorSource === 'legacy_unknown'
+            ? 'Preserved from your earlier Study Memory profile (reset anytime)'
+            : 'Adaptive explanation depth (default)',
     },
     {
       key: 'courseFirst',
@@ -341,6 +381,25 @@ export function buildPreferenceInspectorSummary(
       whyUsed: memory.courseFirst ? 'Course-first grounding enabled' : 'Explicitly relaxed by you in Study Memory',
     },
   ];
+  if (memory.teachingMode) {
+    const modeSource: StudentPreferenceInspectorEntry['source'] =
+      memory.teachingModeSource === 'user_selected'
+        ? 'explicit_saved'
+        : memory.teachingModeSource === 'legacy_unknown'
+          ? 'legacy_unknown'
+          : 'default';
+    entries.push({
+      key: 'teachingMode',
+      value: memory.teachingMode,
+      source: modeSource,
+      whyUsed:
+        modeSource === 'explicit_saved'
+          ? 'Explicitly saved by you in Study Memory'
+          : modeSource === 'legacy_unknown'
+            ? 'Preserved from your earlier teaching profile (reset anytime)'
+            : 'Recommended clear concept-first teaching mode (default)',
+    });
+  }
   if (memory.displayName && memory.displayName.trim().length > 0) {
     entries.push({
       key: 'displayName',

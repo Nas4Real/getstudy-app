@@ -26,6 +26,7 @@ export interface EndpointApprovalRecord extends TokenPricing {
   readonly maxConcurrency: number;
   readonly approvalStatus: EndpointApprovalStatus;
   readonly expiresAt: string;
+  readonly supportsStructuredOutputs?: boolean;
 }
 
 export interface PrimaryFailureInfo {

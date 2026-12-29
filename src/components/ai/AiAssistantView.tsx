@@ -197,6 +197,7 @@ export function AiAssistantView() {
   const [proposalErrorById, setProposalErrorById] = useState<Readonly<Record<string, string>>>({});
   const [pendingRestoredProposals, setPendingRestoredProposals] = useState<InlineActionProposal[]>([]);
   const [pendingStripExpanded, setPendingStripExpanded] = useState(false);
+  const [expandedExcerptsByMsgId, setExpandedExcerptsByMsgId] = useState<Readonly<Record<string, boolean>>>({});
   const [memoryChipStateById, setMemoryChipStateById] = useState<Readonly<Record<string, 'saved' | 'dismissed' | 'undone'>>>({});
   const [picker, setPicker] = useState<Source['kind'] | 'upload'>();
   const [draftSource, setDraftSource] = useState<Source>();
@@ -1564,14 +1565,16 @@ export function AiAssistantView() {
                                   return (
                                     <div className="space-y-0.5">
                                       <div
-                                        className={`inline-flex items-center gap-2 text-[14px] font-semibold ${toneClass}`}
+                                        className={`inline-flex items-center gap-2 text-[13.5px] font-semibold ${toneClass}`}
                                         title={badge.disclaimer}
                                         data-verification-label={badge.labelKey}
                                       >
-                                        <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+                                        <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
                                         <span>{badge.label}</span>
                                       </div>
-                                      <p className="text-[12.5px] text-zinc-400">{badge.disclaimer}</p>
+                                      {badge.labelKey !== 'course_grounded_answer' && (
+                                        <p className="text-[12.5px] text-zinc-400">{badge.disclaimer}</p>
+                                      )}
                                     </div>
                                   );
                                 })()}
@@ -1603,40 +1606,110 @@ export function AiAssistantView() {
                             </p>
                           )}
 
-                          {msg.citations?.map(citation => (
-                            <article
-                              className="rounded-xl border border-white/[0.12] bg-black px-5 py-4"
-                              key={citation.documentId + ':' + citation.page + ':' + citation.passageNumber}
-                            >
-                              <button
-                                type="button"
-                                className={`inline-flex items-center gap-2 text-[15px] font-bold text-white hover:text-zinc-200 text-left transition-colors break-words cursor-pointer ${FOCUS_RING}`}
-                                onClick={() => {
-                                  void openCitation(citation).catch(() => notify('Could not open this source. Check Documents.', 'error'));
-                                }}
-                              >
-                                <FileText className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
-                                <span>{citation.title} · p. {citation.page}</span>
-                                <ArrowUpRight className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
-                              </button>
-                              {citation.continuations?.filter(c => c.position === 'before').map(cont => (
-                                <p key={`before:${cont.page}:${cont.passageNumber}`} className="mt-2 text-[14.5px] text-zinc-400 whitespace-pre-wrap break-words">
-                                  {cont.excerpt}
-                                </p>
-                              ))}
-                              <blockquote className="mt-2 text-[15.5px] leading-[1.68] text-zinc-300 whitespace-pre-wrap break-words">
-                                {citation.excerpt}
-                              </blockquote>
-                              {citation.continuations?.filter(c => c.position === 'after').map(cont => (
-                                <p key={`after:${cont.page}:${cont.passageNumber}`} className="mt-2 text-[15px] text-zinc-300 whitespace-pre-wrap break-words">
-                                  <span className="block text-[12px] font-bold uppercase tracking-wider text-zinc-400 mb-0.5">
-                                    Continued · p. {cont.page}
-                                  </span>
-                                  {cont.excerpt}
-                                </p>
-                              ))}
-                            </article>
-                          ))}
+                          {msg.citations && msg.citations.length > 0 && (() => {
+                            const hasGeneratedAnswer =
+                              msg.generation?.mode === 'generated' && msg.generation.blocks.length > 0;
+                            const showFullExcerpts = !hasGeneratedAnswer || Boolean(expandedExcerptsByMsgId[msg.id]);
+                            const uniquePagePills: Citation[] = [];
+                            const seenPillKeys = new Set<string>();
+                            for (const cit of msg.citations) {
+                              const k = `${cit.documentId}:${cit.page}`;
+                              if (!seenPillKeys.has(k)) {
+                                seenPillKeys.add(k);
+                                uniquePagePills.push(cit);
+                              }
+                            }
+                            return (
+                              <div className="space-y-3">
+                                {hasGeneratedAnswer && (
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    {uniquePagePills.map((cit) => (
+                                      <button
+                                        key={`pill:${cit.documentId}:${cit.page}`}
+                                        type="button"
+                                        className={`inline-flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.03] hover:bg-white/[0.08] px-3 py-1.5 text-[13px] font-medium text-zinc-200 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+                                        onClick={() => {
+                                          void openCitation(cit).catch(() =>
+                                            notify('Could not open this source. Check Documents.', 'error'),
+                                          );
+                                        }}
+                                      >
+                                        <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                                        <span className="truncate max-w-[220px]">{cit.title}</span>
+                                        <span className="text-zinc-400 tabular-nums">· p. {cit.page}</span>
+                                        <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+                                      </button>
+                                    ))}
+                                    <button
+                                      type="button"
+                                      aria-expanded={showFullExcerpts}
+                                      onClick={() =>
+                                        setExpandedExcerptsByMsgId((prev) => ({
+                                          ...prev,
+                                          [msg.id]: !prev[msg.id],
+                                        }))
+                                      }
+                                      className={`inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] px-3 py-1.5 text-[13px] font-medium text-zinc-400 hover:text-white hover:border-white/25 transition-colors cursor-pointer ${FOCUS_RING}`}
+                                    >
+                                      <span>
+                                        {showFullExcerpts
+                                          ? 'Hide course excerpts'
+                                          : `Show course excerpts (${msg.citations.length})`}
+                                      </span>
+                                      {showFullExcerpts ? (
+                                        <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                                      ) : (
+                                        <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                                      )}
+                                    </button>
+                                  </div>
+                                )}
+                                {showFullExcerpts &&
+                                  msg.citations.map((citation) => (
+                                    <article
+                                      className="rounded-xl border border-white/[0.12] bg-black px-5 py-4"
+                                      key={citation.documentId + ':' + citation.page + ':' + citation.passageNumber}
+                                    >
+                                      <button
+                                        type="button"
+                                        className={`inline-flex items-center gap-2 text-[15px] font-bold text-white hover:text-zinc-200 text-left transition-colors break-words cursor-pointer ${FOCUS_RING}`}
+                                        onClick={() => {
+                                          void openCitation(citation).catch(() =>
+                                            notify('Could not open this source. Check Documents.', 'error'),
+                                          );
+                                        }}
+                                      >
+                                        <FileText className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+                                        <span>{citation.title} · p. {citation.page}</span>
+                                        <ArrowUpRight className="w-4 h-4 text-zinc-400 shrink-0" aria-hidden="true" />
+                                      </button>
+                                      {citation.continuations?.filter((c) => c.position === 'before').map((cont) => (
+                                        <p
+                                          key={`before:${cont.page}:${cont.passageNumber}`}
+                                          className="mt-2 text-[14.5px] text-zinc-400 whitespace-pre-wrap break-words"
+                                        >
+                                          {cont.excerpt}
+                                        </p>
+                                      ))}
+                                      <blockquote className="mt-2 text-[15.5px] leading-[1.68] text-zinc-300 whitespace-pre-wrap break-words">
+                                        {citation.excerpt}
+                                      </blockquote>
+                                      {citation.continuations?.filter((c) => c.position === 'after').map((cont) => (
+                                        <p
+                                          key={`after:${cont.page}:${cont.passageNumber}`}
+                                          className="mt-2 text-[15px] text-zinc-300 whitespace-pre-wrap break-words"
+                                        >
+                                          <span className="block text-[12px] font-bold uppercase tracking-wider text-zinc-400 mb-0.5">
+                                            Continued · p. {cont.page}
+                                          </span>
+                                          {cont.excerpt}
+                                        </p>
+                                      ))}
+                                    </article>
+                                  ))}
+                              </div>
+                            );
+                          })()}
 
                           {msg.choices?.map(doc => (
                             <button
