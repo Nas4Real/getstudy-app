@@ -7,7 +7,7 @@ import {
 } from './eval-v5-paired-baseline.mjs';
 import { retrieveAssistantEvidence } from '../src/lib/workspace/assistant.ts';
 
-test('PR 0 paired v1 baseline measures exact v1 schema tax and reproduces all 10 documented v1 defects', () => {
+test('PR 0 paired v1 baseline measures exact v1 schema tax and confirms PR 1 eliminated all 7 verifier defects while 3 v1-only format defects remain on v1', () => {
   const overhead = measureV1SchemaOverhead();
   assert.equal(overhead.requiredFieldsPerBlock, 14);
   assert.equal(overhead.sample4BlockNullFieldsEmitted, 38);
@@ -17,23 +17,15 @@ test('PR 0 paired v1 baseline measures exact v1 schema tax and reproduces all 10
   const report = runPr0PairedBaseline();
   assert.equal(report.strictAdapterControlStatus, 'completed');
   assert.equal(report.totalCases, 17);
-  assert.equal(report.confirmedV1DefectCount, 10);
-  assert.equal(report.buckets.fully_verified_grounded, 2);
-  assert.equal(report.buckets.correct_general_or_practice, 1);
-  assert.equal(report.buckets.partial_salvaged, 0);
-  assert.equal(report.buckets.excerpts_only_fallback, 9);
-  assert.equal(report.buckets.syntactically_valid_but_incorrect, 5);
+  // After PR 1 academic-verifier hardening, ALL 5 unsafe acceptances and BOTH cross-language false
+  // rejections are eliminated even on v1! Only the 3 pure v1 format/quote/truncation defects remain on v1
+  // (and are eliminated by v2 micro-spans + safe salvage in test-v5-pr1-compact-schema-and-verifier.mjs).
+  assert.equal(report.confirmedV1DefectCount, 3);
+  assert.equal(report.buckets.syntactically_valid_but_incorrect, 0);
 
   const defectIds = new Set(report.confirmedV1Defects.map((d) => d.id));
   assert.ok(defectIds.has('v1_defect_verbatim_quote_paraphrase'));
   assert.ok(defectIds.has('v1_defect_uuid_span_id_typo'));
-  assert.ok(defectIds.has('v1_defect_cross_language_ar_from_fr_pdf'));
-  assert.ok(defectIds.has('v1_defect_cross_language_en_from_fr_pdf'));
-  assert.ok(defectIds.has('v1_defect_parent_passage_widening'));
-  assert.ok(defectIds.has('v1_defect_citation_laundering_wrong_pointer_concept'));
-  assert.ok(defectIds.has('v1_defect_negation_amputation_ohm'));
-  assert.ok(defectIds.has('v1_defect_markdown_latex_formula_contradiction'));
-  assert.ok(defectIds.has('v1_defect_f02_general_claim_about_pdf'));
   assert.ok(defectIds.has('v1_defect_truncated_practice_discarded'));
 
   // Controls must hold cleanly

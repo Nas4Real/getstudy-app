@@ -31,6 +31,9 @@ import {
   type OpenRouterTransportRequest,
   type OpenRouterUserMessageContent,
 } from './gateway/types.ts';
+import type { ImmutableMicroSpanIndex } from './micro-spans.ts';
+import type { TruncationSalvagePolicyInput } from './gateway/local-json-repair.ts';
+import type { TutorSchemaVersion } from './gateway/structured-schema-v2.ts';
 import {
   buildOpenRouterTutorRequest,
   parseDecimalUsdToMicroUsd,
@@ -134,6 +137,7 @@ function validateDispatchPreconditions(input: DispatchTutorInput): {
     images: input.images,
     reasoning: input.reasoning,
     useStrictSchema: input.useStrictSchema,
+    schemaVersion: input.schemaVersion,
     now: input.now,
   });
   return { origin, built, timeoutMs, maxResponseBytes };
@@ -169,6 +173,9 @@ async function settleInterpretedOutcome(
   canonicalSpans: readonly CanonicalEvidenceSpan[],
   useStrictSchema = false,
   groundingMode: 'course_grounded' | 'general_no_evidence' = 'course_grounded',
+  schemaVersion: TutorSchemaVersion = 'v1',
+  microSpanIndex: ImmutableMicroSpanIndex | null = null,
+  salvagePolicy?: Omit<TruncationSalvagePolicyInput, 'finishReason'>,
 ): Promise<DispatchTutorResult> {
   if (interpreted.kind === 'uncertain') {
     if (interpreted.httpStatus === 200) {
@@ -279,6 +286,9 @@ async function settleInterpretedOutcome(
   }
   const choiceResult = validateBilledTutorChoice(parsed, receipt, canonicalSpans, {
     useStrictSchema,
+    schemaVersion,
+    microSpanIndex,
+    salvagePolicy,
     groundingMode,
   });
   return {
@@ -399,6 +409,9 @@ export async function dispatchTutorViaOpenRouter(
     input.canonicalSpans,
     built.body.response_format.type === 'json_schema',
     input.groundingMode ?? 'course_grounded',
+    input.schemaVersion ?? 'v1',
+    input.microSpanIndex ?? null,
+    input.salvagePolicy,
   );
   const settleMs = Math.max(0, Math.round((performance.now() - settleStart) * 100) / 100);
   return {

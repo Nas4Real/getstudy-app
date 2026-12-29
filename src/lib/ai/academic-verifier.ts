@@ -1,8 +1,10 @@
 import { validateSpan, type CanonicalEvidenceSpan } from './packing.ts';
+import { extractLatexMathExpressions } from './semantic-normalizer.ts';
 import type {
   ValidatedTutorBlock,
   ValidatedTutorProjection,
 } from './tutor-output.ts';
+import type { AttributionState } from './tutor-types.ts';
 import {
   evaluateArithmeticExpression,
   normalizeLatexToAscii,
@@ -10,6 +12,12 @@ import {
   type ArithmeticCheckRecord,
 } from './verifier/arithmetic.ts';
 import {
+  containsCourseSpecificClaim,
+  countSetOverlap,
+  detectContrastiveDefinitionSwap,
+  detectCrossLanguageMismatch,
+  detectDomainOrConditionAmputation,
+  detectNegationContradiction,
   extractContentStems,
   extractMathSymbolsAndNumbers,
   extractSimpleBinaryEquations,
@@ -33,6 +41,10 @@ export type AcademicIssueCode =
   | 'formula_contradiction'
   | 'ungrounded_source_formula'
   | 'ungrounded_source_claim'
+  | 'negation_contradiction'
+  | 'condition_amputation'
+  | 'definition_swap_contradiction'
+  | 'unverified_course_claim_in_general'
   | 'fabricated_identifier_reference'
   | 'course_first_ungrounded'
   | 'general_mode_source_block_forbidden';
@@ -48,7 +60,13 @@ export interface BlockVerificationSummary {
   readonly blockIndex: number;
   readonly type: ValidatedTutorBlock['type'];
   readonly provenance: ValidatedTutorBlock['provenance'];
-  readonly verdict: 'verified_arithmetic' | 'supported' | 'unverified' | 'rejected';
+  readonly verdict:
+    | 'verified_arithmetic'
+    | 'supported'
+    | 'translation_unverified'
+    | 'unverified'
+    | 'rejected';
+  readonly attributionState?: AttributionState;
   readonly verifiedByServer: boolean;
   readonly arithmeticChecks: readonly ArithmeticCheckRecord[];
   readonly issues: readonly AcademicVerificationIssue[];
@@ -64,6 +82,7 @@ export interface AcademicVerificationReport {
   readonly passed: boolean;
   readonly status: 'completed' | 'partial' | 'no_evidence' | 'insufficient_evidence' | 'validation_failed';
   readonly failureCode: AcademicIssueCode | 'all_blocks_rejected' | null;
+  readonly attributionState: AttributionState | null;
   readonly verifiedBlocks: readonly ValidatedTutorBlock[];
   readonly rejectedBlockCount: number;
   readonly verifiedFormulaCount: number;
@@ -107,6 +126,7 @@ export function verifyAcademicAnswer(
       passed: true,
       status: projection.status,
       failureCode: null,
+      attributionState: null,
       verifiedBlocks: [],
       rejectedBlockCount: projection.rejectedBlockCount,
       verifiedFormulaCount: 0,
@@ -123,6 +143,7 @@ export function verifyAcademicAnswer(
       passed: false,
       status: 'validation_failed',
       failureCode: 'all_blocks_rejected',
+      attributionState: null,
       verifiedBlocks: [],
       rejectedBlockCount: projection.rejectedBlockCount,
       verifiedFormulaCount: 0,
@@ -174,38 +195,62 @@ export function verifyAcademicAnswer(
       });
     }
 
-    const citedSpanTexts: string[] = [];
+    // Q1 fix: Verify claims and formulas strictly against the EXACT cited quote(s)/micro-span(s),
+    // NEVER widening to the entire parent passage (parent metadata is used ONLY for printed page labels).
+    const exactCitedTexts: string[] = [];
     const allowedRefs = new Set<string>(questionRefs);
     for (const cit of block.citations) {
-      citedSpanTexts.push(cit.quote);
+      exactCitedTexts.push(cit.quote);
       allowedRefs.add(`page:${cit.page}`);
       const parent = spanMap.get(cit.spanId);
-      if (parent) {
-        citedSpanTexts.push(parent.quote);
-        if (parent.printedLabel) {
-          for (const ref of extractStructuralRefs(`page ${parent.printedLabel}`)) {
-            allowedRefs.add(ref);
-          }
+      if (parent?.printedLabel) {
+        for (const ref of extractStructuralRefs(`page ${parent.printedLabel}`)) {
+          allowedRefs.add(ref);
         }
       }
     }
-    const combinedCitedText = citedSpanTexts.join('\n');
-    for (const ref of extractStructuralRefs(combinedCitedText)) {
+    const exactCitedText = exactCitedTexts.join('\n');
+    for (const ref of extractStructuralRefs(exactCitedText)) {
       allowedRefs.add(ref);
     }
 
-    // 2. Arithmetic verification across formula_block, steps_block, and prose blocks.
+    const blockPlainText = getBlockPlainText(block);
+    const extractedInlineLatex =
+      block.type === 'formula_block' ? [block.latex] : extractLatexMathExpressions(blockPlainText);
+
+    // 2. Arithmetic verification across ALL provenances (formula_block, steps_block, prose, AND inline/display LaTeX).
     let arithmeticChecks: readonly ArithmeticCheckRecord[] = [];
     if (block.type === 'formula_block') {
       arithmeticChecks = verifyArithmeticEqualities(block.latex, true);
     } else if (block.type === 'steps_block') {
       const checks: ArithmeticCheckRecord[] = [];
       for (const step of block.steps) {
-        checks.push(...verifyArithmeticEqualities(step, false));
+        const base = verifyArithmeticEqualities(step, false);
+        checks.push(...base);
+        const seenExprs = new Set(base.map((c) => c.expression));
+        for (const expr of extractLatexMathExpressions(step)) {
+          for (const extra of verifyArithmeticEqualities(expr, true)) {
+            if (!seenExprs.has(extra.expression)) {
+              seenExprs.add(extra.expression);
+              checks.push(extra);
+            }
+          }
+        }
       }
       arithmeticChecks = checks;
     } else {
-      arithmeticChecks = verifyArithmeticEqualities(getBlockPlainText(block), false);
+      const base = verifyArithmeticEqualities(blockPlainText, false);
+      const checks: ArithmeticCheckRecord[] = [...base];
+      const seenExprs = new Set(base.map((c) => c.expression));
+      for (const expr of extractedInlineLatex) {
+        for (const extra of verifyArithmeticEqualities(expr, true)) {
+          if (!seenExprs.has(extra.expression)) {
+            seenExprs.add(extra.expression);
+            checks.push(extra);
+          }
+        }
+      }
+      arithmeticChecks = checks;
     }
 
     checkedArithmeticCount += arithmeticChecks.length;
@@ -219,21 +264,31 @@ export function verifyAcademicAnswer(
       });
     }
 
-    // 3. Symbolic formula contradiction & variable grounding on source formula blocks.
-    if (block.type === 'formula_block' && block.provenance === 'source' && block.citations.length > 0) {
-      const formulaEqs = extractSimpleBinaryEquations(block.latex);
-      const citedEqs = extractSimpleBinaryEquations(combinedCitedText);
-      const contradiction = hasOperatorContradiction(formulaEqs, citedEqs);
-      if (contradiction) {
-        blockIssues.push({
-          blockIndex: i,
-          code: 'formula_contradiction',
-          severity: 'reject',
-          detail: contradiction,
-        });
-      } else {
+    // 3. Symbolic formula contradiction & variable grounding across formula_block, inline/display LaTeX, AND plain-text prose equations (Q4 / P1).
+    if (block.provenance === 'source' && block.citations.length > 0) {
+      const citedEqs = extractSimpleBinaryEquations(exactCitedText);
+      const citedSymbols = extractMathSymbolsAndNumbers(exactCitedText);
+      const equationCandidates =
+        block.type === 'formula_block'
+          ? [block.latex]
+          : [...extractedInlineLatex, blockPlainText];
+      let foundContradiction = false;
+      for (const expr of equationCandidates) {
+        const formulaEqs = extractSimpleBinaryEquations(expr);
+        const contradiction = hasOperatorContradiction(formulaEqs, citedEqs);
+        if (contradiction) {
+          blockIssues.push({
+            blockIndex: i,
+            code: 'formula_contradiction',
+            severity: 'reject',
+            detail: contradiction,
+          });
+          foundContradiction = true;
+          break;
+        }
+      }
+      if (!foundContradiction && block.type === 'formula_block') {
         const formulaSymbols = extractMathSymbolsAndNumbers(block.latex);
-        const citedSymbols = extractMathSymbolsAndNumbers(combinedCitedText);
         if (formulaSymbols.size > 0 && !setsIntersect(formulaSymbols, citedSymbols)) {
           blockIssues.push({
             blockIndex: i,
@@ -245,9 +300,31 @@ export function verifyAcademicAnswer(
       }
     }
 
+    // 3b. F02: Server-enforced provenance check — a model-declared `general` section CANNOT
+    // bypass course verification by making uncited claims about the student's PDF/course/professor.
+    if (block.provenance === 'general' && block.citations.length === 0) {
+      const isPracticeBlock =
+        (block.type === 'text_block' || block.type === 'callout_block' || block.type === 'table_block') &&
+        block.sectionRole === 'practice';
+      const generalCourseRefs =
+        options.groundingMode !== 'general_no_evidence' && !isPracticeBlock
+          ? [...extractStructuralRefs(blockPlainText)].filter(
+              (r) => r.startsWith('page:') || r.startsWith('chapitre:') || r.startsWith('theoreme:'),
+            )
+          : [];
+      if (containsCourseSpecificClaim(blockPlainText) || generalCourseRefs.length > 0) {
+        blockIssues.push({
+          blockIndex: i,
+          code: 'unverified_course_claim_in_general',
+          severity: 'reject',
+          detail: 'General-labeled block makes an uncited claim about the student course/PDF',
+        });
+      }
+    }
+
     // 4. Structural reference verification on ALL source & derived blocks (including uncited derived blocks).
     if (block.provenance === 'source' || block.provenance === 'derived') {
-      const blockRefs = extractStructuralRefs(getBlockPlainText(block));
+      const blockRefs = extractStructuralRefs(blockPlainText);
       for (const ref of blockRefs) {
         if (!allowedRefs.has(ref)) {
           blockIssues.push({
@@ -260,26 +337,66 @@ export function verifyAcademicAnswer(
       }
     }
 
-    // 5. Claim-vs-citation overlap check on source prose/step/callout blocks.
+    // 5. Claim-vs-citation support, negation/condition/definition-swap checks, & F03 cross-language attribution.
+    let isCrossLanguageUnverified = false;
     if (
       block.provenance === 'source' &&
       block.type !== 'formula_block' &&
       block.citations.length > 0
     ) {
-      const blockText = getBlockPlainText(block);
-      const claimStems = extractContentStems(blockText);
-      const citedStems = extractContentStems(combinedCitedText);
-      const claimSymbols = extractMathSymbolsAndNumbers(blockText);
-      const citedSymbols = extractMathSymbolsAndNumbers(combinedCitedText);
-      const hasOverlap =
-        setsIntersect(claimStems, citedStems) || setsIntersect(claimSymbols, citedSymbols);
-      if ((claimStems.size >= 2 || claimSymbols.size >= 2) && !hasOverlap) {
+      const negErr = detectNegationContradiction(blockPlainText, exactCitedText);
+      if (negErr) {
         blockIssues.push({
           blockIndex: i,
-          code: 'ungrounded_source_claim',
+          code: 'negation_contradiction',
           severity: 'reject',
-          detail: 'Source-attributed block has zero lexical or symbolic overlap with its cited excerpts',
+          detail: negErr,
         });
+      }
+
+      const condErr = detectDomainOrConditionAmputation(blockPlainText, exactCitedText);
+      if (condErr) {
+        blockIssues.push({
+          blockIndex: i,
+          code: 'condition_amputation',
+          severity: 'reject',
+          detail: condErr,
+        });
+      }
+
+      const swapErr = detectContrastiveDefinitionSwap(blockPlainText, exactCitedText);
+      if (swapErr) {
+        blockIssues.push({
+          blockIndex: i,
+          code: 'definition_swap_contradiction',
+          severity: 'reject',
+          detail: swapErr,
+        });
+      }
+
+      const claimStems = extractContentStems(blockPlainText);
+      const citedStems = extractContentStems(exactCitedText);
+      const claimSymbols = extractMathSymbolsAndNumbers(blockPlainText);
+      const citedSymbols = extractMathSymbolsAndNumbers(exactCitedText);
+      const stemOverlap = countSetOverlap(claimStems, citedStems);
+      const symOverlap = countSetOverlap(claimSymbols, citedSymbols);
+      const totalOverlap = stemOverlap + symOverlap;
+      const crossLang = detectCrossLanguageMismatch(blockPlainText, exactCitedText);
+
+      if (crossLang) {
+        // F03: Cross-language explanation (e.g. AR/EN/Darija from FR PDF). Source is cryptographically
+        // resolved and math/negation checks passed, but translation semantics are explicitly marked unverified.
+        isCrossLanguageUnverified = true;
+      } else {
+        const minRequiredOverlap = claimStems.size >= 4 ? 2 : 1;
+        if ((claimStems.size >= 2 || claimSymbols.size >= 2) && totalOverlap < minRequiredOverlap) {
+          blockIssues.push({
+            blockIndex: i,
+            code: 'ungrounded_source_claim',
+            severity: 'reject',
+            detail: 'Source-attributed block lacks sufficient lexical or symbolic support in its exact cited micro-spans',
+          });
+        }
       }
     }
 
@@ -310,18 +427,35 @@ export function verifyAcademicAnswer(
       groundedBlockCount += 1;
     }
 
-    const verdict: BlockVerificationSummary['verdict'] = verifiedByServer
-      ? 'verified_arithmetic'
-      : block.citations.length > 0
-        ? 'supported'
-        : 'unverified';
+    const blockAttributionState: AttributionState | undefined = isCrossLanguageUnverified
+      ? 'translation_unverified'
+      : verifiedByServer
+        ? 'computationally_verified'
+        : block.citations.length > 0
+          ? 'source_supported'
+          : undefined;
 
-    verifiedBlocks.push(block);
+    const verdict: BlockVerificationSummary['verdict'] = isCrossLanguageUnverified
+      ? 'translation_unverified'
+      : verifiedByServer
+        ? 'verified_arithmetic'
+        : block.citations.length > 0
+          ? 'supported'
+          : 'unverified';
+
+    const taggedBlock: ValidatedTutorBlock =
+      blockAttributionState &&
+      (block.type === 'text_block' || block.type === 'callout_block' || block.type === 'table_block')
+        ? { ...block, attributionState: blockAttributionState }
+        : block;
+
+    verifiedBlocks.push(taggedBlock);
     blockReports.push({
       blockIndex: i,
       type: block.type,
       provenance: block.provenance,
       verdict,
+      ...(blockAttributionState ? { attributionState: blockAttributionState } : {}),
       verifiedByServer,
       arithmeticChecks,
       issues: blockIssues,
@@ -336,6 +470,7 @@ export function verifyAcademicAnswer(
       passed: false,
       status: 'validation_failed',
       failureCode: primaryCode,
+      attributionState: null,
       verifiedBlocks: [],
       rejectedBlockCount: totalRejected,
       verifiedFormulaCount: 0,
@@ -360,6 +495,7 @@ export function verifyAcademicAnswer(
       passed: false,
       status: 'validation_failed',
       failureCode: 'course_first_ungrounded',
+      attributionState: null,
       verifiedBlocks: [],
       rejectedBlockCount: totalRejected + verifiedBlocks.length,
       verifiedFormulaCount: 0,
@@ -371,10 +507,24 @@ export function verifyAcademicAnswer(
     };
   }
 
+  const hasTranslationUnverified = blockReports.some((r) => r.attributionState === 'translation_unverified');
+  const hasCompVerified = blockReports.some((r) => r.attributionState === 'computationally_verified');
+  const hasSourceSupported = blockReports.some((r) => r.attributionState === 'source_supported');
+  const overallAttributionState: AttributionState | null = hasTranslationUnverified
+    ? 'translation_unverified'
+    : hasCompVerified
+      ? 'computationally_verified'
+      : hasSourceSupported
+        ? 'source_supported'
+        : groundedBlockCount > 0
+          ? 'source_resolved'
+          : null;
+
   return {
     passed: true,
-    status: totalRejected > 0 ? 'partial' : 'completed',
+    status: totalRejected > 0 || projection.truncated === true ? 'partial' : 'completed',
     failureCode: null,
+    attributionState: overallAttributionState,
     verifiedBlocks,
     rejectedBlockCount: totalRejected,
     verifiedFormulaCount,
