@@ -1120,6 +1120,14 @@ export type Database = {
         Args: { p_after?: string; p_limit?: number; p_period_key?: string }
         Returns: Json
       }
+      course_ai_admin_authorize_probe_request: {
+        Args: {
+          p_endpoint_id: string
+          p_reason: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
       course_ai_admin_list_release_governance: {
         Args: { p_limit?: number; p_revision_id: string }
         Returns: Json
@@ -1268,6 +1276,10 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_admin_stage_metrics_summary: {
+        Args: { p_window_days?: number }
+        Returns: Json
+      }
       course_ai_admin_update_draft: {
         Args: {
           p_config_json: Json
@@ -1295,6 +1307,31 @@ export type Database = {
           p_reason: string
           p_region: string
           p_retention_policy: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
+      course_ai_admin_upsert_endpoint_v2: {
+        Args: {
+          p_approval_status: string
+          p_capability_class: string
+          p_endpoint_id: string
+          p_exact_endpoint_slug?: string
+          p_expires_at: string
+          p_input_nano_usd_per_token: number
+          p_max_concurrency: number
+          p_max_rpm: number
+          p_max_tpm: number
+          p_modality: string
+          p_model_revision: string
+          p_output_nano_usd_per_token: number
+          p_private_data_approved: boolean
+          p_provider: string
+          p_qualification_receipt_id?: string
+          p_reason: string
+          p_region: string
+          p_retention_policy: string
+          p_safety_retention?: boolean
           p_step_up_confirmed: boolean
         }
         Returns: Json
@@ -1511,6 +1548,64 @@ export type Database = {
           p_reported_micro_usd?: number
           p_retry_after_sec?: number
           p_served_model_revision?: string
+        }
+        Returns: Json
+      }
+      course_ai_service_mint_qualification_receipt: {
+        Args: {
+          p_capability_profile: Json
+          p_financial_limits?: Json
+          p_probe_matrix_summary?: Json
+          p_reasoning_behavior?: Json
+          p_run_id: string
+          p_supported_parameters?: Json
+          p_ttl_days?: number
+        }
+        Returns: Json
+      }
+      course_ai_service_record_qualification_probe: {
+        Args: {
+          p_account_guardrail_id?: string
+          p_actor_user_id: string
+          p_byok_private_policy?: string
+          p_endpoint_id: string
+          p_exact_endpoint_slug?: string
+          p_probe_key: string
+          p_probe_result: Json
+          p_region_or_tier?: string
+          p_run_id: string
+          p_safety_retention?: boolean
+          p_schema_fingerprint?: string
+          p_verified_zdr_status?: string
+        }
+        Returns: Json
+      }
+      course_ai_service_reserve_admin_probe: {
+        Args: {
+          p_actor_user_id: string
+          p_endpoint_id: string
+          p_est_input_tokens: number
+          p_est_output_tokens: number
+          p_idempotency_key: string
+          p_payload_sha256: string
+          p_period_key: string
+        }
+        Returns: Json
+      }
+      course_ai_service_settle_admin_probe: {
+        Args: {
+          p_attempt_id: string
+          p_cached_input_tokens?: number
+          p_http_status?: number
+          p_input_tokens: number
+          p_outcome: string
+          p_output_tokens: number
+          p_receipt_id: string
+          p_reasoning_output_tokens?: number
+          p_reported_micro_usd?: number
+          p_retry_after_sec?: number
+          p_served_model_revision?: string
+          p_served_provider?: string
         }
         Returns: Json
       }
@@ -2237,6 +2332,28 @@ export type Database = {
           p_total_micro_usd?: number
           p_total_ms: number
           p_ttft_ms: number
+        }
+        Returns: undefined
+      }
+      record_ai_run_stage_metric_v2: {
+        Args: {
+          p_billed_micro_usd?: number
+          p_endpoint_id?: string
+          p_escalated?: boolean
+          p_escalation_reason?: string
+          p_failure_code?: string
+          p_intent_kind?: string
+          p_is_retry?: boolean
+          p_outcome: string
+          p_owner_id: string
+          p_profile_id: string
+          p_route_tier?: string
+          p_stages?: Json
+          p_tokens_per_sec: number
+          p_total_micro_usd?: number
+          p_total_ms: number
+          p_ttft_ms: number
+          p_validated_answer?: boolean
         }
         Returns: undefined
       }
