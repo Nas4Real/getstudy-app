@@ -117,7 +117,13 @@ export interface LedgerSettleInput {
 
 export interface LedgerPort {
   reserve(input: LedgerReserveInput): Promise<{ readonly attemptId: string; readonly reservedMicroUsd?: bigint } | { readonly error: string }>;
-  claim(attemptId: string, userId: string): Promise<{ readonly attemptId: string; readonly state: string } | { readonly error: string }>;
+  claim(
+    attemptId: string,
+    userId: string,
+  ): Promise<
+    | { readonly attemptId: string; readonly state: string }
+    | { readonly error: string; readonly state?: string }
+  >;
   settle(input: LedgerSettleInput): Promise<{
     readonly attemptId?: string;
     readonly state?: string;
@@ -244,6 +250,7 @@ export type DispatchTutorResult =
   | {
       readonly status: 'denied';
       readonly reason: string;
+      readonly ledgerState?: string;
       readonly backupEligible: false;
       readonly timings?: DispatchStageTimings;
     }

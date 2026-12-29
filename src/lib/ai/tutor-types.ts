@@ -325,6 +325,17 @@ export function formatScopedVerificationLabel(verification: ScopedVerificationSu
 
 export type TutorGroundingMode = 'course_grounded' | 'general_no_evidence';
 
+/**
+ * Authoritative server/ledger retry disposition (F06 / F10 / A10).
+ * The browser NEVER infers billing eligibility from HTTP status codes or timeouts.
+ */
+export type ServerRetryDisposition =
+  | 'proven_unbilled'
+  | 'uncertain_replay'
+  | 'billed_unrecoverable_new_attempt'
+  | 'billed_explicit_new_attempt'
+  | 'not_retryable';
+
 export type AskGenerationResult =
   | {
       readonly mode: 'generated';
@@ -341,6 +352,7 @@ export type AskGenerationResult =
       readonly mode: 'fallback_excerpts_only';
       readonly groundingMode?: TutorGroundingMode;
       readonly reason: PublicFallbackReason;
+      readonly retryDisposition?: ServerRetryDisposition;
       readonly idempotencyConflict?: boolean;
       readonly authorizationRevoked?: boolean;
       readonly authorizationRevokedReason?: string;

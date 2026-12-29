@@ -82,6 +82,7 @@ export interface AskWireRequestPayload {
   readonly documentName?: string;
   readonly generate?: boolean;
   readonly allowGeneralFallback?: boolean;
+  readonly conversationHasHadDocuments?: boolean;
   readonly skillOverride?: string;
   readonly history?: readonly ContractAskHistoryTurn[];
   readonly timeZone?: string;
@@ -97,6 +98,7 @@ export interface BuildAskWirePayloadParams {
   readonly documentName?: string;
   readonly generate?: boolean;
   readonly allowGeneralFallback?: boolean;
+  readonly conversationHasHadDocuments?: boolean;
   readonly skillOverride?: string;
   readonly history?: readonly ContractAskHistoryTurn[];
   readonly timeZone?: string;
@@ -107,6 +109,7 @@ export interface ImmutableAskRetryPayload {
   readonly question: string;
   readonly source?: ContractAskSource;
   readonly allowGeneralFallback?: boolean;
+  readonly conversationHasHadDocuments?: boolean;
   readonly history: readonly ContractAskHistoryTurn[];
   readonly skillOverride?: string;
   readonly timeZone?: string;
@@ -199,6 +202,9 @@ export function buildAskWirePayload(params: BuildAskWirePayloadParams): AskWireR
     ...(params.documentName ? { documentName: params.documentName } : {}),
     ...(params.generate !== undefined ? { generate: params.generate } : {}),
     ...(params.allowGeneralFallback === true ? { allowGeneralFallback: true } : {}),
+    ...(params.conversationHasHadDocuments !== undefined
+      ? { conversationHasHadDocuments: params.conversationHasHadDocuments }
+      : {}),
     ...(skillOverride ? { skillOverride } : {}),
     ...(history ? { history } : {}),
     ...(timeZone ? { timeZone } : {}),
@@ -362,6 +368,7 @@ export function createImmutableRetryPayload(
     documentName: params.documentName,
     generate: params.generate,
     allowGeneralFallback: params.allowGeneralFallback,
+    conversationHasHadDocuments: params.conversationHasHadDocuments,
     skillOverride,
     history: frozenHistory,
     timeZone,
@@ -372,6 +379,9 @@ export function createImmutableRetryPayload(
     question: params.question,
     ...(frozenSource ? { source: frozenSource } : {}),
     ...(params.allowGeneralFallback === true ? { allowGeneralFallback: true } : {}),
+    ...(params.conversationHasHadDocuments !== undefined
+      ? { conversationHasHadDocuments: params.conversationHasHadDocuments }
+      : {}),
     history: frozenHistory,
     ...(skillOverride ? { skillOverride } : {}),
     ...(timeZone ? { timeZone } : {}),

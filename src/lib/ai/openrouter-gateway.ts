@@ -351,7 +351,13 @@ export async function dispatchTutorViaOpenRouter(
   const claimed = await input.ledger.claim(reserved.attemptId, input.actor.userId);
   const claimMs = Math.max(0, Math.round((performance.now() - claimStart) * 100) / 100);
   if ('error' in claimed) {
-    return { status: 'denied', reason: claimed.error, backupEligible: false, timings: { reserveMs, claimMs } };
+    return {
+      status: 'denied',
+      reason: claimed.error,
+      ...(claimed.state ? { ledgerState: claimed.state } : {}),
+      backupEligible: false,
+      timings: { reserveMs, claimMs },
+    };
   }
   if (input.signal?.aborted) {
     const settleStart = performance.now();

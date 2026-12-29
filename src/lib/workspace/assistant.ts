@@ -47,6 +47,7 @@ export type AskInput = {
   documentName?: string;
   generate?: boolean;
   allowGeneralFallback?: boolean;
+  conversationHasHadDocuments?: boolean;
   mode?: 'auto';
   skillOverride?: AskSkillOverride;
   history?: AskHistoryTurn[];
@@ -223,6 +224,7 @@ export function parseAskInput(value: unknown): AskInput | null {
     documentName,
     generate,
     allowGeneralFallback,
+    conversationHasHadDocuments,
     mode,
     skillOverride,
     history,
@@ -234,6 +236,7 @@ export function parseAskInput(value: unknown): AskInput | null {
   if (documentName !== undefined && typeof documentName !== 'string') return null;
   if (generate !== undefined && typeof generate !== 'boolean') return null;
   if (allowGeneralFallback !== undefined && typeof allowGeneralFallback !== 'boolean') return null;
+  if (conversationHasHadDocuments !== undefined && typeof conversationHasHadDocuments !== 'boolean') return null;
   if (mode !== undefined && mode !== 'auto') return null;
   if (skillOverride !== undefined && (typeof skillOverride !== 'string' || !ALLOWED_SKILL_OVERRIDES.has(skillOverride))) {
     return null;
@@ -282,6 +285,7 @@ export function parseAskInput(value: unknown): AskInput | null {
     documentName: name,
     generate,
     ...(allowGeneralFallback === true ? { allowGeneralFallback: true } : {}),
+    ...(conversationHasHadDocuments !== undefined ? { conversationHasHadDocuments } : {}),
     ...(mode ? { mode } : {}),
     ...(skillOverride ? { skillOverride: skillOverride as AskSkillOverride } : {}),
     ...(parsedHistory && parsedHistory.length > 0 ? { history: parsedHistory } : {}),

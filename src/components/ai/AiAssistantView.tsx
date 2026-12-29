@@ -57,6 +57,7 @@ import { shiftDate, workspaceToday, zonedDateTimeToIso } from '@/lib/workspace/d
 import { FOCUS_RING } from '../common/uiTokens';
 import { NotificationBell } from '../notifications/NotificationBell';
 import { LatexMath, RichMathText } from '../common/LatexMath';
+import { formatFormulaUnitsForRichText } from '../common/rich-text-scanner';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { useChats, type Message, type Source } from './ChatProvider';
 import { AiChatComposer, type AiChatComposerHandle } from './AiChatComposer';
@@ -177,6 +178,22 @@ function snapshotBadgeClass(badge?: string | null): string {
   return 'text-zinc-400';
 }
 
+function resolveRetryButtonMeta(msg: Message) {
+  const disp = msg.retryDisposition ?? (msg.retryPayload ? 'uncertain_replay' : 'proven_unbilled');
+  const isUncertainReplay = disp === 'uncertain_replay' && Boolean(msg.retryPayload);
+  const isBilledNewAttempt =
+    disp === 'billed_explicit_new_attempt' || disp === 'billed_unrecoverable_new_attempt';
+  const label =
+    disp === 'billed_unrecoverable_new_attempt'
+      ? 'Generate new answer'
+      : disp === 'billed_explicit_new_attempt'
+        ? 'Try a new answer'
+        : isUncertainReplay
+          ? 'Check / Retry'
+          : 'Retry';
+  return { disp, isUncertainReplay, isBilledNewAttempt, label };
+}
+
 export function AiAssistantView() {
   const { notify, subjects, zone, invalidateCache, refreshReminders, refreshSubjects } = useWorkspace();
   const {
@@ -189,7 +206,15 @@ export function AiAssistantView() {
   } = useChats();
   const [isHistorySidebarOpen, setIsHistorySidebarOpen] = useState(false);
   const [isMemoryDrawerOpen, setIsMemoryDrawerOpen] = useState(false);
-  const [skillOverride, setSkillOverride] = useState<AskSkillOverride>('auto');
+  const [skillOverrideByConv, setSkillOverrideByConv] = useState<Readonly<Record<string, AskSkillOverride>>>({});
+  const skillOverride: AskSkillOverride = skillOverrideByConv[activeConvId || '__new__'] ?? 'auto';
+  const setSkillOverride = useCallback(
+    (next: AskSkillOverride) => {
+      const convKey = activeConvId || '__new__';
+      setSkillOverrideByConv((prev) => ({ ...prev, [convKey]: next }));
+    },
+    [activeConvId],
+  );
   const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
   const [busyBatchKey, setBusyBatchKey] = useState<string | null>(null);
   const [busyDecision, setBusyDecision] = useState<'confirm' | 'cancel' | null>(null);
@@ -286,11 +311,10 @@ export function AiAssistantView() {
   }, [attachedDocId, statusPollNonce]);
 
   // Cross-tab / cross-device durable V8.3 run recovery strictly fenced to activeId.
-  // Switching conversations bumps the guard epoch & aborts in-flight polls so an old
-  // run can NEVER inject its state, answer, or citations into another conversation.
+  // Gated behind explicit V8.3 feature flag so idle conversations do not poll when V8.3 workflows are inactive (PR 1).
   useEffect(() => {
     const captured = v83Guard.selectConversation(activeId ?? null);
-    if (!activeId) return;
+    if (!activeId || process.env.NEXT_PUBLIC_GETSTUDY_V83_ENABLED !== 'true') return;
 
     let activeEffect = true;
     let pollTimer: number | null = null;
@@ -544,7 +568,8 @@ export function AiAssistantView() {
         const after = c.continuations?.filter(k => k.position === 'after').map(k => k.excerpt) ?? [];
         return c.title + ' · p. ' + c.page + '\n' + [...before, c.excerpt, ...after].join('\n');
       }) ?? [];
-      await navigator.clipboard.writeText([msg.text, ...generatedLines, ...excerpts].filter(Boolean).join('\n\n'));
+      const headerText = msg.generation?.mode === 'generated' ? '' : msg.text;
+      await navigator.clipboard.writeText([headerText, ...generatedLines, ...excerpts].filter(Boolean).join('\n\n'));
       setCopiedMessageId(msg.id);
       if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = window.setTimeout(() => {
@@ -993,10 +1018,11 @@ export function AiAssistantView() {
     rawQuestion?: string,
     scope = source,
     replayPayload?: ImmutableAskRetryPayload,
-    sendOptions?: { readonly allowGeneralFallback?: boolean },
+    sendOptions?: { readonly allowGeneralFallback?: boolean; readonly replaceMessageId?: string },
   ) {
     const question = (replayPayload ? replayPayload.question : (rawQuestion ?? '')).trim();
     if (!question || request.current) return;
+    const replaceMessageId = sendOptions?.replaceMessageId;
     const allowGeneralFallback = replayPayload
       ? replayPayload.allowGeneralFallback === true
       : sendOptions?.allowGeneralFallback === true;
@@ -1006,6 +1032,16 @@ export function AiAssistantView() {
         ? undefined
         : scope;
     const id = active?.id ?? crypto.randomUUID();
+    const conversationHasHadDocuments = Boolean(
+      effectiveScope ||
+        active?.source ||
+        visibleMessages.some(
+          (m) =>
+            (m.attachments && m.attachments.length > 0) ||
+            (m.citations && m.citations.length > 0) ||
+            m.groundingKind === 'course_grounded',
+        ),
+    );
 
     // Capture the exact immutable request snapshot BEFORE mutating conversation state so retries
     // replay byte-identical history + Idempotency-Key (preventing 422 idempotency_payload_mismatch).
@@ -1015,12 +1051,23 @@ export function AiAssistantView() {
       replayPayload ??
       (() => {
         const attemptIdempotencyKey = crypto.randomUUID();
+        const historySourceMessages = replaceMessageId
+          ? (() => {
+              const targetIdx = visibleMessages.findIndex((m) => m.id === replaceMessageId);
+              if (targetIdx === -1) return visibleMessages;
+              const prev = targetIdx > 0 ? visibleMessages[targetIdx - 1] : null;
+              const excludeStart =
+                prev && prev.sender === 'user' && prev.text.trim() === question ? targetIdx - 1 : targetIdx;
+              return visibleMessages.slice(0, excludeStart);
+            })()
+          : visibleMessages;
         const history = allowGeneralFallback
           ? []
-          : buildBoundedAskHistory(visibleMessages, {
+          : buildBoundedAskHistory(historySourceMessages, {
               question,
               mode: 'auto',
               source: effectiveScope,
+              conversationHasHadDocuments,
               skillOverride,
               timeZone: zone,
               clientRequestId: attemptIdempotencyKey,
@@ -1030,6 +1077,7 @@ export function AiAssistantView() {
           mode: 'auto',
           source: effectiveScope,
           allowGeneralFallback: allowGeneralFallback ? true : undefined,
+          conversationHasHadDocuments,
           history,
           skillOverride,
           timeZone: zone,
@@ -1047,24 +1095,27 @@ export function AiAssistantView() {
     streamGuardRef.current = streamGuard;
     setTransientStream({ conversationId: id, stage: null, citations: [] });
 
-    const message: Message = {
-      id: crypto.randomUUID(),
-      sender: 'user',
-      text: question,
-      timestamp: time(),
-      attachments: effectiveScope ? [effectiveScope] : undefined,
-    };
-    const chat = {
-      id,
-      title: active?.title ?? question.slice(0, 80),
-      timestamp: time(),
-      createdAt: active?.createdAt ?? Date.now(),
-      messages: [...visibleMessages, message],
-      source: effectiveScope,
-    };
-    setConversations(list => [chat, ...list.filter(c => c.id !== id)]);
-    setActiveConvId(id);
-    setDraftSource(undefined);
+    // In-place Retry updates the failed assistant bubble without duplicating the student's message (F06 / A10).
+    if (!replaceMessageId) {
+      const message: Message = {
+        id: crypto.randomUUID(),
+        sender: 'user',
+        text: question,
+        timestamp: time(),
+        attachments: effectiveScope ? [effectiveScope] : undefined,
+      };
+      const chat = {
+        id,
+        title: active?.title ?? question.slice(0, 80),
+        timestamp: time(),
+        createdAt: active?.createdAt ?? Date.now(),
+        messages: [...visibleMessages, message],
+        source: effectiveScope,
+      };
+      setConversations(list => [chat, ...list.filter(c => c.id !== id)]);
+      setActiveConvId(id);
+      setDraftSource(undefined);
+    }
     setIsThinking(true);
 
     const result = await ask(retrySnapshot, {
@@ -1108,17 +1159,29 @@ export function AiAssistantView() {
       setIsThinking(false);
     }
 
+    const shouldKeepRetryPayload = Boolean(result.retry && result.retryDisposition === 'uncertain_replay');
     const reply: Message = {
-      id: crypto.randomUUID(),
+      id: replaceMessageId ?? crypto.randomUUID(),
       sender: 'assistant',
       timestamp: time(),
       question,
       source: effectiveScope,
-      retryPayload: result.retry && result.errorKind ? retrySnapshot : undefined,
-      requestIdempotencyKey: result.retry && result.errorKind ? retrySnapshot.idempotencyKey : undefined,
+      retryPayload: shouldKeepRetryPayload ? retrySnapshot : undefined,
+      requestIdempotencyKey: shouldKeepRetryPayload ? retrySnapshot.idempotencyKey : undefined,
       ...result,
     };
-    setConversations(list => list.map(c => c.id === id ? { ...c, messages: [...c.messages, reply] } : c));
+    setConversations((list) =>
+      list.map((c) => {
+        if (c.id !== id) return c;
+        if (replaceMessageId && c.messages.some((m) => m.id === replaceMessageId)) {
+          return {
+            ...c,
+            messages: c.messages.map((m) => (m.id === replaceMessageId ? reply : m)),
+          };
+        }
+        return { ...c, messages: [...c.messages, reply] };
+      }),
+    );
   }
 
   const stopSearch = useCallback(() => {
@@ -1361,7 +1424,7 @@ export function AiAssistantView() {
                         aria-live="polite"
                       >
                         <div className="p-6 sm:p-7 space-y-5">
-                          {msg.text && (
+                          {msg.text && msg.generation?.mode !== 'generated' && (
                             <div
                               dir="auto"
                               className="text-[17.5px] leading-[1.72] text-zinc-100 whitespace-pre-line"
@@ -1525,7 +1588,7 @@ export function AiAssistantView() {
                                         <LatexMath math={block.latex} displayMode />
                                         {block.units && (
                                           <p className="mt-2.5 text-[14.5px] text-zinc-300 font-mono">
-                                            <RichMathText text={`$${block.units}$`} />
+                                            <RichMathText text={formatFormulaUnitsForRichText(block.units)} />
                                           </p>
                                         )}
                                       </div>
@@ -1570,7 +1633,7 @@ export function AiAssistantView() {
                                           block.variant === 'warning' ? 'text-amber-300' : 'text-white'
                                         }`}
                                       >
-                                        {block.title}
+                                        <RichMathText text={block.title} />
                                       </strong>
                                       <RichMathText text={block.text} />
                                     </div>
@@ -1835,28 +1898,44 @@ export function AiAssistantView() {
                             </div>
                           )}
 
-                          {msg.retry && (
-                            <button
-                              type="button"
-                              disabled={isThinking}
-                              className={`inline-flex items-center gap-2 rounded-full border border-white/[0.16] bg-black hover:bg-white/[0.06] px-5 py-2.5 text-[14.5px] font-bold text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
-                              onClick={() =>
-                                void handleSend(
-                                  msg.question,
-                                  msg.retryPayload
-                                    ? resolveRetryScope(msg.retryPayload, source)
-                                    : msg.groundingKind === 'general_no_evidence'
-                                      ? undefined
-                                      : resolveRetryScope(msg.retryPayload, source),
-                                  msg.retryPayload,
-                                  !msg.retryPayload && msg.groundingKind === 'general_no_evidence'
-                                    ? { allowGeneralFallback: true }
-                                    : undefined,
-                                )
-                              }
-                            >
-                              Retry
-                            </button>
+                          {msg.retry && msg.retryDisposition !== 'not_retryable' && (
+                            <div className="space-y-2">
+                              {resolveRetryButtonMeta(msg).disp === 'billed_unrecoverable_new_attempt' && (
+                                <p className="text-[13.5px] text-zinc-400">
+                                  The previous response could not be recovered. Click below to start a fresh answer.
+                                </p>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isThinking}
+                                className={`inline-flex items-center gap-2 rounded-full border border-white/[0.16] bg-black hover:bg-white/[0.06] px-5 py-2.5 text-[14.5px] font-bold text-white transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                                onClick={() => {
+                                  const meta = resolveRetryButtonMeta(msg);
+                                  void handleSendRef.current(
+                                    msg.question,
+                                    meta.isUncertainReplay && msg.retryPayload
+                                      ? resolveRetryScope(msg.retryPayload, source)
+                                      : msg.groundingKind === 'general_no_evidence'
+                                        ? undefined
+                                        : msg.source ?? source,
+                                    meta.isUncertainReplay ? msg.retryPayload : undefined,
+                                    {
+                                      ...(msg.groundingKind === 'general_no_evidence'
+                                        ? { allowGeneralFallback: true }
+                                        : {}),
+                                      replaceMessageId: msg.id,
+                                    },
+                                  );
+                                }}
+                              >
+                                {resolveRetryButtonMeta(msg).label}
+                              </button>
+                              {resolveRetryButtonMeta(msg).isBilledNewAttempt && (
+                                <span className="ml-2 text-[12.5px] text-zinc-500">
+                                  Starts a new AI generation
+                                </span>
+                              )}
+                            </div>
                           )}
 
                           {reportingMessageId === msg.id && (

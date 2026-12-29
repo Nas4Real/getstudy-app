@@ -126,6 +126,39 @@ export type Database = {
         }
         Relationships: []
       }
+      ai_ui_preferences: {
+        Row: {
+          depth: string
+          depth_source: string
+          examples_frequency: string
+          language: string
+          owner_id: string
+          teaching_mode: string
+          teaching_mode_source: string
+          updated_at: string
+        }
+        Insert: {
+          depth?: string
+          depth_source?: string
+          examples_frequency?: string
+          language?: string
+          owner_id: string
+          teaching_mode?: string
+          teaching_mode_source?: string
+          updated_at?: string
+        }
+        Update: {
+          depth?: string
+          depth_source?: string
+          examples_frequency?: string
+          language?: string
+          owner_id?: string
+          teaching_mode?: string
+          teaching_mode_source?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       announcement_reads: {
         Row: {
           announcement_id: string
@@ -1804,6 +1837,7 @@ export type Database = {
       flashcard_tags_valid: { Args: { p_tags: string[] }; Returns: boolean }
       get_ai_privacy_state: { Args: never; Returns: Json }
       get_ai_tutor_preferences: { Args: never; Returns: Json }
+      get_ai_ui_preferences_v1: { Args: never; Returns: Json }
       get_assistant_document_page_summary: {
         Args: { p_chapter_id?: string; p_document_id: string }
         Returns: {
@@ -2360,6 +2394,29 @@ export type Database = {
           p_reset_level_auto?: boolean
           p_rigor_habits: string[]
           p_teaching_mode: string
+        }
+        Returns: Json
+      }
+      save_ai_tutor_profile_v3: {
+        Args: {
+          p_academic_level: string
+          p_academic_level_override?: boolean
+          p_auto_learn?: boolean
+          p_depth?: string
+          p_examples_frequency?: string
+          p_language?: string
+          p_reset_level_auto?: boolean
+          p_rigor_habits: string[]
+          p_teaching_mode: string
+        }
+        Returns: Json
+      }
+      save_ai_ui_preferences_v1: {
+        Args: {
+          p_depth?: string
+          p_examples_frequency?: string
+          p_language?: string
+          p_teaching_mode?: string
         }
         Returns: Json
       }

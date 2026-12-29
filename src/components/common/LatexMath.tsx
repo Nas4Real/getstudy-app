@@ -1,4 +1,12 @@
-import React, { useMemo, lazy, Suspense, memo } from 'react';
+'use client';
+
+import React, { useMemo, useState, lazy, Suspense, memo } from 'react';
+import { Check, Copy } from 'lucide-react';
+import {
+  tokenizeRichMathText,
+  type RichInlineToken,
+  type RichMathToken,
+} from './rich-text-scanner';
 
 const loadKatexEngine = () => import('./LatexMathEngine');
 const LazyLatexMathEngine = lazy(loadKatexEngine);
@@ -22,55 +30,131 @@ export const LatexMath: React.FC<LatexMathProps> = memo(
         </Suspense>
       </bdi>
     );
-  }
+  },
 );
+
+const CodeFenceBlock: React.FC<{ readonly language: string; readonly code: string }> = memo(
+  function CodeFenceBlock({ language, code }) {
+    const [copied, setCopied] = useState(false);
+
+    async function handleCopy() {
+      try {
+        await navigator.clipboard.writeText(code);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1800);
+      } catch {
+        // Clipboard unavailable
+      }
+    }
+
+    return (
+      <div
+        dir="ltr"
+        className="my-3 overflow-hidden rounded-xl border border-white/[0.12] bg-black text-left"
+      >
+        <div className="flex items-center justify-between border-b border-white/[0.08] bg-white/[0.03] px-3.5 py-1.5 text-[12px] font-mono text-zinc-400">
+          <span className="uppercase tracking-wider">{language || 'code'}</span>
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-zinc-300 hover:bg-white/[0.08] hover:text-white transition-colors cursor-pointer"
+            aria-label="Copy code"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <span className="text-emerald-300">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
+        <pre className="overflow-x-auto p-4 text-[14.5px] leading-[1.6] font-mono text-zinc-100">
+          <code>{code}</code>
+        </pre>
+      </div>
+    );
+  },
+);
+
+function renderInlineTokens(tokens: readonly RichInlineToken[], keyPrefix: string): React.ReactNode {
+  return tokens.map((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (tok.type) {
+      case 'text':
+        return <React.Fragment key={key}>{tok.value}</React.Fragment>;
+      case 'inline_math':
+        return (
+          <LatexMath
+            key={key}
+            math={tok.value}
+            displayMode={false}
+            className="mx-[1px] align-baseline"
+          />
+        );
+      case 'display_math':
+        return (
+          <LatexMath
+            key={key}
+            math={tok.value}
+            displayMode
+            className="my-2 block"
+          />
+        );
+      case 'inline_code':
+        return (
+          <code
+            key={key}
+            dir="ltr"
+            className="mx-[1px] rounded-md border border-white/[0.12] bg-white/[0.07] px-1.5 py-[1px] font-mono text-[0.88em] text-zinc-100"
+          >
+            {tok.value}
+          </code>
+        );
+      case 'bold':
+        return (
+          <strong key={key} className="font-bold text-white">
+            {renderInlineTokens(tok.children, `${key}-b`)}
+          </strong>
+        );
+      case 'italic':
+        return (
+          <em key={key} className="italic text-zinc-100">
+            {renderInlineTokens(tok.children, `${key}-i`)}
+          </em>
+        );
+    }
+  });
+}
+
+const HAS_RICH_TOKEN_RE = /\$|\\\(|\\\[|[*`]/;
 
 interface RichMathTextProps {
   text: string;
   className?: string;
 }
 
-const HAS_MATH_RE = /\$|\\\(|\\\[/;
-
 /**
- * Renders prose containing inline ($...$ or \(...\)) or display ($$...$$ or \[...\]) LaTeX segments
- * with native KaTeX typesetting while preserving plain text with zero KaTeX bundle overhead.
+ * Renders prose containing LaTeX math, inline code, fenced code blocks, bold, and strict italic
+ * via a zero-dependency linear O(N) non-backtracking scanner. Pure React elements, zero raw HTML,
+ * RTL-safe (`dir="auto"`) with explicit LTR isolation on math and code.
  */
-export const RichMathText: React.FC<RichMathTextProps> = memo(function RichMathText({ text, className = '' }: RichMathTextProps) {
-  const hasMath = Boolean(text) && HAS_MATH_RE.test(text);
+export const RichMathText: React.FC<RichMathTextProps> = memo(function RichMathText({
+  text,
+  className = '',
+}: RichMathTextProps) {
+  const hasRich = Boolean(text) && HAS_RICH_TOKEN_RE.test(text);
 
-  const segments = useMemo(() => {
-    if (!text || !hasMath) return null;
-    const segmentRe = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]+?\$|\\\([\s\S]+?\\\))/g;
-    const parts: { type: 'text' | 'inline' | 'display'; value: string }[] = [];
-    let lastIndex = 0;
-    let match: RegExpExecArray | null;
+  const tokens = useMemo<readonly RichMathToken[] | null>(() => {
+    if (!text || !hasRich) return null;
+    return tokenizeRichMathText(text);
+  }, [text, hasRich]);
 
-    while ((match = segmentRe.exec(text)) !== null) {
-      if (match.index > lastIndex) {
-        parts.push({ type: 'text', value: text.slice(lastIndex, match.index) });
-      }
-      const token = match[0];
-      if (token.startsWith('$$') && token.endsWith('$$')) {
-        parts.push({ type: 'display', value: token.slice(2, -2).trim() });
-      } else if (token.startsWith('\\[') && token.endsWith('\\]')) {
-        parts.push({ type: 'display', value: token.slice(2, -2).trim() });
-      } else if (token.startsWith('\\(') && token.endsWith('\\)')) {
-        parts.push({ type: 'inline', value: token.slice(2, -2).trim() });
-      } else if (token.startsWith('$') && token.endsWith('$')) {
-        parts.push({ type: 'inline', value: token.slice(1, -1).trim() });
-      }
-      lastIndex = segmentRe.lastIndex;
-    }
-
-    if (lastIndex < text.length) {
-      parts.push({ type: 'text', value: text.slice(lastIndex) });
-    }
-
-    return parts;
-  }, [text, hasMath]);
-
-  if (!segments) {
+  if (!tokens) {
     return (
       <span dir="auto" className={className}>
         {text}
@@ -80,18 +164,11 @@ export const RichMathText: React.FC<RichMathTextProps> = memo(function RichMathT
 
   return (
     <span dir="auto" className={className}>
-      {segments.map((seg, idx) => {
-        if (seg.type === 'text') {
-          return <React.Fragment key={idx}>{seg.value}</React.Fragment>;
+      {tokens.map((tok, idx) => {
+        if (tok.type === 'code_block') {
+          return <CodeFenceBlock key={`cb-${idx}`} language={tok.language} code={tok.value} />;
         }
-        return (
-          <LatexMath
-            key={idx}
-            math={seg.value}
-            displayMode={seg.type === 'display'}
-            className={seg.type === 'inline' ? 'mx-[1px] align-baseline' : 'my-2 block'}
-          />
-        );
+        return <React.Fragment key={`in-${idx}`}>{renderInlineTokens([tok], `t-${idx}`)}</React.Fragment>;
       })}
     </span>
   );

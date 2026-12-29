@@ -50,6 +50,7 @@ export type AskReplyPatch = Pick<
   | 'suggestedMemory'
   | 'autoSavedMemory'
   | 'retry'
+  | 'retryDisposition'
   | 'errorKind'
 >;
 
@@ -66,9 +67,18 @@ export async function ask(
   });
 
   if (!outcome.ok) {
+    // Only explicit pre-dispatch HTTP 429 rate_limited is proven unbilled without a ledger check (F10).
+    // Network drops, 500/502/503, timeouts, aborts, and SSE errors are ALWAYS uncertain_replay so
+    // byte-identical retryPayload + Idempotency-Key are replayed against the ledger first.
+    const clientDisposition = !outcome.failure.retry
+      ? ('not_retryable' as const)
+      : outcome.failure.kind === 'rate_limited'
+        ? ('proven_unbilled' as const)
+        : ('uncertain_replay' as const);
     return {
       text: outcome.failure.text,
       retry: outcome.failure.retry,
+      retryDisposition: clientDisposition,
       errorKind: outcome.failure.kind,
     };
   }
@@ -90,10 +100,17 @@ export async function ask(
     };
   }
   if (result.status === 'general_answer') {
+    const disposition =
+      result.generation.mode === 'fallback_excerpts_only'
+        ? result.generation.retryDisposition ??
+          (result.generation.reason === 'ai_disabled' || result.generation.reason === 'budget_limit'
+            ? 'not_retryable'
+            : result.generation.reason === 'output_format_fallback'
+              ? 'billed_explicit_new_attempt'
+              : 'uncertain_replay')
+        : undefined;
     const retryableGeneralFailure =
-      result.generation.mode === 'fallback_excerpts_only' &&
-      result.generation.reason !== 'ai_disabled' &&
-      result.generation.reason !== 'budget_limit';
+      result.generation.mode === 'fallback_excerpts_only' && disposition !== 'not_retryable';
     return {
       text: '',
       generation: result.generation,
@@ -102,7 +119,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
-      ...(retryableGeneralFailure ? { retry: true } : {}),
+      ...(retryableGeneralFailure ? { retry: true, retryDisposition: disposition } : {}),
     };
   }
   if (result.status === 'workspace_snapshot') {
@@ -155,8 +172,31 @@ export async function ask(
     const discovered = result.autoDiscovered && result.discoveredDocuments?.length === 1
       ? result.discoveredDocuments[0].title
       : null;
+    const isGenerated =
+      result.generation?.mode === 'generated' && result.generation.blocks.length > 0;
+    const fallbackDisposition =
+      result.generation?.mode === 'fallback_excerpts_only'
+        ? result.generation.retryDisposition ??
+          (result.generation.reason === 'ai_disabled' ||
+          result.generation.reason === 'budget_limit' ||
+          result.generation.reason === 'no_evidence'
+            ? 'not_retryable'
+            : result.generation.reason === 'output_format_fallback' ||
+                result.generation.reason === 'verification_fallback'
+              ? 'billed_explicit_new_attempt'
+              : 'uncertain_replay')
+        : undefined;
+    const retryableFallback =
+      result.generation?.mode === 'fallback_excerpts_only' &&
+      fallbackDisposition !== undefined &&
+      fallbackDisposition !== 'not_retryable';
     return {
-      text: discovered ? `Found matching passages in «${discovered}»` : 'Matching passages from your course',
+      // Suppress stale "Matching passages from your course" header on generated AI answers (PR 1).
+      text: isGenerated
+        ? ''
+        : discovered
+          ? `Found matching passages in «${discovered}»`
+          : 'Matching passages from your course',
       citations: result.citations,
       groundingKind: 'course_grounded',
       ...(result.pageCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
@@ -165,6 +205,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(retryableFallback ? { retry: true, retryDisposition: fallbackDisposition } : {}),
     };
   }
   if (result.status === 'choose_document') {

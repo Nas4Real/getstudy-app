@@ -213,6 +213,7 @@ export async function executeRoutedTutorTurn(
       accountContextJson: input.accountContextJson ?? null,
       recentTurns: input.recentTurns,
       scopedMemoryNotes: input.scopedMemoryNotes,
+      ...(input.turnIntentCue ? { turnIntentCue: input.turnIntentCue } : {}),
       maxTotalChars: maxPromptChars,
     });
   } catch {

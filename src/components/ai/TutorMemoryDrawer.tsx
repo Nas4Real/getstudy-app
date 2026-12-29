@@ -11,6 +11,10 @@ import { useChats } from './ChatProvider';
 type AcademicLevel = 'lycee' | 'bac' | 'prepa' | 'licence' | 'master' | 'ingenieur';
 type AcademicLevelSource = 'default' | 'auto_detected' | 'user_override';
 type TeachingMode = 'exam_rigor' | 'guided_hints' | 'concept_first' | 'direct';
+type TutorLanguage = 'auto' | 'fr' | 'en' | 'ar';
+type TutorDepth = 'auto' | 'concise' | 'standard' | 'detailed';
+type ExamplesFrequency = 'minimal' | 'when_useful' | 'always';
+type PreferenceSource = 'default' | 'auto' | 'user_selected' | 'legacy_unknown';
 type RigorHabit =
   | 'show_all_steps'
   | 'verify_units_and_domain'
@@ -18,12 +22,18 @@ type RigorHabit =
   | 'use_course_notation';
 
 interface ProfileState {
+  language: TutorLanguage;
+  depth: TutorDepth;
+  depthSource: PreferenceSource;
+  examplesFrequency: ExamplesFrequency;
   academicLevel: AcademicLevel;
   academicLevelSource: AcademicLevelSource;
   detectedTrack: string;
   detectedSource: string;
   teachingMode: TeachingMode;
+  teachingModeSource: PreferenceSource;
   rigorHabits: RigorHabit[];
+  rigorHabitsSource: PreferenceSource;
   autoLearn: boolean;
   memoryEnabled: boolean;
 }
@@ -39,15 +49,48 @@ interface ScopedMemoryItem {
 const DEFAULT_RIGOR_HABITS: RigorHabit[] = ['use_course_notation'];
 
 const DEFAULT_PROFILE: ProfileState = {
+  language: 'auto',
+  depth: 'auto',
+  depthSource: 'default',
+  examplesFrequency: 'when_useful',
   academicLevel: 'licence',
   academicLevelSource: 'default',
   detectedTrack: '',
   detectedSource: '',
   teachingMode: 'concept_first',
+  teachingModeSource: 'default',
   rigorHabits: DEFAULT_RIGOR_HABITS,
+  rigorHabitsSource: 'default',
   autoLearn: true,
   memoryEnabled: true,
 };
+
+const LANGUAGE_OPTIONS: readonly { value: TutorLanguage; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'fr', label: 'Français' },
+  { value: 'en', label: 'English' },
+  { value: 'ar', label: 'العربية' },
+];
+
+const DEPTH_OPTIONS: readonly { value: TutorDepth; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'concise', label: 'Concise' },
+  { value: 'standard', label: 'Standard' },
+  { value: 'detailed', label: 'Detailed' },
+];
+
+const TEACHING_MODE_OPTIONS: readonly { value: TeachingMode; label: string }[] = [
+  { value: 'concept_first', label: 'Adaptive / Intuitive' },
+  { value: 'direct', label: 'Direct' },
+  { value: 'guided_hints', label: 'Guided hints' },
+  { value: 'exam_rigor', label: 'Exam rigor' },
+];
+
+const EXAMPLES_OPTIONS: readonly { value: ExamplesFrequency; label: string }[] = [
+  { value: 'minimal', label: 'Minimal' },
+  { value: 'when_useful', label: 'When useful' },
+  { value: 'always', label: 'Always' },
+];
 
 const ACADEMIC_LEVELS: readonly { value: AcademicLevel; label: string }[] = [
   { value: 'lycee', label: 'Lycée' },
@@ -75,6 +118,7 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
   const [loading, setLoading] = useState(true);
   const [editingContext, setEditingContext] = useState(false);
   const [savingLevel, setSavingLevel] = useState(false);
+  const [savingUiPref, setSavingUiPref] = useState(false);
   const [togglingPause, setTogglingPause] = useState(false);
   const [proactiveEnabled, setProactiveEnabled] = useState(true);
   const [togglingProactive, setTogglingProactive] = useState(false);
@@ -106,15 +150,21 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
         setProactiveEnabled(proactiveJson.preferences?.enabled !== false);
         const p = prefJson.preferences ?? {};
         setProfile({
+          language: p.language ?? DEFAULT_PROFILE.language,
+          depth: p.depth ?? DEFAULT_PROFILE.depth,
+          depthSource: p.depthSource ?? 'default',
+          examplesFrequency: p.examplesFrequency ?? DEFAULT_PROFILE.examplesFrequency,
           academicLevel: p.academicLevel ?? DEFAULT_PROFILE.academicLevel,
           academicLevelSource: p.academicLevelSource ?? 'default',
           detectedTrack: typeof p.detectedTrack === 'string' ? p.detectedTrack : '',
           detectedSource: typeof p.detectedSource === 'string' ? p.detectedSource : '',
           teachingMode: p.teachingMode ?? DEFAULT_PROFILE.teachingMode,
+          teachingModeSource: p.teachingModeSource ?? 'default',
           rigorHabits:
             Array.isArray(p.rigorHabits) && p.rigorHabits.length > 0
               ? p.rigorHabits
               : DEFAULT_RIGOR_HABITS,
+          rigorHabitsSource: p.rigorHabitsSource ?? 'default',
           autoLearn: p.autoLearn !== false,
           memoryEnabled: memJson.memoryEnabled !== false && p.memoryEnabled !== false,
         });
@@ -162,6 +212,121 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
     [subjects],
   );
 
+  /**
+   * Saves non-personal UI preferences (language, answer length, teaching approach, examples)
+   * into public.ai_ui_preferences — ALWAYS works even when Personalized Learning Memory is paused (A04).
+   */
+  async function handleSaveUiPreferences(
+    patch: Partial<Pick<ProfileState, 'language' | 'depth' | 'teachingMode' | 'examplesFrequency'>>,
+    subtitle?: string,
+  ) {
+    if (savingUiPref) return;
+    const previous = profile;
+    setProfile((prev) => ({
+      ...prev,
+      ...patch,
+      ...(patch.depth ? { depthSource: 'user_selected' as const } : {}),
+      ...(patch.teachingMode ? { teachingModeSource: 'user_selected' as const } : {}),
+    }));
+    setSavingUiPref(true);
+    setError('');
+    try {
+      const res = await fetch('/api/assistant/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          uiPreferencesOnly: true,
+          ...patch,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        preferences?: Partial<ProfileState>;
+        error?: { code?: string };
+      };
+      if (!res.ok) {
+        setProfile(previous);
+        throw new Error(
+          body.error?.code ? `Unable to save (${body.error.code}).` : 'Unable to save tutor preferences.',
+        );
+      }
+      if (body.preferences) {
+        const p = body.preferences;
+        setProfile((prev) => ({
+          ...prev,
+          language: p.language ?? prev.language,
+          depth: p.depth ?? prev.depth,
+          depthSource: p.depthSource ?? prev.depthSource,
+          teachingMode: p.teachingMode ?? prev.teachingMode,
+          teachingModeSource: p.teachingModeSource ?? prev.teachingModeSource,
+          examplesFrequency: p.examplesFrequency ?? prev.examplesFrequency,
+        }));
+      }
+      notify('Tutor preferences saved', { kind: 'modify', ...(subtitle ? { subtitle } : {}) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save tutor preferences.');
+    } finally {
+      setSavingUiPref(false);
+    }
+  }
+
+  async function handleSwitchToConciseDefaults() {
+    if (savingLevel || savingUiPref) return;
+    const previous = profile;
+    setSavingLevel(true);
+    setError('');
+    try {
+      const res = await fetch('/api/assistant/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify(
+          profile.memoryEnabled
+            ? {
+                profileV3: true,
+                academicLevel: profile.academicLevel,
+                academicLevelOverride: false,
+                teachingMode: 'concept_first',
+                rigorHabits: DEFAULT_RIGOR_HABITS,
+                autoLearn: profile.autoLearn,
+                depth: 'auto',
+                examplesFrequency: 'when_useful',
+              }
+            : {
+                uiPreferencesOnly: true,
+                depth: 'auto',
+                teachingMode: 'concept_first',
+                examplesFrequency: 'when_useful',
+              },
+        ),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        preferences?: Partial<ProfileState>;
+        error?: { code?: string };
+      };
+      if (!res.ok) {
+        setProfile(previous);
+        throw new Error(body.error?.code ? `Unable to save (${body.error.code}).` : 'Unable to update defaults.');
+      }
+      const p = body.preferences ?? {};
+      setProfile((prev) => ({
+        ...prev,
+        depth: p.depth ?? 'auto',
+        depthSource: p.depthSource ?? 'user_selected',
+        teachingMode: p.teachingMode ?? 'concept_first',
+        teachingModeSource: p.teachingModeSource ?? 'user_selected',
+        rigorHabits: Array.isArray(p.rigorHabits) ? p.rigorHabits : DEFAULT_RIGOR_HABITS,
+        rigorHabitsSource: p.rigorHabitsSource ?? 'user_selected',
+        examplesFrequency: p.examplesFrequency ?? 'when_useful',
+      }));
+      notify('Switched to concise adaptive defaults', { kind: 'modify' });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update defaults.');
+    } finally {
+      setSavingLevel(false);
+    }
+  }
+
   async function handleAcademicLevelChange(nextLevel: AcademicLevel, resetToAuto = false) {
     if (!profile.memoryEnabled || savingLevel) return;
     const previous = profile;
@@ -187,11 +352,15 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
         body: JSON.stringify({
-          profileV2: true,
+          profileV3: true,
           academicLevel: nextLevel,
+          academicLevelOverride: !resetToAuto,
           teachingMode: resetToAuto ? DEFAULT_PROFILE.teachingMode : profile.teachingMode,
           rigorHabits: resetToAuto ? DEFAULT_RIGOR_HABITS : profile.rigorHabits,
           autoLearn: true,
+          language: profile.language,
+          depth: profile.depth,
+          examplesFrequency: profile.examplesFrequency,
           ...(resetToAuto ? { resetLevelToAuto: true, recentChatMessages } : {}),
         }),
       });
@@ -270,26 +439,50 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
         throw new Error(body.error?.code ? `Unable to update (${body.error.code}).` : 'Could not update memory status.');
       }
       if (!nextEnabled) {
-        setProfile({ ...DEFAULT_PROFILE, memoryEnabled: false });
+        setProfile((prev) => ({
+          ...DEFAULT_PROFILE,
+          language: prev.language,
+          depth: prev.depth,
+          depthSource: prev.depthSource,
+          teachingMode: prev.teachingMode,
+          teachingModeSource: prev.teachingModeSource,
+          examplesFrequency: prev.examplesFrequency,
+          memoryEnabled: false,
+        }));
         setScopedItems([]);
         setEditingContext(false);
       } else {
-        setProfile({ ...DEFAULT_PROFILE, memoryEnabled: true });
+        setProfile((prev) => ({
+          ...DEFAULT_PROFILE,
+          language: prev.language,
+          depth: prev.depth,
+          depthSource: prev.depthSource,
+          teachingMode: prev.teachingMode,
+          teachingModeSource: prev.teachingModeSource,
+          examplesFrequency: prev.examplesFrequency,
+          memoryEnabled: true,
+        }));
         try {
           const prefRes = await fetch('/api/assistant/preferences', { method: 'GET', cache: 'no-store' });
           if (prefRes.ok) {
             const prefJson = (await prefRes.json()) as { preferences?: Partial<ProfileState> };
             const p = prefJson.preferences ?? {};
             setProfile({
+              language: p.language ?? DEFAULT_PROFILE.language,
+              depth: p.depth ?? DEFAULT_PROFILE.depth,
+              depthSource: p.depthSource ?? 'default',
+              examplesFrequency: p.examplesFrequency ?? DEFAULT_PROFILE.examplesFrequency,
               academicLevel: p.academicLevel ?? DEFAULT_PROFILE.academicLevel,
               academicLevelSource: p.academicLevelSource ?? 'default',
               detectedTrack: typeof p.detectedTrack === 'string' ? p.detectedTrack : '',
               detectedSource: typeof p.detectedSource === 'string' ? p.detectedSource : '',
               teachingMode: p.teachingMode ?? DEFAULT_PROFILE.teachingMode,
+              teachingModeSource: p.teachingModeSource ?? 'default',
               rigorHabits:
                 Array.isArray(p.rigorHabits) && p.rigorHabits.length > 0
                   ? p.rigorHabits
                   : DEFAULT_RIGOR_HABITS,
+              rigorHabitsSource: p.rigorHabitsSource ?? 'default',
               autoLearn: p.autoLearn !== false,
               memoryEnabled: true,
             });
@@ -486,9 +679,156 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
             </div>
           )}
 
+          {/* Non-Personal UI Tutor Preferences — always editable even when Learning Memory is paused (A04) */}
+          <div className="space-y-4 rounded-2xl border border-white/[0.12] bg-[#000000] px-5 py-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <span className="block text-[12.5px] font-bold uppercase tracking-[0.09em] text-zinc-400">
+                  Tutor Preferences
+                </span>
+                <p className="mt-0.5 text-[13.5px] text-zinc-400">
+                  Response style and language — works even when personal memory is paused.
+                </p>
+              </div>
+              {savingUiPref && (
+                <span className="text-[12.5px] font-semibold text-zinc-400">Saving…</span>
+              )}
+            </div>
+
+            {profile.teachingModeSource === 'legacy_unknown' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-400/[0.06] px-4 py-3">
+                <p className="text-[13.5px] text-amber-100">
+                  Your account uses older verbose defaults. Switch to the new concise adaptive style?
+                </p>
+                <button
+                  type="button"
+                  disabled={savingLevel || savingUiPref}
+                  onClick={() => void handleSwitchToConciseDefaults()}
+                  className={`h-9 shrink-0 rounded-full bg-white px-4 text-[13px] font-bold text-black hover:bg-zinc-200 cursor-pointer disabled:opacity-40 ${FOCUS_RING}`}
+                >
+                  Switch to new concise defaults
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-3 border-t border-white/[0.08] pt-3.5">
+              <div>
+                <span className="block text-[12px] font-bold uppercase tracking-[0.08em] text-zinc-400 mb-1.5">
+                  Response Language
+                </span>
+                <div role="radiogroup" aria-label="Response language" className="grid grid-cols-4 gap-1.5">
+                  {LANGUAGE_OPTIONS.map((opt) => {
+                    const selected = profile.language === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={savingUiPref}
+                        onClick={() => void handleSaveUiPreferences({ language: opt.value }, opt.label)}
+                        className={`h-9 rounded-xl border px-2 text-[13.5px] font-bold transition-colors cursor-pointer disabled:opacity-40 ${FOCUS_RING} ${
+                          selected
+                            ? 'border-white bg-white text-black'
+                            : 'border-white/[0.12] bg-[#050507] text-zinc-200 hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-[12px] font-bold uppercase tracking-[0.08em] text-zinc-400 mb-1.5">
+                  Answer Length
+                </span>
+                <div role="radiogroup" aria-label="Answer length" className="grid grid-cols-4 gap-1.5">
+                  {DEPTH_OPTIONS.map((opt) => {
+                    const selected = profile.depth === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={savingUiPref}
+                        onClick={() => void handleSaveUiPreferences({ depth: opt.value }, opt.label)}
+                        className={`h-9 rounded-xl border px-2 text-[13.5px] font-bold transition-colors cursor-pointer disabled:opacity-40 ${FOCUS_RING} ${
+                          selected
+                            ? 'border-white bg-white text-black'
+                            : 'border-white/[0.12] bg-[#050507] text-zinc-200 hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-[12px] font-bold uppercase tracking-[0.08em] text-zinc-400 mb-1.5">
+                  Teaching Approach
+                </span>
+                <div role="radiogroup" aria-label="Teaching approach" className="grid grid-cols-2 gap-1.5">
+                  {TEACHING_MODE_OPTIONS.map((opt) => {
+                    const selected = profile.teachingMode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={savingUiPref}
+                        onClick={() => void handleSaveUiPreferences({ teachingMode: opt.value }, opt.label)}
+                        className={`h-9 rounded-xl border px-3 text-[13.5px] font-bold transition-colors cursor-pointer disabled:opacity-40 ${FOCUS_RING} ${
+                          selected
+                            ? 'border-white bg-white text-black'
+                            : 'border-white/[0.12] bg-[#050507] text-zinc-200 hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-[12px] font-bold uppercase tracking-[0.08em] text-zinc-400 mb-1.5">
+                  Examples &amp; Analogies
+                </span>
+                <div role="radiogroup" aria-label="Examples and analogies" className="grid grid-cols-3 gap-1.5">
+                  {EXAMPLES_OPTIONS.map((opt) => {
+                    const selected = profile.examplesFrequency === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={savingUiPref}
+                        onClick={() => void handleSaveUiPreferences({ examplesFrequency: opt.value }, opt.label)}
+                        className={`h-9 rounded-xl border px-2 text-[13.5px] font-bold transition-colors cursor-pointer disabled:opacity-40 ${FOCUS_RING} ${
+                          selected
+                            ? 'border-white bg-white text-black'
+                            : 'border-white/[0.12] bg-[#050507] text-zinc-200 hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+
           {!profile.memoryEnabled && (
             <div className="rounded-xl border border-white/[0.14] bg-[#000000] px-4 py-3.5 text-[15px] font-medium text-zinc-200">
-              Memory is paused. Turn the switch on above to resume saving context.
+              Personalized learning memory is paused. Your language and answer preferences above still apply; turn the switch on above to resume saving personal study context.
             </div>
           )}
 

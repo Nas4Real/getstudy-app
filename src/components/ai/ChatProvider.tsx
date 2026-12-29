@@ -10,7 +10,7 @@ import type {
   SuggestedMemoryChip,
   WorkspaceSnapshotItem,
 } from '@/lib/workspace/assistant';
-import type { AskGenerationResult } from '@/lib/ai/tutor-types';
+import type { AskGenerationResult, ServerRetryDisposition } from '@/lib/ai/tutor-types';
 import type {
   AskFailureKind,
   ImmutableAskRetryPayload,
@@ -60,6 +60,7 @@ export type Message = {
   autoSavedMemory?: SuggestedMemoryChip | null;
   question?: string;
   retry?: boolean;
+  retryDisposition?: ServerRetryDisposition;
   errorKind?: AskFailureKind;
   retryPayload?: ImmutableAskRetryPayload;
   requestIdempotencyKey?: string;

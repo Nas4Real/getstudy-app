@@ -1,6 +1,7 @@
 import type {
   TutorAcademicLevel,
   TutorDepth,
+  TutorExamplesFrequency,
   TutorLanguage,
   TutorPreferences,
   TutorRigorHabit,
@@ -14,6 +15,7 @@ export interface StudentTutorMemory {
   readonly language: TutorLanguage;
   readonly depth: TutorDepth;
   readonly depthSource?: PreferenceFieldSource;
+  readonly examplesFrequency?: TutorExamplesFrequency;
   readonly courseFirst: boolean;
   readonly studyGoal: string;
   readonly studyNotes: string;
@@ -41,6 +43,17 @@ export interface StudentTutorProfileV2Input {
   readonly rigorHabits: readonly TutorRigorHabit[];
   readonly autoLearn: boolean;
   readonly resetLevelToAuto?: boolean;
+  readonly language?: TutorLanguage;
+  readonly depth?: TutorDepth;
+  readonly examplesFrequency?: TutorExamplesFrequency;
+  readonly academicLevelOverride?: boolean;
+}
+
+export interface StudentUiPreferencesInput {
+  readonly language?: TutorLanguage;
+  readonly depth?: TutorDepth;
+  readonly teachingMode?: TutorTeachingMode;
+  readonly examplesFrequency?: TutorExamplesFrequency;
 }
 
 export interface StudentTutorMemoryInput {
@@ -66,9 +79,10 @@ export const MAX_STUDY_NOTES_CHARS = 1200;
 export const MAX_DISPLAY_NAME_CHARS = 80;
 
 export const DEFAULT_STUDENT_TUTOR_MEMORY: StudentTutorMemory = Object.freeze({
-  language: 'fr',
+  language: 'auto',
   depth: 'auto',
   depthSource: 'default',
+  examplesFrequency: 'when_useful',
   courseFirst: true,
   studyGoal: '',
   studyNotes: '',
@@ -82,6 +96,7 @@ export const DEFAULT_STUDENT_TUTOR_MEMORY: StudentTutorMemory = Object.freeze({
 
 const ALLOWED_LANGUAGES = new Set<string>(['auto', 'fr', 'en', 'ar']);
 const ALLOWED_DEPTHS = new Set<string>(['auto', 'concise', 'standard', 'detailed']);
+const ALLOWED_EXAMPLES = new Set<string>(['minimal', 'when_useful', 'always']);
 const ALLOWED_ACADEMIC_LEVELS = new Set<string>(['lycee', 'bac', 'prepa', 'licence', 'master', 'ingenieur']);
 const ALLOWED_TEACHING_MODES = new Set<string>(['exam_rigor', 'guided_hints', 'concept_first', 'direct']);
 const ALLOWED_PREF_SOURCES = new Set<string>(['default', 'auto', 'user_selected', 'legacy_unknown']);
@@ -119,12 +134,82 @@ export function validateTutorProfileV2Input(raw: unknown): StudentTutorProfileV2
   }
   const autoLearn = typeof obj.autoLearn === 'boolean' ? obj.autoLearn : true;
   const resetLevelToAuto = obj.resetLevelToAuto === true;
+  let language: TutorLanguage | undefined;
+  if (obj.language !== undefined && obj.language !== null) {
+    if (typeof obj.language !== 'string' || !ALLOWED_LANGUAGES.has(obj.language)) {
+      throw new PersonalizationError('invalid_language', 'Language must be auto, fr, en, or ar');
+    }
+    language = obj.language as TutorLanguage;
+  }
+  let depth: TutorDepth | undefined;
+  if (obj.depth !== undefined && obj.depth !== null) {
+    if (typeof obj.depth !== 'string' || !ALLOWED_DEPTHS.has(obj.depth)) {
+      throw new PersonalizationError('invalid_depth', 'Depth must be auto, concise, standard, or detailed');
+    }
+    depth = obj.depth as TutorDepth;
+  }
+  let examplesFrequency: TutorExamplesFrequency | undefined;
+  if (obj.examplesFrequency !== undefined && obj.examplesFrequency !== null) {
+    if (typeof obj.examplesFrequency !== 'string' || !ALLOWED_EXAMPLES.has(obj.examplesFrequency)) {
+      throw new PersonalizationError('invalid_examples_frequency', 'examplesFrequency must be minimal, when_useful, or always');
+    }
+    examplesFrequency = obj.examplesFrequency as TutorExamplesFrequency;
+  }
+  const academicLevelOverride = obj.academicLevelOverride === true;
   return {
     academicLevel: obj.academicLevel as TutorAcademicLevel,
     teachingMode: obj.teachingMode as TutorTeachingMode,
     rigorHabits: [...dedup],
     autoLearn,
     ...(resetLevelToAuto ? { resetLevelToAuto: true } : {}),
+    ...(language ? { language } : {}),
+    ...(depth ? { depth } : {}),
+    ...(examplesFrequency ? { examplesFrequency } : {}),
+    ...(academicLevelOverride ? { academicLevelOverride: true } : {}),
+  };
+}
+
+export function validateUiPreferencesInput(raw: unknown): StudentUiPreferencesInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PersonalizationError('invalid_request', 'UI preferences payload must be a JSON object');
+  }
+  const obj = raw as Record<string, unknown>;
+  let language: TutorLanguage | undefined;
+  if (obj.language !== undefined && obj.language !== null) {
+    if (typeof obj.language !== 'string' || !ALLOWED_LANGUAGES.has(obj.language)) {
+      throw new PersonalizationError('invalid_language', 'Language must be auto, fr, en, or ar');
+    }
+    language = obj.language as TutorLanguage;
+  }
+  let depth: TutorDepth | undefined;
+  if (obj.depth !== undefined && obj.depth !== null) {
+    if (typeof obj.depth !== 'string' || !ALLOWED_DEPTHS.has(obj.depth)) {
+      throw new PersonalizationError('invalid_depth', 'Depth must be auto, concise, standard, or detailed');
+    }
+    depth = obj.depth as TutorDepth;
+  }
+  let teachingMode: TutorTeachingMode | undefined;
+  if (obj.teachingMode !== undefined && obj.teachingMode !== null) {
+    if (typeof obj.teachingMode !== 'string' || !ALLOWED_TEACHING_MODES.has(obj.teachingMode)) {
+      throw new PersonalizationError('invalid_teaching_mode', 'Unsupported teaching mode');
+    }
+    teachingMode = obj.teachingMode as TutorTeachingMode;
+  }
+  let examplesFrequency: TutorExamplesFrequency | undefined;
+  if (obj.examplesFrequency !== undefined && obj.examplesFrequency !== null) {
+    if (typeof obj.examplesFrequency !== 'string' || !ALLOWED_EXAMPLES.has(obj.examplesFrequency)) {
+      throw new PersonalizationError('invalid_examples_frequency', 'Unsupported examples frequency');
+    }
+    examplesFrequency = obj.examplesFrequency as TutorExamplesFrequency;
+  }
+  if (!language && !depth && !teachingMode && !examplesFrequency) {
+    throw new PersonalizationError('invalid_request', 'At least one UI preference field is required');
+  }
+  return {
+    ...(language ? { language } : {}),
+    ...(depth ? { depth } : {}),
+    ...(teachingMode ? { teachingMode } : {}),
+    ...(examplesFrequency ? { examplesFrequency } : {}),
   };
 }
 
@@ -211,6 +296,10 @@ export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
     typeof obj.depthSource === 'string' && ALLOWED_PREF_SOURCES.has(obj.depthSource)
       ? (obj.depthSource as PreferenceFieldSource)
       : undefined;
+  const examplesFrequency: TutorExamplesFrequency | undefined =
+    typeof obj.examplesFrequency === 'string' && ALLOWED_EXAMPLES.has(obj.examplesFrequency)
+      ? (obj.examplesFrequency as TutorExamplesFrequency)
+      : undefined;
   const courseFirst = typeof obj.courseFirst === 'boolean' ? obj.courseFirst : true;
   const studyGoal = typeof obj.studyGoal === 'string' ? obj.studyGoal.trim() : '';
   const studyNotes = typeof obj.studyNotes === 'string' ? obj.studyNotes.trim() : '';
@@ -275,6 +364,7 @@ export function normalizeStudentMemoryRow(raw: unknown): StudentTutorMemory {
     language,
     depth,
     ...(depthSource ? { depthSource } : {}),
+    ...(examplesFrequency ? { examplesFrequency } : {}),
     courseFirst,
     studyGoal,
     studyNotes,
@@ -303,6 +393,7 @@ export function toTutorPreferences(memory: StudentTutorMemory): TutorPreferences
   const base: TutorPreferences = {
     language: memory.language,
     depth: memory.depth,
+    ...(memory.examplesFrequency ? { examplesFrequency: memory.examplesFrequency } : {}),
     courseFirst: memory.courseFirst,
     ...(memory.studyGoal.trim().length > 0 ? { studyGoal: memory.studyGoal.trim() } : {}),
     ...(memory.studyNotes.trim().length > 0 ? { studyNotes: memory.studyNotes.trim() } : {}),
