@@ -799,8 +799,8 @@ test('Round 5 P1-02..P1-04 & P2-01..P2-06: serialized LaTeX packing, multilingua
   assert.equal(detectPromptLanguage('شنوة الفرق بين convolution و corrélation؟'), 'ar');
   assert.equal(detectPromptLanguage('Explique en français mais khalli les formules kif ma houma.'), 'fr');
 
-  // P2-06: All 6 built-in skills bumped to 1.1.0
+  // P2-06: All 6 built-in skills bumped to 1.2.0 (Slice 2 adaptive clarity & grounded schema)
   for (const [id, spec] of Object.entries(BUILTIN_SKILLS)) {
-    assert.equal(spec.version, '1.1.0', `${id} must be bumped to 1.1.0`);
+    assert.equal(spec.version, '1.2.0', `${id} must be bumped to 1.2.0`);
   }
 });

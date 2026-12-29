@@ -16,11 +16,11 @@ export interface AiChatComposerHandle {
 
 const SKILL_SELECT_OPTIONS: readonly ObsidianSelectOption<AskSkillOverride>[] = [
   { value: 'auto', label: 'Style: Auto' },
+  { value: 'direct_v1', label: 'Simple' },
+  { value: 'concept_intuition_v1', label: 'Detailed' },
   { value: 'exam_rigor_v1', label: 'Exam Rigor' },
   { value: 'guided_hints_v1', label: 'Hints' },
   { value: 'check_work_v1', label: 'Check Work' },
-  { value: 'concept_intuition_v1', label: 'Intuition' },
-  { value: 'direct_v1', label: 'Direct' },
 ];
 
 export interface AiChatComposerProps {

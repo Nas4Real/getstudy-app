@@ -2,11 +2,16 @@ import {
   dispatchTutorViaOpenRouter,
   type DispatchTutorResult,
 } from './openrouter-gateway.ts';
+import {
+  TUTOR_ANSWER_STRICT_SCHEMA_TOKENS,
+  isStructuredOutputQualified,
+} from './gateway/structured-schema.ts';
 import type { CanonicalEvidenceSpan } from './packing.ts';
 import {
   BUILTIN_SKILLS,
   compileTutorPrompt,
   estimateTutorPromptFixedChars,
+  isGraphIntentQuestion,
   resolveTutorPreferences,
   type TutorPreferences,
 } from './tutor-context.ts';
@@ -183,6 +188,12 @@ export async function executeRoutedTutorTurn(
   }
 
   // 5. Reconcile complete serialized prompt payload with operation/model token budgets and evaluate route envelope before egress.
+  // Keep `json_object` when graph/variation visual blocks are advertised so strict decoding does not block `variation_table_block`/`plot_block`.
+  const graphIntent = isGraphIntentQuestion(input.question);
+  const useStrictSchemaPrimary = !graphIntent && isStructuredOutputQualified(primaryEndpoint);
+  const effectiveStructuredSchemaTokens =
+    input.structuredSchemaTokens ??
+    (useStrictSchemaPrimary ? TUTOR_ANSWER_STRICT_SCHEMA_TOKENS : 0);
   const serializedPromptPayload = JSON.stringify(compiledPrompt.sections);
   const tokenCheck = reconcilePromptTokenBudget({
     promptText: serializedPromptPayload,
@@ -190,13 +201,13 @@ export async function executeRoutedTutorTurn(
     maxOutputTokens,
     modelContextWindowTokens: input.modelContextWindowTokens,
     toolSchemaTokens: input.toolSchemaTokens,
-    structuredSchemaTokens: input.structuredSchemaTokens,
+    structuredSchemaTokens: effectiveStructuredSchemaTokens,
   });
   if (!tokenCheck.allowed) {
     return makeFallbackResult(mvpRoute, tokenCheck.reason, canonicalSpans, []);
   }
   const estInputTokens = Math.max(
-    estimatePromptTokens(compiledPrompt.totalChars),
+    estimatePromptTokens(compiledPrompt.totalChars) + effectiveStructuredSchemaTokens,
     tokenCheck.totalInputTokens,
   );
   const primaryBudget = evaluatePrimaryBudgetAndEnvelope({
@@ -256,6 +267,7 @@ export async function executeRoutedTutorTurn(
       maxOutputTokens,
       estInputTokens,
       temperature: input.temperature,
+      useStrictSchema: useStrictSchemaPrimary,
       timeoutMs: input.timeoutMs,
       elapsedSeconds: primaryBudget.elapsedBefore,
       maxResponseBytes: input.maxResponseBytes,
@@ -281,6 +293,37 @@ export async function executeRoutedTutorTurn(
   }
 
   // 7. Evaluate pure backup failover policy against V3.1.1 rules & remaining deadline.
+  // Reconcile backup strict-schema token overhead if backup is strict-schema-qualified while primary was not.
+  const candidateBackupEndpoint =
+    publishedConfig!.routing.routineTutorBackupEndpointId &&
+    state!.backupEndpoint?.endpointId === publishedConfig!.routing.routineTutorBackupEndpointId
+      ? state!.backupEndpoint
+      : null;
+  const useStrictSchemaBackup =
+    !graphIntent &&
+    Boolean(candidateBackupEndpoint && isStructuredOutputQualified(candidateBackupEndpoint));
+  const backupStructuredSchemaTokens =
+    input.structuredSchemaTokens ??
+    (useStrictSchemaBackup ? TUTOR_ANSWER_STRICT_SCHEMA_TOKENS : 0);
+  let backupEstInputTokens = estInputTokens;
+  if (backupStructuredSchemaTokens > effectiveStructuredSchemaTokens) {
+    const backupTokenCheck = reconcilePromptTokenBudget({
+      promptText: serializedPromptPayload,
+      operationId: input.operationId,
+      maxOutputTokens,
+      modelContextWindowTokens: input.modelContextWindowTokens,
+      toolSchemaTokens: input.toolSchemaTokens,
+      structuredSchemaTokens: backupStructuredSchemaTokens,
+    });
+    if (!backupTokenCheck.allowed) {
+      return makeFallbackResult(mvpRoute, backupTokenCheck.reason, canonicalSpans, attempts);
+    }
+    backupEstInputTokens = Math.max(
+      estimatePromptTokens(compiledPrompt.totalChars) + backupStructuredSchemaTokens,
+      backupTokenCheck.totalInputTokens,
+    );
+  }
+
   const nowBackup = clock();
   const backupDecision = evaluateBackupFailoverDecision({
     mvpRoute,
@@ -288,7 +331,7 @@ export async function executeRoutedTutorTurn(
     primaryEndpoint,
     publishedConfig: publishedConfig!,
     routingState: state!,
-    estInputTokens,
+    estInputTokens: backupEstInputTokens,
     maxOutputTokens,
     elapsedBefore: primaryBudget.elapsedBefore,
     plansPerRound: primaryBudget.plansPerRound,
@@ -342,8 +385,9 @@ export async function executeRoutedTutorTurn(
       },
       route: mvpRoute,
       maxOutputTokens,
-      estInputTokens,
+      estInputTokens: backupEstInputTokens,
       temperature: input.temperature,
+      useStrictSchema: useStrictSchemaBackup,
       timeoutMs: backupDecision.backupTimeoutMs,
       elapsedSeconds: backupDecision.backupElapsedSec,
       maxResponseBytes: input.maxResponseBytes,

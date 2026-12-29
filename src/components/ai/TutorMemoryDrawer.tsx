@@ -36,20 +36,15 @@ interface ScopedMemoryItem {
   updatedAt?: string;
 }
 
-const ALL_RIGOR_HABITS: RigorHabit[] = [
-  'show_all_steps',
-  'verify_units_and_domain',
-  'flag_common_mistakes',
-  'use_course_notation',
-];
+const DEFAULT_RIGOR_HABITS: RigorHabit[] = ['use_course_notation'];
 
 const DEFAULT_PROFILE: ProfileState = {
   academicLevel: 'licence',
   academicLevelSource: 'default',
   detectedTrack: '',
   detectedSource: '',
-  teachingMode: 'exam_rigor',
-  rigorHabits: ALL_RIGOR_HABITS,
+  teachingMode: 'concept_first',
+  rigorHabits: DEFAULT_RIGOR_HABITS,
   autoLearn: true,
   memoryEnabled: true,
 };
@@ -117,7 +112,9 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
           detectedSource: typeof p.detectedSource === 'string' ? p.detectedSource : '',
           teachingMode: p.teachingMode ?? DEFAULT_PROFILE.teachingMode,
           rigorHabits:
-            Array.isArray(p.rigorHabits) && p.rigorHabits.length > 0 ? p.rigorHabits : ALL_RIGOR_HABITS,
+            Array.isArray(p.rigorHabits) && p.rigorHabits.length > 0
+              ? p.rigorHabits
+              : DEFAULT_RIGOR_HABITS,
           autoLearn: p.autoLearn !== false,
           memoryEnabled: memJson.memoryEnabled !== false && p.memoryEnabled !== false,
         });
@@ -192,8 +189,8 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
         body: JSON.stringify({
           profileV2: true,
           academicLevel: nextLevel,
-          teachingMode: profile.teachingMode,
-          rigorHabits: ALL_RIGOR_HABITS,
+          teachingMode: resetToAuto ? DEFAULT_PROFILE.teachingMode : profile.teachingMode,
+          rigorHabits: resetToAuto ? DEFAULT_RIGOR_HABITS : profile.rigorHabits,
           autoLearn: true,
           ...(resetToAuto ? { resetLevelToAuto: true, recentChatMessages } : {}),
         }),
@@ -289,8 +286,11 @@ export function TutorMemoryDrawer({ onClose }: { readonly onClose: () => void })
               detectedTrack: typeof p.detectedTrack === 'string' ? p.detectedTrack : '',
               detectedSource: typeof p.detectedSource === 'string' ? p.detectedSource : '',
               teachingMode: p.teachingMode ?? DEFAULT_PROFILE.teachingMode,
-              rigorHabits: ALL_RIGOR_HABITS,
-              autoLearn: true,
+              rigorHabits:
+                Array.isArray(p.rigorHabits) && p.rigorHabits.length > 0
+                  ? p.rigorHabits
+                  : DEFAULT_RIGOR_HABITS,
+              autoLearn: p.autoLearn !== false,
               memoryEnabled: true,
             });
           }

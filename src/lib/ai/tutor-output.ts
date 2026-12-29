@@ -512,6 +512,95 @@ function isSubstantiveQuote(quote: string, canonicalQuote: string): boolean {
   return true;
 }
 
+const COMBINING_MARK_RE = /^\p{M}$/u;
+
+function normalizeProseChar(ch: string, isLineStartListBullet: boolean): string {
+  // Strictly prose-safe typography normalization ONLY (Audit v2 Q4):
+  // - Curly/typographic apostrophes -> straight ASCII apostrophe
+  // - Typographic quotes / guillemets -> straight ASCII double quote
+  // - Line-start list-marker bullet (`•` followed by whitespace at start of string/line) -> `-`
+  // NEVER maps middle-dot `·` (U+00B7), math minus `−` (U+2212), operators, or Arabic diacritics!
+  if (ch === '\u2019' || ch === '\u2018' || ch === '\u02BC') return "'";
+  if (ch === '\u201C' || ch === '\u201D' || ch === '\u00AB' || ch === '\u00BB') return '"';
+  if (isLineStartListBullet && ch === '\u2022') return '-';
+  return ch;
+}
+
+function buildProseNormalizedWithOffsets(text: string): {
+  readonly normalized: string;
+  readonly normToOrigStart: readonly number[];
+  readonly normToOrigEndExclusive: readonly number[];
+} {
+  const normChars: string[] = [];
+  const normToOrigStart: number[] = [];
+  const normToOrigEndExclusive: number[] = [];
+  let inSpace = false;
+  let atLineStart = true;
+
+  let i = 0;
+  while (i < text.length) {
+    const cp = text.codePointAt(i)!;
+    const baseLen = cp > 0xffff ? 2 : 1;
+    let clusterEnd = i + baseLen;
+    // Group base codepoint with any trailing combining marks so NFC maps cleanly to exact UTF-16 bounds.
+    while (clusterEnd < text.length) {
+      const nextCp = text.codePointAt(clusterEnd)!;
+      const nextLen = nextCp > 0xffff ? 2 : 1;
+      const nextStr = text.slice(clusterEnd, clusterEnd + nextLen);
+      if (!COMBINING_MARK_RE.test(nextStr)) break;
+      clusterEnd += nextLen;
+    }
+
+    const rawCluster = text.slice(i, clusterEnd);
+    if (/^[\s\u00A0]+$/.test(rawCluster)) {
+      if (rawCluster.includes('\n') || rawCluster.includes('\r')) {
+        atLineStart = true;
+      }
+      if (normChars.length > 0 && !inSpace) {
+        normChars.push(' ');
+        normToOrigStart.push(i);
+        normToOrigEndExclusive.push(clusterEnd);
+        inSpace = true;
+      }
+      i = clusterEnd;
+      continue;
+    }
+
+    const nextAfterCluster = clusterEnd < text.length ? text[clusterEnd]! : '';
+    const isLineStartListBullet =
+      atLineStart && rawCluster === '\u2022' && /[\s\u00A0]/.test(nextAfterCluster);
+    atLineStart = false;
+
+    const nfcCluster = rawCluster.normalize('NFC');
+    let j = 0;
+    while (j < nfcCluster.length) {
+      const nCp = nfcCluster.codePointAt(j)!;
+      const nLen = nCp > 0xffff ? 2 : 1;
+      const nChar = normalizeProseChar(nfcCluster.slice(j, j + nLen), isLineStartListBullet);
+      for (let k = 0; k < nChar.length; k += 1) {
+        normChars.push(nChar[k]!);
+        normToOrigStart.push(i);
+        normToOrigEndExclusive.push(clusterEnd);
+      }
+      j += nLen;
+    }
+    inSpace = false;
+    i = clusterEnd;
+  }
+
+  while (normChars.length > 0 && normChars[normChars.length - 1] === ' ') {
+    normChars.pop();
+    normToOrigStart.pop();
+    normToOrigEndExclusive.pop();
+  }
+
+  return {
+    normalized: normChars.join(''),
+    normToOrigStart,
+    normToOrigEndExclusive,
+  };
+}
+
 function findCanonicalQuoteSlice(
   canonicalQuote: string,
   candidateQuote: string,
@@ -521,39 +610,62 @@ function findCanonicalQuoteSlice(
     return { offset: exactOffset, matchedQuote: candidateQuote };
   }
 
-  // Fallback for harmless PDF line-break/whitespace collapse while mapping back to exact canonical offsets.
-  const normChars: string[] = [];
-  const normToOrig: number[] = [];
-  let inSpace = false;
-  for (let i = 0; i < canonicalQuote.length; i += 1) {
-    const ch = canonicalQuote[i]!;
-    if (/[\s\u00A0]/.test(ch)) {
-      if (normChars.length > 0 && !inSpace) {
-        normChars.push(' ');
-        normToOrig.push(i);
-        inSpace = true;
-      }
-    } else {
-      normChars.push(ch);
-      normToOrig.push(i);
-      inSpace = false;
-    }
-  }
-  while (normChars.length > 0 && normChars[normChars.length - 1] === ' ') {
-    normChars.pop();
-    normToOrig.pop();
-  }
-  const normalizedCanonical = normChars.join('');
-  const normalizedCandidate = candidateQuote.trim().replace(/[\s\u00A0]+/g, ' ');
-  if (!normalizedCandidate) return null;
+  // Context-sensitive prose typography + whitespace/NFC fallback mapping back to exact canonical UTF-16 offsets.
+  const canonicalNorm = buildProseNormalizedWithOffsets(canonicalQuote);
+  const candidateNorm = buildProseNormalizedWithOffsets(candidateQuote).normalized;
+  if (!candidateNorm) return null;
 
-  const normIdx = normalizedCanonical.indexOf(normalizedCandidate);
-  if (normIdx < 0) return null;
-  const origStart = normToOrig[normIdx]!;
-  const lastNormIdx = normIdx + normalizedCandidate.length - 1;
-  const origEndExclusive = (normToOrig[lastNormIdx] ?? origStart) + 1;
+  const isClusterBoundaryMatch = (idx: number): boolean => {
+    const lastIdx = idx + candidateNorm.length - 1;
+    const startOk =
+      idx === 0 ||
+      canonicalNorm.normToOrigStart[idx - 1] !== canonicalNorm.normToOrigStart[idx];
+    const endOk =
+      lastIdx + 1 === canonicalNorm.normalized.length ||
+      canonicalNorm.normToOrigStart[lastIdx + 1] !== canonicalNorm.normToOrigStart[lastIdx];
+    return startOk && endOk;
+  };
+
+  let firstIdx = -1;
+  let scanFrom = 0;
+  while (scanFrom < canonicalNorm.normalized.length) {
+    const idx = canonicalNorm.normalized.indexOf(candidateNorm, scanFrom);
+    if (idx < 0) break;
+    if (isClusterBoundaryMatch(idx)) {
+      firstIdx = idx;
+      break;
+    }
+    scanFrom = idx + 1;
+  }
+  if (firstIdx < 0) return null;
+
+  const origStart = canonicalNorm.normToOrigStart[firstIdx]!;
+  const lastNormIdx = firstIdx + candidateNorm.length - 1;
+  const origEndExclusive = canonicalNorm.normToOrigEndExclusive[lastNormIdx];
+  if (origEndExclusive === undefined || origEndExclusive <= origStart) return null;
+
   const matchedQuote = canonicalQuote.slice(origStart, origEndExclusive);
   if (!matchedQuote) return null;
+
+  // Ambiguity guard: if another cluster-aligned normalized match exists in the span with a
+  // DIFFERENT raw canonical string, fail closed rather than silently picking an ambiguous slice.
+  let searchFrom = firstIdx + 1;
+  while (searchFrom < canonicalNorm.normalized.length) {
+    const nextIdx = canonicalNorm.normalized.indexOf(candidateNorm, searchFrom);
+    if (nextIdx < 0) break;
+    if (isClusterBoundaryMatch(nextIdx)) {
+      const altStart = canonicalNorm.normToOrigStart[nextIdx]!;
+      const altEnd = canonicalNorm.normToOrigEndExclusive[nextIdx + candidateNorm.length - 1];
+      if (altEnd !== undefined && altEnd > altStart) {
+        const altSlice = canonicalQuote.slice(altStart, altEnd);
+        if (altSlice !== matchedQuote) {
+          return null;
+        }
+      }
+    }
+    searchFrom = nextIdx + 1;
+  }
+
   return { offset: origStart, matchedQuote };
 }
 

@@ -33,8 +33,20 @@ export interface OpenRouterRequestInput {
   readonly temperature?: number;
   readonly images?: readonly MultimodalImageAttachment[];
   readonly reasoning?: OpenRouterReasoningControl;
+  readonly useStrictSchema?: boolean;
   readonly now: Date;
 }
+
+export type OpenRouterResponseFormat =
+  | { readonly type: 'json_object' }
+  | {
+      readonly type: 'json_schema';
+      readonly json_schema: {
+        readonly name: string;
+        readonly strict: true;
+        readonly schema: Readonly<Record<string, unknown>>;
+      };
+    };
 
 export interface BuiltOpenRouterRequest {
   readonly body: {
@@ -45,7 +57,7 @@ export interface BuiltOpenRouterRequest {
     ];
     readonly max_tokens: number;
     readonly temperature: number;
-    readonly response_format: { readonly type: 'json_object' };
+    readonly response_format: OpenRouterResponseFormat;
     readonly reasoning?:
       | { readonly max_tokens: number }
       | { readonly effort: 'low' | 'medium' | 'high' }
@@ -188,6 +200,7 @@ export interface DispatchTutorInput {
   readonly temperature?: number;
   readonly images?: readonly MultimodalImageAttachment[];
   readonly reasoning?: OpenRouterReasoningControl;
+  readonly useStrictSchema?: boolean;
   readonly timeoutMs?: number;
   readonly elapsedSeconds?: number;
   readonly maxResponseBytes?: number;

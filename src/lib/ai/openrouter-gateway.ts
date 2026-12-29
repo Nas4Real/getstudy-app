@@ -133,6 +133,7 @@ function validateDispatchPreconditions(input: DispatchTutorInput): {
     temperature: input.temperature,
     images: input.images,
     reasoning: input.reasoning,
+    useStrictSchema: input.useStrictSchema,
     now: input.now,
   });
   return { origin, built, timeoutMs, maxResponseBytes };
@@ -166,6 +167,7 @@ async function settleInterpretedOutcome(
   attemptId: string,
   interpreted: InterpretedOpenRouterResponse,
   canonicalSpans: readonly CanonicalEvidenceSpan[],
+  useStrictSchema = false,
 ): Promise<DispatchTutorResult> {
   if (interpreted.kind === 'uncertain') {
     if (interpreted.httpStatus === 200) {
@@ -274,7 +276,9 @@ async function settleInterpretedOutcome(
       ...(settled.settledMicroUsd !== null ? { settledMicroUsd: settled.settledMicroUsd } : {}),
     };
   }
-  const choiceResult = validateBilledTutorChoice(parsed, receipt, canonicalSpans);
+  const choiceResult = validateBilledTutorChoice(parsed, receipt, canonicalSpans, {
+    useStrictSchema,
+  });
   return {
     ...choiceResult,
     ...(settled.settledMicroUsd !== null ? { settledMicroUsd: settled.settledMicroUsd } : {}),
@@ -367,7 +371,13 @@ export async function dispatchTutorViaOpenRouter(
     input.endpoint.provider,
   );
   const settleStart = performance.now();
-  const settledResult = await settleInterpretedOutcome(input.ledger, reserved.attemptId, interpreted, input.canonicalSpans);
+  const settledResult = await settleInterpretedOutcome(
+    input.ledger,
+    reserved.attemptId,
+    interpreted,
+    input.canonicalSpans,
+    built.body.response_format.type === 'json_schema',
+  );
   const settleMs = Math.max(0, Math.round((performance.now() - settleStart) * 100) / 100);
   return {
     ...settledResult,

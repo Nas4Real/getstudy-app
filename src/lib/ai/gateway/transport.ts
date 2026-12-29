@@ -1,5 +1,6 @@
 import type { CanonicalEvidenceSpan } from '../packing.ts';
 import { validateTutorDraft } from '../tutor-output.ts';
+import { adaptStrictProviderTutorDraft } from './structured-schema.ts';
 import {
   UNBILLED_HTTP_STATUSES,
   isTrimmedNonEmpty,
@@ -255,6 +256,7 @@ export function validateBilledTutorChoice(
   parsed: Record<string, unknown>,
   receipt: BilledOpenRouterReceipt,
   canonicalSpans: readonly CanonicalEvidenceSpan[],
+  options: { readonly useStrictSchema?: boolean } = {},
 ): DispatchTutorResult {
   const baseFallback = {
     status: 'fallback_excerpts_only' as const,
@@ -304,7 +306,10 @@ export function validateBilledTutorChoice(
     return { ...baseFallback, reason: 'invalid_model_json' };
   }
 
-  const projection = validateTutorDraft(draftJson, { canonicalSpans });
+  const adaptedDraft = options.useStrictSchema
+    ? adaptStrictProviderTutorDraft(draftJson)
+    : draftJson;
+  const projection = validateTutorDraft(adaptedDraft, { canonicalSpans });
   if (projection.status === 'validation_failed') {
     return { ...baseFallback, reason: projection.reason ?? 'draft_validation_failed' };
   }
