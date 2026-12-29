@@ -78,7 +78,7 @@ insert into course_ai.budget_policies (
 ) values (
   (select v from _pr2a_vars where k = 'period'),
   200000, 150000, 50000, 10000, 15000, true, 'pr2a-seed', 'local',
-  2, 50000, 1, 60, 500000, 10, 200, 1000000, 20
+  10, 50000, 2, 60, 500000, 10, 200, 1000000, 20
 );
 
 insert into course_ai.endpoint_approvals (
@@ -475,6 +475,9 @@ select is(
   'F03: after definitive pre-dispatch premium denial, atomic affordable fallback succeeds under same run_scope'
 );
 
+-- Release first reserved attempt before starting second run_scope so budget/slots are clean
+update course_ai.ledger_attempts set dispatch_state = 'released' where idempotency_key = 'idem-f03-aff-fallback';
+
 -- F03: Once a premium attempt IS claimed (`sending`), downgrading to affordable under same run_scope is atomically FORBIDDEN!
 insert into _pr2a_vars (k, v)
 select 'prem_att', (course_ai.reserve_attempt(
@@ -482,9 +485,6 @@ select 'prem_att', (course_ai.reserve_attempt(
   'ep-pr2a-prem', 'tutor', 'student_pool', (select v from _pr2a_vars where k = 'period'),
   repeat('f', 64), 'idem-f03-prem-ok', 500, 400
 ))->>'attemptId';
-
--- Release first reserved attempt so concurrency slot (1) is free for student claim test
-update course_ai.ledger_attempts set dispatch_state = 'released' where idempotency_key = 'idem-f03-aff-fallback';
 
 select is(
   (course_ai.claim_dispatch((select v::uuid from _pr2a_vars where k = 'prem_att'), '7a000000-0000-4000-8000-000000000003'))->>'state',
