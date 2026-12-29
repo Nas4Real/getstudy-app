@@ -1,4 +1,8 @@
 import type { EndpointApprovalRecord } from './gateway-policy.ts';
+import {
+  isValidExactEndpointSlug,
+  parseEndpointCapabilityProfile,
+} from './endpoint-capabilities.ts';
 import type {
   LedgerPort,
   LedgerReserveInput,
@@ -17,6 +21,7 @@ export interface ActiveRoutingBudgetState {
   readonly policyConfigured: boolean;
   readonly accountPaused: boolean;
   readonly remainingBudgetMicroUsd: bigint;
+  readonly dailyProbeCapMicroUsd?: bigint;
 }
 
 export type AiReleasePosture = 'NO_GO' | 'CANARY' | 'GO';
@@ -27,6 +32,7 @@ export interface ActiveRoutingState {
   readonly activeRevisionId: string | null;
   readonly configSha256: string | null;
   readonly configJson: unknown;
+  readonly activeProfile?: 'lean' | 'affordable' | 'premium' | 'adaptive' | 'custom' | null;
   readonly reviewCurrent: boolean;
   readonly configValid: boolean;
   readonly releasePosture?: AiReleasePosture;
@@ -38,6 +44,8 @@ export interface ActiveRoutingState {
   };
   readonly primaryEndpoint: EndpointApprovalRecord | null;
   readonly backupEndpoint: EndpointApprovalRecord | null;
+  readonly escalationEndpoint?: EndpointApprovalRecord | null;
+  readonly escalationBackupEndpoint?: EndpointApprovalRecord | null;
   readonly budget: ActiveRoutingBudgetState;
 }
 
@@ -119,6 +127,36 @@ export function parseEndpointApprovalRecord(raw: unknown): EndpointApprovalRecor
     return null;
   }
 
+  const exactEndpointSlug = isValidExactEndpointSlug(r.exactEndpointSlug)
+    ? r.exactEndpointSlug
+    : r.exactEndpointSlug === null
+      ? null
+      : undefined;
+  const safetyRetention =
+    typeof r.safetyRetention === 'boolean'
+      ? r.safetyRetention
+      : r.safetyRetention === null
+        ? null
+        : undefined;
+  const capabilityProfile =
+    r.capabilityProfile === null
+      ? null
+      : r.capabilityProfile !== undefined
+        ? parseEndpointCapabilityProfile(r.capabilityProfile)
+        : undefined;
+  const qualificationReceiptId =
+    typeof r.qualificationReceiptId === 'string' && r.qualificationReceiptId.trim().length > 0
+      ? r.qualificationReceiptId.trim()
+      : r.qualificationReceiptId === null
+        ? null
+        : undefined;
+  const qualificationExpiresAt =
+    typeof r.qualificationExpiresAt === 'string' && r.qualificationExpiresAt.trim().length > 0
+      ? r.qualificationExpiresAt.trim()
+      : r.qualificationExpiresAt === null
+        ? null
+        : undefined;
+
   return {
     endpointId: r.endpointId,
     provider: r.provider,
@@ -137,6 +175,11 @@ export function parseEndpointApprovalRecord(raw: unknown): EndpointApprovalRecor
     maxConcurrency,
     approvalStatus: r.approvalStatus as EndpointApprovalRecord['approvalStatus'],
     expiresAt: r.expiresAt,
+    ...(exactEndpointSlug !== undefined ? { exactEndpointSlug } : {}),
+    ...(safetyRetention !== undefined ? { safetyRetention } : {}),
+    ...(capabilityProfile !== undefined ? { capabilityProfile } : {}),
+    ...(qualificationReceiptId !== undefined ? { qualificationReceiptId } : {}),
+    ...(qualificationExpiresAt !== undefined ? { qualificationExpiresAt } : {}),
   };
 }
 
@@ -181,6 +224,14 @@ export function parseActiveRoutingState(raw: unknown): ActiveRoutingState | null
     r.backupEndpoint === null || r.backupEndpoint === undefined
       ? null
       : parseEndpointApprovalRecord(r.backupEndpoint);
+  const escalationEndpoint =
+    r.escalationEndpoint === null || r.escalationEndpoint === undefined
+      ? null
+      : parseEndpointApprovalRecord(r.escalationEndpoint);
+  const escalationBackupEndpoint =
+    r.escalationBackupEndpoint === null || r.escalationBackupEndpoint === undefined
+      ? null
+      : parseEndpointApprovalRecord(r.escalationBackupEndpoint);
 
   if (r.primaryEndpoint !== null && r.primaryEndpoint !== undefined && primaryEndpoint === null) {
     return null;
@@ -188,6 +239,32 @@ export function parseActiveRoutingState(raw: unknown): ActiveRoutingState | null
   if (r.backupEndpoint !== null && r.backupEndpoint !== undefined && backupEndpoint === null) {
     return null;
   }
+  if (r.escalationEndpoint !== null && r.escalationEndpoint !== undefined && escalationEndpoint === null) {
+    return null;
+  }
+  if (
+    r.escalationBackupEndpoint !== null &&
+    r.escalationBackupEndpoint !== undefined &&
+    escalationBackupEndpoint === null
+  ) {
+    return null;
+  }
+
+  const rawProfile = r.activeProfile;
+  const activeProfile =
+    rawProfile === 'lean' ||
+    rawProfile === 'affordable' ||
+    rawProfile === 'premium' ||
+    rawProfile === 'adaptive' ||
+    rawProfile === 'custom'
+      ? rawProfile
+      : rawProfile === null
+        ? null
+        : undefined;
+  const dailyProbeCap =
+    b.dailyProbeCapMicroUsd !== undefined && b.dailyProbeCapMicroUsd !== null
+      ? parseNonNegBigInt(b.dailyProbeCapMicroUsd)
+      : undefined;
 
   const rawPosture = r.releasePosture;
   let releasePosture: AiReleasePosture | undefined;
@@ -205,6 +282,7 @@ export function parseActiveRoutingState(raw: unknown): ActiveRoutingState | null
     activeRevisionId: typeof r.activeRevisionId === 'string' ? r.activeRevisionId : null,
     configSha256: typeof r.configSha256 === 'string' ? r.configSha256 : null,
     configJson: r.configJson ?? null,
+    ...(activeProfile !== undefined ? { activeProfile } : {}),
     reviewCurrent: r.reviewCurrent,
     configValid: r.configValid,
     ...(releasePosture !== undefined ? { releasePosture } : {}),
@@ -216,11 +294,16 @@ export function parseActiveRoutingState(raw: unknown): ActiveRoutingState | null
     },
     primaryEndpoint,
     backupEndpoint,
+    ...(r.escalationEndpoint !== undefined ? { escalationEndpoint } : {}),
+    ...(r.escalationBackupEndpoint !== undefined ? { escalationBackupEndpoint } : {}),
     budget: {
       periodKey: b.periodKey,
       policyConfigured: b.policyConfigured,
       accountPaused: b.accountPaused,
       remainingBudgetMicroUsd: remaining,
+      ...(dailyProbeCap !== undefined && dailyProbeCap !== null
+        ? { dailyProbeCapMicroUsd: dailyProbeCap }
+        : {}),
     },
   };
 }

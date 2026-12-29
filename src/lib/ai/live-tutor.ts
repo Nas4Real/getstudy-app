@@ -1,5 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { getServiceRoleSupabase } from '../supabase/service.ts';
+import {
+  EXECUTION_ENVELOPE_DEFAULTS,
+  computeAttemptProviderTimeoutMs,
+  createExecutionEnvelope,
+  elapsedEnvelopeSeconds,
+  type ExecutionEnvelope,
+} from './execution-envelope.ts';
 import { PREMIUM_STANDARD_HARD_SECONDS } from './gateway-policy.ts';
 import { executeRoutedTutorTurn } from './model-router.ts';
 import { defaultRoutineReasoningControl } from './gateway/structured-schema.ts';
@@ -549,6 +556,8 @@ export async function runLiveRoutedTutorForAsk(input: {
   readonly idempotencyKey?: string | null;
   readonly elapsedSecondsBeforeGeneration?: number;
   readonly reserveSettlementBudgetMs?: number;
+  /** Canonical monotonic HTTP-entry execution envelope (F08 / F13). */
+  readonly executionEnvelope?: ExecutionEnvelope;
   readonly authorizeInputManifest?: (
     phase: 'pre_disclosure' | 'pre_release',
   ) => Promise<InputManifestAuthDecision>;
@@ -571,14 +580,15 @@ export async function runLiveRoutedTutorForAsk(input: {
     return { mode: 'fallback_excerpts_only', ...generalTag, reason: sanitizePublicFallbackReason('missing_service_role_key') };
   }
 
-  const elapsedSec =
-    typeof input.elapsedSecondsBeforeGeneration === 'number' &&
-    Number.isFinite(input.elapsedSecondsBeforeGeneration) &&
-    input.elapsedSecondsBeforeGeneration >= 0
+  const elapsedSec = input.executionEnvelope
+    ? elapsedEnvelopeSeconds(input.executionEnvelope)
+    : typeof input.elapsedSecondsBeforeGeneration === 'number' &&
+        Number.isFinite(input.elapsedSecondsBeforeGeneration) &&
+        input.elapsedSecondsBeforeGeneration >= 0
       ? input.elapsedSecondsBeforeGeneration
       : 0;
-  // Pre-RPC fail-fast ceiling uses PREMIUM_STANDARD_HARD_SECONDS (25s); post-routing-state
-  // budget check below strictly enforces 15s for non-premium and 25s for premium reasoning.
+  // Pre-RPC fail-fast ceiling uses PREMIUM_STANDARD_HARD_SECONDS (26s); post-routing-state
+  // budget check below strictly enforces 15s for non-premium and 26s for premium reasoning.
   if (elapsedSec >= PREMIUM_STANDARD_HARD_SECONDS) {
     return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
   }
@@ -728,25 +738,49 @@ export async function runLiveRoutedTutorForAsk(input: {
   const effectiveHardSeconds = usePremiumReasoningHeadroom
     ? PREMIUM_STANDARD_HARD_SECONDS
     : STANDARD_ROUTE_HARD_SECONDS;
-  const remainingMs = Math.floor((effectiveHardSeconds - elapsedSec) * 1000);
   const settleReserveMs =
     typeof input.reserveSettlementBudgetMs === 'number' &&
     Number.isFinite(input.reserveSettlementBudgetMs) &&
     input.reserveSettlementBudgetMs >= 0
       ? Math.min(5_000, Math.floor(input.reserveSettlementBudgetMs))
-      : 0;
-  const providerBudgetMs = remainingMs - settleReserveMs;
-  if (providerBudgetMs < 4_000) {
+      : EXECUTION_ENVELOPE_DEFAULTS.settleAndFence2ReserveMs;
+
+  // Bind a single monotonic ExecutionEnvelope bounded to the active profile's hard ceiling
+  // (15s standard / 26s premium) anchored to HTTP entry when provided.
+  const effectiveEnvelope = input.executionEnvelope
+    ? createExecutionEnvelope({
+        requestStartedAtMs: input.executionEnvelope.requestStartedAtMs,
+        hardCeilingMs: Math.min(input.executionEnvelope.hardCeilingMs, effectiveHardSeconds * 1000),
+        settleAndFence2ReserveMs: Math.max(input.executionEnvelope.settleAndFence2ReserveMs, settleReserveMs),
+        minViableAttemptMs: input.executionEnvelope.minViableAttemptMs,
+      })
+    : createExecutionEnvelope({
+        requestStartedAtMs: performance.now() - elapsedSec * 1000,
+        hardCeilingMs: effectiveHardSeconds * 1000,
+        settleAndFence2ReserveMs:
+          typeof input.reserveSettlementBudgetMs === 'number' ? settleReserveMs : 0,
+        minViableAttemptMs: EXECUTION_ENVELOPE_DEFAULTS.minViableAttemptMs,
+      });
+
+  const currentElapsedSec = elapsedEnvelopeSeconds(effectiveEnvelope);
+  const endpointTimeoutOverride =
+    effectiveRoutingState.primaryEndpoint?.capabilityProfile?.providerTimeoutMs ??
+    (usePremiumReasoningHeadroom
+      ? settleReserveMs > 0
+        ? 20_000
+        : 22_000
+      : settleReserveMs > 0
+        ? 11_500
+        : 14_000);
+  const timeoutMs = computeAttemptProviderTimeoutMs(effectiveEnvelope, endpointTimeoutOverride);
+  if (timeoutMs === null) {
     return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
   }
-  const maxProviderTimeoutMs = usePremiumReasoningHeadroom
-    ? settleReserveMs > 0
-      ? 20_000
-      : 22_000
-    : settleReserveMs > 0
-      ? 11_500
-      : 14_000;
-  const timeoutMs = Math.min(maxProviderTimeoutMs, providerBudgetMs);
+  const desiredMaxOutputTokens = effectiveRoutingState.primaryEndpoint?.capabilityProfile
+    ? effectiveRoutingState.primaryEndpoint.capabilityProfile.maxOutputTokens
+    : usePremiumReasoningHeadroom
+      ? 2800
+      : 1150;
 
   // Fence 1 (pre-disclosure) is forwarded directly into executeRoutedTutorTurn so BOTH primary
   // AND backup dispatches enforce a fresh live manifest check immediately prior to provider egress.
@@ -772,9 +806,10 @@ export async function runLiveRoutedTutorForAsk(input: {
     recentTurns: input.recentTurns,
     scopedMemoryNotes: input.scopedMemoryNotes,
     ...(input.turnIntentCue ? { turnIntentCue: input.turnIntentCue } : {}),
-    maxOutputTokens: usePremiumReasoningHeadroom ? 2800 : 1150,
+    maxOutputTokens: desiredMaxOutputTokens,
     timeoutMs,
-    elapsedSecondsBeforeGeneration: elapsedSec,
+    executionEnvelope: effectiveEnvelope,
+    elapsedSecondsBeforeGeneration: currentElapsedSec,
     authorizePreDisclosure: input.authorizeInputManifest
       ? async () => input.authorizeInputManifest!('pre_disclosure')
       : undefined,

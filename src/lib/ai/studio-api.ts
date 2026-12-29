@@ -4,6 +4,7 @@ import { handleAnalyticsStudioAction } from './studio/analytics-handlers.ts';
 import { handleConfigStudioAction } from './studio/config-handlers.ts';
 import { handleGovernanceStudioAction } from './studio/governance-handlers.ts';
 import { handleOpsStudioAction } from './studio/ops-handlers.ts';
+import { handleQualifyEndpointAction, type QualifyEndpointDeps } from './studio/qualify-handler.ts';
 import {
   formatAccountUsageExportCsv,
   formatAuditExportCsv,
@@ -29,6 +30,7 @@ export {
 function dispatchStudioAction(
   ctx: StudioHandlerContext,
   action: AdminStudioAction,
+  qualifyDeps?: QualifyEndpointDeps,
 ): Promise<Response> {
   switch (action.kind) {
     case 'list_revisions':
@@ -46,6 +48,8 @@ function dispatchStudioAction(
     case 'list_uncertain_attempts':
     case 'reconcile_attempt':
       return handleOpsStudioAction(ctx, action);
+    case 'qualify_endpoint':
+      return handleQualifyEndpointAction(ctx, qualifyDeps);
     case 'list_release_governance':
     case 'record_evaluation_run':
     case 'record_release_approval':
@@ -64,9 +68,16 @@ export async function handleAdminStudioApi(
   action: AdminStudioAction,
   getClient: (signal: AbortSignal) => Promise<StudioRpcClient>,
   onError?: (error: unknown) => void,
+  options?: { readonly qualifyDeps?: QualifyEndpointDeps; readonly timeoutMs?: number },
 ): Promise<Response> {
   const startedAt = performance.now();
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
+  const effectiveTimeoutMs =
+    typeof options?.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs >= 1000
+      ? Math.floor(options.timeoutMs)
+      : action.kind === 'qualify_endpoint'
+        ? 50_000
+        : 5_000;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(effectiveTimeoutMs)]);
   try {
     const supabase = await getClient(signal);
     const session = await requireVerifiedSession(supabase, { signal });
@@ -110,6 +121,7 @@ export async function handleAdminStudioApi(
     const response = await dispatchStudioAction(
       { request, url, signal, supabase, actorRole },
       action,
+      options?.qualifyDeps,
     );
     logServerEvent({
       level: response.status >= 500 ? 'error' : 'info',

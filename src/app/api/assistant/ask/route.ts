@@ -56,13 +56,19 @@ import {
 } from '@/lib/observability-server';
 import { parseAskInput, retrieveAssistantEvidence } from '@/lib/workspace/assistant';
 import { ASK_WIRE_LIMITS } from '@/lib/ai/ask-client-contract';
+import {
+  EXECUTION_ENVELOPE_DEFAULTS,
+  createExecutionEnvelope,
+  elapsedEnvelopeSeconds,
+  remainingEnvelopeRouteMs,
+} from '@/lib/ai/execution-envelope';
 
-export const maxDuration = 30;
+export const maxDuration = 45;
 
 const maxBodyBytes = ASK_WIRE_LIMITS.maxBodyBytes;
-const PREMIUM_ROUTE_DEADLINE_MS = ASK_WIRE_LIMITS.premiumServerDeadlineMs;
+const PREMIUM_ROUTE_DEADLINE_MS = EXECUTION_ENVELOPE_DEFAULTS.adaptivePremiumHardCeilingMs;
 const SEARCH_ROUTE_DEADLINE_MS = ASK_WIRE_LIMITS.serverSearchDeadlineMs;
-const SETTLE_VERIFY_RESERVE_MS = 2_500;
+const SETTLE_VERIFY_RESERVE_MS = EXECUTION_ENVELOPE_DEFAULTS.settleAndFence2ReserveMs;
 const cacheHeaders = { 'Cache-Control': 'private, no-store' };
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 
@@ -198,15 +204,17 @@ export async function POST(request: Request) {
   const idempotencyKey = rawHeaderIdemKey?.trim() || input.clientRequestId || null;
 
   const isAutoMode = input.mode === 'auto';
-  // Start the server route & generation budget clock strictly AFTER readBody completes
-  // so client-paced slow POST body trickling cannot shrink provider timeoutMs (#1).
-  const routeStartMs = performance.now();
-  // Single genuine monotonic route deadline (performance.now()) shared across auth, retrieval, Supabase retries, and generation (C10, C43).
-  // Outer HTTP signal uses the 25s premium ceiling (inside maxDuration=30s) so Fence 2 never aborts mid-verify
-  // during legitimate 15-22s flagship reasoning turns; non-premium turns remain strictly bounded to 15s inside runLiveRoutedTutorForAsk.
+  // F13 / A09: Anchor the single monotonic ExecutionEnvelope strictly at HTTP request entry
+  // (`startedAtMs = performance.now()` BEFORE BotID & readBody, while readBody remains bounded at 2500ms)
+  // so outer ceiling, provider budget, backup failover, and settle/Fence-2 reserve share one un-resettable clock inside maxDuration=45s.
+  const routeStartMs = startedAtMs;
   const routeBudgetMs = input.generate === true || isAutoMode ? PREMIUM_ROUTE_DEADLINE_MS : SEARCH_ROUTE_DEADLINE_MS;
-  const routeDeadlineAtMs = routeStartMs + routeBudgetMs;
-  const remainingRouteMs = () => Math.max(0, Math.floor(routeDeadlineAtMs - performance.now()));
+  const executionEnvelope = createExecutionEnvelope({
+    requestStartedAtMs: routeStartMs,
+    hardCeilingMs: routeBudgetMs,
+    settleAndFence2ReserveMs: SETTLE_VERIFY_RESERVE_MS,
+  });
+  const remainingRouteMs = () => remainingEnvelopeRouteMs(executionEnvelope);
   if (remainingRouteMs() < 250) return logAbortOrTimeout(AbortSignal.timeout(1));
   const signal = AbortSignal.any([
     request.signal,
@@ -832,7 +840,7 @@ export async function POST(request: Request) {
     if (groundingContract !== null) {
       const isGeneralMode = groundingContract.kind === 'general_no_evidence';
       const generationStartedAtMs = performance.now();
-      const elapsedSecondsBeforeGeneration = Math.max(0, (generationStartedAtMs - routeStartMs) / 1000);
+      const elapsedSecondsBeforeGeneration = elapsedEnvelopeSeconds(executionEnvelope, generationStartedAtMs);
       const activeSkill = isGeneralMode
         ? 'general_tutor_v1'
         : isAutoMode
@@ -1176,6 +1184,7 @@ export async function POST(request: Request) {
                 idempotencyKey,
                 elapsedSecondsBeforeGeneration,
                 reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,
+                executionEnvelope,
                 authorizeInputManifest: async (phase) => {
                   const decision = await verifyCompleteInputManifest(
                     manifestCitations,
@@ -1360,6 +1369,7 @@ export async function POST(request: Request) {
         idempotencyKey,
         elapsedSecondsBeforeGeneration,
         reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,
+        executionEnvelope,
         authorizeInputManifest: async (phase) => {
           const decision = await verifyCompleteInputManifest(
             manifestCitations,

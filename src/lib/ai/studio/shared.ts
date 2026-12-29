@@ -18,6 +18,7 @@ export type AdminStudioAction =
   | { readonly kind: 'set_emergency_control' }
   | { readonly kind: 'audit_export' }
   | { readonly kind: 'upsert_endpoint' }
+  | { readonly kind: 'qualify_endpoint' }
   | { readonly kind: 'set_endpoint_status'; readonly endpointId: string }
   | { readonly kind: 'set_budget_policy' }
   | { readonly kind: 'list_uncertain_attempts' }
@@ -274,6 +275,7 @@ export function requiredPermissionFor(action: AdminStudioAction, disabledFlag?: 
     case 'audit_export':
       return 'ai.usage.export';
     case 'upsert_endpoint':
+    case 'qualify_endpoint':
       return 'ai.endpoint.approve';
     case 'set_endpoint_status':
       return disabledFlag === true ? 'ai.emergency.disable' : 'ai.endpoint.approve';
@@ -381,11 +383,14 @@ export function mapRpcResponse(
       case 'not_found':
       case 'attempt_not_found':
       case 'evaluation_not_found':
+      case 'qualification_run_not_found':
         return jsonNoStore(404, record);
       case 'forbidden':
       case 'step_up_required':
       case 'separation_of_duties_violation':
         return jsonNoStore(403, record);
+      case 'probe_rate_limited':
+        return jsonNoStore(429, record);
       case 'conflict':
       case 'immutable_revision':
       case 'reconciliation_conflict':
@@ -401,6 +406,15 @@ export function mapRpcResponse(
       case 'passing_evaluation_required':
       case 'invalid_rollback_target':
       case 'rollback_ineligible_under_current_policy':
+      case 'probe_cost_cap_exceeded':
+      case 'daily_probe_budget_exhausted':
+      case 'pool_budget_exhausted':
+      case 'global_budget_exhausted':
+      case 'global_uncertain_budget_exceeded':
+      case 'endpoint_not_probeable':
+      case 'inference_disabled':
+      case 'qualification_run_expired':
+      case 'incomplete_probe_matrix':
         return jsonNoStore(422, record);
       default:
         return jsonNoStore(400, { error: 'invalid_request' });

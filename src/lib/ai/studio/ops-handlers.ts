@@ -1,3 +1,4 @@
+import { isValidExactEndpointSlug } from '../endpoint-capabilities.ts';
 import { canRolePerform } from '../studio.ts';
 import {
   ALLOWED_CAPABILITY_CLASSES,
@@ -66,7 +67,14 @@ export async function handleOpsStudioAction(
         expiresAt,
         stepUpConfirmed,
         reason,
+        exactEndpointSlug,
+        safetyRetention,
+        qualificationReceiptId,
       } = parsed.value;
+      const usesV2 =
+        exactEndpointSlug !== undefined ||
+        safetyRetention !== undefined ||
+        qualificationReceiptId !== undefined;
       if (
         typeof endpointId !== 'string' ||
         !ENDPOINT_ID_RE.test(endpointId) ||
@@ -90,7 +98,16 @@ export async function handleOpsStudioAction(
         !ALLOWED_ENDPOINT_STATUSES.has(approvalStatus) ||
         !isValidIsoTimestamptz(expiresAt) ||
         typeof stepUpConfirmed !== 'boolean' ||
-        !isTrimmedString(reason, 1, 500)
+        !isTrimmedString(reason, 1, 500) ||
+        (exactEndpointSlug !== undefined &&
+          exactEndpointSlug !== null &&
+          !isValidExactEndpointSlug(exactEndpointSlug)) ||
+        (safetyRetention !== undefined &&
+          safetyRetention !== null &&
+          typeof safetyRetention !== 'boolean') ||
+        (qualificationReceiptId !== undefined &&
+          qualificationReceiptId !== null &&
+          !isCanonicalUuid(qualificationReceiptId))
       ) {
         return jsonNoStore(400, { error: 'invalid_request' });
       }
@@ -106,7 +123,8 @@ export async function handleOpsStudioAction(
           errors: ['forbidden_model_revision_slug'],
         });
       }
-      const { data, error } = await supabase.rpc('course_ai_admin_upsert_endpoint', {
+      const rpcName = usesV2 ? 'course_ai_admin_upsert_endpoint_v2' : 'course_ai_admin_upsert_endpoint';
+      const rpcArgs: Record<string, unknown> = {
         p_endpoint_id: endpointId,
         p_provider: provider,
         p_model_revision: modelRevision,
@@ -124,7 +142,15 @@ export async function handleOpsStudioAction(
         p_expires_at: expiresAt,
         p_step_up_confirmed: stepUpConfirmed,
         p_reason: reason,
-      });
+        ...(usesV2
+          ? {
+              p_exact_endpoint_slug: exactEndpointSlug ?? null,
+              p_safety_retention: safetyRetention ?? null,
+              p_qualification_receipt_id: qualificationReceiptId ?? null,
+            }
+          : {}),
+      };
+      const { data, error } = await supabase.rpc(rpcName, rpcArgs);
       return mapRpcResponse(data, error, 200);
     }
 

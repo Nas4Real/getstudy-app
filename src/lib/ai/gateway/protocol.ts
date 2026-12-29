@@ -3,6 +3,7 @@ import {
   validateEndpointApproval,
   type EndpointApprovalRecord,
 } from '../gateway-policy.ts';
+import { resolveOpenRouterRoutingSlug } from '../endpoint-capabilities.ts';
 import { validateVisionCropAttachment } from '../vision-crop-guard.ts';
 import {
   TUTOR_ANSWER_STRICT_JSON_SCHEMA,
@@ -259,14 +260,17 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
       'free-tier, auto-router, and dynamic routing/egress OpenRouter model slugs are forbidden',
     );
   }
-  // Phase 0B proven ceiling: legacy routine text stays <= 1200; live-qualified flagship
-  // reasoning endpoints allow up to 1800 for bounded reasoning + JSON headroom; vision <= 8000.
+  // Phase 0B / PR 2B proven ceiling: honor qualified endpoint capabilityProfile directly when present,
+  // preserving legacy routine (1200), flagship reasoning (2800), and vision (8000) limits when absent.
   const defaultReasoning = defaultRoutineReasoningControl(input.endpoint);
+  const qualifiedMaxOut = input.endpoint.capabilityProfile?.maxOutputTokens;
   const maxAllowedOutputTokens = isVisionEndpoint
     ? 8000
-    : defaultReasoning
-      ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
-      : MAX_STANDARD_OUTPUT_TOKENS;
+    : typeof qualifiedMaxOut === 'number' && Number.isSafeInteger(qualifiedMaxOut) && qualifiedMaxOut >= 128
+      ? qualifiedMaxOut
+      : defaultReasoning
+        ? PREMIUM_REASONING_MAX_OUTPUT_TOKENS
+        : MAX_STANDARD_OUTPUT_TOKENS;
   if (
     !Number.isSafeInteger(input.maxOutputTokens) ||
     input.maxOutputTokens < 1 ||
@@ -298,6 +302,7 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
     : { type: 'json_object' as const };
 
   const omitTemperature = doesEndpointOmitTemperature(input.endpoint);
+  const routingSlug = resolveOpenRouterRoutingSlug(input.endpoint);
   const body: BuiltOpenRouterRequest['body'] = {
     model: input.endpoint.modelRevision,
     messages: [
@@ -309,8 +314,8 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
     response_format: responseFormat,
     ...(reasoningField ? { reasoning: reasoningField } : {}),
     provider: {
-      order: [input.endpoint.provider] as readonly [string],
-      only: [input.endpoint.provider] as readonly [string],
+      order: [routingSlug] as readonly [string],
+      only: [routingSlug] as readonly [string],
       allow_fallbacks: false as const,
       data_collection: 'deny' as const,
       zdr: true as const,

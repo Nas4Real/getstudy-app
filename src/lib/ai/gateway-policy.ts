@@ -1,3 +1,5 @@
+import type { EndpointCapabilityProfile } from './endpoint-capabilities.ts';
+
 export type EndpointModality = 'text' | 'vision' | 'embedding' | 'rerank' | 'stt';
 export type EndpointCapabilityClass = 'routine_tutor' | 'deep_tutor' | 'vision_tutor' | 'embedding' | 'rerank' | 'decision';
 export type EndpointApprovalStatus = 'draft' | 'approved' | 'revoked' | 'quarantined';
@@ -27,6 +29,16 @@ export interface EndpointApprovalRecord extends TokenPricing {
   readonly approvalStatus: EndpointApprovalStatus;
   readonly expiresAt: string;
   readonly supportsStructuredOutputs?: boolean;
+  /** Exact OpenRouter routing tag (e.g. `azure`, `google-vertex/global`, `mistral/zdr`) pinned in `provider.only`/`provider.order` (A08/F11). */
+  readonly exactEndpointSlug?: string | null;
+  /** Whether the OpenRouter ZDR catalog flags provider safety retention on this exact endpoint. */
+  readonly safetyRetention?: boolean | null;
+  /** Server-verified endpoint capability profile from qualification receipt or parity baseline (F04/F13). */
+  readonly capabilityProfile?: EndpointCapabilityProfile | null;
+  /** Immutable qualification receipt UUID bound to this endpoint approval (F04/F14). */
+  readonly qualificationReceiptId?: string | null;
+  /** ISO UTC expiration timestamp of the bound qualification receipt (F14). */
+  readonly qualificationExpiresAt?: string | null;
 }
 
 export interface PrimaryFailureInfo {
@@ -115,10 +127,10 @@ export const MVP_ROUTE_ENVELOPES: Readonly<Record<MvpRouteName, RouteEnvelopeSpe
 export const PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD = 60_000n;
 
 /**
- * Maximum wall-clock route deadline (25s, inside ask/route.ts maxDuration=30s) strictly
- * for the `standard` route when the V8.3 `premium` profile is active.
+ * Maximum wall-clock route deadline (26s, inside ask/route.ts maxDuration=45s Fluid Compute)
+ * strictly for the `standard` route when the V8.3 `premium` or `adaptive` profile is active (F13/A09).
  */
-export const PREMIUM_STANDARD_HARD_SECONDS = 25;
+export const PREMIUM_STANDARD_HARD_SECONDS = 26;
 
 const DEFERRED_ROUTES = new Set<string>(['visual', 'deep', 'single_action', 'compound']);
 

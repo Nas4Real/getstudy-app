@@ -14,7 +14,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(49);
+select plan(50);
 
 -- 1. Privilege & SECURITY INVOKER checks for all PR 2A public wrappers
 select ok(
@@ -606,6 +606,24 @@ select ok(
   and ((public.course_ai_admin_stage_metrics_summary(30))->'unitEconomics'->>'costPerValidatedAnswerMicroUsd')::numeric >= 2000
   and ((public.course_ai_admin_stage_metrics_summary(30)) ? 'explicitFeedback'),
   'A11: observer reads content-free executive telemetry with cost-per-validated-answer incl. failed-but-billed turns'
+);
+
+-- 9. PR 2B: Close 2-step draft->approved unverified slug promotion across v2-draft + v1-approve
+set local request.jwt.claims = '{"sub":"7a000000-0000-4000-8000-000000000001","session_id":"7b000000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal2"}';
+select public.course_ai_admin_upsert_endpoint_v2(
+  'ep-pr2b-v2-draft-v1-promote', 'Azure', 'openai/gpt-6-luna', 'text', 'routine_tutor',
+  'eu-west', 'zero_data_retention', true, 100, 500, 60, 100000, 4,
+  'draft', now() + interval '180 days', true, 'Create unverified draft with slug via v2',
+  'azure/eu-west', false, null
+);
+select is(
+  (public.course_ai_admin_upsert_endpoint(
+    'ep-pr2b-v2-draft-v1-promote', 'Azure', 'openai/gpt-6-luna', 'text', 'routine_tutor',
+    'eu-west', 'zero_data_retention', true, 100, 500, 60, 100000, 4,
+    'approved', now() + interval '180 days', true, 'Attempt v1 promotion without receipt'
+  ))->'errors'->>0,
+  'qualification_receipt_required_for_exact_slug',
+  'PR 2B: v1 admin_upsert_endpoint blocks 2-step draft->approved promotion of unverified exact_endpoint_slug'
 );
 
 select * from finish();
