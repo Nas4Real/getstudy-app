@@ -10,6 +10,8 @@ import { AiStudioConfirmModal } from './AiStudioConfirmModal';
 import type { AdminLayoutVariant } from './AdminMetricStrip';
 import {
   normalizeStudioConfig,
+  type CanaryAllowlistEntry,
+  type ReleasePostureSummary,
   type StudioEndpointItem,
   type StudioRevisionItem,
 } from './aiStudioTypes';
@@ -67,6 +69,8 @@ interface Props {
   readonly activeGeneration: number;
   readonly revisions: readonly StudioRevisionItem[];
   readonly endpoints: readonly StudioEndpointItem[];
+  readonly releasePosture?: ReleasePostureSummary | null;
+  readonly canaryAllowlist?: readonly CanaryAllowlistEntry[] | null;
   readonly initialSelectedRevisionId?: string;
   readonly onEditRevision?: (revisionId: string) => void;
 }
@@ -96,6 +100,8 @@ export function AiStudioGovernanceClient({
   activeGeneration,
   revisions,
   endpoints,
+  releasePosture = null,
+  canaryAllowlist = null,
   initialSelectedRevisionId,
   onEditRevision,
 }: Props) {
@@ -104,6 +110,26 @@ export function AiStudioGovernanceClient({
   const canPublish = canRolePerform(actorRole, 'ai.config.publish');
   const canRecordEval = canRolePerform(actorRole, 'ai.eval.record');
   const canApproveRelease = canRolePerform(actorRole, 'ai.release.approve');
+  const canEmergencyDisable = canRolePerform(actorRole, 'ai.emergency.disable');
+  const isOwner = actorRole === 'owner';
+
+  // Release Posture & Canary Governance state (F07 / F14)
+  const [targetPosture, setTargetPosture] = useState<'NO_GO' | 'CANARY' | 'GO'>(
+    releasePosture?.posture ?? 'CANARY',
+  );
+  const [postureReason, setPostureReason] = useState('');
+  const [postureStepUp, setPostureStepUp] = useState(false);
+  const [postureEvalRunId, setPostureEvalRunId] = useState(releasePosture?.goEvaluationRunId ?? '');
+  const [postureCommercialAttested, setPostureCommercialAttested] = useState(
+    releasePosture?.goCommercialHostingAttested === true,
+  );
+  const [postureKillDrillAttested, setPostureKillDrillAttested] = useState(
+    releasePosture?.goKillSwitchDrillAttested === true,
+  );
+  const [canaryUserId, setCanaryUserId] = useState('');
+  const [canaryReason, setCanaryReason] = useState('');
+  const [canaryExpiresAt, setCanaryExpiresAt] = useState('');
+  const [canaryStepUp, setCanaryStepUp] = useState(false);
 
   const [inspectedRevisionId, setInspectedRevisionId] = useState<string | null>(
     () => initialSelectedRevisionId ?? null,
@@ -374,6 +400,100 @@ export function AiStudioGovernanceClient({
     }
   }
 
+  async function handleUpdatePosture(event: React.FormEvent) {
+    event.preventDefault();
+    const trimmed = postureReason.trim();
+    if (!trimmed) {
+      setFeedback({ kind: 'error', message: 'Enter an audit reason before changing release posture.' });
+      return;
+    }
+    setBusy('posture');
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/ai/governance/posture', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          environment,
+          posture: targetPosture,
+          stepUpConfirmed: targetPosture === 'NO_GO' ? false : postureStepUp,
+          reason: trimmed,
+          ...(targetPosture === 'GO'
+            ? {
+                evaluationRunId: postureEvalRunId.trim() || null,
+                commercialHostingAttested: postureCommercialAttested,
+                killSwitchDrillAttested: postureKillDrillAttested,
+              }
+            : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        const failList = Array.isArray(data?.failures) ? `: ${(data.failures as string[]).join(', ')}` : '';
+        setFeedback({
+          kind: 'error',
+          message: `Posture update rejected (${typeof data?.error === 'string' ? data.error : res.status}${failList}).`,
+        });
+        return;
+      }
+      setFeedback({ kind: 'ok', message: `Updated ${environment} release posture to ${targetPosture}.` });
+      setPostureReason('');
+      router.refresh();
+    } catch {
+      setFeedback({ kind: 'error', message: 'Network error updating release posture.' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleSetCanary(userId: string, enabled: boolean, reasonText: string) {
+    const trimmedReason = reasonText.trim();
+    if (!userId.trim() || !trimmedReason) {
+      setFeedback({ kind: 'error', message: 'User UUID and audit reason are required for canary updates.' });
+      return;
+    }
+    setBusy(`canary:${enabled ? 'add' : 'remove'}:${userId}`);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/ai/governance/canary', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          environment,
+          userId: userId.trim(),
+          enabled,
+          stepUpConfirmed: enabled ? canaryStepUp : false,
+          reason: trimmedReason,
+          expiresAt: enabled && canaryExpiresAt.trim() ? canaryExpiresAt.trim() : null,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        setFeedback({
+          kind: 'error',
+          message: `Canary update rejected (${typeof data?.error === 'string' ? data.error : res.status}).`,
+        });
+        return;
+      }
+      setFeedback({
+        kind: 'ok',
+        message: enabled ? `Enrolled ${userId.trim()} in ${environment} CANARY.` : `Revoked ${userId.trim()} from CANARY.`,
+      });
+      if (enabled) {
+        setCanaryUserId('');
+        setCanaryReason('');
+        setCanaryExpiresAt('');
+      }
+      router.refresh();
+    } catch {
+      setFeedback({ kind: 'error', message: 'Network error updating canary allowlist.' });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const fieldClass =
     'mt-2 w-full h-12 rounded-xl border border-white/[0.14] bg-black px-4 text-base text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none transition-colors';
 
@@ -390,6 +510,233 @@ export function AiStudioGovernanceClient({
         >
           {feedback.message}
         </p>
+      )}
+
+      {/* RELEASE POSTURE, CONTINUOUS F14 DRIFT GUARD & CANARY ALLOWLIST (F07 / F14) */}
+      {releasePosture && (
+        <section
+          aria-labelledby="release-posture-heading"
+          className="rounded-2xl border border-white/[0.11] bg-[#07070A] shadow-[0_18px_36px_-15px_rgba(0,0,0,0.9),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden"
+        >
+          <div className="px-7 py-5 bg-[#09090D] border-b border-white/[0.09] flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 id="release-posture-heading" className="text-[22px] font-bold tracking-[-0.02em] text-white">
+                Release Posture &amp; Continuous GO Gate ({environment})
+              </h2>
+              <p className="text-[14.5px] text-zinc-400 mt-0.5">
+                Server-enforced 7-check GO gate + continuous F14 drift verification inside the existing 15-min reconcile schedule.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={`rounded-full border px-3.5 py-1 text-xs font-extrabold uppercase tracking-wider ${
+                  releasePosture.posture === 'GO'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                    : releasePosture.posture === 'CANARY'
+                      ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                      : 'border-red-500/40 bg-red-500/15 text-red-200'
+                }`}
+              >
+                Posture: {releasePosture.posture}
+              </span>
+              <span
+                className={`rounded-full border px-3 py-1 text-xs font-bold ${
+                  releasePosture.lastDriftStatus === 'healthy'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : releasePosture.lastDriftStatus === 'drifted_reverted'
+                      ? 'border-red-500/40 bg-red-500/15 text-red-200'
+                      : 'border-white/[0.14] bg-black text-zinc-300'
+                }`}
+              >
+                Drift: {releasePosture.lastDriftStatus ?? 'unchecked'}
+              </span>
+            </div>
+          </div>
+
+          <div className="p-6 space-y-6">
+            {Array.isArray(releasePosture.lastDriftReasons) && releasePosture.lastDriftReasons.length > 0 && (
+              <div role="alert" className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+                <strong>Drift / Readiness Blockers:</strong> {releasePosture.lastDriftReasons.join(', ')}
+              </div>
+            )}
+
+            {(canPublish || canEmergencyDisable) && (
+              <form onSubmit={handleUpdatePosture} className="grid gap-4 md:grid-cols-3 items-end">
+                <div>
+                  <label htmlFor="posture-select" className="block text-sm font-semibold text-zinc-200">
+                    Target Posture
+                  </label>
+                  <select
+                    id="posture-select"
+                    value={targetPosture}
+                    onChange={e => setTargetPosture(e.target.value as 'NO_GO' | 'CANARY' | 'GO')}
+                    className={fieldClass}
+                  >
+                    <option value="NO_GO">NO_GO (Emergency Stop)</option>
+                    <option value="CANARY">CANARY (Allowlisted Accounts Only)</option>
+                    {isOwner && <option value="GO">GO (7-Check Production Gate)</option>}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="posture-reason" className="block text-sm font-semibold text-zinc-200">
+                    Audit Reason
+                  </label>
+                  <input
+                    id="posture-reason"
+                    type="text"
+                    value={postureReason}
+                    onChange={e => setPostureReason(e.target.value)}
+                    placeholder="e.g. Maintain CANARY during Gate 1 screening"
+                    className={fieldClass}
+                  />
+                </div>
+                <div className="flex items-center gap-3">
+                  {targetPosture !== 'NO_GO' && (
+                    <label className="flex items-center gap-2 text-xs font-bold text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={postureStepUp}
+                        onChange={e => setPostureStepUp(e.target.checked)}
+                        className="h-4 w-4 accent-white"
+                      />
+                      <span>MFA</span>
+                    </label>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy !== null}
+                    className="h-12 flex-1 rounded-xl bg-white hover:bg-zinc-200 px-5 text-sm font-extrabold text-black transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {busy === 'posture' ? 'Updating…' : `Set ${targetPosture}`}
+                  </button>
+                </div>
+
+                {targetPosture === 'GO' && (
+                  <div className="md:col-span-3 grid gap-3 rounded-xl border border-white/[0.12] bg-black p-4 md:grid-cols-3">
+                    <div>
+                      <label htmlFor="posture-eval-id" className="block text-xs font-semibold text-zinc-300">
+                        Bound Passing Evaluation Run UUID
+                      </label>
+                      <input
+                        id="posture-eval-id"
+                        type="text"
+                        value={postureEvalRunId}
+                        onChange={e => setPostureEvalRunId(e.target.value)}
+                        placeholder="UUID from passing evaluation run"
+                        className="mt-1 w-full h-10 rounded-lg border border-white/[0.14] bg-[#07070A] px-3 text-xs font-mono text-white"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-semibold text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={postureKillDrillAttested}
+                        onChange={e => setPostureKillDrillAttested(e.target.checked)}
+                        className="h-4 w-4 accent-white"
+                      />
+                      <span>Kill-switch drill verified on current release</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs font-semibold text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={postureCommercialAttested}
+                        onChange={e => setPostureCommercialAttested(e.target.checked)}
+                        className="h-4 w-4 accent-white"
+                      />
+                      <span>Commercial hosting attested (off Vercel Hobby)</span>
+                    </label>
+                  </div>
+                )}
+              </form>
+            )}
+
+            {/* Owner-only Canary Allowlist Management */}
+            {Array.isArray(canaryAllowlist) && (
+              <div className="border-t border-white/[0.08] pt-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-base font-bold text-white">
+                    Canary Allowlist ({canaryAllowlist.length})
+                  </h3>
+                  <span className="text-xs text-zinc-400">Owner-only per-account visibility</span>
+                </div>
+                {canaryAllowlist.length > 0 && (
+                  <div className="space-y-2">
+                    {canaryAllowlist.map(entry => (
+                      <div
+                        key={entry.userId}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-black px-4 py-2.5 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <span className="font-mono font-bold text-white">{entry.userId}</span>
+                          <p className="text-zinc-400">
+                            {entry.reason}
+                            {entry.expiresAt ? ` · expires ${entry.expiresAt.slice(0, 10)}` : ''}
+                          </p>
+                        </div>
+                        {canEmergencyDisable && (
+                          <button
+                            type="button"
+                            disabled={busy !== null}
+                            onClick={() => void handleSetCanary(entry.userId, false, 'Revoked canary access via AI Studio')}
+                            className="rounded-lg border border-red-500/35 bg-red-500/10 hover:bg-red-500/20 px-3 py-1.5 text-xs font-bold text-red-200 cursor-pointer disabled:opacity-50"
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {canPublish && (
+                  <div className="grid gap-3 md:grid-cols-4 items-end">
+                    <input
+                      aria-label="Canary account UUID"
+                      type="text"
+                      value={canaryUserId}
+                      onChange={e => setCanaryUserId(e.target.value)}
+                      placeholder="Account UUID"
+                      className="h-10 rounded-lg border border-white/[0.14] bg-black px-3 text-xs font-mono text-white"
+                    />
+                    <input
+                      aria-label="Canary enrollment reason"
+                      type="text"
+                      value={canaryReason}
+                      onChange={e => setCanaryReason(e.target.value)}
+                      placeholder="Enrollment reason"
+                      className="h-10 rounded-lg border border-white/[0.14] bg-black px-3 text-xs text-white"
+                    />
+                    <input
+                      aria-label="Canary expiry ISO UTC"
+                      type="text"
+                      value={canaryExpiresAt}
+                      onChange={e => setCanaryExpiresAt(e.target.value)}
+                      placeholder="Optional expiry ISO UTC"
+                      className="h-10 rounded-lg border border-white/[0.14] bg-black px-3 text-xs font-mono text-white"
+                    />
+                    <div className="flex items-center gap-2">
+                      <label className="flex items-center gap-1.5 text-xs font-bold text-zinc-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={canaryStepUp}
+                          onChange={e => setCanaryStepUp(e.target.checked)}
+                          className="h-4 w-4 accent-white"
+                        />
+                        <span>MFA</span>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={() => void handleSetCanary(canaryUserId, true, canaryReason)}
+                        className="h-10 flex-1 rounded-lg bg-white hover:bg-zinc-200 px-3 text-xs font-extrabold text-black cursor-pointer disabled:opacity-50"
+                      >
+                        Enroll Canary
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
       )}
 
       {/* UNIFIED RELEASES TABLE (3 Real UX Variants: Editorial Tables, Split Workspace, Top-Nav Command) */}

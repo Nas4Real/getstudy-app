@@ -15,6 +15,8 @@ export default async function AiStudioReleasesPage() {
       activeGeneration={initial.overview.activeConfig.generation}
       revisions={initial.revisions}
       endpoints={initial.overview.endpoints}
+      releasePosture={initial.overview.releasePosture ?? null}
+      canaryAllowlist={initial.overview.canaryAllowlist ?? null}
     />
   );
 }

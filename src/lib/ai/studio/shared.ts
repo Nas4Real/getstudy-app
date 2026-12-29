@@ -26,7 +26,10 @@ export type AdminStudioAction =
   | { readonly kind: 'list_release_governance'; readonly revisionId: string }
   | { readonly kind: 'record_evaluation_run'; readonly revisionId: string }
   | { readonly kind: 'record_release_approval'; readonly revisionId: string }
+  | { readonly kind: 'set_release_posture' }
+  | { readonly kind: 'set_canary_account' }
   | { readonly kind: 'get_analytics_summary' }
+  | { readonly kind: 'get_stage_metrics_summary' }
   | { readonly kind: 'list_account_usage' }
   | { readonly kind: 'export_account_usage_csv' }
   | { readonly kind: 'get_account_usage_detail'; readonly accountId: string }
@@ -87,6 +90,7 @@ export const ALLOWED_ENDPOINT_STATUSES = new Set<string>(['draft', 'approved', '
 export const ALLOWED_ENDPOINT_TRANSITIONS = new Set<string>(['approved', 'revoked', 'quarantined']);
 export const ALLOWED_RECONCILE_STATES = new Set<string>(['settled', 'failed_unbilled']);
 export const ALLOWED_APPROVAL_DECISIONS = new Set<string>(['approved', 'rejected']);
+export const ALLOWED_RELEASE_POSTURES = new Set<string>(['NO_GO', 'CANARY', 'GO']);
 export const ALLOWED_EVAL_METRICS_KEYS = new Set<string>([
   'totalCases',
   'passedCases',
@@ -111,7 +115,7 @@ const STRICT_POS_INT_RE = /^[1-9][0-9]*$/;
 const STRICT_NON_NEG_INT_RE = /^(?:0|[1-9][0-9]*)$/;
 const HOST_HEADER_RE = /^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]{1,5})?$/i;
 export const PG_INT32_MAX = 2_147_483_647;
-const MAX_JSON_BODY_BYTES = 32_768;
+export const MAX_JSON_BODY_BYTES = 65_536;
 
 export const NO_STORE_HEADERS: Readonly<Record<string, string>> = {
   'Cache-Control': 'private, no-store',
@@ -215,7 +219,8 @@ export function isMutation(kind: AdminStudioAction['kind']): boolean {
     kind !== 'list_revisions' &&
     kind !== 'list_uncertain_attempts' &&
     kind !== 'list_release_governance' &&
-    kind !== 'get_analytics_summary'
+    kind !== 'get_analytics_summary' &&
+    kind !== 'get_stage_metrics_summary'
   );
 }
 
@@ -290,7 +295,11 @@ export function requiredPermissionFor(action: AdminStudioAction, disabledFlag?: 
       return 'ai.eval.record';
     case 'record_release_approval':
       return 'ai.release.approve';
+    case 'set_release_posture':
+    case 'set_canary_account':
+      return disabledFlag === true ? 'ai.emergency.disable' : 'ai.config.publish';
     case 'get_analytics_summary':
+    case 'get_stage_metrics_summary':
       return 'ai.usage.aggregate.read';
     case 'list_account_usage':
     case 'get_account_usage_detail':
@@ -415,6 +424,8 @@ export function mapRpcResponse(
       case 'inference_disabled':
       case 'qualification_run_expired':
       case 'incomplete_probe_matrix':
+      case 'go_gate_failed':
+      case 'go_gate_v2_required':
         return jsonNoStore(422, record);
       default:
         return jsonNoStore(400, { error: 'invalid_request' });

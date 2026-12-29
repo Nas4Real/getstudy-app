@@ -228,11 +228,11 @@ test('authenticated admins enforce CSRF origin, RBAC matrix, content-type, bound
     assert.equal(rBadLim.status, 400, `expected 400 for limit=${badLimit}`);
   }
 
-  // Oversized body (> 32KB) returns 413
+  // Oversized body (> 64KB) returns 413
   const rBig = await handleAdminStudioApi(
     makeReq('/api/admin/ai/drafts', {
       method: 'POST',
-      body: JSON.stringify({ pad: 'a'.repeat(40000) }),
+      body: JSON.stringify({ pad: 'a'.repeat(70000) }),
     }),
     { kind: 'create_draft' },
     async () => owner,

@@ -11,6 +11,7 @@ import {
   formatExactDisplayUsd,
   formatMicroUsdAsInputDollars,
   parseExactDollarsToMicroUsd,
+  type StageMetricsSummaryPayload,
 } from './aiStudioTypes';
 import {
   AI_PROFILE_IDS,
@@ -155,6 +156,7 @@ interface Props {
   readonly variant?: AdminLayoutVariant;
   readonly actorRole: string;
   readonly initialSummary: StudioAnalyticsSummary | null;
+  readonly initialStageMetrics?: StageMetricsSummaryPayload | null;
   readonly fetchedAtUtc?: string;
   readonly externalBlocked?: boolean;
 }
@@ -177,18 +179,16 @@ export function AiStudioAnalyticsClient({
   variant = 'editorial',
   actorRole,
   initialSummary,
+  initialStageMetrics = null,
   fetchedAtUtc = '2026-12-16T00:00:00Z',
 }: Props) {
   const [summary, setSummary] = useState<StudioAnalyticsSummary | null>(initialSummary);
+  const [stageMetrics, setStageMetrics] = useState<StageMetricsSummaryPayload | null>(initialStageMetrics);
   const [periodInput, setPeriodInput] = useState<string>(initialSummary?.periodKey ?? '');
   const [accounts, setAccounts] = useState<readonly AccountUsageListRow[] | null>(null);
   const [accountsPeriod, setAccountsPeriod] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<AccountUsageDetailPayload | null>(null);
-
-  // Per-user AI profile assignments (preview draft state until DB column migration is enabled)
-  const [userProfiles, setUserProfiles] = useState<Record<string, AiProfileId>>({});
-  const [modalAssignedProfile, setModalAssignedProfile] = useState<AiProfileId>('affordable');
 
   // Account Quota modal (exact-decimal Dollars -> integer micro-USD)
   const [quotaCapUsd, setQuotaCapUsd] = useState<string>('0.00');
@@ -264,7 +264,12 @@ export function AiStudioAnalyticsClient({
     setStatusMessage(null);
     try {
       const qs = periodInput.trim() ? `?period=${encodeURIComponent(periodInput.trim())}` : '';
-      const res = await fetch(`/api/admin/ai/analytics/summary${qs}`, { cache: 'no-store' });
+      const [res, stageRes] = await Promise.all([
+        fetch(`/api/admin/ai/analytics/summary${qs}`, { cache: 'no-store' }),
+        fetch('/api/admin/ai/analytics/stage-metrics?windowDays=30', { cache: 'no-store' }).catch(
+          () => null,
+        ),
+      ]);
       const data = await res.json().catch(() => null);
       if (!res.ok || !data || data.error) {
         setStatusMessage(`Analytics summary failed: ${data?.error ?? res.status}`);
@@ -272,6 +277,12 @@ export function AiStudioAnalyticsClient({
       }
       setSummary(data as StudioAnalyticsSummary);
       setPeriodInput((data as StudioAnalyticsSummary).periodKey);
+      if (stageRes && stageRes.ok) {
+        const stageData = await stageRes.json().catch(() => null);
+        if (stageData && !stageData.error) {
+          setStageMetrics(stageData as StageMetricsSummaryPayload);
+        }
+      }
       setStatusMessage(`Loaded UTC analytics summary for ${(data as StudioAnalyticsSummary).periodKey}.`);
     } catch {
       setStatusMessage('Analytics summary failed: network error.');
@@ -372,7 +383,6 @@ export function AiStudioAnalyticsClient({
       }
       const detail = data as AccountUsageDetailPayload;
       setSelectedDetail(detail);
-      setModalAssignedProfile(userProfiles[detail.accountId] ?? 'affordable');
       setQuotaCapUsd(formatMicroUsdAsInputDollars(detail.quota.overrideCapMicroUsd ?? detail.quota.defaultCapMicroUsd ?? 0));
       setQuotaAiPaused(detail.quota.aiPaused);
       setQuotaExpiresAt(detail.quota.overrideExpiresAt ?? '');
@@ -398,7 +408,6 @@ export function AiStudioAnalyticsClient({
         setStatusMessage('Scoped cap must be a valid non-negative USD amount (up to 6 decimal places).');
         return;
       }
-      setUserProfiles(prev => ({ ...prev, [selectedDetail.accountId]: modalAssignedProfile }));
       const res = await fetch(
         `/api/admin/ai/analytics/accounts/${encodeURIComponent(selectedDetail.accountId)}/quota`,
         {
@@ -423,7 +432,7 @@ export function AiStudioAnalyticsClient({
       }
       await inspectAccount(selectedDetail.accountId, {
         periodOverride: selectedDetail.periodKey,
-        statusOverride: `Updated scoped quota & profile (${PROFILE_DEFINITIONS[modalAssignedProfile].label}) for ${selectedDetail.accountId}.`,
+        statusOverride: `Updated persisted account quota for ${selectedDetail.accountId} (${selectedDetail.periodKey}).`,
       });
     } catch {
       setStatusMessage('Quota update failed: network error.');
@@ -496,6 +505,128 @@ export function AiStudioAnalyticsClient({
               </div>
             ) : (
               <>
+                {/* Live Executive Unit Economics & 4-Pillar Quality Separation (Zero PII) */}
+                {stageMetrics && (
+                  <section
+                    aria-labelledby="executive-quality-heading"
+                    className={sectionWrapCls}
+                    data-testid="executive-unit-economics"
+                  >
+                    <div className={headerCls}>
+                      <div>
+                        <h3
+                          id="executive-quality-heading"
+                          className="text-[20px] font-bold tracking-[-0.02em] text-white"
+                        >
+                          Unit Economics &amp; 4-Pillar Quality Signals ({stageMetrics.windowDays}d)
+                        </h3>
+                        <p className="text-sm text-zinc-400 mt-0.5">
+                          Content-free telemetry separating API technical validity from student satisfaction and benchmarked educational quality.
+                        </p>
+                      </div>
+                      <span className="rounded-full border border-white/[0.14] bg-black px-3.5 py-1 text-xs font-mono text-zinc-300">
+                        As of {stageMetrics.asOfUtc}
+                      </span>
+                    </div>
+
+                    <div className="p-6 space-y-6">
+                      {/* 4 Explicitly Separated Quality Pillars */}
+                      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                        <div className="rounded-xl border border-white/[0.10] bg-black p-4 space-y-1.5">
+                          <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                            1. Technical Success
+                          </span>
+                          <p className="text-2xl font-extrabold text-white tabular-nums">
+                            {stageMetrics.technicalMetrics.technicalSuccessRate !== null
+                              ? `${(stageMetrics.technicalMetrics.technicalSuccessRate * 100).toFixed(1)}%`
+                              : 'No turns yet'}
+                          </p>
+                          <p className="text-xs text-zinc-400 tabular-nums">
+                            {stageMetrics.technicalMetrics.validatedAnswers} / {stageMetrics.technicalMetrics.totalTurns} validated · p95 {stageMetrics.technicalMetrics.p95LatencyMs}ms · TTFT {stageMetrics.technicalMetrics.avgTtftMs}ms
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-white/[0.10] bg-black p-4 space-y-1.5">
+                          <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                            2. User Satisfaction (Explicit Only)
+                          </span>
+                          <p className="text-2xl font-extrabold text-white tabular-nums">
+                            {stageMetrics.explicitFeedback.totalReports} reports
+                          </p>
+                          <p className="text-xs text-zinc-400 tabular-nums">
+                            {stageMetrics.explicitFeedback.thumbsDown} thumbs down · {stageMetrics.explicitFeedback.corrections} corrections (never fabricated from HTTP 200)
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-white/[0.10] bg-black p-4 space-y-1.5">
+                          <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                            3. Educational Quality
+                          </span>
+                          <p className="text-base font-bold text-zinc-200">
+                            Benchmark-measured
+                          </p>
+                          <p className="text-xs text-zinc-400">
+                            Requires blinded teacher &amp; curriculum rubric evaluation (Gate 1/2); never inferred from schema pass rate.
+                          </p>
+                        </div>
+
+                        <div className="rounded-xl border border-white/[0.10] bg-black p-4 space-y-1.5">
+                          <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                            4. Learning Effectiveness
+                          </span>
+                          <p className="text-base font-bold text-zinc-200">
+                            Holdout-measured
+                          </p>
+                          <p className="text-xs text-zinc-400">
+                            Measured independently via student mastery &amp; unpublished holdout tasks.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Real Unit Economics + Attribution Breakdown */}
+                      <div className="grid gap-4 md:grid-cols-3">
+                        <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0f] p-4 space-y-1">
+                          <span className="text-xs font-semibold text-zinc-400">Cost / Turn (incl. failed-but-billed)</span>
+                          <p className="text-xl font-bold text-white tabular-nums">
+                            {stageMetrics.unitEconomics.costPerTurnMicroUsd !== null
+                              ? formatExactDisplayUsd(Math.round(stageMetrics.unitEconomics.costPerTurnMicroUsd))
+                              : '—'}
+                          </p>
+                          <p className="text-xs text-zinc-400 tabular-nums">
+                            Retries: {stageMetrics.technicalMetrics.retriedTurns} · Escalations: {stageMetrics.technicalMetrics.escalatedTurns}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0f] p-4 space-y-1">
+                          <span className="text-xs font-semibold text-zinc-400">Cost / Validated Answer</span>
+                          <p className="text-xl font-bold text-white tabular-nums">
+                            {stageMetrics.unitEconomics.costPerValidatedAnswerMicroUsd !== null
+                              ? formatExactDisplayUsd(Math.round(stageMetrics.unitEconomics.costPerValidatedAnswerMicroUsd))
+                              : '—'}
+                          </p>
+                          <p className="text-xs text-zinc-400 tabular-nums">
+                            Total billed ({stageMetrics.windowDays}d): {formatExactDisplayUsd(stageMetrics.unitEconomics.totalBilledMicroUsd)}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-white/[0.08] bg-[#0b0b0f] p-4 space-y-1">
+                          <span className="text-xs font-semibold text-zinc-400">Tier &amp; Intent Attribution</span>
+                          <p className="text-xs text-zinc-300 font-mono">
+                            {stageMetrics.byTier.length > 0
+                              ? stageMetrics.byTier
+                                  .map(t => `${t.routeTier}: ${t.turns}t (${formatExactDisplayUsd(t.billedMicroUsd)})`)
+                                  .join(' · ')
+                              : 'No routed turns recorded yet'}
+                          </p>
+                          {stageMetrics.byIntent.length > 0 && (
+                            <p className="text-xs text-zinc-400 font-mono truncate">
+                              Intents: {stageMetrics.byIntent.slice(0, 4).map(i => `${i.intentKind}:${i.turns}`).join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                )}
+
                 <AdminMetricStrip
                   variant={variant}
                   items={[
@@ -863,10 +994,10 @@ export function AiStudioAnalyticsClient({
           <div className="px-5 py-4 bg-[#0e0e11] border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-[16px] font-bold tracking-[-0.015em] text-white">
-                Users, AI Profiles &amp; Spend
+                Account Usage &amp; Monthly Caps
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Inspect user consumption, assign Lean / Affordable / Premium profiles, and set per-user dollar caps.
+                Inspect audited per-account AI spend, pause individual accounts, and set persisted monthly dollar caps.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -914,7 +1045,7 @@ export function AiStudioAnalyticsClient({
             )}
             {accounts === null ? (
               <p className="py-6 text-center text-sm text-zinc-400">
-                Click <strong className="text-white">Load Account Usage (Audited)</strong> to view user spend, assign AI profiles (Affordable / Premium / Lean), and set individual caps.
+                Click <strong className="text-white">Load Account Usage (Audited)</strong> to view user spend and set persisted per-account monthly caps or AI pause states.
               </p>
             ) : accounts.length === 0 ? (
               <p className="py-6 text-center text-sm text-zinc-400">
@@ -927,7 +1058,6 @@ export function AiStudioAnalyticsClient({
                     <thead>
                       <tr className="border-b border-white/[0.07] bg-[#0e0e11] text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                         <th className="px-4 py-2.5">User ID</th>
-                        <th className="px-4 py-2.5">Assigned Profile</th>
                         <th className="px-4 py-2.5 text-right">Spent / Cap</th>
                         <th className="px-4 py-2.5 text-right">Calls &amp; Tokens</th>
                         <th className="px-4 py-2.5 text-right">Status</th>
@@ -935,50 +1065,42 @@ export function AiStudioAnalyticsClient({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/[0.06] text-[13px]">
-                      {accounts.map(acc => {
-                        const assigned = userProfiles[acc.accountId] ?? 'affordable';
-                        return (
-                          <tr key={acc.accountId} className="hover:bg-white/[0.025] transition-colors">
-                            <td className="px-4 py-3 font-mono text-xs font-bold text-white">{acc.accountId}</td>
-                            <td className="px-4 py-3">
-                              <span className="rounded-md border border-[#38bdf8]/30 bg-white/15 px-2.5 py-0.5 text-xs font-bold text-zinc-200">
-                                {PROFILE_DEFINITIONS[assigned].label.replace(' (Local-First)', '')}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-right tabular-nums">
-                              <span className="font-bold text-white">{formatExactDisplayUsd(acc.committedExposureMicroUsd)}</span>
-                              <span className="text-zinc-500"> / </span>
-                              <span className="text-zinc-300">
-                                {acc.effectiveCapMicroUsd !== null ? formatExactDisplayUsd(acc.effectiveCapMicroUsd) : 'Default'}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-right text-xs text-zinc-400 tabular-nums">
-                              {acc.attemptCount} calls · {(acc.inputTokens + acc.outputTokens).toLocaleString()} tok
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              <span
-                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                                  acc.aiPaused
-                                    ? 'border-red-500/30 bg-red-500/10 text-red-300'
-                                    : 'border-white/[0.14] bg-white/[0.06] text-zinc-200'
-                                }`}
-                              >
-                                {acc.aiPaused ? 'AI Paused' : 'Active'}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              <button
-                                type="button"
-                                onClick={() => inspectAccount(acc.accountId)}
-                                disabled={busy !== null}
-                                className="rounded-lg border border-white/[0.12] bg-[#000000] hover:bg-white/[0.08] px-3 py-1.5 text-xs font-bold text-white transition-colors disabled:opacity-50 cursor-pointer"
-                              >
-                                Manage
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
+                      {accounts.map(acc => (
+                        <tr key={acc.accountId} className="hover:bg-white/[0.025] transition-colors">
+                          <td className="px-4 py-3 font-mono text-xs font-bold text-white">{acc.accountId}</td>
+                          <td className="px-4 py-3 text-right tabular-nums">
+                            <span className="font-bold text-white">{formatExactDisplayUsd(acc.committedExposureMicroUsd)}</span>
+                            <span className="text-zinc-500"> / </span>
+                            <span className="text-zinc-300">
+                              {acc.effectiveCapMicroUsd !== null ? formatExactDisplayUsd(acc.effectiveCapMicroUsd) : 'Default'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right text-xs text-zinc-400 tabular-nums">
+                            {acc.attemptCount} calls · {(acc.inputTokens + acc.outputTokens).toLocaleString()} tok
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                                acc.aiPaused
+                                  ? 'border-red-500/30 bg-red-500/10 text-red-300'
+                                  : 'border-white/[0.14] bg-white/[0.06] text-zinc-200'
+                              }`}
+                            >
+                              {acc.aiPaused ? 'AI Paused' : 'Active'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => inspectAccount(acc.accountId)}
+                              disabled={busy !== null}
+                              className="rounded-lg border border-white/[0.12] bg-[#000000] hover:bg-white/[0.08] px-3 py-1.5 text-xs font-bold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                            >
+                              Manage
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
@@ -1018,7 +1140,7 @@ export function AiStudioAnalyticsClient({
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2.5">
                     <h4 className="text-lg font-bold text-white tracking-[-0.015em]">
-                      User AI Profile &amp; Quota
+                      Account AI Quota &amp; Pause Controls
                     </h4>
                     <span
                       className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
@@ -1070,23 +1192,6 @@ export function AiStudioAnalyticsClient({
               <div className="p-6">
                 {canManageBudgets ? (
                   <form onSubmit={saveAccountQuota} className="grid gap-4 md:grid-cols-2">
-                    <div className="md:col-span-2">
-                      <label htmlFor="user-assigned-profile" className="block text-[15px] font-bold text-zinc-200 mb-2">
-                        Assigned AI Profile
-                      </label>
-                      <AdminDropdown
-                        id="user-assigned-profile"
-                        ariaLabel="Assigned AI Profile"
-                        value={modalAssignedProfile}
-                        onChange={v => setModalAssignedProfile(v as AiProfileId)}
-                        options={AI_PROFILE_IDS.map(id => ({
-                          value: id,
-                          label: PROFILE_DEFINITIONS[id].label,
-                        }))}
-                        fullWidth
-                        roundedClass="rounded-xl"
-                      />
-                    </div>
                     <div>
                       <label htmlFor="quota-cap-input" className="block text-xs font-semibold text-zinc-300">
                         Monthly Cap ($)
@@ -1123,7 +1228,7 @@ export function AiStudioAnalyticsClient({
                         type="text"
                         value={quotaReason}
                         onChange={e => setQuotaReason(e.target.value)}
-                        placeholder="e.g. Assign Premium AI pilot or adjust monthly cap"
+                        placeholder="e.g. Adjust monthly cap or pause AI for this account"
                         className={fieldClass}
                       />
                     </div>

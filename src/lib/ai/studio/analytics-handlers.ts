@@ -23,6 +23,7 @@ export type AnalyticsStudioAction = Extract<
   {
     kind:
       | 'get_analytics_summary'
+      | 'get_stage_metrics_summary'
       | 'list_account_usage'
       | 'export_account_usage_csv'
       | 'get_account_usage_detail'
@@ -48,6 +49,20 @@ export async function handleAnalyticsStudioAction(
       }
       const { data, error } = await supabase.rpc('course_ai_admin_get_analytics_summary', {
         p_period_key: periodKey,
+      });
+      return mapRpcResponse(data, error, 200);
+    }
+
+    case 'get_stage_metrics_summary': {
+      if (!canRolePerform(actorRole, requiredPermissionFor(action))) {
+        return jsonNoStore(403, { error: 'forbidden' });
+      }
+      const windowDays = parseStrictPositiveIntParam(url.searchParams.get('windowDays'), 30, 1, 90);
+      if (windowDays === null) {
+        return jsonNoStore(400, { error: 'invalid_request' });
+      }
+      const { data, error } = await supabase.rpc('course_ai_admin_stage_metrics_summary', {
+        p_window_days: windowDays,
       });
       return mapRpcResponse(data, error, 200);
     }

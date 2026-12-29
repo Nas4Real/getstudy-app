@@ -53,8 +53,11 @@ function dispatchStudioAction(
     case 'list_release_governance':
     case 'record_evaluation_run':
     case 'record_release_approval':
+    case 'set_release_posture':
+    case 'set_canary_account':
       return handleGovernanceStudioAction(ctx, action);
     case 'get_analytics_summary':
+    case 'get_stage_metrics_summary':
     case 'list_account_usage':
     case 'export_account_usage_csv':
     case 'get_account_usage_detail':

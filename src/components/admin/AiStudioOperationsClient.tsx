@@ -129,6 +129,12 @@ export function AiStudioOperationsClient({
   const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
   const [epEndpointId, setEpEndpointId] = useState('');
   const [epProvider, setEpProvider] = useState('OpenAI');
+  const [epExactEndpointSlug, setEpExactEndpointSlug] = useState('');
+  const [epSafetyRetention, setEpSafetyRetention] = useState<boolean | null>(null);
+  const [epQualificationReceiptId, setEpQualificationReceiptId] = useState<string | null>(null);
+  const [epQualificationExpiresAt, setEpQualificationExpiresAt] = useState<string | null>(null);
+  const [editingBaselineEp, setEditingBaselineEp] = useState<StudioEndpointItem | null>(null);
+  const [qualifyNotice, setQualifyNotice] = useState<{ readonly kind: 'ok' | 'warn' | 'error'; readonly text: string } | null>(null);
   const [epModelRevision, setEpModelRevision] = useState('');
   const [epModality, setEpModality] = useState<StudioModality>('text');
   const [epCapabilityClass, setEpCapabilityClass] = useState<StudioCapabilityClass>('routine_tutor');
@@ -297,6 +303,12 @@ export function AiStudioOperationsClient({
   function applyPreset(preset: ModelEndpointPreset) {
     setEpEndpointId(preset.endpointId);
     setEpProvider(preset.provider);
+    setEpExactEndpointSlug('');
+    setEpSafetyRetention(null);
+    setEpQualificationReceiptId(null);
+    setEpQualificationExpiresAt(null);
+    setEditingBaselineEp(null);
+    setQualifyNotice(null);
     setEpModelRevision(preset.modelRevision);
     setEpModality(preset.modality);
     setEpCapabilityClass(preset.capabilityClass);
@@ -316,6 +328,12 @@ export function AiStudioOperationsClient({
   function openNewEndpointModal() {
     setEpEndpointId('');
     setEpProvider('OpenAI');
+    setEpExactEndpointSlug('');
+    setEpSafetyRetention(null);
+    setEpQualificationReceiptId(null);
+    setEpQualificationExpiresAt(null);
+    setEditingBaselineEp(null);
+    setQualifyNotice(null);
     setEpModelRevision('');
     setEpModality('text');
     setEpCapabilityClass('routine_tutor');
@@ -340,6 +358,12 @@ export function AiStudioOperationsClient({
   function openEditEndpointModal(ep: StudioEndpointItem) {
     setEpEndpointId(ep.endpointId);
     setEpProvider(ep.provider);
+    setEpExactEndpointSlug(ep.exactEndpointSlug ?? '');
+    setEpSafetyRetention(typeof ep.safetyRetention === 'boolean' ? ep.safetyRetention : null);
+    setEpQualificationReceiptId(ep.qualificationReceiptId ?? null);
+    setEpQualificationExpiresAt(ep.qualificationExpiresAt ?? null);
+    setEditingBaselineEp(ep);
+    setQualifyNotice(null);
     setEpModelRevision(ep.modelRevision);
     setEpModality(
       STUDIO_MODALITIES.includes(ep.modality as StudioModality) ? (ep.modality as StudioModality) : 'text',
@@ -351,12 +375,12 @@ export function AiStudioOperationsClient({
     );
     setEpRegion(ep.region);
     setEpRetentionPolicy(ep.retentionPolicy);
-    setEpPrivateDataApproved(false);
+    setEpPrivateDataApproved(ep.privateDataApproved === true);
     setEpInputUsdPerM(formatNanoUsdAsInputPerMillion(ep.inputNanoUsdPerToken));
     setEpOutputUsdPerM(formatNanoUsdAsInputPerMillion(ep.outputNanoUsdPerToken));
-    setEpMaxRpm('');
-    setEpMaxTpm('');
-    setEpMaxConcurrency('');
+    setEpMaxRpm(String(ep.maxRpm ?? 60));
+    setEpMaxTpm(String(ep.maxTpm ?? 60000));
+    setEpMaxConcurrency(String(ep.maxConcurrency ?? 4));
     setEpApprovalStatus(
       STUDIO_ENDPOINT_STATUSES.includes(ep.approvalStatus as StudioEndpointStatus)
         ? (ep.approvalStatus as StudioEndpointStatus)
@@ -369,6 +393,192 @@ export function AiStudioOperationsClient({
     setShowAdvancedEndpoint(true);
     setModalError(null);
     setEndpointModalOpen(true);
+  }
+
+  const securityEditWillInvalidateQualification = useMemo(() => {
+    if (!isEditingExistingEndpoint || !editingBaselineEp || !editingBaselineEp.qualificationReceiptId) {
+      return false;
+    }
+    if (epQualificationReceiptId && epQualificationReceiptId !== editingBaselineEp.qualificationReceiptId) {
+      return false;
+    }
+    const baselineSafety =
+      typeof editingBaselineEp.safetyRetention === 'boolean' ? editingBaselineEp.safetyRetention : null;
+    return (
+      epProvider.trim() !== editingBaselineEp.provider ||
+      epExactEndpointSlug.trim() !== (editingBaselineEp.exactEndpointSlug ?? '') ||
+      epSafetyRetention !== baselineSafety ||
+      epModelRevision.trim() !== editingBaselineEp.modelRevision ||
+      epModality !== editingBaselineEp.modality ||
+      epCapabilityClass !== (editingBaselineEp.capabilityClass ?? 'routine_tutor') ||
+      epRegion.trim() !== editingBaselineEp.region ||
+      epRetentionPolicy.trim() !== editingBaselineEp.retentionPolicy ||
+      epPrivateDataApproved !== (editingBaselineEp.privateDataApproved === true) ||
+      (endpointFormValidation.inPrice !== null &&
+        endpointFormValidation.inPrice !== editingBaselineEp.inputNanoUsdPerToken) ||
+      (endpointFormValidation.outPrice !== null &&
+        endpointFormValidation.outPrice !== editingBaselineEp.outputNanoUsdPerToken)
+    );
+  }, [
+    isEditingExistingEndpoint,
+    editingBaselineEp,
+    epQualificationReceiptId,
+    epProvider,
+    epExactEndpointSlug,
+    epSafetyRetention,
+    epModelRevision,
+    epModality,
+    epCapabilityClass,
+    epRegion,
+    epRetentionPolicy,
+    epPrivateDataApproved,
+    endpointFormValidation.inPrice,
+    endpointFormValidation.outPrice,
+  ]);
+
+  async function handleInspectZdrCatalog() {
+    if (!epModelRevision.trim()) {
+      setQualifyNotice({ kind: 'error', text: 'Enter a Pinned Model Slug before inspecting OpenRouter ZDR.' });
+      return;
+    }
+    setBusyKey('endpoint:inspect');
+    setQualifyNotice(null);
+    try {
+      const res = await fetch('/api/admin/ai/endpoints/qualify', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'inspect',
+          modelRevision: epModelRevision.trim(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        setQualifyNotice({
+          kind: 'error',
+          text: `ZDR inspect rejected (${typeof data.error === 'string' ? data.error : res.status}).`,
+        });
+        return;
+      }
+      const zdrEndpoints = Array.isArray(data.endpoints)
+        ? (data.endpoints as ReadonlyArray<Record<string, unknown>>)
+        : [];
+      const first = zdrEndpoints[0];
+      if (!first) {
+        setQualifyNotice({
+          kind: 'warn',
+          text: 'No strict-ZDR endpoints matched this model slug in the live OpenRouter catalog.',
+        });
+        return;
+      }
+      if (typeof first.providerName === 'string' && first.providerName.trim()) {
+        setEpProvider(first.providerName.trim());
+      }
+      if (typeof first.exactEndpointSlug === 'string' && first.exactEndpointSlug.trim()) {
+        setEpExactEndpointSlug(first.exactEndpointSlug.trim());
+      }
+      const safetyRet = first.safetyRetention === true;
+      setEpSafetyRetention(safetyRet);
+      if (typeof first.inputNanoUsdPerToken === 'number') {
+        setEpInputUsdPerM(formatNanoUsdAsInputPerMillion(first.inputNanoUsdPerToken));
+      }
+      if (typeof first.outputNanoUsdPerToken === 'number') {
+        setEpOutputUsdPerM(formatNanoUsdAsInputPerMillion(first.outputNanoUsdPerToken));
+      }
+      const backupRes =
+        data.backupResilience && typeof data.backupResilience === 'object'
+          ? (data.backupResilience as Record<string, unknown>)
+          : null;
+      const needsBackup =
+        first.isFirstPartyOrHyperscaler === false || backupRes?.resilient === false;
+      const backupWarn = needsBackup
+        ? ' Third-party ZDR host: pair with a first-party/hyperscaler backup (A14).'
+        : '';
+      const safetyWarn = safetyRet ? ' Safety-retention caveat detected.' : '';
+      setQualifyNotice({
+        kind: backupWarn || safetyWarn ? 'warn' : 'ok',
+        text: `Matched ZDR slug "${String(first.exactEndpointSlug ?? first.providerName ?? '')}" (${zdrEndpoints.length} endpoint${zdrEndpoints.length === 1 ? '' : 's'}).${backupWarn}${safetyWarn}`,
+      });
+    } catch {
+      setQualifyNotice({ kind: 'error', text: 'Network error inspecting OpenRouter ZDR catalog.' });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleRunThreeProbeMatrix() {
+    const trimmedId = epEndpointId.trim();
+    const trimmedSlug = epExactEndpointSlug.trim();
+    const trimmedReason = epReason.trim() || 'Run 3-probe ZDR qualification matrix';
+    if (!ENDPOINT_ID_RE.test(trimmedId)) {
+      setQualifyNotice({ kind: 'error', text: 'Save the draft endpoint first so it has a registered Endpoint ID.' });
+      return;
+    }
+    if (!trimmedSlug) {
+      setQualifyNotice({
+        kind: 'error',
+        text: 'Inspect the ZDR catalog or enter the Exact OpenRouter Endpoint Slug before running the 3-probe matrix.',
+      });
+      return;
+    }
+    if (!epStepUp) {
+      setQualifyNotice({ kind: 'error', text: 'Check MFA (aal2) before running paid 3-probe qualification.' });
+      return;
+    }
+    setBusyKey('endpoint:qualify');
+    setQualifyNotice(null);
+    try {
+      const res = await fetch('/api/admin/ai/endpoints/qualify', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'run_matrix',
+          endpointId: trimmedId,
+          exactEndpointSlug: trimmedSlug,
+          stepUpConfirmed: epStepUp,
+          reason: trimmedReason,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        setQualifyNotice({
+          kind: 'error',
+          text: `3-probe matrix rejected (${typeof data.error === 'string' ? data.error : res.status}).`,
+        });
+        return;
+      }
+      if (data.qualified === false) {
+        const failedProbe = typeof data.failedProbe === 'string' ? data.failedProbe : 'unknown_probe';
+        const reasonText = typeof data.reason === 'string' ? `: ${data.reason}` : '';
+        setQualifyNotice({
+          kind: 'error',
+          text: `3-probe matrix failed at ${failedProbe}${reasonText}.`,
+        });
+        return;
+      }
+      const receipt =
+        data.receipt && typeof data.receipt === 'object'
+          ? (data.receipt as Record<string, unknown>)
+          : null;
+      const mintedReceiptId = typeof receipt?.receiptId === 'string' ? receipt.receiptId : null;
+      const mintedExpiresAt = typeof receipt?.expiresAt === 'string' ? receipt.expiresAt : null;
+      if (mintedReceiptId) {
+        setEpQualificationReceiptId(mintedReceiptId);
+        setEpQualificationExpiresAt(mintedExpiresAt);
+        setQualifyNotice({
+          kind: 'ok',
+          text: `3-probe matrix PASSED. Server minted immutable receipt ${mintedReceiptId.slice(0, 8)}… — save endpoint to bind.`,
+        });
+      } else {
+        setQualifyNotice({ kind: 'warn', text: 'Qualification completed without a minted receipt.' });
+      }
+    } catch {
+      setQualifyNotice({ kind: 'error', text: 'Network error running 3-probe qualification matrix.' });
+    } finally {
+      setBusyKey(null);
+    }
   }
 
   function getDraft(attempt: StudioUncertainAttemptItem) {
@@ -468,6 +678,9 @@ export function AiStudioOperationsClient({
         expiresAt: epExpiresAt.trim(),
         stepUpConfirmed: epApprovalStatus === 'approved' ? epStepUp : false,
         reason: trimmed,
+        exactEndpointSlug: epExactEndpointSlug.trim() || null,
+        safetyRetention: epSafetyRetention,
+        qualificationReceiptId: securityEditWillInvalidateQualification ? null : epQualificationReceiptId,
       },
       setModalError,
     );
@@ -1550,6 +1763,101 @@ export function AiStudioOperationsClient({
                   </div>
                 )}
 
+                {securityEditWillInvalidateQualification && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-amber-500/40 bg-amber-500/12 px-4 py-3 text-[14.5px] font-semibold text-amber-200"
+                  >
+                    Security-relevant edit detected (F12): modifying provider, exact slug, model revision, pricing, or retention policy will clear the existing qualification receipt until re-qualified via the 3-probe matrix.
+                  </div>
+                )}
+
+                {/* Exact OpenRouter ZDR Slug & Live 3-Probe Qualification Bar (F11 / F15) */}
+                <div className="rounded-xl border border-white/[0.12] bg-black/70 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-sm font-bold text-white">
+                        Exact ZDR Endpoint Slug &amp; 3-Probe Qualification
+                      </span>
+                      <p className="text-xs text-zinc-400">
+                        {epQualificationReceiptId
+                          ? `Bound receipt ${epQualificationReceiptId.slice(0, 8)}…${epQualificationExpiresAt ? ` (expires ${epQualificationExpiresAt.slice(0, 10)})` : ''}`
+                          : 'Unqualified — inspect ZDR catalog (free) and run 3-probe matrix before Production GO.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        onClick={() => void handleInspectZdrCatalog()}
+                        className="rounded-lg border border-white/[0.16] bg-[#0a0a0d] hover:bg-white/[0.08] px-3 py-1.5 text-xs font-bold text-white transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        {busyKey === 'endpoint:inspect' ? 'Inspecting…' : 'Inspect ZDR Catalog (Free)'}
+                      </button>
+                      {isEditingExistingEndpoint && (
+                        <button
+                          type="button"
+                          disabled={busyKey !== null}
+                          onClick={() => void handleRunThreeProbeMatrix()}
+                          className="rounded-lg border border-emerald-500/40 bg-emerald-500/12 hover:bg-emerald-500/20 px-3 py-1.5 text-xs font-bold text-emerald-200 transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          {busyKey === 'endpoint:qualify' ? 'Running 3 Probes…' : 'Run 3-Probe Matrix'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <div>
+                      <label htmlFor="endpoint-exact-slug-input" className="block text-xs font-semibold text-zinc-300">
+                        Exact OpenRouter Endpoint Tag / Slug (e.g. azure, google-vertex/global)
+                      </label>
+                      <input
+                        id="endpoint-exact-slug-input"
+                        type="text"
+                        value={epExactEndpointSlug}
+                        onChange={e => setEpExactEndpointSlug(e.target.value)}
+                        placeholder="openai or google-vertex/global"
+                        className="mt-1 w-full h-10 rounded-lg border border-white/[0.14] bg-black px-3 text-sm font-mono text-white placeholder:text-zinc-500 focus:border-white/40 focus:outline-none"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2.5 h-10 mt-auto rounded-lg border border-white/[0.12] bg-black px-3 text-xs font-semibold text-zinc-300 cursor-pointer">
+                      <input
+                        id="endpoint-safety-retention"
+                        type="checkbox"
+                        checked={epSafetyRetention === true}
+                        onChange={e =>
+                          setEpSafetyRetention(
+                            e.target.checked
+                              ? true
+                              : epSafetyRetention === true
+                                ? false
+                                : null,
+                          )
+                        }
+                        className="h-4 w-4 accent-white"
+                      />
+                      <span>
+                        Upstream reports safety-retention caveat
+                        {epSafetyRetention === null ? ' (unset)' : ''}
+                      </span>
+                    </label>
+                  </div>
+                  {qualifyNotice && (
+                    <p
+                      role={qualifyNotice.kind === 'error' ? 'alert' : 'status'}
+                      className={`text-xs font-semibold ${
+                        qualifyNotice.kind === 'error'
+                          ? 'text-red-300'
+                          : qualifyNotice.kind === 'warn'
+                            ? 'text-amber-200'
+                            : 'text-emerald-300'
+                      }`}
+                    >
+                      {qualifyNotice.text}
+                    </p>
+                  )}
+                </div>
+
                 <div className="grid gap-4 md:grid-cols-3">
                   <div>
                     <label htmlFor="endpoint-input-price" className="block text-base font-semibold text-zinc-200">
@@ -1627,7 +1935,7 @@ export function AiStudioOperationsClient({
                     />
                   </div>
 
-                  {epApprovalStatus === 'approved' && (
+                  {(epApprovalStatus === 'approved' || isEditingExistingEndpoint) && (
                     <label className="flex items-center gap-2.5 h-12 rounded-xl border border-white/[0.14] bg-black px-4 text-[15px] font-bold text-zinc-200 cursor-pointer">
                       <input
                         type="checkbox"

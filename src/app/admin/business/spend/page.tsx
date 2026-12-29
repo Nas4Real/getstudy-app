@@ -21,6 +21,7 @@ export default async function AdminBusinessSpendPage() {
       budget={initial.overview.budget}
       uncertainAttempts={initial.uncertainAttempts}
       analyticsSummary={initial.analyticsSummary}
+      stageMetrics={initial.stageMetrics}
       externalBlocked={externalBlocked}
     />
   );

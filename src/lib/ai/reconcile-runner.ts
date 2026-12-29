@@ -140,3 +140,67 @@ export async function runLedgerReconciliationSweep(
     oldestReservedAgeSeconds: Number(lastSnapshot.oldestReservedAgeSeconds ?? 0),
   };
 }
+
+export type ContinuousGoDriftResult =
+  | {
+      readonly ok: true;
+      readonly environment: 'local' | 'staging' | 'production';
+      readonly posture: 'NO_GO' | 'CANARY' | 'GO';
+      readonly reverted: boolean;
+      readonly driftStatus: 'healthy' | 'drifted_reverted' | 'drifted_blocked';
+      readonly driftReasons: readonly string[];
+      readonly checkedAtUtc: string;
+    }
+  | {
+      readonly ok: false;
+      readonly errorCode: 'drift_rpc_failed';
+    };
+
+/**
+ * Continuous post-GO eligibility & drift verification (F14 / A03).
+ * Piggybacks inside the existing 15-minute reconcile-ai-ledger schedule (0 extra Vercel schedules).
+ * Automatically reverts GO -> CANARY on contract drift, expired receipts, or ledger faults.
+ */
+export async function runContinuousGoDriftCheck(
+  rpcClient: ReconcileRpcClient,
+  options: {
+    readonly environment: 'local' | 'staging' | 'production';
+    readonly runtimeContractSha256: string;
+  },
+): Promise<ContinuousGoDriftResult> {
+  try {
+    const { data, error } = await rpcClient.rpc('course_ai_service_check_continuous_go_drift', {
+      p_environment: options.environment,
+      p_runtime_contract_sha256: options.runtimeContractSha256,
+    });
+    if (error || !data || typeof data !== 'object' || Array.isArray(data)) {
+      return { ok: false, errorCode: 'drift_rpc_failed' };
+    }
+    const r = data as Record<string, unknown>;
+    if (typeof r.error === 'string') {
+      return { ok: false, errorCode: 'drift_rpc_failed' };
+    }
+    const posture =
+      r.posture === 'NO_GO' || r.posture === 'CANARY' || r.posture === 'GO' ? r.posture : 'NO_GO';
+    const driftStatus =
+      r.driftStatus === 'healthy' ||
+      r.driftStatus === 'drifted_reverted' ||
+      r.driftStatus === 'drifted_blocked'
+        ? r.driftStatus
+        : 'drifted_blocked';
+    const driftReasons = Array.isArray(r.driftReasons)
+      ? r.driftReasons.filter((x): x is string => typeof x === 'string')
+      : [];
+    return {
+      ok: true,
+      environment: options.environment,
+      posture,
+      reverted: r.reverted === true,
+      driftStatus,
+      driftReasons,
+      checkedAtUtc: typeof r.checkedAtUtc === 'string' ? r.checkedAtUtc : new Date().toISOString(),
+    };
+  } catch {
+    return { ok: false, errorCode: 'drift_rpc_failed' };
+  }
+}

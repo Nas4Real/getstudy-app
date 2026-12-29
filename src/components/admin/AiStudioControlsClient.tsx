@@ -73,6 +73,56 @@ const DECIDER_GROUPS: readonly {
   { stepNumber: 5, title: 'Workspace Actions', deciderIds: ['tools'] },
 ];
 
+const LIVE_DECIDER_IDS = new Set<string>([
+  'difficulty_risk',
+  'rerank_recover',
+  'memory_extract_use',
+  'tools',
+]);
+
+const PROFILE_ENVELOPE_PREVIEW: Readonly<
+  Record<
+    AiProfileId,
+    {
+      readonly label: string;
+      readonly ceilingLabel: string;
+      readonly estTurnCost: string;
+      readonly summary: string;
+    }
+  >
+> = {
+  lean: {
+    label: 'Lean',
+    ceilingLabel: '0ms external (Local FTS only)',
+    estTurnCost: '$0.00 / turn',
+    summary: 'Hard-locked local retrieval only — zero external model calls or reserves.',
+  },
+  affordable: {
+    label: 'Affordable',
+    ceilingLabel: '15s hard ceiling · 2.5s settle reserve',
+    estTurnCost: '~$0.0005 / turn',
+    summary: 'Everyday qualified ZDR tutor with bounded output and lowest cost.',
+  },
+  premium: {
+    label: 'Premium',
+    ceilingLabel: '26s hard ceiling · 2.5s settle reserve',
+    estTurnCost: '~$0.020 / turn',
+    summary: 'Direct flagship reasoning endpoint on every eligible turn.',
+  },
+  adaptive: {
+    label: 'Adaptive',
+    ceilingLabel: '15s routine · 26s escalated STEM',
+    estTurnCost: '~$0.0034 / turn (15% esc.)',
+    summary: 'Routes routine turns to Affordable and hard STEM proofs to Escalation with F03 atomic downgrade.',
+  },
+  custom: {
+    label: 'Custom',
+    ceilingLabel: '15s routine · 26s escalated',
+    estTurnCost: 'Policy-dependent',
+    summary: 'Explicit custom routing and decider policy.',
+  },
+};
+
 const DECIDER_META: Readonly<Record<string, { readonly title: string; readonly summary: string }>> = {
   intent: { title: 'Intent Detection', summary: 'Routes between explanation, solving, or workspace actions.' },
   scope: { title: 'Course Matching', summary: 'Pins search to the exact subject, chapter, and files.' },
@@ -198,8 +248,11 @@ export function AiStudioControlsClient({
   // Draft Config Editor state
   const [editingRevisionId, setEditingRevisionId] = useState<string | null>(null);
   const [showAdvancedRetrieval, setShowAdvancedRetrieval] = useState(false);
+  const [draftProfile, setDraftProfile] = useState<AiProfileId>('affordable');
   const [primaryEndpointId, setPrimaryEndpointId] = useState<string>('');
   const [backupEndpointId, setBackupEndpointId] = useState<string>('');
+  const [escalationEndpointId, setEscalationEndpointId] = useState<string>('');
+  const [escalationBackupEndpointId, setEscalationBackupEndpointId] = useState<string>('');
   const [denseFallbackEnabled, setDenseFallbackEnabled] = useState<boolean>(
     DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.denseFallbackEnabled,
   );
@@ -240,9 +293,17 @@ export function AiStudioControlsClient({
 
   function loadRevisionIntoEditor(rev: StudioRevisionItem) {
     const cfg = normalizeStudioConfig(rev.configJson);
+    const activeProf = cfg.v83Policy?.activeProfile;
     setEditingRevisionId(rev.revisionId);
+    setDraftProfile(
+      activeProf && AI_PROFILE_IDS.includes(activeProf as AiProfileId)
+        ? (activeProf as AiProfileId)
+        : 'affordable',
+    );
     setPrimaryEndpointId(cfg.routing.routineTutorEndpointId ?? '');
     setBackupEndpointId(cfg.routing.routineTutorBackupEndpointId ?? '');
+    setEscalationEndpointId(cfg.routing.escalationTutorEndpointId ?? '');
+    setEscalationBackupEndpointId(cfg.routing.escalationTutorBackupEndpointId ?? '');
     setDenseFallbackEnabled(cfg.retrieval.denseFallbackEnabled);
     setRrfKInput(String(cfg.retrieval.rrfK));
     setMaxSpansInput(String(cfg.retrieval.maxEvidenceSpans));
@@ -281,24 +342,36 @@ export function AiStudioControlsClient({
   const draftCandidate = useMemo(() => {
     const parsedRrfK = parseStrictPosInt(rrfKInput, 200);
     const parsedMaxSpans = parseStrictPosInt(maxSpansInput, 12);
-    const primary = primaryEndpointId.trim() || null;
+    const primary = draftProfile === 'lean' ? null : primaryEndpointId.trim() || null;
     const backup = primary !== null && backupEndpointId.trim() ? backupEndpointId.trim() : null;
+    const escPrimary =
+      draftProfile === 'adaptive' || draftProfile === 'custom'
+        ? escalationEndpointId.trim() || null
+        : null;
+    const escBackup =
+      escPrimary !== null && escalationBackupEndpointId.trim() && escalationBackupEndpointId.trim() !== escPrimary
+        ? escalationBackupEndpointId.trim()
+        : null;
 
     const errors: string[] = [];
     if (parsedRrfK === null) errors.push('RRF K must be an integer between 1 and 200');
     if (parsedMaxSpans === null) errors.push('Max evidence spans must be an integer between 1 and 12');
 
-    const sourceRevForSkills =
+    const sourceRevForPreserve =
       editingRevision ?? revisions.find((r) => r.status === 'published') ?? null;
-    const preservedEnabledBuiltins = sourceRevForSkills
-      ? normalizeStudioConfig(sourceRevForSkills.configJson).skills.enabledBuiltins
-      : ['course_explainer_v1'];
+    const preservedBase = sourceRevForPreserve
+      ? normalizeStudioConfig(sourceRevForPreserve.configJson)
+      : DEFAULT_LOCAL_DRAFT_CONFIG;
+    const preservedEnabledBuiltins = preservedBase.skills.enabledBuiltins;
+    const preservedV83 = preservedBase.v83Policy;
 
     const config: StudioConfigPayload = {
       schemaVersion: 'ai-studio-config-v1',
       routing: {
         routineTutorEndpointId: primary,
         routineTutorBackupEndpointId: backup,
+        ...(escPrimary !== null ? { escalationTutorEndpointId: escPrimary } : {}),
+        ...(escBackup !== null ? { escalationTutorBackupEndpointId: escBackup } : {}),
       },
       retrieval: {
         embeddingSpaceId: 'e5-small-v1',
@@ -323,6 +396,10 @@ export function AiStudioControlsClient({
         voiceEnabled: false,
         memoryEnabled: false,
       },
+      v83Policy: {
+        ...(preservedV83 ?? {}),
+        activeProfile: draftProfile,
+      },
     };
 
     const schemaCheck = validateStudioConfig(config);
@@ -333,8 +410,11 @@ export function AiStudioControlsClient({
       errors: combinedErrors,
     };
   }, [
+    draftProfile,
     primaryEndpointId,
     backupEndpointId,
+    escalationEndpointId,
+    escalationBackupEndpointId,
     denseFallbackEnabled,
     rrfKInput,
     maxSpansInput,
@@ -344,10 +424,24 @@ export function AiStudioControlsClient({
     revisions,
   ]);
 
+  function applyOneClickProfilePreset(profileId: 'lean' | 'affordable' | 'premium' | 'adaptive') {
+    setDraftProfile(profileId);
+    setSelectedProfile(profileId);
+    if (profileId === 'lean') {
+      setPrimaryEndpointId('');
+      setBackupEndpointId('');
+      setEscalationEndpointId('');
+      setEscalationBackupEndpointId('');
+    }
+  }
+
   function resetDraftEditor() {
     setEditingRevisionId(null);
+    setDraftProfile('affordable');
     setPrimaryEndpointId('');
     setBackupEndpointId('');
+    setEscalationEndpointId('');
+    setEscalationBackupEndpointId('');
     setDenseFallbackEnabled(DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.denseFallbackEnabled);
     setRrfKInput(String(DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.rrfK));
     setMaxSpansInput(String(DEFAULT_LOCAL_DRAFT_CONFIG.retrieval.maxEvidenceSpans));
@@ -604,6 +698,95 @@ export function AiStudioControlsClient({
               </div>
 
               <form onSubmit={handleSubmitDraftEditor} className="p-6 space-y-6">
+                {/* 1-Click Runtime Profile Presets with ExecutionEnvelope & Cost Preview */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-base font-semibold text-zinc-200">
+                      1-Click Runtime Profile Preset
+                    </span>
+                    <span className="text-xs font-mono text-zinc-400">
+                      {PROFILE_ENVELOPE_PREVIEW[draftProfile].ceilingLabel} ·{' '}
+                      {PROFILE_ENVELOPE_PREVIEW[draftProfile].estTurnCost}
+                    </span>
+                  </div>
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4" role="group" aria-label="Runtime profile presets">
+                    {(['lean', 'affordable', 'premium', 'adaptive'] as const).map(presetId => {
+                      const info = PROFILE_ENVELOPE_PREVIEW[presetId];
+                      const active = draftProfile === presetId;
+                      return (
+                        <button
+                          key={presetId}
+                          type="button"
+                          onClick={() => applyOneClickProfilePreset(presetId)}
+                          aria-pressed={active}
+                          className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer space-y-1 ${
+                            active
+                              ? 'border-white bg-white/[0.08] text-white'
+                              : 'border-white/[0.12] bg-black text-zinc-300 hover:border-white/30'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-bold text-white">{info.label}</span>
+                            <span className="text-xs font-mono text-zinc-300">{info.estTurnCost}</span>
+                          </div>
+                          <p className="text-xs text-zinc-400">{info.ceilingLabel}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {(draftProfile === 'adaptive' || draftProfile === 'custom') && (
+                  <div className="grid gap-6 md:grid-cols-2 rounded-xl border border-white/[0.10] bg-black/60 p-4">
+                    <div className="space-y-2">
+                      <label htmlFor="draft-escalation-endpoint" className="block text-sm font-semibold text-zinc-200">
+                        Escalation STEM Endpoint (Required for Adaptive)
+                      </label>
+                      <select
+                        id="draft-escalation-endpoint"
+                        value={escalationEndpointId}
+                        onChange={e => setEscalationEndpointId(e.target.value)}
+                        className="w-full h-11 rounded-xl border border-white/[0.14] bg-black px-3.5 text-sm font-medium text-white focus:border-white/40 focus:outline-none"
+                      >
+                        <option value="">Select approved escalation endpoint...</option>
+                        {endpoints
+                          .filter(ep => ep.modality === 'text' && ep.approvalStatus === 'approved')
+                          .map(ep => (
+                            <option key={ep.endpointId} value={ep.endpointId}>
+                              {ep.endpointId} · {ep.modelRevision} ({ep.capabilityClass ?? 'routine_tutor'})
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="space-y-2">
+                      <label htmlFor="draft-escalation-backup-endpoint" className="block text-sm font-semibold text-zinc-200">
+                        Escalation Backup Endpoint (Optional)
+                      </label>
+                      <select
+                        id="draft-escalation-backup-endpoint"
+                        value={escalationBackupEndpointId}
+                        onChange={e => setEscalationBackupEndpointId(e.target.value)}
+                        disabled={!escalationEndpointId}
+                        className="w-full h-11 rounded-xl border border-white/[0.14] bg-black px-3.5 text-sm font-medium text-white focus:border-white/40 focus:outline-none disabled:opacity-50"
+                      >
+                        <option value="">None</option>
+                        {endpoints
+                          .filter(
+                            ep =>
+                              ep.modality === 'text' &&
+                              ep.approvalStatus === 'approved' &&
+                              ep.endpointId !== escalationEndpointId,
+                          )
+                          .map(ep => (
+                            <option key={ep.endpointId} value={ep.endpointId}>
+                              {ep.endpointId} · {ep.modelRevision}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid gap-6 md:grid-cols-2">
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
@@ -931,6 +1114,7 @@ export function AiStudioControlsClient({
                       const d = deciderById.get(id as typeof activeProfileView.deciders[number]['deciderId']);
                       if (!d) return null;
                       const meta = DECIDER_META[d.deciderId] ?? { title: d.deciderId, summary: '' };
+                      const isLiveDecider = LIVE_DECIDER_IDS.has(d.deciderId);
                       return (
                         <div
                           key={d.deciderId}
@@ -938,7 +1122,18 @@ export function AiStudioControlsClient({
                           className="py-3.5 flex flex-wrap items-center justify-between gap-4"
                         >
                           <div className="space-y-0.5 max-w-2xl">
-                            <div className="text-lg font-bold text-white tracking-[-0.015em]">{meta.title}</div>
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="text-lg font-bold text-white tracking-[-0.015em]">{meta.title}</span>
+                              <span
+                                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                                  isLiveDecider
+                                    ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-300'
+                                    : 'border-white/[0.14] bg-black text-zinc-400'
+                                }`}
+                              >
+                                {isLiveDecider ? 'Live' : 'V8.3 Durable STEM (Planned)'}
+                              </span>
+                            </div>
                             <p className="text-[15px] text-zinc-400">{meta.summary}</p>
                           </div>
                           <div className="flex items-center gap-5 shrink-0 tabular-nums text-[15px]">

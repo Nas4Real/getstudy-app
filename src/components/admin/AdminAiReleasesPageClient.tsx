@@ -3,7 +3,12 @@
 import { useRouter } from 'next/navigation';
 import { AiStudioGovernanceClient } from './AiStudioGovernanceClient';
 import { AdminMetricStrip, type AdminMetricItem } from './AdminMetricStrip';
-import type { StudioEndpointItem, StudioRevisionItem } from './aiStudioTypes';
+import type {
+  CanaryAllowlistEntry,
+  ReleasePostureSummary,
+  StudioEndpointItem,
+  StudioRevisionItem,
+} from './aiStudioTypes';
 
 interface AdminAiReleasesPageClientProps {
   readonly actorRole: string;
@@ -11,6 +16,8 @@ interface AdminAiReleasesPageClientProps {
   readonly activeGeneration: number | null;
   readonly revisions: readonly StudioRevisionItem[];
   readonly endpoints: readonly StudioEndpointItem[];
+  readonly releasePosture?: ReleasePostureSummary | null;
+  readonly canaryAllowlist?: readonly CanaryAllowlistEntry[] | null;
 }
 
 export function AdminAiReleasesPageClient({
@@ -19,6 +26,8 @@ export function AdminAiReleasesPageClient({
   activeGeneration,
   revisions,
   endpoints,
+  releasePosture = null,
+  canaryAllowlist = null,
 }: AdminAiReleasesPageClientProps) {
   const router = useRouter();
 
@@ -75,6 +84,8 @@ export function AdminAiReleasesPageClient({
             activeGeneration={activeGeneration ?? 0}
             revisions={revisions}
             endpoints={endpoints}
+            releasePosture={releasePosture}
+            canaryAllowlist={canaryAllowlist}
             onEditRevision={revId => router.push(`/admin/ai?editRevision=${encodeURIComponent(revId)}`)}
           />
         </div>

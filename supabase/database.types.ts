@@ -1266,6 +1266,19 @@ export type Database = {
         }
         Returns: Json
       }
+      course_ai_admin_set_release_posture_v2: {
+        Args: {
+          p_commercial_hosting_attested?: boolean
+          p_environment: string
+          p_evaluation_run_id?: string
+          p_kill_switch_drill_attested?: boolean
+          p_posture: string
+          p_reason: string
+          p_runtime_contract_sha256?: string
+          p_step_up_confirmed: boolean
+        }
+        Returns: Json
+      }
       course_ai_admin_set_v83_deployment_control: {
         Args: {
           p_environment: string
@@ -1548,6 +1561,13 @@ export type Database = {
           p_reported_micro_usd?: number
           p_retry_after_sec?: number
           p_served_model_revision?: string
+        }
+        Returns: Json
+      }
+      course_ai_service_check_continuous_go_drift: {
+        Args: {
+          p_environment: string
+          p_runtime_contract_sha256: string
         }
         Returns: Json
       }

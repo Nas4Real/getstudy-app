@@ -1,13 +1,17 @@
 import { canRolePerform } from '../studio.ts';
+import { computeAiRuntimeContractSha256 } from '../runtime-contract.ts';
 import {
   ALLOWED_APPROVAL_DECISIONS,
+  ALLOWED_ENVS,
   ALLOWED_EVAL_METRICS_KEYS,
+  ALLOWED_RELEASE_POSTURES,
   CORPUS_ID_RE,
   SCORER_VERSION_RE,
   SHA256_HEX_RE,
   isCanonicalUuid,
   isSafeIntRange,
   isTrimmedString,
+  isValidIsoTimestamptz,
   jsonNoStore,
   mapRpcResponse,
   parseStrictPositiveIntParam,
@@ -20,7 +24,12 @@ import {
 export type GovernanceStudioAction = Extract<
   AdminStudioAction,
   {
-    kind: 'list_release_governance' | 'record_evaluation_run' | 'record_release_approval';
+    kind:
+      | 'list_release_governance'
+      | 'record_evaluation_run'
+      | 'record_release_approval'
+      | 'set_release_posture'
+      | 'set_canary_account';
   }
 >;
 
@@ -200,6 +209,110 @@ export async function handleGovernanceStudioAction(
         p_rationale: rationale,
       });
       return mapRpcResponse(data, error, 201);
+    }
+
+    case 'set_release_posture': {
+      if (
+        !canRolePerform(actorRole, 'ai.emergency.disable') &&
+        !canRolePerform(actorRole, 'ai.config.publish')
+      ) {
+        return jsonNoStore(403, { error: 'forbidden' });
+      }
+      const parsed = await readBoundedJsonBody(request, signal);
+      if (!parsed.ok) return jsonNoStore(parsed.status, { error: parsed.error });
+      const {
+        environment,
+        posture,
+        stepUpConfirmed,
+        reason,
+        evaluationRunId: rawEvalId,
+        commercialHostingAttested: rawCommercial,
+        killSwitchDrillAttested: rawKillDrill,
+      } = parsed.value;
+      const evaluationRunId =
+        rawEvalId === undefined || rawEvalId === null || rawEvalId === '' ? null : rawEvalId;
+      const commercialHostingAttested = rawCommercial === undefined ? false : rawCommercial;
+      const killSwitchDrillAttested = rawKillDrill === undefined ? false : rawKillDrill;
+      if (
+        typeof environment !== 'string' ||
+        !ALLOWED_ENVS.has(environment) ||
+        typeof posture !== 'string' ||
+        !ALLOWED_RELEASE_POSTURES.has(posture) ||
+        typeof stepUpConfirmed !== 'boolean' ||
+        !isTrimmedString(reason, 1, 500) ||
+        (evaluationRunId !== null && !isCanonicalUuid(evaluationRunId)) ||
+        typeof commercialHostingAttested !== 'boolean' ||
+        typeof killSwitchDrillAttested !== 'boolean'
+      ) {
+        return jsonNoStore(400, { error: 'invalid_request' });
+      }
+      if (posture === 'GO' && actorRole !== 'owner') {
+        return jsonNoStore(403, { error: 'forbidden' });
+      }
+      const isEmergencyDisable = posture === 'NO_GO';
+      if (!canRolePerform(actorRole, requiredPermissionFor(action, isEmergencyDisable))) {
+        return jsonNoStore(403, { error: 'forbidden' });
+      }
+      // Server-computed stable runtime contract digest (F14) — client never supplies this hash.
+      const runtimeContractSha256 = posture === 'GO' ? computeAiRuntimeContractSha256() : null;
+      const { data, error } = await supabase.rpc('course_ai_admin_set_release_posture_v2', {
+        p_environment: environment,
+        p_posture: posture,
+        p_step_up_confirmed: stepUpConfirmed,
+        p_reason: reason,
+        p_runtime_contract_sha256: runtimeContractSha256,
+        p_evaluation_run_id: evaluationRunId,
+        p_commercial_hosting_attested: commercialHostingAttested,
+        p_kill_switch_drill_attested: killSwitchDrillAttested,
+      });
+      return mapRpcResponse(data, error, 200);
+    }
+
+    case 'set_canary_account': {
+      if (
+        !canRolePerform(actorRole, 'ai.emergency.disable') &&
+        !canRolePerform(actorRole, 'ai.config.publish')
+      ) {
+        return jsonNoStore(403, { error: 'forbidden' });
+      }
+      const parsed = await readBoundedJsonBody(request, signal);
+      if (!parsed.ok) return jsonNoStore(parsed.status, { error: parsed.error });
+      const {
+        environment,
+        userId,
+        enabled,
+        stepUpConfirmed,
+        reason,
+        expiresAt: rawExpiresAt,
+      } = parsed.value;
+      const expiresAt =
+        rawExpiresAt === undefined || rawExpiresAt === null || rawExpiresAt === ''
+          ? null
+          : rawExpiresAt;
+      if (
+        typeof environment !== 'string' ||
+        !ALLOWED_ENVS.has(environment) ||
+        !isCanonicalUuid(userId) ||
+        typeof enabled !== 'boolean' ||
+        typeof stepUpConfirmed !== 'boolean' ||
+        !isTrimmedString(reason, 1, 500) ||
+        (expiresAt !== null && !isValidIsoTimestamptz(expiresAt))
+      ) {
+        return jsonNoStore(400, { error: 'invalid_request' });
+      }
+      const isRevoke = enabled === false;
+      if (!canRolePerform(actorRole, requiredPermissionFor(action, isRevoke))) {
+        return jsonNoStore(403, { error: 'forbidden' });
+      }
+      const { data, error } = await supabase.rpc('course_ai_admin_set_canary_account', {
+        p_environment: environment,
+        p_user_id: userId,
+        p_enabled: enabled,
+        p_step_up_confirmed: stepUpConfirmed,
+        p_reason: reason,
+        p_expires_at: expiresAt,
+      });
+      return mapRpcResponse(data, error, 200);
     }
   }
 }
