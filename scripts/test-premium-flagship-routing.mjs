@@ -9,8 +9,10 @@ import {
 } from '../src/lib/ai/gateway-policy.ts';
 import { buildOpenRouterTutorRequest } from '../src/lib/ai/gateway/protocol.ts';
 import {
+  TUTOR_ANSWER_STRICT_SCHEMA_TOKENS,
   defaultRoutineReasoningControl,
   doesEndpointOmitTemperature,
+  estimateStrictSchemaOverheadTokens,
   isStructuredOutputQualified,
 } from '../src/lib/ai/gateway/structured-schema.ts';
 import { OpenRouterGatewayError } from '../src/lib/ai/gateway/types.ts';
@@ -122,9 +124,12 @@ function makeConfig(v83Policy) {
 
 function makeMemoryLedger() {
   let seq = 0;
+  const reserves = [];
   return {
+    reserves,
     async reserve(input) {
       seq += 1;
+      reserves.push(input);
       return {
         attemptId: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`,
         reservedMicroUsd: input.reservedMicroUsd,
@@ -196,19 +201,26 @@ test('structured output, temperature omission, and bounded reasoning defaults ar
   assert.equal(isStructuredOutputQualified(FLAGSHIP_PRIMARY), true);
   assert.equal(doesEndpointOmitTemperature(FLAGSHIP_PRIMARY), true);
   assert.deepEqual(defaultRoutineReasoningControl(FLAGSHIP_PRIMARY), { effort: 'low' });
+  assert.equal(
+    estimateStrictSchemaOverheadTokens(FLAGSHIP_PRIMARY),
+    TUTOR_ANSWER_STRICT_SCHEMA_TOKENS + 2000,
+  );
 
   assert.equal(isStructuredOutputQualified(FLAGSHIP_BACKUP), true);
   assert.equal(doesEndpointOmitTemperature(FLAGSHIP_BACKUP), true);
   assert.deepEqual(defaultRoutineReasoningControl(FLAGSHIP_BACKUP), { effort: 'low' });
+  assert.equal(estimateStrictSchemaOverheadTokens(FLAGSHIP_BACKUP), TUTOR_ANSWER_STRICT_SCHEMA_TOKENS);
 
   assert.equal(isStructuredOutputQualified(STANDARD_GPT4O_MINI), true);
   assert.equal(doesEndpointOmitTemperature(STANDARD_GPT4O_MINI), false);
   assert.equal(defaultRoutineReasoningControl(STANDARD_GPT4O_MINI), undefined);
+  assert.equal(estimateStrictSchemaOverheadTokens(STANDARD_GPT4O_MINI), TUTOR_ANSWER_STRICT_SCHEMA_TOKENS);
 
   const wrongProvider = { ...FLAGSHIP_PRIMARY, provider: 'Anthropic' };
   assert.equal(isStructuredOutputQualified(wrongProvider), false);
   assert.equal(doesEndpointOmitTemperature(wrongProvider), false);
   assert.equal(defaultRoutineReasoningControl(wrongProvider), undefined);
+  assert.equal(estimateStrictSchemaOverheadTokens(wrongProvider), TUTOR_ANSWER_STRICT_SCHEMA_TOKENS);
 });
 
 test('buildOpenRouterTutorRequest omits temperature and preserves strict ZDR + json_schema for flagship pairs', () => {
@@ -384,7 +396,7 @@ test('executeRoutedTutorTurn gates flagship reserve ceiling strictly on v83Polic
   assert.equal(calls, 0, 'non-premium config must never dispatch flagship endpoint');
 });
 
-test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under premium profile and enforces 30k hard cap', async () => {
+test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under premium profile and enforces 36k hard cap', async () => {
   const span = makeSpan();
   const seenBodies = [];
   let failPrimary = false;
@@ -460,7 +472,9 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
       assert.equal(seenBodies[0].response_format.type, 'json_schema');
 
       // 2. Primary 503 fails over cleanly to GPT-5.4 flagship backup at 1600 tokens + low reasoning
+      //    and drops Anthropic's +2000 strict-schema input reserve buffer on OpenAI backup.
       failPrimary = true;
+      const failoverLedger = makeMemoryLedger();
       const backupOk = await executeRoutedTutorTurn({
         question: 'Explique la premiere page.',
         route: 'standard',
@@ -468,7 +482,7 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
         openRouterOrigin: origin,
         openRouterApiKey: 'sk-or-test-key',
         allowLoopbackMock: true,
-        ledger: makeMemoryLedger(),
+        ledger: failoverLedger,
         actor: {
           userId: '2ee0c0ca-53fc-4523-b4ca-d2ff113d37c3',
           runId: '66666666-6666-4666-8666-666666666666',
@@ -481,6 +495,11 @@ test('executeRoutedTutorTurn dispatches flagship primary & backup cleanly under 
       });
       assert.equal(backupOk.mode, 'generated');
       assert.equal(backupOk.usedBackup, true);
+      assert.equal(failoverLedger.reserves.length, 2);
+      assert.equal(
+        failoverLedger.reserves[0].estInputTokens - failoverLedger.reserves[1].estInputTokens,
+        2000,
+      );
       assert.equal(seenBodies.length, 3);
       assert.equal(seenBodies[2].model, FLAGSHIP_BACKUP.modelRevision);
       assert.equal('temperature' in seenBodies[2], false);
@@ -612,4 +631,57 @@ test('runLiveRoutedTutorForAsk reports active v83Policy profileId in server tele
 
   assert.equal(captured.length, 1);
   assert.equal(captured[0].profileId, 'premium');
+});
+
+test('non-backup-eligible primary failure preserves true reason even when backup schema buffer would overflow token budget', async () => {
+  const longQuote = `Pointeurs et adresses memoire en langage C. ${'int *p = &x; '.repeat(360)}`;
+  const longSpan = {
+    id: 'span-ptr-long',
+    documentId: '11111111-1111-4111-8111-111111111111',
+    sourceVersion: '22222222-2222-4222-8222-222222222222',
+    sourceSha256: 'a'.repeat(64),
+    parser: 'pdfium',
+    page: 1,
+    start: 0,
+    end: [...longQuote].length,
+    quote: longQuote,
+    quoteSha256: sha(longQuote),
+  };
+  const reversedConfig = {
+    ...makeConfig({ activeProfile: 'premium' }),
+    routing: {
+      routineTutorEndpointId: FLAGSHIP_BACKUP.endpointId,
+      routineTutorBackupEndpointId: FLAGSHIP_PRIMARY.endpointId,
+    },
+  };
+
+  await withMockOpenRouter(
+    (_req, _body, res) => {
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '15' });
+      res.end(JSON.stringify({ error: { message: 'rate limited' } }));
+    },
+    async (origin) => {
+      const res = await executeRoutedTutorTurn({
+        question: 'Explique ce passage.',
+        route: 'standard',
+        routingState: makeRoutingState(reversedConfig, FLAGSHIP_BACKUP, FLAGSHIP_PRIMARY),
+        openRouterOrigin: origin,
+        openRouterApiKey: 'sk-or-test-key',
+        allowLoopbackMock: true,
+        ledger: makeMemoryLedger(),
+        actor: {
+          userId: '2ee0c0ca-53fc-4523-b4ca-d2ff113d37c3',
+          runId: '88888888-8888-4888-8888-888888888888',
+          periodKey: PERIOD,
+          baseIdempotencyKey: 'ask:p2-preserve-primary-reason',
+        },
+        canonicalSpans: [longSpan],
+        operationId: 'study.explain',
+        maxOutputTokens: 1150,
+        now: () => NOW,
+      });
+      assert.equal(res.mode, 'fallback_excerpts_only');
+      assert.equal(res.reason, 'primary_rate_limited');
+    },
+  );
 });

@@ -4,7 +4,7 @@ import {
   type DispatchTutorResult,
 } from './openrouter-gateway.ts';
 import {
-  TUTOR_ANSWER_STRICT_SCHEMA_TOKENS,
+  estimateStrictSchemaOverheadTokens,
   isStructuredOutputQualified,
 } from './gateway/structured-schema.ts';
 import type { CanonicalEvidenceSpan } from './packing.ts';
@@ -222,7 +222,7 @@ export async function executeRoutedTutorTurn(
   const useStrictSchemaPrimary = !graphIntent && isStructuredOutputQualified(primaryEndpoint);
   const effectiveStructuredSchemaTokens =
     input.structuredSchemaTokens ??
-    (useStrictSchemaPrimary ? TUTOR_ANSWER_STRICT_SCHEMA_TOKENS : 0);
+    (useStrictSchemaPrimary ? estimateStrictSchemaOverheadTokens(primaryEndpoint) : 0);
   const serializedPromptPayload = JSON.stringify(compiledPrompt.sections);
   const tokenCheck = reconcilePromptTokenBudget({
     promptText: serializedPromptPayload,
@@ -341,9 +341,16 @@ export async function executeRoutedTutorTurn(
     Boolean(candidateBackupEndpoint && isStructuredOutputQualified(candidateBackupEndpoint));
   const backupStructuredSchemaTokens =
     input.structuredSchemaTokens ??
-    (useStrictSchemaBackup ? TUTOR_ANSWER_STRICT_SCHEMA_TOKENS : 0);
+    (useStrictSchemaBackup && candidateBackupEndpoint
+      ? estimateStrictSchemaOverheadTokens(candidateBackupEndpoint)
+      : 0);
   let backupEstInputTokens = estInputTokens;
-  if (backupStructuredSchemaTokens > effectiveStructuredSchemaTokens) {
+  if (
+    primaryResult.status === 'provider_failed' &&
+    primaryResult.backupEligible &&
+    candidateBackupEndpoint !== null &&
+    backupStructuredSchemaTokens !== effectiveStructuredSchemaTokens
+  ) {
     const backupTokenCheck = reconcilePromptTokenBudget({
       promptText: serializedPromptPayload,
       operationId: input.operationId,
