@@ -74,6 +74,7 @@ export type Chat = {
   createdAt?: number;
   messages: Message[];
   source?: Source;
+  workingSetVersion?: number;
 };
 
 function useChatState() {

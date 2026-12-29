@@ -1,4 +1,5 @@
 import type { AskResult, Citation } from '@/lib/workspace/assistant';
+import type { ClientWorkingSetSummary } from '@/lib/ai/conversation-context-resolver';
 import {
   classifyAskFailure,
   executeAskWireCall,
@@ -52,7 +53,9 @@ export type AskReplyPatch = Pick<
   | 'retry'
   | 'retryDisposition'
   | 'errorKind'
->;
+> & {
+  workingSet?: ClientWorkingSetSummary;
+};
 
 export async function ask(
   snapshot: ImmutableAskRetryPayload,
@@ -97,6 +100,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     };
   }
   if (result.status === 'general_answer') {
@@ -119,6 +123,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
       ...(retryableGeneralFailure ? { retry: true, retryDisposition: disposition } : {}),
     };
   }
@@ -205,6 +210,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
       ...(retryableFallback ? { retry: true, retryDisposition: fallbackDisposition } : {}),
     };
   }
@@ -229,12 +235,14 @@ export async function ask(
     };
   }
   if (result.status === 'no_evidence') {
+    const wsPatch = result.workingSet ? { workingSet: result.workingSet } : {};
     if (result.invalidPageReference) {
       return {
         text: 'Please specify a valid physical PDF page number (between 1 and 500).',
         detectedLanguage: result.detectedLanguage,
         suggestedMemory: result.suggestedMemory,
         autoSavedMemory: result.autoSavedMemory,
+        ...wsPatch,
       };
     }
     if (result.pageRangeTooWide) {
@@ -243,6 +251,7 @@ export async function ask(
         detectedLanguage: result.detectedLanguage,
         suggestedMemory: result.suggestedMemory,
         autoSavedMemory: result.autoSavedMemory,
+        ...wsPatch,
       };
     }
     if (result.pageOutOfRange) {
@@ -253,6 +262,7 @@ export async function ask(
         detectedLanguage: result.detectedLanguage,
         suggestedMemory: result.suggestedMemory,
         autoSavedMemory: result.autoSavedMemory,
+        ...wsPatch,
       };
     }
   }
@@ -266,6 +276,7 @@ export async function ask(
     detectedLanguage: result.detectedLanguage,
     suggestedMemory: result.suggestedMemory,
     autoSavedMemory: result.autoSavedMemory,
+    ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     retry: result.status === 'indexing' || result.status === 'needs_scope' || result.status === 'not_indexed',
   };
 }

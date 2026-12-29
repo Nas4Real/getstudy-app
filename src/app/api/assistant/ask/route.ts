@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { after } from 'next/server';
 import { serverSupabase } from '@/lib/supabase/server';
 import { requireVerifiedSession } from '@/lib/auth/session-assurance';
@@ -56,7 +56,18 @@ import {
   statusClassOf,
 } from '@/lib/observability-server';
 import { parseAskInput, retrieveAssistantEvidence } from '@/lib/workspace/assistant';
-import { ASK_WIRE_LIMITS } from '@/lib/ai/ask-client-contract';
+import {
+  ASK_WIRE_LIMITS,
+  canonicalizeHistoryTurnText,
+  extractCanonicalHistoryTurnText,
+} from '@/lib/ai/ask-client-contract';
+import {
+  parseWorkingSetRpcSnapshot,
+  resolveStructuredConversationContext,
+  toClientWorkingSetSummary,
+  type ClientWorkingSetSummary,
+  type ConversationWorkingSetSnapshot,
+} from '@/lib/ai/conversation-context-resolver';
 import { classifyTelemetryIntentKind } from '@/lib/ai/router/adaptive-tier';
 import {
   EXECUTION_ENVELOPE_DEFAULTS,
@@ -76,6 +87,10 @@ const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 
 function elapsedMsSince(startMonotonicMs: number): number {
   return Math.max(0, Math.round(performance.now() - startMonotonicMs));
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 const IANA_TZ_RE = /^(?:UTC|Etc\/GMT(?:[+-]\d{1,2})?|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+)$/;
@@ -361,6 +376,29 @@ export async function POST(request: Request) {
       : null;
 
     if (isAutoMode && preRoute?.intent === 'greeting') {
+      let greetingWorkingSet: ClientWorkingSetSummary | undefined;
+      if (input.conversationId && input.workingSetAction === 'detach') {
+        try {
+          const { data: wsRead } = await client.rpc('get_assistant_conversation_working_set', {
+            p_conversation_id: input.conversationId,
+          });
+          const curWs = parseWorkingSetRpcSnapshot(wsRead, input.conversationId);
+          if (curWs && curWs.scopeKind !== 'none') {
+            const { data: detData } = await client.rpc('upsert_assistant_conversation_working_set', {
+              p_conversation_id: input.conversationId,
+              p_scope_kind: 'none',
+              p_documents: [],
+              p_expected_version: curWs.workingSetVersion,
+            });
+            const detWs = parseWorkingSetRpcSnapshot(detData, input.conversationId);
+            if (detWs) greetingWorkingSet = toClientWorkingSetSummary(detWs);
+          } else if (curWs) {
+            greetingWorkingSet = toClientWorkingSetSummary(curWs);
+          }
+        } catch {
+          // Best-effort detach on greeting
+        }
+      }
       const greeting = formatConversationalGreeting(detectedLanguage);
       const durationMs = elapsedMsSince(startedAtMs);
       logServerEvent({
@@ -388,23 +426,63 @@ export async function POST(request: Request) {
         intent: 'greeting',
       });
       return Response.json(
-        { status: 'chat', reply: greeting, detectedLanguage },
+        {
+          status: 'chat',
+          reply: greeting,
+          detectedLanguage,
+          ...(greetingWorkingSet ? { workingSet: greetingWorkingSet } : {}),
+        },
         { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
       );
     }
 
-    // Load saved student tutor preferences once for non-greeting auto mode or explicit generation.
+    // Load saved student tutor preferences and server-owned conversation working set (PR 2A F04) in parallel.
     let studentMemory = DEFAULT_STUDENT_TUTOR_MEMORY;
+    let serverWorkingSet: ConversationWorkingSetSnapshot | null = null;
     let prefsMs = 0;
-    if (isAutoMode || input.generate === true) {
+    if (isAutoMode || input.generate === true || input.conversationId) {
       const prefsStart = performance.now();
-      try {
-        const { data: prefData } = await client.rpc('get_ai_tutor_preferences');
-        if (prefData !== null && prefData !== undefined) {
-          studentMemory = normalizeStudentMemoryRow(prefData);
+      const [prefOutcome, wsOutcome] = await Promise.allSettled([
+        isAutoMode || input.generate === true
+          ? client.rpc('get_ai_tutor_preferences')
+          : Promise.resolve({ data: null, error: null }),
+        input.conversationId
+          ? client.rpc('get_assistant_conversation_working_set', {
+              p_conversation_id: input.conversationId,
+            })
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (prefOutcome.status === 'fulfilled' && prefOutcome.value.data !== null && prefOutcome.value.data !== undefined) {
+        studentMemory = normalizeStudentMemoryRow(prefOutcome.value.data);
+      }
+      if (input.conversationId && wsOutcome.status === 'fulfilled' && !wsOutcome.value.error) {
+        serverWorkingSet = parseWorkingSetRpcSnapshot(wsOutcome.value.data, input.conversationId);
+      }
+      // Persist explicit user detach immediately BEFORE any early local return (profile/workspace/coach)
+      // so detaching a PDF followed by a local question never resurrects the PDF on the next turn.
+      if (
+        input.conversationId &&
+        input.workingSetAction === 'detach' &&
+        serverWorkingSet &&
+        serverWorkingSet.scopeKind !== 'none'
+      ) {
+        try {
+          const { data: detData, error: detErr } = await client.rpc(
+            'upsert_assistant_conversation_working_set',
+            {
+              p_conversation_id: input.conversationId,
+              p_scope_kind: 'none',
+              p_documents: [],
+              p_expected_version: serverWorkingSet.workingSetVersion,
+            },
+          );
+          if (!detErr) {
+            const detParsed = parseWorkingSetRpcSnapshot(detData, input.conversationId);
+            if (detParsed) serverWorkingSet = detParsed;
+          }
+        } catch {
+          // Best-effort early detach; later generation persistence will retry if reached.
         }
-      } catch {
-        studentMemory = DEFAULT_STUDENT_TUTOR_MEMORY;
       }
       prefsMs = Math.max(0, Math.round((performance.now() - prefsStart) * 100) / 100);
     }
@@ -718,12 +796,59 @@ export async function POST(request: Request) {
       }
     }
 
-    const hasExplicitScope = Boolean(input.documentId || input.chapterId || input.documentName);
+    // PR 2A Structured Multilingual Conversation Context Resolver (F04):
+    // Cleanly handles continuation, practice, page_shift, cross_topic_comparison,
+    // explicit_detach_general, profile_or_workspace, and mixed_intent across FR/EN/AR/Darija.
+    const contextResolution = resolveStructuredConversationContext({
+      question: input.question,
+      explicitDocumentId: input.documentId,
+      explicitChapterId: input.chapterId,
+      explicitAction: input.workingSetAction,
+      workingSet: serverWorkingSet,
+    });
+
+    const effectiveAllowGeneralFallback =
+      input.allowGeneralFallback === true || contextResolution.forceGeneralDetach;
+    const effectiveAskInput = contextResolution.forceGeneralDetach
+      ? {
+          ...input,
+          documentId: undefined,
+          chapterId: undefined,
+          documentName: undefined,
+          workingSetPages: undefined,
+          workingSetMultiDocumentIds: undefined,
+          allowGeneralFallback: true,
+        }
+      : {
+          ...input,
+          ...(contextResolution.effectiveDocumentId && !input.documentId
+            ? { documentId: contextResolution.effectiveDocumentId }
+            : {}),
+          ...(contextResolution.effectiveChapterId && !input.chapterId
+            ? { chapterId: contextResolution.effectiveChapterId }
+            : {}),
+          ...(contextResolution.effectivePages && contextResolution.effectivePages.length > 0
+            ? { workingSetPages: contextResolution.effectivePages }
+            : {}),
+          ...(contextResolution.effectiveMultiDocumentIds &&
+          contextResolution.effectiveMultiDocumentIds.length >= 2
+            ? {
+                workingSetMultiDocumentIds: contextResolution.effectiveMultiDocumentIds,
+                ...(contextResolution.perDocumentPages
+                  ? { workingSetPerDocumentPages: contextResolution.perDocumentPages }
+                  : {}),
+              }
+            : {}),
+        };
+
+    const hasExplicitScope = Boolean(
+      effectiveAskInput.documentId || effectiveAskInput.chapterId || effectiveAskInput.documentName,
+    );
     const skipRetrievalForExplicitGeneral =
       isAutoMode &&
       autoRouteIntent === 'course_tutor' &&
       !hasExplicitScope &&
-      input.allowGeneralFallback === true;
+      effectiveAllowGeneralFallback;
 
     const retrievalStartedAtMs = performance.now();
     let embedMs = 0;
@@ -735,7 +860,7 @@ export async function POST(request: Request) {
       ? ({ status: 'no_evidence' } as const)
       : await retrieveAssistantEvidence(
           client,
-          input,
+          effectiveAskInput,
           async (question) => {
             // Reserve at least 4,000 ms for Postgres lexical FTS fallback + generation settlement.
             const embedBudgetMs = Math.min(2_500, remainingRouteMs() - 4_000);
@@ -834,7 +959,7 @@ export async function POST(request: Request) {
             autoRouteIntent === 'course_tutor' &&
             !hasExplicitScope &&
             (response.status === 'needs_scope' || response.status === 'no_evidence') &&
-            (input.allowGeneralFallback === true || !isDocumentReferentialWithoutScope(input.question))
+            (effectiveAllowGeneralFallback || !isDocumentReferentialWithoutScope(input.question))
           ? ({ kind: 'general_no_evidence', citations: [] as const } as const)
           : null;
 
@@ -867,6 +992,13 @@ export async function POST(request: Request) {
       // Keep internal pedagogical style and answer depth cleanly separated while honoring explicit composer selection (G7)
       // and non-sticky Level-1 current-message overrides (v4.2 PR 1).
       const turnCues = detectTurnCompositionCues(input.question);
+      const effectiveTurnIntentCue =
+        turnCues.intentCue ??
+        (contextResolution.preferPracticeCue
+          ? 'practice_exercises'
+          : contextResolution.allowGeneralComparison
+            ? 'comparison_table'
+            : undefined);
       const turnDepthOverride =
         turnCues.depthOverride ??
         (input.skillOverride === 'direct_v1'
@@ -874,9 +1006,57 @@ export async function POST(request: Request) {
           : input.skillOverride === 'concept_intuition_v1'
             ? ('detailed' as const)
             : undefined);
-      const safeRecentTurns = filterTrustedProviderHistory(input.history, groundingContract.kind, {
-        conversationHasHadDocuments: input.conversationHasHadDocuments,
-      });
+
+      // PR 2A F05 Authoritative Server-Owned History Provenance Verification:
+      // Never trust browser-supplied assistant turns or client-attested grounding flags alone.
+      // When conversationId is present, verify every candidate turn against server-owned
+      // `course_ai.conversation_turn_provenance` (enforcing Option A in General Mode and live
+      // document/version/visibility/privacy_epoch checks in Course Mode). Strictly fail CLOSED (`[]`)
+      // on any RPC error, thrown exception, or non-ok response (and 401 on `session_revoked`).
+      let safeRecentTurns: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[] = [];
+      if (Array.isArray(input.history) && input.history.length > 0) {
+        if (input.conversationId) {
+          try {
+            const turnHashes = input.history.map((turn) => ({
+              role: turn.role,
+              contentSha256: sha256Hex(canonicalizeHistoryTurnText(turn.content)),
+            }));
+            const { data: histData, error: histErr } = await client.rpc(
+              'verify_assistant_conversation_history',
+              {
+                p_conversation_id: input.conversationId,
+                p_turns: turnHashes,
+                p_target_grounding_mode: groundingContract.kind,
+              },
+            );
+            const rec =
+              !histErr && histData && typeof histData === 'object' && !Array.isArray(histData)
+                ? (histData as { ok?: unknown; error?: unknown; allowedIndices?: unknown })
+                : null;
+            if (rec?.error === 'session_revoked') {
+              return problem('sign_in_required', 401, { 'X-Request-Id': requestId });
+            }
+            if (rec?.ok === true && Array.isArray(rec.allowedIndices)) {
+              const allowedSet = new Set<number>(
+                rec.allowedIndices.filter(
+                  (idx): idx is number =>
+                    typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < input.history!.length,
+                ),
+              );
+              safeRecentTurns = input.history.filter((_, idx) => allowedSet.has(idx));
+            } else {
+              // Fail closed: never fall back to client-trusted flags when server verification fails.
+              safeRecentTurns = [];
+            }
+          } catch {
+            safeRecentTurns = [];
+          }
+        } else {
+          safeRecentTurns = filterTrustedProviderHistory(input.history, groundingContract.kind, {
+            conversationHasHadDocuments: input.conversationHasHadDocuments,
+          });
+        }
+      }
       const evidenceTextSample =
         groundingContract.kind === 'course_grounded' && groundingContract.citations.length > 0
           ? groundingContract.citations
@@ -966,6 +1146,178 @@ export async function POST(request: Request) {
           (typeof effectivePrefs.studyGoal === 'string' && effectivePrefs.studyGoal.trim().length > 0) ||
           (typeof effectivePrefs.studyNotes === 'string' && effectivePrefs.studyNotes.trim().length > 0),
       );
+
+      const persistWorkingSetAndTurnProvenance = async (
+        gen: Awaited<ReturnType<typeof runLiveRoutedTutorForAsk>>,
+      ): Promise<ClientWorkingSetSummary | undefined> => {
+        if (!input.conversationId) return undefined;
+        const convId = input.conversationId;
+        // Use the authoritative working-set version observed at turn start so concurrent
+        // in-flight writes still conflict while pre-turn DB trigger invalidations never
+        // cause spurious version_conflict errors on newly attached documents.
+        const expectedVer =
+          serverWorkingSet?.workingSetVersion ?? input.expectedWorkingSetVersion ?? 0;
+
+        // Build canonical source_documents array and input_manifest_sha256 for F05 provenance binding.
+        const seenDocIds = new Set<string>();
+        const provDocs: Array<{ documentId: string; version: string; sha256: string }> = [];
+        for (const c of manifestCitations) {
+          if (!c.documentId || seenDocIds.has(c.documentId)) continue;
+          seenDocIds.add(c.documentId);
+          provDocs.push({
+            documentId: c.documentId,
+            version: typeof c.sourceVersion === 'string' ? c.sourceVersion : '',
+            sha256: typeof c.sourceSha256 === 'string' ? c.sourceSha256 : '',
+          });
+        }
+        const manifestDigest = sha256Hex(
+          JSON.stringify({
+            grounding: groundingContract.kind,
+            privacyEpoch: manifestPrivacyEpoch,
+            docs: provDocs,
+          }),
+        );
+
+        // 1. Upsert F04 working set with required optimistic concurrency precondition.
+        const wsUpsertPromise = (async (): Promise<ClientWorkingSetSummary | undefined> => {
+          try {
+            let targetScopeKind: 'none' | 'document' | 'chapter' | 'multi_document' = 'none';
+            let targetChapterId: string | undefined;
+            let targetDocs: Array<{ documentId: string; pages: number[] | null }> = [];
+
+            if (contextResolution.forceGeneralDetach || isGeneralMode) {
+              targetScopeKind = 'none';
+              targetDocs = [];
+            } else if (response.status === 'evidence' && manifestCitations.length > 0) {
+              const uniqueCitedDocs: string[] = [];
+              for (const c of manifestCitations) {
+                if (c.documentId && !uniqueCitedDocs.includes(c.documentId)) {
+                  uniqueCitedDocs.push(c.documentId);
+                }
+              }
+              const activePages =
+                response.pageDirect && response.requestedPages && response.requestedPages.length > 0
+                  ? [...response.requestedPages]
+                  : contextResolution.effectivePages && contextResolution.effectivePages.length > 0
+                    ? [...contextResolution.effectivePages]
+                    : null;
+
+              const resolvePagesForDoc = (docId: string): number[] | null => {
+                // Only apply single-target activePages to the document that was explicitly targeted
+                // (or when only one document was cited). For multi-doc/chapter sets, preserve each
+                // document's own per-document page scope keyed strictly by docId (never idx === 0!).
+                if (
+                  activePages &&
+                  (uniqueCitedDocs.length === 1 || effectiveAskInput.documentId === docId)
+                ) {
+                  return [...activePages];
+                }
+                const fromResolver = contextResolution.perDocumentPages?.[docId];
+                if (fromResolver && fromResolver.length > 0) return [...fromResolver];
+                const fromServerWs = serverWorkingSet?.documents.find((d) => d.documentId === docId)?.pages;
+                return fromServerWs && fromServerWs.length > 0 ? [...fromServerWs] : null;
+              };
+
+              if (effectiveAskInput.chapterId) {
+                targetScopeKind = 'chapter';
+                targetChapterId = effectiveAskInput.chapterId;
+                targetDocs = uniqueCitedDocs.slice(0, 4).map((docId) => ({
+                  documentId: docId,
+                  pages: resolvePagesForDoc(docId),
+                }));
+              } else if (uniqueCitedDocs.length === 1) {
+                targetScopeKind = 'document';
+                targetDocs = [{ documentId: uniqueCitedDocs[0]!, pages: activePages }];
+              } else if (uniqueCitedDocs.length >= 2) {
+                targetScopeKind = 'multi_document';
+                targetDocs = uniqueCitedDocs.slice(0, 4).map((docId) => ({
+                  documentId: docId,
+                  pages: resolvePagesForDoc(docId),
+                }));
+              }
+            } else if (serverWorkingSet) {
+              return toClientWorkingSetSummary(serverWorkingSet);
+            }
+
+            const { data: wsUpsertData, error: wsUpsertErr } = await client.rpc(
+              'upsert_assistant_conversation_working_set',
+              {
+                p_conversation_id: convId,
+                p_scope_kind: targetScopeKind,
+                p_documents: targetDocs,
+                ...(targetChapterId ? { p_active_chapter_id: targetChapterId } : {}),
+                p_expected_version: expectedVer,
+              },
+            );
+            if (!wsUpsertErr && wsUpsertData && typeof wsUpsertData === 'object' && !Array.isArray(wsUpsertData)) {
+              const parsed = parseWorkingSetRpcSnapshot(wsUpsertData, convId);
+              if (parsed) {
+                return toClientWorkingSetSummary(parsed);
+              }
+              const conflictRec = wsUpsertData as { error?: unknown; currentVersion?: unknown };
+              if (conflictRec.error === 'version_conflict' && typeof conflictRec.currentVersion === 'number') {
+                return {
+                  version: conflictRec.currentVersion,
+                  scopeKind: serverWorkingSet?.scopeKind ?? 'none',
+                  documents: (serverWorkingSet?.documents ?? []).map((d) => ({
+                    documentId: d.documentId,
+                    ...(d.title ? { title: d.title } : {}),
+                    pages: d.pages,
+                  })),
+                };
+              }
+            }
+          } catch {
+            // Best-effort working-set update never drops an already verified answer.
+          }
+          return serverWorkingSet ? toClientWorkingSetSummary(serverWorkingSet) : undefined;
+        })();
+
+        // 2. Record F05 authoritative server-owned turn provenance (service_role ONLY; zero raw text stored).
+        const provPromise = (async () => {
+          try {
+            const serviceClient = getServiceRoleSupabase();
+            if (!serviceClient) return;
+            const userSnippet = canonicalizeHistoryTurnText(input.question);
+            if (userSnippet) {
+              await serviceClient.rpc('record_assistant_turn_provenance', {
+                p_owner_id: data.user.id,
+                p_conversation_id: convId,
+                p_role: 'user',
+                p_grounding_kind: groundingContract.kind,
+                p_content_sha256: sha256Hex(userSnippet),
+                p_input_manifest_sha256: manifestDigest,
+                p_source_documents: isGeneralMode ? [] : provDocs,
+                p_privacy_epoch: manifestPrivacyEpoch,
+              });
+            }
+            if (gen.mode === 'generated' && gen.blocks.length > 0) {
+              const assistantSnippet = extractCanonicalHistoryTurnText({
+                sender: 'assistant',
+                text: '',
+                generation: { mode: 'generated', blocks: gen.blocks },
+              });
+              if (assistantSnippet) {
+                await serviceClient.rpc('record_assistant_turn_provenance', {
+                  p_owner_id: data.user.id,
+                  p_conversation_id: convId,
+                  p_role: 'assistant',
+                  p_grounding_kind: groundingContract.kind,
+                  p_content_sha256: sha256Hex(assistantSnippet),
+                  p_input_manifest_sha256: manifestDigest,
+                  p_source_documents: isGeneralMode ? [] : provDocs,
+                  p_privacy_epoch: manifestPrivacyEpoch,
+                });
+              }
+            }
+          } catch {
+            // Best-effort provenance persistence; fail-closed verification handles any missing row safely.
+          }
+        })();
+
+        const [wsRes] = await Promise.allSettled([wsUpsertPromise, provPromise]);
+        return wsRes.status === 'fulfilled' ? wsRes.value : undefined;
+      };
 
       const summarizeAskStageMetrics = (
         gen: Awaited<ReturnType<typeof runLiveRoutedTutorForAsk>>,
@@ -1211,7 +1563,7 @@ export async function POST(request: Request) {
                 accountContextJson,
                 recentTurns: safeRecentTurns,
                 scopedMemoryNotes,
-                ...(turnCues.intentCue ? { turnIntentCue: turnCues.intentCue } : {}),
+                ...(effectiveTurnIntentCue ? { turnIntentCue: effectiveTurnIntentCue } : {}),
                 schemaVersion: resolveConfiguredSchemaVersion(),
                 idempotencyKey,
                 elapsedSecondsBeforeGeneration,
@@ -1268,10 +1620,13 @@ export async function POST(request: Request) {
                 return;
               }
 
-              // H21: Persist optional learner signal ONLY AFTER successful authorized completion.
-              if (sseGen.mode === 'generated' || (!isGeneralMode && manifestCitations.length > 0)) {
-                await persistLearnerSignalIfAny(discoveredSubject);
-              }
+              // H21: Persist optional learner signal & PR 2A working-set/turn provenance ONLY AFTER successful authorized completion.
+              const [sseWorkingSet] = await Promise.all([
+                persistWorkingSetAndTurnProvenance(sseGen),
+                sseGen.mode === 'generated' || (!isGeneralMode && manifestCitations.length > 0)
+                  ? persistLearnerSignalIfAny(discoveredSubject)
+                  : Promise.resolve(),
+              ]);
 
               const ttVerifiedAnswerMs = elapsedMsSince(startedAtMs);
               emitServerMetric('ai.ask.ttfp_ms', ttfpMs, { scope: 'assistant.ask', route: '/api/assistant/ask' });
@@ -1327,7 +1682,7 @@ export async function POST(request: Request) {
               // scheduleAfterResponse(() => settlementDone) keeps the runtime alive until persistence completes.
               const sseImplicitGeneralDisabled =
                 isGeneralMode &&
-                !input.allowGeneralFallback &&
+                !effectiveAllowGeneralFallback &&
                 response.status === 'needs_scope' &&
                 sseGen.mode === 'fallback_excerpts_only' &&
                 sseGen.reason === 'ai_disabled';
@@ -1337,6 +1692,7 @@ export async function POST(request: Request) {
                     detectedLanguage: resolvedLanguage,
                     ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                     ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+                    ...(sseWorkingSet ? { workingSet: sseWorkingSet } : {}),
                   }
                 : isGeneralMode
                 ? {
@@ -1346,11 +1702,13 @@ export async function POST(request: Request) {
                     activeSkill: activeSkill ?? 'general_tutor_v1',
                     ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                     ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+                    ...(sseWorkingSet ? { workingSet: sseWorkingSet } : {}),
                   }
                 : {
                     ...response,
                     ...(sseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
                     generation: sseGen,
+                    ...(sseWorkingSet ? { workingSet: sseWorkingSet } : {}),
                     ...(isAutoMode
                       ? {
                           detectedLanguage: resolvedLanguage,
@@ -1397,7 +1755,7 @@ export async function POST(request: Request) {
         accountContextJson,
         recentTurns: safeRecentTurns,
         scopedMemoryNotes,
-        ...(turnCues.intentCue ? { turnIntentCue: turnCues.intentCue } : {}),
+        ...(effectiveTurnIntentCue ? { turnIntentCue: effectiveTurnIntentCue } : {}),
         schemaVersion: resolveConfiguredSchemaVersion(),
         idempotencyKey,
         elapsedSecondsBeforeGeneration,
@@ -1581,9 +1939,10 @@ export async function POST(request: Request) {
           stage: 'retrieve',
         });
       }
+      const nonSseWorkingSet = await persistWorkingSetAndTurnProvenance(generation);
       const nonSseImplicitGeneralDisabled =
         isGeneralMode &&
-        !input.allowGeneralFallback &&
+        !effectiveAllowGeneralFallback &&
         response.status === 'needs_scope' &&
         generation.mode === 'fallback_excerpts_only' &&
         generation.reason === 'ai_disabled';
@@ -1593,6 +1952,7 @@ export async function POST(request: Request) {
             detectedLanguage: resolvedLanguage,
             ...(suggestedMemory ? { suggestedMemory } : {}),
             ...(autoSavedMemory ? { autoSavedMemory } : {}),
+            ...(nonSseWorkingSet ? { workingSet: nonSseWorkingSet } : {}),
           }
         : isGeneralMode
         ? {
@@ -1602,11 +1962,13 @@ export async function POST(request: Request) {
             activeSkill: activeSkill ?? 'general_tutor_v1',
             ...(suggestedMemory ? { suggestedMemory } : {}),
             ...(autoSavedMemory ? { autoSavedMemory } : {}),
+            ...(nonSseWorkingSet ? { workingSet: nonSseWorkingSet } : {}),
           }
         : {
             ...response,
             ...(nonSseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
             generation,
+            ...(nonSseWorkingSet ? { workingSet: nonSseWorkingSet } : {}),
             ...(isAutoMode
               ? {
                   detectedLanguage: resolvedLanguage,
@@ -1680,6 +2042,7 @@ export async function POST(request: Request) {
       outcome: 'ok',
       intent: autoRouteIntent,
     });
+    const nonGenWorkingSet = serverWorkingSet ? toClientWorkingSetSummary(serverWorkingSet) : undefined;
     return Response.json(
       isAutoMode
         ? {
@@ -1687,8 +2050,11 @@ export async function POST(request: Request) {
             detectedLanguage,
             ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
             ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+            ...(nonGenWorkingSet ? { workingSet: nonGenWorkingSet } : {}),
           }
-        : response,
+        : nonGenWorkingSet
+          ? { ...response, workingSet: nonGenWorkingSet }
+          : response,
       { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
     );
   } catch (err) {
