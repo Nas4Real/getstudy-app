@@ -3609,9 +3609,10 @@ begin
     if run_scope is not null then
       select coalesce(bool_or(
         (claiming is null or a.attempt_id <> claiming)
+        and a.endpoint_id <> endpoint
         and (
           a.dispatch_state in ('sending', 'uncertain_quarantined', 'settled')
-          or (a.endpoint_id <> endpoint and a.dispatched_at is not null)
+          or a.dispatched_at is not null
         )
       ), false)
         into v_has_prior_claimed_or_settled
@@ -3666,9 +3667,10 @@ begin
     if run_scope is not null then
       select coalesce(bool_or(
         (claiming is null or a.attempt_id <> claiming)
+        and a.endpoint_id <> endpoint
         and (
           a.dispatch_state in ('sending', 'uncertain_quarantined', 'settled')
-          or (a.endpoint_id <> endpoint and a.dispatched_at is not null)
+          or a.dispatched_at is not null
         )
       ), false)
         into v_has_prior_claimed_or_settled
