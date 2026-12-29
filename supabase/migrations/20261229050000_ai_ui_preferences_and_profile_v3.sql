@@ -420,15 +420,15 @@ begin
         teaching_mode, teaching_mode_source, rigor_habits, rigor_habits_source, auto_learn
       )
       values (
-        v_uid,
-        case when v_has_existing then v_existing.language else 'auto' end,
-        case when v_has_existing then v_existing.depth else 'auto' end,
-        case when v_has_existing then v_existing.depth_source else 'default' end,
-        true,
+        v_uid, 'fr', 'auto', 'default', true,
         'licence', 'default', '', '', 0, null,
         p_teaching_mode, 'default', v_habits, 'default', coalesce(p_auto_learn, true)
       )
       on conflict (owner_id) do update set
+        language = 'fr',
+        depth = 'auto',
+        depth_source = 'default',
+        course_first = true,
         academic_level = 'licence',
         academic_level_source = 'default',
         detected_track = '',
@@ -483,15 +483,31 @@ begin
       raise;
   end;
 
-  insert into public.ai_ui_preferences (
-    owner_id, language, depth, depth_source, teaching_mode, teaching_mode_source
-  )
-  values (
-    v_uid, v_row.language, v_row.depth, v_row.depth_source, v_row.teaching_mode, v_row.teaching_mode_source
-  )
-  on conflict (owner_id) do update set
-    teaching_mode = excluded.teaching_mode,
-    teaching_mode_source = excluded.teaching_mode_source;
+  if v_reset then
+    insert into public.ai_ui_preferences (
+      owner_id, language, depth, depth_source, teaching_mode, teaching_mode_source, examples_frequency
+    )
+    values (
+      v_uid, 'fr', 'auto', 'default', v_row.teaching_mode, 'default', 'when_useful'
+    )
+    on conflict (owner_id) do update set
+      language = 'fr',
+      depth = 'auto',
+      depth_source = 'default',
+      teaching_mode = excluded.teaching_mode,
+      teaching_mode_source = 'default',
+      examples_frequency = 'when_useful';
+  else
+    insert into public.ai_ui_preferences (
+      owner_id, language, depth, depth_source, teaching_mode, teaching_mode_source
+    )
+    values (
+      v_uid, v_row.language, v_row.depth, v_row.depth_source, v_row.teaching_mode, v_row.teaching_mode_source
+    )
+    on conflict (owner_id) do update set
+      teaching_mode = excluded.teaching_mode,
+      teaching_mode_source = excluded.teaching_mode_source;
+  end if;
 
   return public.get_ai_tutor_preferences();
 end;
