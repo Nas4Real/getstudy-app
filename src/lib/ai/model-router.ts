@@ -18,6 +18,11 @@ import {
   estimateStrictSchemaOverheadTokens,
   isStructuredOutputQualified,
 } from './gateway/structured-schema.ts';
+import {
+  estimateV2StrictSchemaOverheadTokens,
+  type TutorSchemaVersion,
+} from './gateway/structured-schema-v2.ts';
+import { buildMicroSpanIndex, type ImmutableMicroSpanIndex } from './micro-spans.ts';
 import type { CanonicalEvidenceSpan } from './packing.ts';
 import {
   BUILTIN_SKILLS,
@@ -340,6 +345,41 @@ async function executeRoutedTutorTurnInternal(
   } as const;
 
   // 4. Compile 5-layer prompt strictly with approved built-in skill & preferences.
+  const graphIntent = isGraphIntentQuestion(input.question);
+  const effectiveSchemaVersion: TutorSchemaVersion =
+    input.schemaVersion === 'v2' && !graphIntent ? 'v2' : 'v1';
+  let microSpanIndex: ImmutableMicroSpanIndex | null = null;
+  if (effectiveSchemaVersion === 'v2' && groundingMode === 'course_grounded') {
+    try {
+      microSpanIndex = buildMicroSpanIndex(canonicalSpans);
+      if (microSpanIndex.size === 0) {
+        return {
+          ...makeFallbackResult(mvpRoute, 'no_canonical_evidence', canonicalSpans, [...priorDeniedAttempts]),
+          endpointId: primaryEndpoint.endpointId,
+          ...tierMeta,
+        };
+      }
+      if (microSpanIndex.evidenceCoverageIncomplete) {
+        return {
+          ...makeFallbackResult(mvpRoute, 'required_evidence_incomplete', canonicalSpans, [...priorDeniedAttempts]),
+          endpointId: primaryEndpoint.endpointId,
+          ...tierMeta,
+        };
+      }
+    } catch {
+      return {
+        ...makeFallbackResult(mvpRoute, 'prompt_compilation_failed', canonicalSpans, [...priorDeniedAttempts]),
+        endpointId: primaryEndpoint.endpointId,
+        ...tierMeta,
+      };
+    }
+  }
+  const salvagePolicy = {
+    skillId,
+    ...(input.turnIntentCue ? { turnIntentCue: input.turnIntentCue } : {}),
+    question: input.question,
+  };
+
   let compiledPrompt;
   let resolvedPrefs: TutorPreferences;
   try {
@@ -358,6 +398,8 @@ async function executeRoutedTutorTurnInternal(
       recentTurns: input.recentTurns,
       scopedMemoryNotes: input.scopedMemoryNotes,
       ...(input.turnIntentCue ? { turnIntentCue: input.turnIntentCue } : {}),
+      schemaVersion: effectiveSchemaVersion,
+      microSpanIndex,
       maxTotalChars: maxPromptChars,
     });
   } catch {
@@ -404,11 +446,14 @@ async function executeRoutedTutorTurnInternal(
         )
       : maxOutputTokens;
 
-  const graphIntent = isGraphIntentQuestion(input.question);
   const useStrictSchemaPrimary = !graphIntent && isStructuredOutputQualified(primaryEndpoint);
   const effectiveStructuredSchemaTokens =
     input.structuredSchemaTokens ??
-    (useStrictSchemaPrimary ? estimateStrictSchemaOverheadTokens(primaryEndpoint) : 0);
+    (useStrictSchemaPrimary
+      ? effectiveSchemaVersion === 'v2'
+        ? estimateV2StrictSchemaOverheadTokens(primaryEndpoint)
+        : estimateStrictSchemaOverheadTokens(primaryEndpoint)
+      : 0);
   const serializedPromptPayload = JSON.stringify(compiledPrompt.sections);
   const tokenCheck = reconcilePromptTokenBudget({
     promptText: serializedPromptPayload,
@@ -508,6 +553,9 @@ async function executeRoutedTutorTurnInternal(
       hardSecondsOverride: standardHardSecondsOverride,
       temperature: input.temperature,
       useStrictSchema: useStrictSchemaPrimary,
+      schemaVersion: effectiveSchemaVersion,
+      microSpanIndex,
+      salvagePolicy,
       groundingMode,
       timeoutMs: primaryTimeoutFromEnvelope ?? input.timeoutMs,
       elapsedSeconds: primaryBudget.elapsedBefore,
@@ -568,7 +616,9 @@ async function executeRoutedTutorTurnInternal(
   const backupStructuredSchemaTokens =
     input.structuredSchemaTokens ??
     (useStrictSchemaBackup && candidateBackupEndpoint
-      ? estimateStrictSchemaOverheadTokens(candidateBackupEndpoint)
+      ? effectiveSchemaVersion === 'v2'
+        ? estimateV2StrictSchemaOverheadTokens(candidateBackupEndpoint)
+        : estimateStrictSchemaOverheadTokens(candidateBackupEndpoint)
       : 0);
   const effectiveBackupMaxOutputTokens = candidateBackupEndpoint?.capabilityProfile
     ? input.executionEnvelope
@@ -688,6 +738,9 @@ async function executeRoutedTutorTurnInternal(
       hardSecondsOverride: standardHardSecondsOverride,
       temperature: input.temperature,
       useStrictSchema: useStrictSchemaBackup,
+      schemaVersion: effectiveSchemaVersion,
+      microSpanIndex,
+      salvagePolicy,
       groundingMode,
       timeoutMs: backupDecision.backupTimeoutMs,
       elapsedSeconds: backupDecision.backupElapsedSec,

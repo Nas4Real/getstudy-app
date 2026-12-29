@@ -13,6 +13,10 @@ import {
   isStructuredOutputQualified,
 } from './structured-schema.ts';
 import {
+  TUTOR_ANSWER_V2_STRICT_JSON_SCHEMA,
+  TUTOR_ANSWER_V2_STRICT_SCHEMA_NAME,
+} from './structured-schema-v2.ts';
+import {
   DECIMAL_USD_RE,
   EXPECTED_LAYER_ORDER,
   FORBIDDEN_MODEL_REVISION_RE,
@@ -292,16 +296,26 @@ export function buildOpenRouterTutorRequest(input: OpenRouterRequestInput): Buil
 
   const useStrictJsonSchema =
     input.useStrictSchema === true && isStructuredOutputQualified(input.endpoint);
-  const responseFormat: OpenRouterResponseFormat = useStrictJsonSchema
+  const useV2StrictSchema = useStrictJsonSchema && input.schemaVersion === 'v2';
+  const responseFormat: OpenRouterResponseFormat = useV2StrictSchema
     ? {
         type: 'json_schema' as const,
         json_schema: {
-          name: TUTOR_ANSWER_STRICT_SCHEMA_NAME,
+          name: TUTOR_ANSWER_V2_STRICT_SCHEMA_NAME,
           strict: true as const,
-          schema: TUTOR_ANSWER_STRICT_JSON_SCHEMA,
+          schema: TUTOR_ANSWER_V2_STRICT_JSON_SCHEMA,
         },
       }
-    : { type: 'json_object' as const };
+    : useStrictJsonSchema
+      ? {
+          type: 'json_schema' as const,
+          json_schema: {
+            name: TUTOR_ANSWER_STRICT_SCHEMA_NAME,
+            strict: true as const,
+            schema: TUTOR_ANSWER_STRICT_JSON_SCHEMA,
+          },
+        }
+      : { type: 'json_object' as const };
 
   const omitTemperature = doesEndpointOmitTemperature(input.endpoint);
   const routingSlug = resolveOpenRouterRoutingSlug(input.endpoint);

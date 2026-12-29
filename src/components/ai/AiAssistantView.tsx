@@ -57,7 +57,7 @@ import {
 import { shiftDate, workspaceToday, zonedDateTimeToIso } from '@/lib/workspace/dates';
 import { FOCUS_RING } from '../common/uiTokens';
 import { NotificationBell } from '../notifications/NotificationBell';
-import { LatexMath, RichMathText } from '../common/LatexMath';
+import { LatexMath, RichMathText, RichTutorMarkdown } from '../common/LatexMath';
 import { formatFormulaUnitsForRichText } from '../common/rich-text-scanner';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { useChats, type Message, type Source } from './ChatProvider';
@@ -1019,7 +1019,11 @@ export function AiAssistantView() {
     rawQuestion?: string,
     scope = source,
     replayPayload?: ImmutableAskRetryPayload,
-    sendOptions?: { readonly allowGeneralFallback?: boolean; readonly replaceMessageId?: string },
+    sendOptions?: {
+      readonly allowGeneralFallback?: boolean;
+      readonly preserveHistoryOnGeneral?: boolean;
+      readonly replaceMessageId?: string;
+    },
   ) {
     const question = (replayPayload ? replayPayload.question : (rawQuestion ?? '')).trim();
     if (!question || request.current) return;
@@ -1077,17 +1081,18 @@ export function AiAssistantView() {
               return visibleMessages.slice(0, excludeStart);
             })()
           : visibleMessages;
-        const history = allowGeneralFallback
-          ? []
-          : buildBoundedAskHistory(historySourceMessages, {
-              question,
-              mode: 'auto',
-              source: effectiveScope,
-              conversationHasHadDocuments,
-              skillOverride,
-              timeZone: zone,
-              clientRequestId: attemptIdempotencyKey,
-            });
+        const history =
+          allowGeneralFallback && !sendOptions?.preserveHistoryOnGeneral
+            ? []
+            : buildBoundedAskHistory(historySourceMessages, {
+                question,
+                mode: 'auto',
+                source: effectiveScope,
+                conversationHasHadDocuments,
+                skillOverride,
+                timeZone: zone,
+                clientRequestId: attemptIdempotencyKey,
+              });
         return createImmutableRetryPayload({
           question,
           mode: 'auto',
@@ -1592,8 +1597,13 @@ export function AiAssistantView() {
                                 {msg.generation.blocks.map((block, idx) => {
                                   if (block.type === 'text_block') {
                                     return (
-                                      <div key={idx} dir="auto" className="text-[17.5px] leading-[1.72] text-zinc-100 whitespace-pre-line">
-                                        <RichMathText text={block.text} />
+                                      <div key={idx} dir="auto" className="text-[17px] leading-[1.72] text-zinc-100">
+                                        {block.sectionRole === 'practice' && (
+                                          <div className="mb-1.5 inline-flex items-center rounded-md border border-sky-400/25 bg-sky-500/10 px-2 py-0.5 text-[11.5px] font-semibold uppercase tracking-wide text-sky-300">
+                                            Generated practice
+                                          </div>
+                                        )}
+                                        <RichTutorMarkdown text={block.text} />
                                       </div>
                                     );
                                   }
@@ -1657,6 +1667,53 @@ export function AiAssistantView() {
                                     </div>
                                   );
                                 })}
+                                {msg.generation.truncated && (
+                                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-500/10 px-4 py-2.5 text-[13.5px] text-amber-100">
+                                    <span>Partial answer — response reached the length limit.</span>
+                                    {msg.generation.continueEligible && (
+                                      <button
+                                        type="button"
+                                        disabled={isThinking}
+                                        onClick={() => {
+                                          const isGeneral =
+                                            msg.groundingKind === 'general_no_evidence' ||
+                                            msg.generation?.groundingMode === 'general_no_evidence';
+                                          const msgIdx = visibleMessages.findIndex((m) => m.id === msg.id);
+                                          const priorUserMsg =
+                                            msgIdx > 0
+                                              ? [...visibleMessages.slice(0, msgIdx)]
+                                                  .reverse()
+                                                  .find((m) => m.sender === 'user')
+                                              : undefined;
+                                          const msgDocScope =
+                                            msg.citations?.[0]?.documentId && msg.citations[0].title
+                                              ? {
+                                                  id: msg.citations[0].documentId,
+                                                  kind: 'document' as const,
+                                                  name: msg.citations[0].title,
+                                                }
+                                              : priorUserMsg?.attachments?.find((a) => a.kind === 'document');
+                                          const continueScope = isGeneral ? undefined : (msgDocScope ?? source);
+                                          const continuePrompt =
+                                            !isGeneral && priorUserMsg?.text
+                                              ? `Continue your previous answer to: ${priorUserMsg.text.trim().slice(0, 220)}`
+                                              : 'Continue from where you stopped.';
+                                          void handleSend(
+                                            continuePrompt,
+                                            continueScope,
+                                            undefined,
+                                            isGeneral
+                                              ? { allowGeneralFallback: true, preserveHistoryOnGeneral: true }
+                                              : undefined,
+                                          );
+                                        }}
+                                        className="rounded-lg border border-amber-300/40 bg-amber-400/15 px-3 py-1 text-[12.5px] font-semibold text-amber-100 hover:bg-amber-400/25 transition-colors cursor-pointer disabled:opacity-50"
+                                      >
+                                        Continue
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                                 {msg.groundingKind === 'general_no_evidence' || msg.generation.groundingMode === 'general_no_evidence' ? (
                                   <div
                                     className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-amber-300/90"
@@ -1664,6 +1721,16 @@ export function AiAssistantView() {
                                     data-verification-label="general_knowledge_answer"
                                   >
                                     <span>General knowledge · Not from your course PDFs</span>
+                                  </div>
+                                ) : msg.generation.attributionState === 'translation_unverified' ? (
+                                  <div className="space-y-0.5">
+                                    <div
+                                      className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-amber-300"
+                                      title="The cited course passage exists, but cross-language translation accuracy is not independently verified."
+                                      data-verification-label="translation_unverified"
+                                    >
+                                      <span>Translated from course source · Verify exact wording in excerpt</span>
+                                    </div>
                                   </div>
                                 ) : (
                                   formatScopedVerificationLabel(msg.generation.verification) && (() => {

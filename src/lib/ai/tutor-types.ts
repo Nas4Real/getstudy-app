@@ -5,6 +5,13 @@
  */
 
 export type ClaimProvenance = 'source' | 'general' | 'derived' | 'account_receipt';
+export type AttributionState =
+  | 'source_resolved'
+  | 'source_supported'
+  | 'translation_unverified'
+  | 'computationally_verified'
+  | 'independently_verified';
+export type TutorSectionRole = 'practice' | 'callout';
 export type CalloutVariant = 'tip' | 'warning' | 'note';
 export type TableColumnAlign = 'left' | 'center' | 'right';
 export type VariationDerivativeMark = '0' | '||' | 'undef' | '';
@@ -55,6 +62,8 @@ export interface ValidatedTableBlock {
   readonly rows: readonly (readonly string[])[];
   readonly align?: readonly TableColumnAlign[];
   readonly citations: readonly VerifiedCitation[];
+  readonly sectionRole?: TutorSectionRole;
+  readonly attributionState?: AttributionState;
 }
 
 export interface ValidatedVariationTableBlock {
@@ -88,6 +97,7 @@ export interface ValidatedPlotBlock {
 
 export interface VerifiedCitation {
   readonly spanId: string;
+  readonly microSpanId?: string;
   readonly documentId: string;
   readonly sourceVersion: string;
   readonly representationId?: string;
@@ -109,6 +119,8 @@ export interface ValidatedTextBlock {
   readonly text: string;
   readonly citations: readonly VerifiedCitation[];
   readonly snapshotSha256?: string;
+  readonly sectionRole?: TutorSectionRole;
+  readonly attributionState?: AttributionState;
 }
 
 export interface ValidatedFormulaBlock {
@@ -142,6 +154,8 @@ export interface ValidatedCalloutBlock {
   readonly text: string;
   readonly citations: readonly VerifiedCitation[];
   readonly snapshotSha256?: string;
+  readonly sectionRole?: TutorSectionRole;
+  readonly attributionState?: AttributionState;
 }
 
 export type ValidatedTutorBlock =
@@ -347,6 +361,9 @@ export type AskGenerationResult =
       readonly blocks: readonly ValidatedTutorBlock[];
       readonly abstentionReason?: string | null;
       readonly verification: ScopedVerificationSummary;
+      readonly attributionState?: AttributionState | null;
+      readonly truncated?: boolean;
+      readonly continueEligible?: boolean;
     }
   | {
       readonly mode: 'fallback_excerpts_only';

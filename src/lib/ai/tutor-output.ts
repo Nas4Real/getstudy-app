@@ -64,6 +64,7 @@ export interface ValidatedTutorProjection {
   readonly blocks: readonly ValidatedTutorBlock[];
   readonly rejectedBlockCount: number;
   readonly reason?: string;
+  readonly truncated?: boolean;
 }
 
 export class TutorOutputError extends Error {
@@ -174,12 +175,20 @@ function isSafeBoundedText(value: unknown, maxLen: number): value is string {
   return true;
 }
 
+export function isSafeBoundedTutorText(value: unknown, maxLen: number): value is string {
+  return isSafeBoundedText(value, maxLen);
+}
+
 function isSafeTableCell(value: unknown, maxLen: number): value is string {
   if (typeof value !== 'string') return false;
   if (value.includes('\0') || value.length > maxLen) return false;
   if (value.trim().length === 0) return true;
   if (hasUnsafeHtmlOrUri(value) || UNSAFE_KATEX_RE.test(value)) return false;
   return true;
+}
+
+export function isSafeTutorTableCell(value: unknown, maxLen: number): value is string {
+  return isSafeTableCell(value, maxLen);
 }
 
 function isFiniteBoundedCoord(value: unknown): value is number {

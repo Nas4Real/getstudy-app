@@ -16,6 +16,7 @@ import {
 } from './router/adaptive-tier.ts';
 import { parsePublishedStudioConfig } from './router/policy.ts';
 import { defaultRoutineReasoningControl } from './gateway/structured-schema.ts';
+import type { TutorSchemaVersion } from './gateway/structured-schema-v2.ts';
 import {
   createCourseAiLedgerPort,
   defaultReleasePostureForEnvironment,
@@ -573,6 +574,7 @@ export async function runLiveRoutedTutorForAsk(input: {
     | 'full_solution'
     | 'comparison_table'
     | 'practice_exercises';
+  readonly schemaVersion?: TutorSchemaVersion;
   readonly idempotencyKey?: string | null;
   readonly elapsedSecondsBeforeGeneration?: number;
   readonly reserveSettlementBudgetMs?: number;
@@ -896,6 +898,7 @@ export async function runLiveRoutedTutorForAsk(input: {
     recentTurns: input.recentTurns,
     scopedMemoryNotes: deciders.memoryExtractUseAdminAllowed ? input.scopedMemoryNotes : [],
     ...(input.turnIntentCue ? { turnIntentCue: input.turnIntentCue } : {}),
+    schemaVersion: input.schemaVersion ?? 'v1',
     maxOutputTokens: desiredMaxOutputTokens,
     timeoutMs,
     executionEnvelope: effectiveEnvelope,
@@ -1088,6 +1091,15 @@ export async function runLiveRoutedTutorForAsk(input: {
   if (routed.mode === 'generated') {
     const formulaCount = routed.verification.verifiedFormulaCount;
     const stepCount = routed.verification.verifiedStepCount;
+    const lastAttempt = routed.attempts.length > 0 ? routed.attempts[routed.attempts.length - 1] : null;
+    // F07: Continue is ONLY eligible when the truncated attempt reached a clean settled terminal
+    // state (never when billing state is uncertain/quarantined).
+    const isSettledTerminal = Boolean(
+      lastAttempt &&
+        lastAttempt.status !== 'uncertain_quarantined' &&
+        (lastAttempt.httpStatus === 200 || lastAttempt.settledInputTokens > 0 || lastAttempt.settledOutputTokens > 0),
+    );
+    const isTruncated = routed.projection.truncated === true;
     return {
       mode: 'generated',
       ...generalTag,
@@ -1097,6 +1109,10 @@ export async function runLiveRoutedTutorForAsk(input: {
       usedBackup: routed.usedBackup,
       blocks: routed.projection.blocks,
       abstentionReason: routed.projection.reason ?? null,
+      ...(routed.verification.attributionState !== undefined
+        ? { attributionState: routed.verification.attributionState }
+        : {}),
+      ...(isTruncated ? { truncated: true, continueEligible: isSettledTerminal } : {}),
       verification: {
         passed: routed.verification.passed,
         scope: formulaCount + stepCount > 0 ? 'v1_arithmetic_only' : 'none',

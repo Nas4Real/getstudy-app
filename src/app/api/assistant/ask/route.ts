@@ -16,6 +16,7 @@ import {
   runLiveRoutedTutorForAsk,
   type LiveTutorServerTelemetry,
 } from '@/lib/ai/live-tutor';
+import { resolveConfiguredSchemaVersion } from '@/lib/ai/gateway/structured-schema-v2';
 import {
   detectPromptLanguage,
   detectTurnCompositionCues,
@@ -1211,6 +1212,7 @@ export async function POST(request: Request) {
                 recentTurns: safeRecentTurns,
                 scopedMemoryNotes,
                 ...(turnCues.intentCue ? { turnIntentCue: turnCues.intentCue } : {}),
+                schemaVersion: resolveConfiguredSchemaVersion(),
                 idempotencyKey,
                 elapsedSecondsBeforeGeneration,
                 reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,
@@ -1396,6 +1398,7 @@ export async function POST(request: Request) {
         recentTurns: safeRecentTurns,
         scopedMemoryNotes,
         ...(turnCues.intentCue ? { turnIntentCue: turnCues.intentCue } : {}),
+        schemaVersion: resolveConfiguredSchemaVersion(),
         idempotencyKey,
         elapsedSecondsBeforeGeneration,
         reserveSettlementBudgetMs: SETTLE_VERIFY_RESERVE_MS,

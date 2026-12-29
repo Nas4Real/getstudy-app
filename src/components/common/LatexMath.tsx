@@ -3,8 +3,10 @@
 import React, { useMemo, useState, lazy, Suspense, memo } from 'react';
 import { Check, Copy } from 'lucide-react';
 import {
+  tokenizeRichMarkdownBlocks,
   tokenizeRichMathText,
   type RichInlineToken,
+  type RichMarkdownBlock,
   type RichMathToken,
 } from './rich-text-scanner';
 
@@ -171,5 +173,71 @@ export const RichMathText: React.FC<RichMathTextProps> = memo(function RichMathT
         return <React.Fragment key={`in-${idx}`}>{renderInlineTokens([tok], `t-${idx}`)}</React.Fragment>;
       })}
     </span>
+  );
+});
+
+/**
+ * Safe block-level Markdown + LaTeX + fenced-code renderer for AI tutor `text_block`s (Q4).
+ * Renders headings, bullet lists, numbered lists, paragraphs, and code blocks as pure React
+ * elements with zero raw HTML, zero auto external images, and RTL-safe `dir="auto"`.
+ */
+export const RichTutorMarkdown: React.FC<RichMathTextProps> = memo(function RichTutorMarkdown({
+  text,
+  className = '',
+}: RichMathTextProps) {
+  const blocks = useMemo<readonly RichMarkdownBlock[]>(
+    () => (text ? tokenizeRichMarkdownBlocks(text) : []),
+    [text],
+  );
+
+  if (blocks.length === 0) return null;
+
+  return (
+    <div dir="auto" className={`space-y-3 ${className}`}>
+      {blocks.map((blk, idx) => {
+        const key = `md-${idx}`;
+        switch (blk.type) {
+          case 'code_block':
+            return <CodeFenceBlock key={key} language={blk.language} code={blk.value} />;
+          case 'heading': {
+            const headingCls =
+              blk.level === 2
+                ? 'text-[18.5px] font-bold text-white tracking-tight pt-1'
+                : 'text-[16.5px] font-semibold text-zinc-100 pt-0.5';
+            return (
+              <h3 key={key} className={headingCls}>
+                {renderInlineTokens(blk.tokens, `${key}-h`)}
+              </h3>
+            );
+          }
+          case 'ul':
+            return (
+              <ul key={key} className="list-disc ps-5 space-y-1.5 text-zinc-100">
+                {blk.items.map((item, iIdx) => (
+                  <li key={`${key}-li-${iIdx}`} className="leading-[1.68]">
+                    {renderInlineTokens(item, `${key}-li-${iIdx}`)}
+                  </li>
+                ))}
+              </ul>
+            );
+          case 'ol':
+            return (
+              <ol key={key} start={blk.start} className="list-decimal ps-5 space-y-2 text-zinc-100">
+                {blk.items.map((item, iIdx) => (
+                  <li key={`${key}-ol-${iIdx}`} className="leading-[1.68]">
+                    {renderInlineTokens(item, `${key}-ol-${iIdx}`)}
+                  </li>
+                ))}
+              </ol>
+            );
+          case 'paragraph':
+            return (
+              <p key={key} className="leading-[1.72] whitespace-pre-line">
+                {renderInlineTokens(blk.tokens, `${key}-p`)}
+              </p>
+            );
+        }
+      })}
+    </div>
   );
 });

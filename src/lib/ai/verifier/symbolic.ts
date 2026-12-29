@@ -289,3 +289,170 @@ export function setsIntersect(a: ReadonlySet<string>, b: ReadonlySet<string>): b
   }
   return false;
 }
+
+export function countSetOverlap(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  let count = 0;
+  for (const item of a) {
+    if (b.has(item)) count += 1;
+  }
+  return count;
+}
+
+// F02: Detect claims explicitly attributing content to the student's specific PDF/course/professor/page
+// even when the model attempts to label the section `provenance: "general"`.
+const COURSE_SPECIFIC_CLAIM_LATIN_RE =
+  /(?:^\s*page\s+\d+\s*[:—-]|(?:\b(?:a\s+la\s+page\s+\d+|dans\s+(?:la\s+|le\s+|ce\s+|cet\s+|cette\s+|l['’])?(?:page|chapitre|partie|section|cours|pdf|document|support|exercice\s+\d+\s+du\s+(?:cours|td|tp|pdf|chapitre))\b(?:[\s\S]{0,40}\b(?:cours|professeur|prof|explique|indique|dit|montre|affirme|precise|definit)|(?=,|\s*:|\s+de|\s+du|\s+un|\s+une|\s+le|\s+la))|(?:ton|votre|le)\s+(?:professeur|prof|cours|chapitre\s+\d+|pdf|document)\s+(?:explique|indique|dit|montre|affirme|precise|definit|mentionne)|d['’]apres\s+(?:la\s+page|le\s+chapitre|ton\s+cours|votre\s+cours|le\s+cours|le\s+pdf)|selon\s+(?:la\s+page|le\s+chapitre|ton\s+cours|votre\s+cours|le\s+cours|le\s+pdf)|(?:on|in)\s+page\s+\d+\s+of\s+(?:your|the)\s+(?:course|pdf|document|notes|chapter)|in\s+this\s+(?:pdf|course|document|chapter)\b|according\s+to\s+(?:page\s+\d+|the\s+pdf|your\s+notes|the\s+course|chapter\s+\d+)|(?:your|the)\s+(?:professor|teacher|course|pdf|chapter\s+\d+)\s+(?:explains|states|says|shows|defines|claims))\b))/i;
+
+const COURSE_SPECIFIC_CLAIM_AR_RE =
+  /(?:في\s+(?:الصفحة|الفصل|الدرس)\s*\d*[\s\S]{0,30}(?:الأستاذ|الدرس|يشرح|يقول|يذكر|يعرّف)|حسب\s+(?:الدرس|الصفحة|الفصل|الملف|المستند))/u;
+
+export function containsCourseSpecificClaim(text: string): boolean {
+  if (typeof text !== 'string' || text.trim().length === 0) return false;
+  return (
+    COURSE_SPECIFIC_CLAIM_LATIN_RE.test(foldAccentLower(text)) ||
+    COURSE_SPECIFIC_CLAIM_AR_RE.test(text)
+  );
+}
+
+// Explicit negation markers in FR / EN / AR
+const NEGATION_CLAUSE_RE =
+  /\b(?:ne\s+(?:s['’]|se\s+|l['’]|y\s+|en\s+)?[a-z]+\s+(?:pas|jamais|plus|aucun|aucune|point)|n['’][a-z]+\s+(?:pas|jamais|plus|aucun|aucune)|(?:do|does|did|is|are|was|were|can|could|will|would|should|must)\s+not\b|cannot\b|never\b|does\s+not\s+apply|not\s+applicable|ne\s+s['’]applique\s+pas)\b|≠|(?:لا\s+ينطبق|ليس|لا\s+يساوي|غير\s+صالح)/iu;
+
+/**
+ * Detects when a cited micro-span explicitly negates a clause whose shared topic/predicate
+ * is asserted affirmatively by the model's claim without any negation (e.g.
+ * "ne s'applique pas aux dipôles non linéaires" -> "s'applique aux dipôles non linéaires").
+ */
+export function detectNegationContradiction(claimText: string, citedText: string): string | null {
+  const foldedCited = foldAccentLower(citedText);
+  const foldedClaim = foldAccentLower(claimText);
+
+  const citedNeg = NEGATION_CLAUSE_RE.exec(foldedCited);
+  if (!citedNeg) return null;
+
+  // If the claim itself preserves a negation marker, do not flag simple polarity inversion.
+  if (NEGATION_CLAUSE_RE.test(foldedClaim)) return null;
+
+  // Inspect the negated tail inside the cited micro-span (up to 90 chars after negation match)
+  const negTail = citedText.slice(citedNeg.index, Math.min(citedText.length, citedNeg.index + 120));
+  const negTailStems = extractContentStems(negTail);
+  const claimStems = extractContentStems(claimText);
+  const overlap = countSetOverlap(negTailStems, claimStems);
+
+  if (negTailStems.size >= 2 && overlap >= 2) {
+    return 'Claim asserts affirmatively a predicate/subject that is explicitly negated in the cited course micro-span';
+  }
+  return null;
+}
+
+const DOMAIN_RESTRICTION_RE =
+  /(?:[a-z]\s*(?:≠|!=|\\neq)\s*-?\d+(?:[.,]\d+)?|\|[a-z]\|\s*<\s*\d+(?:[.,]\d+)?|[a-z]\s*[><]\s*-?\d+(?:[.,]\d+)?|\b(?:seulement\s+si|uniquement\s+si|a\s+condition\s+que|non\s+nul|strictement\s+positif|only\s+when|only\s+if|provided\s+that|nonzero|non-zero)\b)/i;
+
+const UNIVERSAL_QUANTIFIER_RE =
+  /\b(?:pour\s+tout\b|pour\s+tous\b|toujours\b|dans\s+tous\s+les\s+cas|quel\s+que\s+soit|for\s+every\b|for\s+all\b|always\b|in\s+all\s+cases)\b|(?<![\p{L}\p{N}_])(?:دائما|دائمًا|لكل|في\s+جميع\s+الحالات)(?![\p{L}\p{N}_])/iu;
+
+/**
+ * Detects conditional/domain amputation: cited micro-span states a domain restriction
+ * (e.g. `x ≠ 0`, `|x| < 1`, `R > 0`, `only when`), while the claim generalizes with an
+ * unconditional universal quantifier (`pour tout`, `toujours`, `for every`, `always`)
+ * without preserving the restriction.
+ */
+export function detectDomainOrConditionAmputation(claimText: string, citedText: string): string | null {
+  const foldedCited = foldAccentLower(citedText);
+  const foldedClaim = foldAccentLower(claimText);
+  if (!DOMAIN_RESTRICTION_RE.test(foldedCited)) return null;
+  if (!UNIVERSAL_QUANTIFIER_RE.test(foldedClaim)) return null;
+  if (DOMAIN_RESTRICTION_RE.test(foldedClaim)) return null;
+  return 'Claim generalizes unconditionally while omitting a domain or validity restriction stated in the cited course micro-span';
+}
+
+const CONTRASTIVE_PAIR_RE =
+  /\b(?:une?\s+)?([a-z][a-z\s]{2,24}?)\s+(?:contient|stocke|est|represente|donne)\s+(?:une?\s+)?([a-z][a-z\s]{2,28}?)\s*[;,.]\s*(?:et\s+|mais\s+|tandis\s+qu['’])?(?:une?\s+)?([a-z][a-z\s]{2,24}?)\s+(?:contient|stocke|est|represente|donne)\s+(?:une?\s+)?([a-z][a-z\s]{2,28})/i;
+
+/**
+ * Detects contrastive definition inversion: e.g. cited micro-span states
+ * "Une variable normale contient une valeur ; un pointeur contient une adresse mémoire",
+ * while the claim states "Un pointeur contient directement la valeur de la variable"
+ * (assigning subject A's defining object to subject B without mentioning subject B's defining object).
+ */
+export function detectContrastiveDefinitionSwap(claimText: string, citedText: string): string | null {
+  const foldedCited = foldAccentLower(citedText);
+  const foldedClaim = foldAccentLower(claimText);
+  const m = CONTRASTIVE_PAIR_RE.exec(foldedCited);
+  if (!m) return null;
+
+  const subjAStems = extractContentStems(m[1]!);
+  const objAStems = extractContentStems(m[2]!);
+  const subjBStems = extractContentStems(m[3]!);
+  const objBStems = extractContentStems(m[4]!);
+
+  if (subjBStems.size === 0 || objAStems.size === 0 || objBStems.size === 0) return null;
+
+  const claimStems = extractContentStems(foldedClaim);
+  const mentionsSubjB = setsIntersect(claimStems, subjBStems);
+  const mentionsObjA = setsIntersect(claimStems, objAStems);
+  const mentionsObjB = setsIntersect(claimStems, objBStems);
+  const mentionsSubjA = setsIntersect(claimStems, subjAStems);
+
+  // If claim talks about subject B + object A while OMITTING subject B's own defining object B
+  // (and not contrasting both A and B together), flag contrastive definition swap!
+  if (mentionsSubjB && mentionsObjA && !mentionsObjB && !NEGATION_CLAUSE_RE.test(foldedClaim)) {
+    // Allow when the claim mentions both A and B's distinct properties (already excluded by !mentionsObjB)
+    // and ensure subjB actually precedes objA in the claim (B -> A attribution).
+    const firstSubjB = [...subjBStems].find((s) => foldedClaim.includes(s));
+    const firstObjA = [...objAStems].find((s) => foldedClaim.includes(s));
+    if (firstSubjB && firstObjA && foldedClaim.indexOf(firstSubjB) < foldedClaim.indexOf(firstObjA)) {
+      // Avoid false positives when subjA & subjB share stems
+      if (!setsIntersect(subjAStems, subjBStems) || !mentionsSubjA) {
+        return 'Claim attributes the contrasted concept property to the wrong entity from the cited definition';
+      }
+      // Even if subjA shares a generic stem ("variable"), check that claim explicitly starts with subjB
+      if (foldedClaim.indexOf(firstSubjB) < 25) {
+        return 'Claim attributes the contrasted concept property to the wrong entity from the cited definition';
+      }
+    }
+  }
+  return null;
+}
+
+const ARABIC_SCRIPT_RE = /[\u0621-\u064A]/g;
+const LATIN_SCRIPT_RE = /[A-Za-z]/g;
+const EN_FUNCTION_RE = /\b(?:the|is|are|stores|holds|instead|of|with|that|this|which|from|into|a|an)\b/gi;
+const FR_FUNCTION_RE = /\b(?:le|la|les|un|une|des|est|sont|contient|stocke|dans|avec|pour|qui|que|sur|par)\b/gi;
+
+/**
+ * F03: Detects when the model's prose language differs from the cited source micro-span's language
+ * (e.g., Arabic/Darija or English explanation grounded in a French PDF).
+ */
+export function detectCrossLanguageMismatch(claimText: string, citedText: string): boolean {
+  const claimAr = (claimText.match(ARABIC_SCRIPT_RE) ?? []).length;
+  const claimLat = (claimText.match(LATIN_SCRIPT_RE) ?? []).length;
+  const citedAr = (citedText.match(ARABIC_SCRIPT_RE) ?? []).length;
+  const citedLat = (citedText.match(LATIN_SCRIPT_RE) ?? []).length;
+
+  // Arabic script response citing Latin script PDF (or vice versa):
+  // Require genuine script dominance so a handful of foreign chars cannot game same-language verification.
+  if (
+    (claimAr >= 8 && claimAr >= claimLat * 0.4 && citedLat >= 12 && citedAr < 4) ||
+    (citedAr >= 8 && claimLat >= 12 && claimLat > claimAr * 2 && citedLat < 4)
+  ) {
+    return true;
+  }
+
+  // English response citing French PDF (or vice versa)
+  const foldedClaim = foldAccentLower(claimText);
+  const foldedCited = foldAccentLower(citedText);
+  const claimEn = (foldedClaim.match(EN_FUNCTION_RE) ?? []).length;
+  const claimFr = (foldedClaim.match(FR_FUNCTION_RE) ?? []).length;
+  const citedEn = (foldedCited.match(EN_FUNCTION_RE) ?? []).length;
+  const citedFr = (foldedCited.match(FR_FUNCTION_RE) ?? []).length;
+
+  if (claimEn >= 3 && claimEn > claimFr * 2 && citedFr >= 2 && citedFr >= citedEn * 2) {
+    return true;
+  }
+  if (claimFr >= 3 && claimFr > claimEn * 2 && citedEn >= 2 && citedEn >= citedFr * 2) {
+    return true;
+  }
+
+  return false;
+}

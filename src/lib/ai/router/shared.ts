@@ -17,6 +17,7 @@ import {
 } from '../packing.ts';
 import { V83_PREPROMPT_REGISTRY, type V83OperationId } from '../prompt-registry.ts';
 import type { TutorHistoryTurn, TutorPreferences, TutorPreferencesOverride } from '../tutor-context.ts';
+import type { TutorSchemaVersion } from '../gateway/structured-schema-v2.ts';
 import {
   verifyAcademicAnswer,
   type AcademicVerificationReport,
@@ -78,6 +79,7 @@ export interface ExecuteRoutedTutorInput {
     | 'full_solution'
     | 'comparison_table'
     | 'practice_exercises';
+  readonly schemaVersion?: TutorSchemaVersion;
   readonly maxPromptChars?: number;
   readonly maxOutputTokens?: number;
   readonly operationId?: V83OperationId;
@@ -500,6 +502,7 @@ export function finalizeAcademicVerification(args: {
     blocks: verification.verifiedBlocks,
     rejectedBlockCount: verification.rejectedBlockCount,
     ...(args.dispatchResult.projection.reason ? { reason: args.dispatchResult.projection.reason } : {}),
+    ...(args.dispatchResult.projection.truncated ? { truncated: true } : {}),
   };
 
   return {

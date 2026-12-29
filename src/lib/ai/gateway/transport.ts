@@ -1,6 +1,14 @@
 import type { CanonicalEvidenceSpan } from '../packing.ts';
+import type { ImmutableMicroSpanIndex } from '../micro-spans.ts';
+import { normalizeAndValidateV2Draft } from '../semantic-normalizer.ts';
 import { validateTutorDraft } from '../tutor-output.ts';
+import {
+  parseStrictSingleJsonEnvelope,
+  salvageTruncatedV2Sections,
+  type TruncationSalvagePolicyInput,
+} from './local-json-repair.ts';
 import { adaptStrictProviderTutorDraft } from './structured-schema.ts';
+import type { TutorSchemaVersion } from './structured-schema-v2.ts';
 import {
   UNBILLED_HTTP_STATUSES,
   isTrimmedNonEmpty,
@@ -258,6 +266,9 @@ export function validateBilledTutorChoice(
   canonicalSpans: readonly CanonicalEvidenceSpan[],
   options: {
     readonly useStrictSchema?: boolean;
+    readonly schemaVersion?: TutorSchemaVersion;
+    readonly microSpanIndex?: ImmutableMicroSpanIndex | null;
+    readonly salvagePolicy?: Omit<TruncationSalvagePolicyInput, 'finishReason'>;
     readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
   } = {},
 ): DispatchTutorResult {
@@ -279,10 +290,42 @@ export function validateBilledTutorChoice(
     ? (firstChoice.message as Record<string, unknown>)
     : null;
   const content = message?.content;
+  const isV2 = options.schemaVersion === 'v2';
+  const groundingMode = options.groundingMode ?? 'course_grounded';
 
   if (finishReason !== 'stop') {
     const isEmptyContent = typeof content !== 'string' || content.trim().length === 0;
     const reasoningStarved = finishReason === 'length' && isEmptyContent;
+
+    // Q5 / F07: Bounded educationally-safe prefix salvage ONLY on v2 `finish_reason === 'length'`
+    // when explicitly permitted by policy (never salvages incomplete math proofs/code/refusals).
+    if (isV2 && finishReason === 'length' && !isEmptyContent) {
+      const salvaged = salvageTruncatedV2Sections(content, {
+        finishReason,
+        ...options.salvagePolicy,
+      });
+      if (salvaged.ok) {
+        const projection = normalizeAndValidateV2Draft(
+          { status: salvaged.status, reason: null, sections: salvaged.sections },
+          {
+            microSpanIndex: options.microSpanIndex ?? null,
+            groundingMode,
+            truncated: true,
+          },
+        );
+        if (projection.status !== 'validation_failed') {
+          return {
+            status: projection.status,
+            generationId: receipt.generationId,
+            projection,
+            settledInputTokens: receipt.inputTokens,
+            settledOutputTokens: receipt.outputTokens,
+            reportedMicroUsd: receipt.reportedMicroUsd,
+          };
+        }
+      }
+    }
+
     return {
       ...baseFallback,
       reason:
@@ -295,6 +338,29 @@ export function validateBilledTutorChoice(
 
   if (typeof content !== 'string' || content.trim().length === 0) {
     return { ...baseFallback, reason: 'empty_model_content' };
+  }
+
+  if (isV2) {
+    // F06: Unambiguous single-envelope strict parser (rejects duplicate keys, multi-object ambiguity, leading prose).
+    const parsedV2 = parseStrictSingleJsonEnvelope(content);
+    if (!parsedV2.ok) {
+      return { ...baseFallback, reason: 'invalid_model_json' };
+    }
+    const projection = normalizeAndValidateV2Draft(parsedV2.value, {
+      microSpanIndex: options.microSpanIndex ?? null,
+      groundingMode,
+    });
+    if (projection.status === 'validation_failed') {
+      return { ...baseFallback, reason: projection.reason ?? 'draft_validation_failed' };
+    }
+    return {
+      status: projection.status,
+      generationId: receipt.generationId,
+      projection,
+      settledInputTokens: receipt.inputTokens,
+      settledOutputTokens: receipt.outputTokens,
+      reportedMicroUsd: receipt.reportedMicroUsd,
+    };
   }
 
   const jsonText = stripMarkdownJsonFence(content);
@@ -314,7 +380,7 @@ export function validateBilledTutorChoice(
     : draftJson;
   const projection = validateTutorDraft(adaptedDraft, {
     canonicalSpans,
-    groundingMode: options.groundingMode,
+    groundingMode,
   });
   if (projection.status === 'validation_failed') {
     return { ...baseFallback, reason: projection.reason ?? 'draft_validation_failed' };

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import type { ImmutableMicroSpanIndex } from './micro-spans.ts';
+import type { TutorSchemaVersion } from './gateway/structured-schema-v2.ts';
 import { validateSpan, type CanonicalEvidenceSpan } from './packing.ts';
 import { TUTOR_OUTPUT_LIMITS } from './tutor-output.ts';
 
@@ -86,6 +88,8 @@ export interface CompileTutorPromptInput {
     | 'full_solution'
     | 'comparison_table'
     | 'practice_exercises';
+  readonly schemaVersion?: TutorSchemaVersion;
+  readonly microSpanIndex?: ImmutableMicroSpanIndex | null;
   readonly maxTotalChars: number;
 }
 
@@ -150,6 +154,17 @@ const BASE_OUTPUT_SCHEMA_CONTRACT =
   `Blocks: text_block(text<=${TUTOR_OUTPUT_LIMITS.maxTextChars}c), formula_block(latex<=${TUTOR_OUTPUT_LIMITS.maxLatexChars}c,units?), steps_block(steps:[1..${TUTOR_OUTPUT_LIMITS.maxSteps}]), callout_block(variant:"note"|"warning"|"tip",title<=${TUTOR_OUTPUT_LIMITS.maxTitleChars}c,text), table_block(headers,rows). ` +
   `GROUNDING: provenance:"source" needs exact spanId + verbatim source-language quote (>=${TUTOR_OUTPUT_LIMITS.preferredCitationQuoteChars}c, math>=${TUTOR_OUTPUT_LIMITS.minCitationQuoteChars}c) from evidence JSON; analogies/practice exercises use provenance:"general",citations:[]. Include >=1 cited source block. ` +
   `Ex: {"outcome":"answer","reason":null,"blocks":[{"type":"text_block","provenance":"source","text":"...","citations":[{"spanId":"<id>","quote":"<verbatim>"}]}]}.`;
+
+const V2_COURSE_OUTPUT_SCHEMA_CONTRACT =
+  `Raw JSON only (no HTML/SVG/external links or images; Markdown headings/lists/tables/code + $LaTeX$/$$LaTeX$$ ok in body): ` +
+  `{"status":"answer"|"no_evidence"|"insufficient_evidence","reason":null|"<=400c","sections":[{"kind":"course"|"general"|"practice"|"callout","body":"...","cites":["S1"]}]}. ` +
+  `GROUNDING: kind:"course" MUST cite >=1 exact micro-span id (S1..Sn) from evidence JSON in cites (NEVER copy UUIDs or verbatim quotes); keep domain/negation conditions exact. ` +
+  `Original analogies use kind:"general",cites:[]; generated practice exercises use kind:"practice",cites:[]. NEVER make claims about the student's PDF/course inside general/practice. Include >=1 kind:"course" section.`;
+
+const V2_GENERAL_OUTPUT_SCHEMA_CONTRACT =
+  `Raw JSON only (no HTML/SVG/external links or images; Markdown headings/lists/tables/code + $LaTeX$/$$LaTeX$$ ok in body): ` +
+  `{"status":"answer"|"insufficient_evidence","reason":null|"<=400c","sections":[{"kind":"general"|"practice"|"callout","body":"...","cites":[]}]}. ` +
+  `STRICT PROVENANCE: Use ONLY kind:"general", "practice", or "callout" with cites:[] on EVERY section. NEVER emit kind:"course" or any citations.`;
 
 const GRAPH_BLOCKS_SCHEMA_ADDON =
   ` Optional graph blocks (ONLY when plotting/variations are requested): ` +
@@ -475,17 +490,22 @@ export function compileTutorPrompt(input: CompileTutorPromptInput): CompiledTuto
 
   const skill = BUILTIN_SKILLS[input.skillId];
   const prefs = resolveTutorPreferences(input.preferences);
+  const useV2Schema = input.schemaVersion === 'v2' && !GRAPH_INTENT_RE.test(input.question);
 
-  const evidenceRecords = input.evidence.map(span => {
+  for (const span of input.evidence) {
     validateCompileSpan(span);
-    return {
-      spanId: span.id,
-      documentId: span.documentId,
-      sourceVersion: span.sourceVersion,
-      page: span.page,
-      quote: span.quote,
-    };
-  });
+  }
+
+  const evidenceRecords =
+    useV2Schema && input.microSpanIndex
+      ? input.microSpanIndex.listPromptItems()
+      : input.evidence.map((span) => ({
+          spanId: span.id,
+          documentId: span.documentId,
+          sourceVersion: span.sourceVersion,
+          page: span.page,
+          quote: span.quote,
+        }));
 
   const cleanRecentTurns = Array.isArray(input.recentTurns)
     ? input.recentTurns
@@ -534,12 +554,21 @@ export function compileTutorPrompt(input: CompileTutorPromptInput): CompiledTuto
   }
 
   const cueAddon = input.turnIntentCue
-    ? groundingMode === 'general_no_evidence' && input.turnIntentCue === 'practice_exercises'
-      ? GENERAL_PRACTICE_EXERCISES_CUE_ADDON
-      : TURN_CUE_ADDONS[input.turnIntentCue]
+    ? useV2Schema && input.turnIntentCue === 'practice_exercises'
+      ? groundingMode === 'general_no_evidence'
+        ? ' TURN CUE: Student wants practice exercises. Emit 2-4 original exercises in kind:"practice" sections with cites:[].'
+        : ' TURN CUE: Student wants practice exercises on this page/topic. Emit 1 short kind:"course" anchor section citing the relevant S-id(s), then 2-4 original exercises in kind:"practice" sections with cites:[].'
+      : groundingMode === 'general_no_evidence' && input.turnIntentCue === 'practice_exercises'
+        ? GENERAL_PRACTICE_EXERCISES_CUE_ADDON
+        : TURN_CUE_ADDONS[input.turnIntentCue]
     : '';
-  const skillInstructions = `${skill.instructions}${cueAddon}${
-    GRAPH_INTENT_RE.test(safeQuestion) ? GRAPH_BLOCKS_SCHEMA_ADDON : ''
+  const baseSkillBody = useV2Schema
+    ? groundingMode === 'general_no_evidence'
+      ? `Clear general STEM/study tutor (NO attached PDF). Answer immediately in plain language; concise-but-complete. ${V2_GENERAL_OUTPUT_SCHEMA_CONTRACT}`
+      : `${skill.instructions.replace(BASE_OUTPUT_SCHEMA_CONTRACT, '').trim()} ${V2_COURSE_OUTPUT_SCHEMA_CONTRACT}`
+    : skill.instructions;
+  const skillInstructions = `${baseSkillBody}${cueAddon}${
+    !useV2Schema && GRAPH_INTENT_RE.test(safeQuestion) ? GRAPH_BLOCKS_SCHEMA_ADDON : ''
   }`;
 
   // Strict 5-layer V3.1.1 prompt instruction hierarchy:

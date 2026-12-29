@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { CanonicalEvidenceSpan } from '../packing.ts';
+import type { ImmutableMicroSpanIndex } from '../micro-spans.ts';
 import type { CompiledTutorPrompt } from '../tutor-context.ts';
+import type { TutorSchemaVersion } from './structured-schema-v2.ts';
+import type { TruncationSalvagePolicyInput } from './local-json-repair.ts';
 import type {
   EndpointApprovalRecord,
   MvpRouteName,
@@ -34,6 +37,7 @@ export interface OpenRouterRequestInput {
   readonly images?: readonly MultimodalImageAttachment[];
   readonly reasoning?: OpenRouterReasoningControl;
   readonly useStrictSchema?: boolean;
+  readonly schemaVersion?: TutorSchemaVersion;
   readonly now: Date;
 }
 
@@ -207,6 +211,9 @@ export interface DispatchTutorInput {
   readonly images?: readonly MultimodalImageAttachment[];
   readonly reasoning?: OpenRouterReasoningControl;
   readonly useStrictSchema?: boolean;
+  readonly schemaVersion?: TutorSchemaVersion;
+  readonly microSpanIndex?: ImmutableMicroSpanIndex | null;
+  readonly salvagePolicy?: Omit<TruncationSalvagePolicyInput, 'finishReason'>;
   readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
   readonly maxReservedMicroUsdOverride?: bigint;
   readonly hardSecondsOverride?: number;
