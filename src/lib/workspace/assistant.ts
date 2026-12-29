@@ -46,6 +46,7 @@ export type AskInput = {
   documentId?: string;
   documentName?: string;
   generate?: boolean;
+  allowGeneralFallback?: boolean;
   mode?: 'auto';
   skillOverride?: AskSkillOverride;
   history?: AskHistoryTurn[];
@@ -117,8 +118,17 @@ export type AskResult =
   | {
       status: 'chat';
       reply: string;
+      answeredLocally?: boolean;
       detectedLanguage?: 'fr' | 'en' | 'ar';
       proactiveOffer?: ProactiveCoachOffer | null;
+      suggestedMemory?: SuggestedMemoryChip | null;
+      autoSavedMemory?: SuggestedMemoryChip | null;
+    }
+  | {
+      status: 'general_answer';
+      generation: AskGenerationResult;
+      activeSkill?: string;
+      detectedLanguage?: 'fr' | 'en' | 'ar';
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
     }
@@ -207,11 +217,23 @@ export function parseAskInput(value: unknown): AskInput | null {
   if (typeof body.question !== 'string') return null;
   const question = body.question.trim().normalize('NFC');
   if (!question || [...question].length > MAX_QUESTION_CHARS || question.includes('\0')) return null;
-  const { chapterId, documentId, documentName, generate, mode, skillOverride, history, timeZone, clientRequestId } = body;
+  const {
+    chapterId,
+    documentId,
+    documentName,
+    generate,
+    allowGeneralFallback,
+    mode,
+    skillOverride,
+    history,
+    timeZone,
+    clientRequestId,
+  } = body;
   if (chapterId !== undefined && (typeof chapterId !== 'string' || !uuid.test(chapterId))) return null;
   if (documentId !== undefined && (typeof documentId !== 'string' || !uuid.test(documentId))) return null;
   if (documentName !== undefined && typeof documentName !== 'string') return null;
   if (generate !== undefined && typeof generate !== 'boolean') return null;
+  if (allowGeneralFallback !== undefined && typeof allowGeneralFallback !== 'boolean') return null;
   if (mode !== undefined && mode !== 'auto') return null;
   if (skillOverride !== undefined && (typeof skillOverride !== 'string' || !ALLOWED_SKILL_OVERRIDES.has(skillOverride))) {
     return null;
@@ -259,6 +281,7 @@ export function parseAskInput(value: unknown): AskInput | null {
     documentId,
     documentName: name,
     generate,
+    ...(allowGeneralFallback === true ? { allowGeneralFallback: true } : {}),
     ...(mode ? { mode } : {}),
     ...(skillOverride ? { skillOverride: skillOverride as AskSkillOverride } : {}),
     ...(parsedHistory && parsedHistory.length > 0 ? { history: parsedHistory } : {}),

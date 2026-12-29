@@ -359,6 +359,12 @@ export function AiStudioProfilesClient({
           ? backupEndpointId.trim()
           : null;
 
+      const sourceRevForSkills =
+        editingRevision ?? revisions.find((r) => r.status === 'published') ?? null;
+      const preservedEnabledBuiltins = sourceRevForSkills
+        ? normalizeStudioConfig(sourceRevForSkills.configJson).skills.enabledBuiltins
+        : ['course_explainer_v1'];
+
       const config: StudioConfigPayload & { readonly v83Policy: unknown } = {
         schemaVersion: 'ai-studio-config-v1',
         routing: {
@@ -375,7 +381,7 @@ export function AiStudioProfilesClient({
           courseExplainerVersion: '1.0.0',
         },
         skills: {
-          enabledBuiltins: ['course_explainer_v1'],
+          enabledBuiltins: preservedEnabledBuiltins,
         },
         cachePolicy: {
           privateResponseCacheEnabled: false,

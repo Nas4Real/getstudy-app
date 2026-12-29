@@ -64,6 +64,7 @@ export function sanitizePublicFallbackReason(rawReason: string): PublicFallbackR
     rawReason === 'release_posture_no_go' ||
     rawReason === 'canary_account_not_eligible' ||
     rawReason === 'local_retrieval_only' ||
+    rawReason === 'general_skill_not_approved' ||
     rawReason === 'missing_openrouter_api_key' ||
     rawReason === 'missing_service_role_key' ||
     rawReason === 'active_config_not_publish_valid' ||
@@ -149,6 +150,7 @@ const CLOSED_FAILURE_CODE_MAP: ReadonlyArray<readonly [RegExp, string]> = [
   [/^release_posture_no_go$/, 'release_posture_no_go'],
   [/^canary_account_not_eligible$/, 'canary_account_not_eligible'],
   [/^local_retrieval_only$/, 'local_retrieval_only'],
+  [/^general_skill_not_approved$/, 'general_skill_not_approved'],
   [/^authorization_revoked$/, 'authorization_revoked'],
   [/^(?:backup_)?idempotency_conflict|^(?:backup_)?idempotency_payload_mismatch/, 'idempotency_conflict'],
   [/^required_evidence_incomplete$|^no_evidence$|^no_canonical_evidence$/, 'no_evidence'],
@@ -484,6 +486,9 @@ export interface InputManifestAuthDecision {
 export async function runLiveRoutedTutorForAsk(input: {
   readonly question: string;
   readonly userId: string;
+  readonly grounding?:
+    | { readonly kind: 'course_grounded' }
+    | { readonly kind: 'general_no_evidence' };
   readonly citations: readonly Citation[];
   readonly requestedPages?: readonly number[];
   readonly preferences: TutorPreferences;
@@ -503,15 +508,17 @@ export async function runLiveRoutedTutorForAsk(input: {
   readonly now?: () => Date;
   readonly onServerTelemetry?: (telemetry: LiveTutorServerTelemetry) => void;
 }): Promise<AskGenerationResult> {
+  const groundingMode = input.grounding?.kind ?? 'course_grounded';
+  const generalTag = groundingMode === 'general_no_evidence' ? { groundingMode } : {};
   const cfg = input.runtimeConfig ?? resolveLiveTutorRuntimeConfig();
   if (!cfg.environment) {
-    return { mode: 'fallback_excerpts_only', reason: 'ai_disabled' };
+    return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'ai_disabled' };
   }
   if (!cfg.openRouterApiKey) {
-    return { mode: 'fallback_excerpts_only', reason: sanitizePublicFallbackReason('missing_openrouter_api_key') };
+    return { mode: 'fallback_excerpts_only', ...generalTag, reason: sanitizePublicFallbackReason('missing_openrouter_api_key') };
   }
   if (!input.serviceRpcClient && (!cfg.supabaseUrl || !cfg.serviceRoleKey)) {
-    return { mode: 'fallback_excerpts_only', reason: sanitizePublicFallbackReason('missing_service_role_key') };
+    return { mode: 'fallback_excerpts_only', ...generalTag, reason: sanitizePublicFallbackReason('missing_service_role_key') };
   }
 
   const elapsedSec =
@@ -521,28 +528,37 @@ export async function runLiveRoutedTutorForAsk(input: {
       ? input.elapsedSecondsBeforeGeneration
       : 0;
   if (elapsedSec >= STANDARD_ROUTE_HARD_SECONDS) {
-    return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
+    return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
   }
 
-  // Balance citations fairly across requested pages (Slice 1 G2) or take top 6 highest-ranked
-  // BEFORE canonical packing so multi-page requests never drop later pages before budget checks.
-  const balancedSelection = selectPageBalancedCitations(input.citations, input.requestedPages, 6);
-  const topCitations = balancedSelection.selected;
-  const builtEvidence = buildCanonicalEvidenceSpans(topCitations);
-  if (builtEvidence.incompleteReason) {
-    return { mode: 'fallback_excerpts_only', reason: 'no_evidence' };
-  }
-  if (builtEvidence.truncated || builtEvidence.droppedCount > 0) {
-    return {
-      mode: 'fallback_excerpts_only',
-      reason: sanitizePublicFallbackReason('required_evidence_incomplete'),
-      evidenceTruncated: true,
-      droppedCitationCount: builtEvidence.droppedCount,
-    };
-  }
-  const canonicalSpans = builtEvidence.spans;
-  if (canonicalSpans.length === 0) {
-    return { mode: 'fallback_excerpts_only', reason: 'no_evidence' };
+  let canonicalSpans: readonly CanonicalEvidenceSpan[] = [];
+  let balancedOmittedCount = 0;
+  if (groundingMode === 'general_no_evidence') {
+    if (input.citations.length > 0) {
+      return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
+    }
+  } else {
+    // Balance citations fairly across requested pages (Slice 1 G2) or take top 6 highest-ranked
+    // BEFORE canonical packing so multi-page requests never drop later pages before budget checks.
+    const balancedSelection = selectPageBalancedCitations(input.citations, input.requestedPages, 6);
+    balancedOmittedCount = balancedSelection.omittedCount;
+    const topCitations = balancedSelection.selected;
+    const builtEvidence = buildCanonicalEvidenceSpans(topCitations);
+    if (builtEvidence.incompleteReason) {
+      return { mode: 'fallback_excerpts_only', reason: 'no_evidence' };
+    }
+    if (builtEvidence.truncated || builtEvidence.droppedCount > 0) {
+      return {
+        mode: 'fallback_excerpts_only',
+        reason: sanitizePublicFallbackReason('required_evidence_incomplete'),
+        evidenceTruncated: true,
+        droppedCitationCount: builtEvidence.droppedCount,
+      };
+    }
+    canonicalSpans = builtEvidence.spans;
+    if (canonicalSpans.length === 0) {
+      return { mode: 'fallback_excerpts_only', reason: 'no_evidence' };
+    }
   }
 
   const rawClientKey = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
@@ -559,7 +575,7 @@ export async function runLiveRoutedTutorForAsk(input: {
       key: cfg.serviceRoleKey,
     });
     if (!admin) {
-      return { mode: 'fallback_excerpts_only', reason: sanitizePublicFallbackReason('missing_service_role_key') };
+      return { mode: 'fallback_excerpts_only', ...generalTag, reason: sanitizePublicFallbackReason('missing_service_role_key') };
     }
     rpcClient = createPublicServiceRoleRpcAdapter(async (fn, args) => {
       const res = await admin.rpc(fn as never, (args ?? {}) as never);
@@ -599,7 +615,7 @@ export async function runLiveRoutedTutorForAsk(input: {
         providerOutcome: 'not_called',
         financialOutcome: 'not_reserved',
         validationOutcome: 'not_reached',
-        studentOutcome: 'fallback_excerpts',
+        studentOutcome: groundingMode === 'general_no_evidence' ? 'error' : 'fallback_excerpts',
         internalFailureCode: 'routing_state_unavailable',
         settledMicroUsd: 0,
         inputTokens: 0,
@@ -609,7 +625,7 @@ export async function runLiveRoutedTutorForAsk(input: {
     } catch {
       // Telemetry callbacks must never alter generation behavior.
     }
-    return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
+    return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
   }
 
   const ledger = createCourseAiLedgerPort(rpcClient);
@@ -623,7 +639,7 @@ export async function runLiveRoutedTutorForAsk(input: {
       : 0;
   const providerBudgetMs = remainingMs - settleReserveMs;
   if (providerBudgetMs < 4_000) {
-    return { mode: 'fallback_excerpts_only', reason: 'temporarily_unavailable' };
+    return { mode: 'fallback_excerpts_only', ...generalTag, reason: 'temporarily_unavailable' };
   }
   const timeoutMs = Math.min(settleReserveMs > 0 ? 11_500 : 14_000, providerBudgetMs);
 
@@ -646,6 +662,7 @@ export async function runLiveRoutedTutorForAsk(input: {
   const routed = await executeRoutedTutorTurn({
     question: input.question,
     route: 'standard',
+    groundingMode,
     routingState: effectiveRoutingState,
     openRouterOrigin: cfg.openRouterOrigin,
     openRouterApiKey: cfg.openRouterApiKey,
@@ -659,7 +676,7 @@ export async function runLiveRoutedTutorForAsk(input: {
     },
     canonicalSpans,
     preferences: effectivePreferences,
-    skillId: input.skillId,
+    skillId: groundingMode === 'general_no_evidence' ? 'general_tutor_v1' : input.skillId,
     accountContextJson: input.accountContextJson ?? null,
     recentTurns: input.recentTurns,
     scopedMemoryNotes: input.scopedMemoryNotes,
@@ -756,7 +773,8 @@ export async function runLiveRoutedTutorForAsk(input: {
         ? routed.status === 'no_evidence' || routed.status === 'insufficient_evidence'
           ? 'abstained'
           : 'generated_answer'
-        : routed.mode === 'fallback_excerpts_only' && routed.authorizationRevoked
+        : groundingMode === 'general_no_evidence' ||
+            (routed.mode === 'fallback_excerpts_only' && routed.authorizationRevoked)
           ? 'error'
           : 'fallback_excerpts';
 
@@ -780,7 +798,7 @@ export async function runLiveRoutedTutorForAsk(input: {
         validationOutcome,
         studentOutcome,
         internalFailureCode,
-        ...(input.requestedPages && input.requestedPages.length > 0 && balancedSelection.omittedCount > 0
+        ...(input.requestedPages && input.requestedPages.length > 0 && balancedOmittedCount > 0
           ? { pageCoverageIncomplete: true }
           : {}),
         settledMicroUsd,
@@ -827,6 +845,7 @@ export async function runLiveRoutedTutorForAsk(input: {
     const stepCount = routed.verification.verifiedStepCount;
     return {
       mode: 'generated',
+      ...generalTag,
       status: routed.status,
       modelRevision: routed.modelRevision,
       provider: routed.provider,
@@ -848,6 +867,7 @@ export async function runLiveRoutedTutorForAsk(input: {
   ) {
     return {
       mode: 'fallback_excerpts_only',
+      ...generalTag,
       reason: 'temporarily_unavailable',
       idempotencyConflict: true,
     };
@@ -855,6 +875,7 @@ export async function runLiveRoutedTutorForAsk(input: {
 
   return {
     mode: 'fallback_excerpts_only',
+    ...generalTag,
     reason: sanitizePublicFallbackReason(routed.reason),
   };
 }

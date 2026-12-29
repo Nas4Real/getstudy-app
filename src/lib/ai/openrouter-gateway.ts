@@ -168,6 +168,7 @@ async function settleInterpretedOutcome(
   interpreted: InterpretedOpenRouterResponse,
   canonicalSpans: readonly CanonicalEvidenceSpan[],
   useStrictSchema = false,
+  groundingMode: 'course_grounded' | 'general_no_evidence' = 'course_grounded',
 ): Promise<DispatchTutorResult> {
   if (interpreted.kind === 'uncertain') {
     if (interpreted.httpStatus === 200) {
@@ -278,6 +279,7 @@ async function settleInterpretedOutcome(
   }
   const choiceResult = validateBilledTutorChoice(parsed, receipt, canonicalSpans, {
     useStrictSchema,
+    groundingMode,
   });
   return {
     ...choiceResult,
@@ -377,6 +379,7 @@ export async function dispatchTutorViaOpenRouter(
     interpreted,
     input.canonicalSpans,
     built.body.response_format.type === 'json_schema',
+    input.groundingMode ?? 'course_grounded',
   );
   const settleMs = Math.max(0, Math.round((performance.now() - settleStart) * 100) / 100);
   return {

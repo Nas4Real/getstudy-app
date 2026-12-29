@@ -258,8 +258,18 @@ export async function buildCompactWorkspaceContextJson(client: Client): Promise<
       priority: String(t.priority),
     }));
     if (exams.length === 0 && tasks.length === 0) return null;
-    const raw = JSON.stringify({ upcomingExams: exams, pendingTasks: tasks });
-    return raw.length <= 550 ? raw : raw.slice(0, 550);
+    // Structured size bounding: drop least-urgent items cleanly before serialization
+    // so output is ALWAYS valid JSON <= 550 chars (never sliced mid-string).
+    while (exams.length > 0 || tasks.length > 0) {
+      const candidate = JSON.stringify({ upcomingExams: exams, pendingTasks: tasks });
+      if (candidate.length <= 550) return candidate;
+      if (tasks.length > 0) {
+        tasks.pop();
+      } else {
+        exams.pop();
+      }
+    }
+    return null;
   } catch {
     return null;
   }

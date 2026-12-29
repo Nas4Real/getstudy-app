@@ -1,7 +1,10 @@
+import { parsePageReference } from './page-reference.ts';
+
 export type ResolvedTutorLanguage = 'fr' | 'en' | 'ar';
 
 export type StudentChatIntent =
   | 'greeting'
+  | 'profile_self_query'
   | 'workspace_read'
   | 'workspace_workflow'
   | 'workspace_action'
@@ -94,6 +97,147 @@ export function detectPromptLanguage(
 
 const GREETING_RE =
   /^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhba|ahla|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا|help|aide|what\s+can\s+you\s+do|who\s+are\s+you|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches|ca\s+marche|\u00e7a\s+marche)|ماذا\s+يمكنك\s+ان\s+تفعل|كيف\s+تساعدني)[\s!?.،؟]*$/iu;
+
+const PROFILE_SELF_QUERY_LATIN_RE =
+  /^(?:do\s+you\s+know\s+me|who\s+am\s+i|what\s+do\s+you\s+(?:know|remember)\s+about\s+me|tell\s+me\s+what\s+you\s+(?:know|remember)\s+about\s+me|tu\s+me\s+connais|est-ce\s+que\s+tu\s+me\s+connais|qui\s+suis-je|tu\s+sais\s+quoi\s+sur\s+moi|qu['’]est-ce\s+que\s+tu\s+(?:sais|connais|retiens)\s+sur\s+moi|ta3rafni|chkoun\s+ena|chnowa\s+ta3raf\s+3liya)[\s!?.،؟]*$/i;
+
+const PROFILE_SELF_QUERY_AR_RE =
+  /^(?:هل\s+تعرفني|تعرفني|من\s+أنا|من\s+انا|شكون\s+أنا|شكون\s+انا|ماذا\s+تعرف\s+عني|شنوة\s+تعرف\s+عليا|شنو\s+تعرف\s+عليا)[\s!?.،؟]*$/u;
+
+const DOC_REFERENTIAL_WITHOUT_SCOPE_LATIN_RE =
+  /\b(?:(?:this|the|my)\s+(?:pdf|document|doc|file|slide|slides|handout|poly|polycopie|notes|cours|course\s+notes|chapter|chapitre)|(?:ce|cet|cette|mon|ma|mes|le|la|les)\s+(?:pdf|document|doc|fichier|diapo|diapos?|poly|polycopie|support)|(?:exercice|exercise|exo|ex\.?|td|tp)\s*(?:n[°ºo]\.?|#)?\s*\d+|(?:chapitre|chapter|ch\.?|partie|section)\s+\d+)\b/i;
+
+const DOC_REFERENTIAL_WITHOUT_SCOPE_AR_RE =
+  /(?:هذا\s+(?:الملف|الدرس|الفصل|المستند)|في\s+(?:الملف|المستند|الدرس)|تمرين\s*\d+|الصفحة\s*\d+|صفحة\s*\d+|الفصل\s*\d+)/u;
+
+const WORKSPACE_CONTEXT_RELEVANT_LATIN_RE =
+  /\b(?:exam|exams|midterm|ds|partiel|controle|revision|revise|reviser|study\s+plan|planning|schedule|deadline|deadlines|due|tomorrow|this\s+week|next\s+week|demain|cette\s+semaine|semaine\s+prochaine|retard|behind|overwhelmed|backlog|task|tasks|tache|taches|devoir|devoirs)\b/i;
+
+const WORKSPACE_CONTEXT_RELEVANT_AR_RE =
+  /(?:امتحان|مراجعة|خطة|جدول|غدا|غداً|الأسبوع|واجب|مهمة|تأخرت)/u;
+
+/**
+ * Returns true when a prompt explicitly refers to a specific uploaded PDF, page,
+ * exercise number, or chapter without an attached document — these must stay in
+ * document discovery / `needs_scope` rather than fabricating a General Mode answer.
+ */
+export function isDocumentReferentialWithoutScope(question: string): boolean {
+  const trimmed = question.trim();
+  if (!trimmed) return false;
+  const pageRef = parsePageReference(trimmed);
+  if (pageRef.kind !== 'none') return true;
+  const folded = foldLatin(trimmed);
+  return (
+    DOC_REFERENTIAL_WITHOUT_SCOPE_LATIN_RE.test(folded) ||
+    DOC_REFERENTIAL_WITHOUT_SCOPE_AR_RE.test(trimmed)
+  );
+}
+
+/**
+ * Returns true ONLY when the student's question explicitly touches upcoming exams,
+ * deadlines, tasks, or revision scheduling — gating `buildCompactWorkspaceContextJson`
+ * so pure conceptual questions make 0 extra DB calls and disclose 0 schedule data.
+ */
+export function isWorkspaceContextRelevantQuestion(question: string): boolean {
+  const trimmed = question.trim();
+  if (!trimmed) return false;
+  const folded = foldLatin(trimmed);
+  return (
+    WORKSPACE_CONTEXT_RELEVANT_LATIN_RE.test(folded) ||
+    WORKSPACE_CONTEXT_RELEVANT_AR_RE.test(trimmed)
+  );
+}
+
+export interface LocalProfileMemorySummary {
+  readonly memoryEnabled?: boolean;
+  readonly academicLevel?: string;
+  readonly detectedTrack?: string;
+  readonly language?: string;
+  readonly teachingMode?: string;
+  readonly hasCustomMemory?: boolean;
+}
+
+const LEVEL_LABELS: Readonly<Record<string, { fr: string; en: string; ar: string }>> = {
+  lycee: { fr: 'Lycée', en: 'High school (Lycée)', ar: 'الثانوي' },
+  bac: { fr: 'Baccalauréat', en: 'Baccalauréat', ar: 'البكالوريا' },
+  prepa: { fr: 'Prépa / CPGE', en: 'Prépa / CPGE', ar: 'التحضيري (Prépa)' },
+  licence: { fr: 'Licence', en: 'Bachelor’s (Licence)', ar: 'الإجازة' },
+  master: { fr: 'Master', en: 'Master’s', ar: 'الماجستير' },
+  ingenieur: { fr: 'Cycle Ingénieur', en: 'Engineering', ar: 'الهندسة' },
+};
+
+const MODE_LABELS: Readonly<Record<string, { fr: string; en: string; ar: string }>> = {
+  concept_first: { fr: 'Intuition & clarté d’abord', en: 'Intuition & clarity first', ar: 'الشرح الواضح أولاً' },
+  direct: { fr: 'Réponses simples et directes', en: 'Simple, direct answers', ar: 'إجابات مبسطة ومباشرة' },
+  exam_rigor: { fr: 'Rigueur d’examen', en: 'Exam rigor', ar: 'صرامة الامتحان' },
+  guided_hints: { fr: 'Indices progressifs', en: 'Guided hints', ar: 'تلميحات تدريجية' },
+};
+
+/**
+ * Zero-LLM local deterministic response for "do you know me?" / "tu me connais?" / "تعرفني".
+ * Honors Guardrail G5: accurately distinguishes memory ON, memory OFF, and unknown state
+ * without making false claims about stored preferences and without calling any external AI.
+ */
+export function formatLocalProfileSelfReply(
+  memory: LocalProfileMemorySummary,
+  language: ResolvedTutorLanguage,
+): string {
+  if (memory.memoryEnabled === false) {
+    if (language === 'fr') {
+      return 'Ta Mémoire d’étude est actuellement désactivée : je n’utilise pas tes préférences personnelles pour personnaliser mes réponses. Tu peux la réactiver ou consulter tes réglages à tout moment depuis l’icône Mémoire d’étude (en haut à droite).';
+    }
+    if (language === 'ar') {
+      return 'ذاكرة الدراسة معطّلة حالياً، لذلك لا أستخدم تفضيلاتك الشخصية عند الإجابة. يمكنك مراجعة الإعدادات أو إعادة تفعيلها في أي وقت من قائمة ذاكرة الدراسة.';
+    }
+    return 'Your Study Memory is currently paused, so I’m not using personal preferences when answering. You can review or re-enable it anytime from the Study Memory settings button in the top right.';
+  }
+
+  if (memory.memoryEnabled !== true) {
+    if (language === 'fr') {
+      return 'Je suis ton assistant d’étude GetStudy. Je n’ai pas pu charger ton statut de Mémoire d’étude pour ce tour — tu peux consulter ou modifier ce qui est enregistré depuis l’icône Mémoire d’étude (en haut à droite).';
+    }
+    if (language === 'ar') {
+      return 'أنا مساعدك الدراسي في GetStudy. تعذّر التحقق من حالة ذاكرة الدراسة حالياً — يمكنك مراجعة تفضيلاتك المحفوظة وتعديلها من قائمة ذاكرة الدراسة.';
+    }
+    return 'I’m your GetStudy study assistant. I couldn’t verify your Study Memory status on this turn — you can inspect or edit your saved preferences anytime from the Study Memory settings button in the top right.';
+  }
+
+  const levelEntry = memory.academicLevel ? LEVEL_LABELS[memory.academicLevel] : undefined;
+  const levelText = levelEntry ? levelEntry[language] : (memory.academicLevel || (language === 'fr' ? 'Licence' : 'University'));
+  const trackSuffix = memory.detectedTrack?.trim() ? ` (${memory.detectedTrack.trim()})` : '';
+  const modeEntry = memory.teachingMode ? MODE_LABELS[memory.teachingMode] : undefined;
+  const modeText = modeEntry ? modeEntry[language] : (language === 'fr' ? 'Adaptatif' : 'Adaptive');
+
+  if (language === 'fr') {
+    return `Oui ! Je suis ton assistant GetStudy et j’adapte mes réponses à ton espace d’étude.\n\nVoici ce que j’utilise localement depuis ta Mémoire d’étude :\n• Niveau : ${levelText}${trackSuffix}\n• Style par défaut : ${modeText}\n\nTu peux consulter, modifier ou mettre en pause ces réglages à tout moment via le bouton Mémoire d’étude (icône curseurs en haut à droite).`;
+  }
+  if (language === 'ar') {
+    return `نعم! أنا مساعدك الدراسي في GetStudy وأكيّف شروحاتي حسب مساحتك الدراسية.\n\nالمعلومات المستخدمة محلياً من ذاكرة الدراسة:\n• المستوى: ${levelText}${trackSuffix}\n• أسلوب الشرح الافتراضي: ${modeText}\n\nيمكنك مراجعة هذه الإعدادات أو تعديلها أو إيقافها مؤقتاً في أي وقت من قائمة ذاكرة الدراسة.`;
+  }
+  return `Yes! I’m your GetStudy study assistant and I tailor explanations to your workspace.\n\nHere’s what I currently use locally from your Study Memory:\n• Study level: ${levelText}${trackSuffix}\n• Default style: ${modeText}\n\nYou can inspect, edit, or pause these preferences anytime from the Study Memory settings button in the top right.`;
+}
+
+/**
+ * Guardrail G1 (fail-closed history privacy):
+ * Because conversation transcripts live in client memory (no server-owned transcript table),
+ * client-supplied history cannot prove whether a prior assistant turn quoted a now-deleted PDF.
+ * - In `general_no_evidence` mode (Option A): excludes ALL unverified client history so no
+ *   prior course-derived content can leak under an empty document manifest.
+ * - In `course_grounded` mode: excludes all unverified assistant turns (keeping only bounded
+ *   user turns, which are authored by the student) unless server-owned provenance is added later.
+ */
+export function filterTrustedProviderHistory(
+  history: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[] | undefined,
+  groundingMode: 'course_grounded' | 'general_no_evidence',
+): readonly { readonly role: 'user' | 'assistant'; readonly content: string }[] {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  if (groundingMode === 'general_no_evidence') {
+    return [];
+  }
+  // Course-grounded mode: never replay unverified client-supplied assistant turns that might
+  // carry excerpts from a deleted/revoked document outside the current Fence 1/2 manifest.
+  return history.filter((turn) => turn.role === 'user');
+}
 
 const WORKSPACE_ACTION_VERB_RE =
   /\b(?:add|create|make|schedule|plan|book|set|remind\s+me\s+to|save|put|turn\s+(?:this|it)\s+into|ajoute[rz]?|cree[rz]?|planifie[rz]?|programme[rz]?|mets?|enregistre[rz]?|transforme[rz]?)\b|اضف|أضف|انشئ|أنشئ|جدول|ذكرني/iu;
@@ -271,6 +415,14 @@ export function routeStudentChatIntent(
   const language = detectPromptLanguage(trimmed, options.fallbackLanguage ?? 'en');
   const folded = foldLatin(trimmed);
   const hasExplicitScope = options.hasExplicitScope === true;
+
+  if (!hasExplicitScope && trimmed.length <= 120 && (PROFILE_SELF_QUERY_LATIN_RE.test(folded) || PROFILE_SELF_QUERY_AR_RE.test(trimmed))) {
+    return {
+      intent: 'profile_self_query',
+      language,
+      reason: 'local_account_profile_query',
+    };
+  }
 
   if (!hasExplicitScope && trimmed.length <= 80 && (GREETING_RE.test(folded) || GREETING_RE.test(trimmed))) {
     return {

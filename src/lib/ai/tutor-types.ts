@@ -323,9 +323,12 @@ export function formatScopedVerificationLabel(verification: ScopedVerificationSu
   return 'Course-cited draft · No automated math/proof check';
 }
 
+export type TutorGroundingMode = 'course_grounded' | 'general_no_evidence';
+
 export type AskGenerationResult =
   | {
       readonly mode: 'generated';
+      readonly groundingMode?: TutorGroundingMode;
       readonly status: 'completed' | 'partial' | 'no_evidence' | 'insufficient_evidence';
       readonly modelRevision: string;
       readonly provider: string;
@@ -336,6 +339,7 @@ export type AskGenerationResult =
     }
   | {
       readonly mode: 'fallback_excerpts_only';
+      readonly groundingMode?: TutorGroundingMode;
       readonly reason: PublicFallbackReason;
       readonly idempotencyConflict?: boolean;
       readonly authorizationRevoked?: boolean;

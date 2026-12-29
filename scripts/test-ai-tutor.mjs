@@ -514,18 +514,20 @@ test('Phase 1 Seam 2: validateTutorDraft allows math inequalities/inner-products
   // preserve exact runtime habit tokens, ban server-only account_receipt, require non-translated verbatim quotes,
   // and never leak literal <untrusted_evidence> outside sections[0].
   for (const skillId of Object.keys(BUILTIN_SKILLS)) {
+    const isGeneralSkill = skillId === 'general_tutor_v1';
     const compiled = compileTutorPrompt({
       question: 'Explique la loi d\'Ohm avec un exemple',
       skillId,
+      groundingMode: isGeneralSkill ? 'general_no_evidence' : 'course_grounded',
       preferences: {
         language: 'auto',
         depth: 'standard',
-        courseFirst: true,
+        courseFirst: !isGeneralSkill,
         academicLevel: 'prepa',
         teachingMode: 'exam_rigor',
         rigorHabits: ['show_all_steps', 'verify_units_and_domain', 'flag_common_mistakes', 'use_course_notation'],
       },
-      evidence: [s1],
+      evidence: isGeneralSkill ? [] : [s1],
       scopedMemoryNotes: ['Physics: check SI units carefully'],
       maxTotalChars: 4000,
     });
@@ -562,10 +564,13 @@ test('Round 4 budget & derived-grounding hardening: 2,000c under 4,000c, max-len
 
   // 1. Reproduce ChatGPT P0-1 experiment: 2,000-char student question + full prefs under maxTotalChars: 4000
   for (const skillId of Object.keys(BUILTIN_SKILLS)) {
+    const isGeneralSkill = skillId === 'general_tutor_v1';
+    const mode = isGeneralSkill ? 'general_no_evidence' : 'course_grounded';
     const basicCompiled = compileTutorPrompt({
       question: q2000,
       skillId,
-      preferences: { language: 'fr', depth: 'standard', courseFirst: true },
+      groundingMode: mode,
+      preferences: { language: 'fr', depth: 'standard', courseFirst: !isGeneralSkill },
       evidence: [],
       maxTotalChars: 4000,
     });
@@ -574,13 +579,14 @@ test('Round 4 budget & derived-grounding hardening: 2,000c under 4,000c, max-len
     const fullCompiled = compileTutorPrompt({
       question: q2000,
       skillId,
+      groundingMode: mode,
       preferences: fullPrefs,
       evidence: [],
       maxTotalChars: 4000,
     });
     assert.ok(fullCompiled.totalChars <= 4000, `${skillId} exceeded 4000c with 2000c question + full prefs (${fullCompiled.totalChars})`);
     assert.equal(
-      estimateTutorPromptFixedChars({ question: q2000, skillId, preferences: fullPrefs }),
+      estimateTutorPromptFixedChars({ question: q2000, skillId, groundingMode: mode, preferences: fullPrefs }),
       fullCompiled.totalChars,
     );
 
@@ -589,12 +595,13 @@ test('Round 4 budget & derived-grounding hardening: 2,000c under 4,000c, max-len
     const maxCompiled = compileTutorPrompt({
       question: q4000,
       skillId,
+      groundingMode: mode,
       preferences: {
         ...fullPrefs,
         studyGoal: 'G'.repeat(400),
         studyNotes: 'N'.repeat(1200),
       },
-      evidence: [bigEvidenceSpan],
+      evidence: isGeneralSkill ? [] : [bigEvidenceSpan],
       recentTurns: Array.from({ length: 4 }, (_, i) => ({
         role: i % 2 === 0 ? 'user' : 'assistant',
         content: 'T'.repeat(400),

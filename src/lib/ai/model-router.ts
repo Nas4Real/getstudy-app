@@ -88,15 +88,23 @@ export async function executeRoutedTutorTurn(
   const startMs = clock().getTime();
 
   // 1. Validate Studio config early (to honor maxEvidenceSpans even on fallback).
+  const groundingMode = input.groundingMode ?? 'course_grounded';
   const state = input.routingState;
   const publishedConfig = parsePublishedStudioConfig(state);
   const maxSpans = publishedConfig?.retrieval.maxEvidenceSpans ?? 6;
   const maxPromptChars = input.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS;
   const requestedSkillId =
-    typeof input.skillId === 'string' && Object.hasOwn(BUILTIN_SKILLS, input.skillId)
-      ? input.skillId
-      : null;
-  const skillId = requestedSkillId ?? publishedConfig?.skills.enabledBuiltins[0] ?? 'course_explainer_v1';
+    groundingMode === 'general_no_evidence'
+      ? 'general_tutor_v1'
+      : typeof input.skillId === 'string' &&
+          input.skillId !== 'general_tutor_v1' &&
+          Object.hasOwn(BUILTIN_SKILLS, input.skillId)
+        ? input.skillId
+        : null;
+  const firstCourseBuiltin = publishedConfig?.skills.enabledBuiltins.find(
+    (s) => s !== 'general_tutor_v1' && Object.hasOwn(BUILTIN_SKILLS, s),
+  );
+  const skillId = requestedSkillId ?? firstCourseBuiltin ?? 'course_explainer_v1';
 
   // P1-02: Compute exact remaining serialized JSON budget before packing so dense LaTeX/JSON escaping
   // can never overflow compileTutorPrompt() and canonical quotes are never truncated.
@@ -121,29 +129,43 @@ export async function executeRoutedTutorTurn(
   // 2. Pack / validate canonical evidence spans (fail closed on corrupted or incomplete required spans).
   let canonicalSpans: readonly CanonicalEvidenceSpan[];
   let requiredEvidenceComplete = true;
-  try {
-    const resolved = resolveCanonicalSpans(input, maxSpans, maxSerializedEvidenceChars);
-    canonicalSpans = resolved.spans;
-    requiredEvidenceComplete = resolved.complete;
-  } catch {
-    return {
-      mode: 'no_evidence',
-      reason: 'invalid_canonical_evidence',
-      route: input.route,
-      usedBackup: false,
-      fallbackSpans: [],
-      attempts: [],
-    };
-  }
-  if (canonicalSpans.length === 0) {
-    return {
-      mode: 'no_evidence',
-      reason: 'no_canonical_evidence',
-      route: input.route,
-      usedBackup: false,
-      fallbackSpans: [],
-      attempts: [],
-    };
+  if (groundingMode === 'general_no_evidence') {
+    if ((input.canonicalSpans && input.canonicalSpans.length > 0) || input.packInput) {
+      return {
+        mode: 'no_evidence',
+        reason: 'general_mode_forbids_canonical_evidence',
+        route: input.route,
+        usedBackup: false,
+        fallbackSpans: [],
+        attempts: [],
+      };
+    }
+    canonicalSpans = [];
+  } else {
+    try {
+      const resolved = resolveCanonicalSpans(input, maxSpans, maxSerializedEvidenceChars);
+      canonicalSpans = resolved.spans;
+      requiredEvidenceComplete = resolved.complete;
+    } catch {
+      return {
+        mode: 'no_evidence',
+        reason: 'invalid_canonical_evidence',
+        route: input.route,
+        usedBackup: false,
+        fallbackSpans: [],
+        attempts: [],
+      };
+    }
+    if (canonicalSpans.length === 0) {
+      return {
+        mode: 'no_evidence',
+        reason: 'no_canonical_evidence',
+        route: input.route,
+        usedBackup: false,
+        fallbackSpans: [],
+        attempts: [],
+      };
+    }
   }
 
   // 3. Evaluate pure pre-compile routing eligibility (kill-switches, route bounds, endpoint, credentials, cancellation).
@@ -158,6 +180,7 @@ export async function executeRoutedTutorTurn(
     openRouterOrigin: input.openRouterOrigin,
     openRouterApiKey: input.openRouterApiKey,
     allowLoopbackMock: input.allowLoopbackMock,
+    groundingMode,
     maxOutputTokens: input.maxOutputTokens,
     aborted: Boolean(input.signal?.aborted),
     now: nowPrimary,
@@ -172,10 +195,15 @@ export async function executeRoutedTutorTurn(
   let compiledPrompt;
   let resolvedPrefs: TutorPreferences;
   try {
-    resolvedPrefs = resolveTutorPreferences(input.preferences ?? DEFAULT_PREFERENCES, input.turnOverrides);
+    const baseResolved = resolveTutorPreferences(input.preferences ?? DEFAULT_PREFERENCES, input.turnOverrides);
+    resolvedPrefs =
+      groundingMode === 'general_no_evidence'
+        ? { ...baseResolved, courseFirst: false }
+        : baseResolved;
     compiledPrompt = compileTutorPrompt({
       question: input.question,
       skillId,
+      groundingMode,
       preferences: resolvedPrefs,
       evidence: canonicalSpans,
       accountContextJson: input.accountContextJson ?? null,
@@ -268,6 +296,7 @@ export async function executeRoutedTutorTurn(
       estInputTokens,
       temperature: input.temperature,
       useStrictSchema: useStrictSchemaPrimary,
+      groundingMode,
       timeoutMs: input.timeoutMs,
       elapsedSeconds: primaryBudget.elapsedBefore,
       maxResponseBytes: input.maxResponseBytes,
@@ -287,8 +316,9 @@ export async function executeRoutedTutorTurn(
       usedBackup: false,
       canonicalSpans,
       attempts,
-      courseFirst: resolvedPrefs.courseFirst,
+      courseFirst: groundingMode === 'course_grounded' && resolvedPrefs.courseFirst,
       question: input.question,
+      groundingMode,
     });
   }
 
@@ -388,6 +418,7 @@ export async function executeRoutedTutorTurn(
       estInputTokens: backupEstInputTokens,
       temperature: input.temperature,
       useStrictSchema: useStrictSchemaBackup,
+      groundingMode,
       timeoutMs: backupDecision.backupTimeoutMs,
       elapsedSeconds: backupDecision.backupElapsedSec,
       maxResponseBytes: input.maxResponseBytes,
@@ -407,8 +438,9 @@ export async function executeRoutedTutorTurn(
       usedBackup: true,
       canonicalSpans,
       attempts,
-      courseFirst: resolvedPrefs.courseFirst,
+      courseFirst: groundingMode === 'course_grounded' && resolvedPrefs.courseFirst,
       question: input.question,
+      groundingMode,
     });
   }
 

@@ -993,30 +993,43 @@ export function AiAssistantView() {
     rawQuestion?: string,
     scope = source,
     replayPayload?: ImmutableAskRetryPayload,
+    sendOptions?: { readonly allowGeneralFallback?: boolean },
   ) {
     const question = (replayPayload ? replayPayload.question : (rawQuestion ?? '')).trim();
     if (!question || request.current) return;
-    const effectiveScope = replayPayload ? replayPayload.source : scope;
+    const allowGeneralFallback = replayPayload
+      ? replayPayload.allowGeneralFallback === true
+      : sendOptions?.allowGeneralFallback === true;
+    const effectiveScope = replayPayload
+      ? replayPayload.source
+      : allowGeneralFallback
+        ? undefined
+        : scope;
     const id = active?.id ?? crypto.randomUUID();
 
     // Capture the exact immutable request snapshot BEFORE mutating conversation state so retries
     // replay byte-identical history + Idempotency-Key (preventing 422 idempotency_payload_mismatch).
+    // Explicit "Answer without a PDF" / "Ask generally" dispatches ALWAYS generate a fresh
+    // clientRequestId & Idempotency-Key with cleared scope (Guardrail G6).
     const retrySnapshot =
       replayPayload ??
       (() => {
         const attemptIdempotencyKey = crypto.randomUUID();
-        const history = buildBoundedAskHistory(visibleMessages, {
-          question,
-          mode: 'auto',
-          source: effectiveScope,
-          skillOverride,
-          timeZone: zone,
-          clientRequestId: attemptIdempotencyKey,
-        });
+        const history = allowGeneralFallback
+          ? []
+          : buildBoundedAskHistory(visibleMessages, {
+              question,
+              mode: 'auto',
+              source: effectiveScope,
+              skillOverride,
+              timeZone: zone,
+              clientRequestId: attemptIdempotencyKey,
+            });
         return createImmutableRetryPayload({
           question,
           mode: 'auto',
           source: effectiveScope,
+          allowGeneralFallback: allowGeneralFallback ? true : undefined,
           history,
           skillOverride,
           timeZone: zone,
@@ -1357,6 +1370,13 @@ export function AiAssistantView() {
                             </div>
                           )}
 
+                          {msg.answeredLocally && (
+                            <div className="inline-flex items-center gap-2 text-[13px] font-medium text-zinc-400">
+                              <Check className="w-3.5 h-3.5 text-emerald-400 stroke-[2.5]" aria-hidden="true" />
+                              <span>Answered from your account · No external AI request</span>
+                            </div>
+                          )}
+
                           {msg.workspaceSnapshot && (
                             <div className="space-y-2.5">
                               {msg.workspaceSnapshot.items.length > 0 ? (
@@ -1473,11 +1493,17 @@ export function AiAssistantView() {
                               msg.generation.blocks.length === 0) ? (
                               <div className="border-l-2 border-amber-400/75 pl-4 py-1 space-y-1">
                                 <div className="text-[15px] font-bold text-amber-300">
-                                  Insufficient course evidence
+                                  {msg.groundingKind === 'general_no_evidence' ||
+                                  msg.generation.groundingMode === 'general_no_evidence'
+                                    ? 'Not enough context to answer'
+                                    : 'Insufficient course evidence'}
                                 </div>
                                 <p className="text-[16px] text-zinc-200 leading-relaxed">
                                   {msg.generation.abstentionReason ||
-                                    'The matched course passages do not contain enough information to answer completely. Review the original excerpts below.'}
+                                    (msg.groundingKind === 'general_no_evidence' ||
+                                    msg.generation.groundingMode === 'general_no_evidence'
+                                      ? 'Could not answer with enough confidence from the question alone. Try adding more detail or attaching a course PDF.'
+                                      : 'The matched course passages do not contain enough information to answer completely. Review the original excerpts below.')}
                                 </p>
                               </div>
                             ) : (
@@ -1550,53 +1576,74 @@ export function AiAssistantView() {
                                     </div>
                                   );
                                 })}
-                                {formatScopedVerificationLabel(msg.generation.verification) && (() => {
-                                  const badge = getV83VerificationBadgeInfo(
-                                    deriveV83VerificationLabelFromSummary(msg.generation.verification),
-                                  );
-                                  const toneClass =
-                                    badge.tone === 'emerald'
-                                      ? 'text-emerald-400'
-                                      : badge.tone === 'sky'
-                                        ? 'text-sky-400'
-                                        : badge.tone === 'amber'
-                                          ? 'text-amber-300'
-                                          : 'text-zinc-300';
-                                  return (
-                                    <div className="space-y-0.5">
-                                      <div
-                                        className={`inline-flex items-center gap-2 text-[13.5px] font-semibold ${toneClass}`}
-                                        title={badge.disclaimer}
-                                        data-verification-label={badge.labelKey}
-                                      >
-                                        <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
-                                        <span>{badge.label}</span>
+                                {msg.groundingKind === 'general_no_evidence' || msg.generation.groundingMode === 'general_no_evidence' ? (
+                                  <div
+                                    className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-amber-300/90"
+                                    title="Answered from general academic knowledge without citing your uploaded course PDFs."
+                                    data-verification-label="general_knowledge_answer"
+                                  >
+                                    <span>General knowledge · Not from your course PDFs</span>
+                                  </div>
+                                ) : (
+                                  formatScopedVerificationLabel(msg.generation.verification) && (() => {
+                                    const badge = getV83VerificationBadgeInfo(
+                                      deriveV83VerificationLabelFromSummary(msg.generation.verification),
+                                    );
+                                    const toneClass =
+                                      badge.tone === 'emerald'
+                                        ? 'text-emerald-400'
+                                        : badge.tone === 'sky'
+                                          ? 'text-sky-400'
+                                          : badge.tone === 'amber'
+                                            ? 'text-amber-300'
+                                            : 'text-zinc-300';
+                                    return (
+                                      <div className="space-y-0.5">
+                                        <div
+                                          className={`inline-flex items-center gap-2 text-[13.5px] font-semibold ${toneClass}`}
+                                          title={badge.disclaimer}
+                                          data-verification-label={badge.labelKey}
+                                        >
+                                          <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
+                                          <span>{badge.label}</span>
+                                        </div>
+                                        {badge.labelKey !== 'course_grounded_answer' && (
+                                          <p className="text-[12.5px] text-zinc-400">{badge.disclaimer}</p>
+                                        )}
                                       </div>
-                                      {badge.labelKey !== 'course_grounded_answer' && (
-                                        <p className="text-[12.5px] text-zinc-400">{badge.disclaimer}</p>
-                                      )}
-                                    </div>
-                                  );
-                                })()}
+                                    );
+                                  })()
+                                )}
                               </div>
                             )
                           )}
 
                           {msg.generation?.mode === 'fallback_excerpts_only' && (
                             <p className="text-[15px] text-zinc-300">
-                              {msg.generation.reason === 'ai_disabled'
-                                ? 'Excerpts only · Live AI answers are currently disabled.'
-                                : msg.generation.reason === 'budget_limit'
-                                  ? 'Excerpts only · AI usage limit reached for this period.'
-                                  : msg.generation.reason === 'verification_fallback'
-                                    ? 'Excerpts only · Showing verified course passages.'
-                                    : msg.generation.reason === 'output_format_fallback'
-                                      ? 'Excerpts only · Could not format a verified AI answer for this turn. Showing the matching course passages instead.'
-                                      : msg.generation.reason === 'rate_limited'
-                                        ? 'Excerpts only · Live AI is busy right now — please try again in a moment.'
-                                        : msg.generation.reason === 'no_evidence'
-                                          ? 'Excerpts only · Not enough course evidence for a generated answer.'
-                                          : 'Excerpts only · Live AI answers are temporarily unavailable.'}
+                              {msg.groundingKind === 'general_no_evidence' ||
+                              msg.generation.groundingMode === 'general_no_evidence'
+                                ? msg.generation.reason === 'ai_disabled'
+                                  ? 'Live AI answers are currently disabled for general questions.'
+                                  : msg.generation.reason === 'budget_limit'
+                                    ? 'AI usage limit reached for this period.'
+                                    : msg.generation.reason === 'rate_limited'
+                                      ? 'Live AI is busy right now — please try again in a moment.'
+                                      : msg.generation.reason === 'output_format_fallback'
+                                        ? 'Could not format a valid AI answer for this turn. Please try again.'
+                                        : 'Live AI couldn’t answer right now. Please try again.'
+                                : msg.generation.reason === 'ai_disabled'
+                                  ? 'Excerpts only · Live AI answers are currently disabled.'
+                                  : msg.generation.reason === 'budget_limit'
+                                    ? 'Excerpts only · AI usage limit reached for this period.'
+                                    : msg.generation.reason === 'verification_fallback'
+                                      ? 'Excerpts only · Showing verified course passages.'
+                                      : msg.generation.reason === 'output_format_fallback'
+                                        ? 'Excerpts only · Could not format a verified AI answer for this turn. Showing the matching course passages instead.'
+                                        : msg.generation.reason === 'rate_limited'
+                                          ? 'Excerpts only · Live AI is busy right now — please try again in a moment.'
+                                          : msg.generation.reason === 'no_evidence'
+                                            ? 'Excerpts only · Not enough course evidence for a generated answer.'
+                                            : 'Excerpts only · Live AI answers are temporarily unavailable.'}
                             </p>
                           )}
 
@@ -1724,6 +1771,25 @@ export function AiAssistantView() {
                             </button>
                           ))}
 
+                          {msg.canAskGenerally && msg.question && (
+                            <div className="pt-1">
+                              <button
+                                type="button"
+                                disabled={isThinking}
+                                onClick={() =>
+                                  void handleSend(msg.question, undefined, undefined, {
+                                    allowGeneralFallback: true,
+                                  })
+                                }
+                                className={`inline-flex items-center gap-2 rounded-full border border-white/[0.16] bg-white/[0.04] hover:bg-white/[0.09] px-4 py-2 text-[13.5px] font-semibold text-zinc-100 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                              >
+                                {msg.choices && msg.choices.length > 0
+                                  ? 'Answer without a PDF'
+                                  : 'Ask generally (without this PDF)'}
+                              </button>
+                            </div>
+                          )}
+
                           {msg.suggestedMemory && memoryChipStateById[msg.id] !== 'dismissed' && (
                             <div className="rounded-xl border border-white/[0.12] bg-black px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-[14.5px]">
                               <span className="text-zinc-200">
@@ -1777,8 +1843,15 @@ export function AiAssistantView() {
                               onClick={() =>
                                 void handleSend(
                                   msg.question,
-                                  resolveRetryScope(msg.retryPayload, source),
+                                  msg.retryPayload
+                                    ? resolveRetryScope(msg.retryPayload, source)
+                                    : msg.groundingKind === 'general_no_evidence'
+                                      ? undefined
+                                      : resolveRetryScope(msg.retryPayload, source),
                                   msg.retryPayload,
+                                  !msg.retryPayload && msg.groundingKind === 'general_no_evidence'
+                                    ? { allowGeneralFallback: true }
+                                    : undefined,
                                 )
                               }
                             >

@@ -34,7 +34,8 @@ export type AcademicIssueCode =
   | 'ungrounded_source_formula'
   | 'ungrounded_source_claim'
   | 'fabricated_identifier_reference'
-  | 'course_first_ungrounded';
+  | 'course_first_ungrounded'
+  | 'general_mode_source_block_forbidden';
 
 export interface AcademicVerificationIssue {
   readonly blockIndex: number;
@@ -56,6 +57,7 @@ export interface BlockVerificationSummary {
 export interface VerifyAcademicAnswerOptions {
   readonly courseFirst?: boolean;
   readonly question?: string;
+  readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
 }
 
 export interface AcademicVerificationReport {
@@ -95,6 +97,9 @@ export function verifyAcademicAnswer(
       throw new Error(`duplicate canonical span id: ${span.id}`);
     }
     spanMap.set(span.id, span);
+  }
+  if (options.groundingMode === 'general_no_evidence' && spanMap.size > 0) {
+    throw new Error('general_no_evidence mode cannot include canonical spans');
   }
 
   if (projection.status === 'no_evidence' || projection.status === 'insufficient_evidence') {
@@ -142,6 +147,21 @@ export function verifyAcademicAnswer(
   for (let i = 0; i < projection.blocks.length; i += 1) {
     const block = projection.blocks[i];
     const blockIssues: AcademicVerificationIssue[] = [];
+
+    // 0. General Mode structural provenance invariant: only provenance='general' with 0 citations and no derivedFrom allowed.
+    if (
+      options.groundingMode === 'general_no_evidence' &&
+      (block.provenance !== 'general' ||
+        block.citations.length > 0 ||
+        (Array.isArray(block.derivedFrom) && block.derivedFrom.length > 0))
+    ) {
+      blockIssues.push({
+        blockIndex: i,
+        code: 'general_mode_source_block_forbidden',
+        severity: 'reject',
+        detail: 'general_no_evidence mode forbids source/derived/account_receipt blocks, derivedFrom, and citations',
+      });
+    }
 
     // 1. Cryptographic & safe-integer offset citation integrity check.
     const citErr = verifyCitationIntegrity(block.citations, spanMap);

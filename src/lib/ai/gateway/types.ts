@@ -201,6 +201,7 @@ export interface DispatchTutorInput {
   readonly images?: readonly MultimodalImageAttachment[];
   readonly reasoning?: OpenRouterReasoningControl;
   readonly useStrictSchema?: boolean;
+  readonly groundingMode?: 'course_grounded' | 'general_no_evidence';
   readonly timeoutMs?: number;
   readonly elapsedSeconds?: number;
   readonly maxResponseBytes?: number;
