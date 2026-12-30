@@ -115,6 +115,7 @@ export interface ResolvedConversationContext {
   readonly allowGeneralComparison: boolean;
   readonly forceGeneralDetach: boolean;
   readonly preferPracticeCue: boolean;
+  readonly isDocumentOrientationOverview?: boolean;
   readonly pageParse: PageReferenceParseResult;
 }
 
@@ -533,7 +534,18 @@ export function resolveStructuredConversationContext(
         inheritedSameDocPages = matchingDoc.pages;
       }
     }
-    const effectivePages = pagesFromQuery ?? inheritedSameDocPages;
+    // v6 PR 3: On a newly attached PDF with a vague prompt ("pas compris", "explique", "help"),
+    // orient cleanly from Page 1 / introduction instead of searching arbitrary keywords across the PDF!
+    const isVagueNewDocOrientation =
+      Boolean(input.explicitDocumentId) &&
+      !pagesFromQuery &&
+      !inheritedSameDocPages &&
+      pageParse.kind === 'none' &&
+      !isPracticeText &&
+      !isComparisonText &&
+      isShortVague;
+    const effectivePages =
+      pagesFromQuery ?? inheritedSameDocPages ?? (isVagueNewDocOrientation ? ([1] as const) : undefined);
     const perDocumentPages: Record<string, readonly number[] | null> = {};
     if (input.explicitDocumentId) {
       perDocumentPages[input.explicitDocumentId] = effectivePages ?? null;
@@ -549,6 +561,7 @@ export function resolveStructuredConversationContext(
       ...(input.explicitChapterId ? { effectiveChapterId: input.explicitChapterId } : {}),
       ...(effectivePages ? { effectivePages } : {}),
       ...(Object.keys(perDocumentPages).length > 0 ? { perDocumentPages } : {}),
+      ...(isVagueNewDocOrientation ? { isDocumentOrientationOverview: true } : {}),
       allowGeneralComparison: isComparisonText,
       forceGeneralDetach: false,
       preferPracticeCue: isPracticeText,

@@ -87,7 +87,8 @@ export interface CompileTutorPromptInput {
     | 'hint_only'
     | 'full_solution'
     | 'comparison_table'
-    | 'practice_exercises';
+    | 'practice_exercises'
+    | 'document_overview_page1';
   readonly schemaVersion?: TutorSchemaVersion;
   readonly microSpanIndex?: ImmutableMicroSpanIndex | null;
   readonly maxTotalChars: number;
@@ -430,6 +431,8 @@ const TURN_CUE_ADDONS: Readonly<Record<NonNullable<CompileTutorPromptInput['turn
     ' TURN CUE: Present the comparison cleanly using a concise table_block.',
   practice_exercises:
     ' TURN CUE: Student wants practice exercises on this page/topic. Emit 1 short provenance:"source" anchor block citing an exact verbatim quote copied character-for-character from evidence JSON (no invented exercise numbers inside it), then emit 2-4 original practice exercises in provenance:"general" blocks with citations:[].',
+  document_overview_page1:
+    ' TURN CUE: Student attached this PDF with a brief/vague prompt. Give a clear, concise overview of Page 1 shown in evidence, explicitly note that you are starting from Page 1 rather than the entire document, and briefly ask which page or section they want to explore next.',
 };
 
 const GENERAL_PRACTICE_EXERCISES_CUE_ADDON =

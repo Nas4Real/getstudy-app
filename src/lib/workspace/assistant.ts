@@ -56,6 +56,8 @@ export type AskInput = {
   expectedWorkingSetVersion?: number;
   /** Server-internal only (never parsed from untrusted request JSON): per-document pages inherited from verified server working set. */
   workingSetPages?: readonly number[];
+  /** Server-internal only: true when Page 1 was chosen synthetically for a vague new-attachment overview (suppresses contradictory pageOutOfRange). */
+  workingSetOrientationOverview?: boolean;
   /** Server-internal only (never parsed from untrusted request JSON): multi-document IDs inherited from verified server working set. */
   workingSetMultiDocumentIds?: readonly string[];
   /** Server-internal only (never parsed from untrusted request JSON): per-document page scopes for multi_document working sets (F04). */
@@ -229,6 +231,7 @@ export type AskResult =
       pageDirect?: boolean;
       requestedPages?: readonly number[];
       pageCoverageIncomplete?: boolean;
+      orientationOverview?: boolean;
       generation?: AskGenerationResult;
       detectedLanguage?: 'fr' | 'en' | 'ar';
       activeSkill?: string;
@@ -615,6 +618,7 @@ async function retrieveDocumentPagesDirect(
     readonly includeProvenance: boolean;
     readonly autoDiscovered?: boolean;
     readonly discoveredDocuments?: DocumentChoice[];
+    readonly syntheticOrientation?: boolean;
   },
 ): Promise<AskResult> {
   if (params.pageRef.kind === 'invalid_page') {
@@ -722,6 +726,7 @@ async function retrieveDocumentPagesDirect(
       retrievalMode: 'lexical',
       pageDirect: true,
       requestedPages: params.pageRef.pages,
+      ...(params.syntheticOrientation ? { orientationOverview: true } : {}),
       ...(pageCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
     };
   }
@@ -730,6 +735,12 @@ async function retrieveDocumentPagesDirect(
     .rpc('get_assistant_index_status', { p_document_id: params.documentId })
     .throwOnError();
   if (indexStatus !== 'ready') return { status: indexStatus };
+
+  // P2-7: Never emit a contradictory "Page 1 was not found (has N pages)" diagnostic when
+  // the user never asked for Page 1 (e.g., cover-only PDF whose first indexed passage is on Page 2).
+  if (params.syntheticOrientation) {
+    return { status: 'no_evidence' };
+  }
 
   const { data: summaryRows } = await client
     .rpc('get_assistant_document_page_summary', {
@@ -1016,16 +1027,34 @@ export async function retrieveAssistantEvidence(
           ? workingSetPageRef
           : resolveAnaphoricPageReference(question, input.history);
     if (pageRef.kind !== 'none') {
+      const isSyntheticOrientation =
+        explicitPageRef.kind === 'none' &&
+        workingSetPageRef.kind !== 'none' &&
+        input.workingSetOrientationOverview === true;
       return retrieveDocumentPagesDirect(client, {
         documentId: scope.documentId,
         chapterId: input.chapterId,
         pageRef,
         includeProvenance: wantsProvenance,
+        ...(isSyntheticOrientation ? { syntheticOrientation: true } : {}),
       });
     }
   }
 
   const terms = searchTerms(question, exercise);
+
+  // v6 PR 3: Explicit document with empty search terms (vague/stopword-only prompt like "explique" or "?")
+  // orients from Page 1 cleanly (honoring index status checks via retrieveDocumentPagesDirect).
+  if ('documentId' in scope && !terms && !exercise) {
+    return retrieveDocumentPagesDirect(client, {
+      documentId: scope.documentId,
+      chapterId: input.chapterId,
+      pageRef: { kind: 'pages', pages: [1], rawMatch: 'orientation_page_1' },
+      includeProvenance: wantsProvenance,
+      syntheticOrientation: true,
+    });
+  }
+
   const embedding = !exercise && terms && embed ? await embed(question.trim()) : undefined;
   const { passages, retrievalMode, correctiveApplied } = terms
     ? await searchScoredPassages(client, {

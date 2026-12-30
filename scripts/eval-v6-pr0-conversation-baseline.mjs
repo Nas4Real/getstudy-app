@@ -69,24 +69,37 @@ export function makeSyntheticWorkspaceClient(options = {}) {
         };
       }
       if (table === 'tasks') {
-        const state = { onlyIncomplete: false };
+        const state = { onlyIncomplete: false, dueLt: null, subjectId: null, limit: 8 };
         const chain = {
           select: () => chain,
           eq: (col, val) => {
             if (col === 'completed' && val === false) state.onlyIncomplete = true;
+            if (col === 'subject_id') state.subjectId = val;
+            return chain;
+          },
+          lt: (col, val) => {
+            if (col === 'due_date') state.dueLt = val;
             return chain;
           },
           order: () => chain,
-          limit: () => chain,
+          limit: (n) => {
+            state.limit = n;
+            return chain;
+          },
           then: (resolve) => {
-            const rows = SYNTHETIC_TASKS.filter((t) => !state.onlyIncomplete || !t.completed);
+            const rows = SYNTHETIC_TASKS.filter((t) => {
+              if (state.onlyIncomplete && t.completed) return false;
+              if (state.subjectId && t.subject_id !== state.subjectId) return false;
+              if (state.dueLt && (!t.due_date || t.due_date >= state.dueLt)) return false;
+              return true;
+            }).slice(0, state.limit);
             resolve({ data: rows, error: null });
           },
         };
         return chain;
       }
       if (table === 'calendar_events') {
-        const state = { gteIso: null, lteIso: null, kindFilter: null, limit: 8 };
+        const state = { gteIso: null, lteIso: null, kindFilter: null, subjectId: null, limit: 8 };
         const chain = {
           select: () => chain,
           gte: (_col, val) => {
@@ -99,6 +112,7 @@ export function makeSyntheticWorkspaceClient(options = {}) {
           },
           eq: (col, val) => {
             if (col === 'kind') state.kindFilter = val;
+            if (col === 'subject_id') state.subjectId = val;
             return chain;
           },
           order: () => chain,
@@ -118,6 +132,7 @@ export function makeSyntheticWorkspaceClient(options = {}) {
               if (gteMs !== null && t < gteMs) return false;
               if (lteMs !== null && t > lteMs) return false;
               if (state.kindFilter && ev.kind !== state.kindFilter) return false;
+              if (state.subjectId && ev.subject_id !== state.subjectId) return false;
               return true;
             }).slice(0, state.limit);
             resolve({ data: rows, error: null });

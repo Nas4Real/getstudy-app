@@ -1263,6 +1263,9 @@ export async function POST(request: Request) {
             ...(contextResolution.effectivePages && contextResolution.effectivePages.length > 0
               ? { workingSetPages: contextResolution.effectivePages }
               : {}),
+            ...(contextResolution.isDocumentOrientationOverview
+              ? { workingSetOrientationOverview: true }
+              : {}),
             ...(contextResolution.effectiveMultiDocumentIds &&
             contextResolution.effectiveMultiDocumentIds.length >= 2
               ? {
@@ -1467,13 +1470,23 @@ export async function POST(request: Request) {
       // Keep internal pedagogical style and answer depth cleanly separated while honoring explicit composer selection (G7)
       // and non-sticky Level-1 current-message overrides (v4.2 PR 1).
       const turnCues = detectTurnCompositionCues(effectiveTutorQuestion);
+      // P1-3: On vague new-attachment Page-1 orientation ("لم أفهم", "ma fhemtch", "toujours pas compris"),
+      // prioritize `document_overview_page1` over `reexplain_different_strategy` so the model always
+      // receives the Page-1 scope disclosure instruction instead of assuming a prior turn!
+      const isPage1Orientation = Boolean(
+        contextResolution.isDocumentOrientationOverview ||
+          (response.status === 'evidence' && response.orientationOverview),
+      );
       const effectiveTurnIntentCue =
-        turnCues.intentCue ??
-        (contextResolution.preferPracticeCue
-          ? 'practice_exercises'
-          : contextResolution.allowGeneralComparison
-            ? 'comparison_table'
-            : undefined);
+        isPage1Orientation &&
+        (!turnCues.intentCue || turnCues.intentCue === 'reexplain_different_strategy')
+          ? ('document_overview_page1' as const)
+          : turnCues.intentCue ??
+            (contextResolution.preferPracticeCue
+              ? ('practice_exercises' as const)
+              : contextResolution.allowGeneralComparison
+                ? ('comparison_table' as const)
+                : undefined);
       const turnDepthOverride =
         turnCues.depthOverride ??
         (input.skillOverride === 'direct_v1'

@@ -593,7 +593,8 @@ export async function runLiveRoutedTutorForAsk(input: {
     | 'hint_only'
     | 'full_solution'
     | 'comparison_table'
-    | 'practice_exercises';
+    | 'practice_exercises'
+    | 'document_overview_page1';
   readonly schemaVersion?: TutorSchemaVersion;
   readonly idempotencyKey?: string | null;
   readonly elapsedSecondsBeforeGeneration?: number;

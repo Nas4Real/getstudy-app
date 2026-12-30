@@ -251,8 +251,14 @@ export function validateTimeZone(value: unknown): string {
  * Returns today's calendar date (YYYY-MM-DD) in the given IANA time zone,
  * matching `workspaceToday` in `src/lib/workspace/dates.ts`.
  */
-export function todayDateInTimeZone(timeZone: string): string {
+export function todayDateInTimeZone(timeZone: string, now?: Date): string {
   const tz = validateTimeZone(timeZone);
+  if (now instanceof Date && Number.isFinite(now.getTime())) {
+    return Temporal.Instant.fromEpochMilliseconds(now.getTime())
+      .toZonedDateTimeISO(tz)
+      .toPlainDate()
+      .toString();
+  }
   return Temporal.Now.plainDateISO(tz).toString();
 }
 
