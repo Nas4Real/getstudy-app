@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { ImmutableMicroSpanIndex } from './micro-spans.ts';
-import type { TutorSchemaVersion } from './gateway/structured-schema-v2.ts';
+import {
+  buildV2CoursePromptContract,
+  buildV2GeneralPromptContract,
+  type TutorSchemaVersion,
+} from './gateway/structured-schema-v2.ts';
 import { validateSpan, type CanonicalEvidenceSpan } from './packing.ts';
 import { TUTOR_OUTPUT_LIMITS } from './tutor-output.ts';
 
@@ -156,27 +160,19 @@ const BASE_OUTPUT_SCHEMA_CONTRACT =
   `GROUNDING: provenance:"source" needs exact spanId + verbatim source-language quote (>=${TUTOR_OUTPUT_LIMITS.preferredCitationQuoteChars}c, math>=${TUTOR_OUTPUT_LIMITS.minCitationQuoteChars}c) from evidence JSON; analogies/practice exercises use provenance:"general",citations:[]. Include >=1 cited source block. ` +
   `Ex: {"outcome":"answer","reason":null,"blocks":[{"type":"text_block","provenance":"source","text":"...","citations":[{"spanId":"<id>","quote":"<verbatim>"}]}]}.`;
 
-const V2_COURSE_OUTPUT_SCHEMA_CONTRACT =
-  `Raw JSON only (no HTML/SVG/external links or images; Markdown headings/lists/tables/code + $LaTeX$/$$LaTeX$$ ok in body): ` +
-  `{"status":"answer"|"no_evidence"|"insufficient_evidence","reason":null|"<=400c","sections":[{"kind":"course"|"general"|"practice"|"callout","body":"...","cites":["S1"]}]}. ` +
-  `ABSTAIN RULE: Use status:"no_evidence"/"insufficient_evidence" ONLY when the question asks for specific facts absent from evidence; when abstaining, sections MUST be [] (empty) and put the short explanation in reason. ` +
-  `VAGUE PROMPTS: If the student sends a brief/vague message (e.g. "pas compris", "explain", "help") with excerpts attached, DO NOT abstain — use status:"answer" to clearly explain the core concept from the excerpts (citing S1..Sn) and ask which specific part or page they want to focus on. ` +
-  `GROUNDING: For status:"answer", set reason:null and include >=1 kind:"course" section citing >=1 exact micro-span id (S1..Sn) from evidence JSON in cites (NEVER copy UUIDs or verbatim quotes); keep domain/negation conditions exact. ` +
-  `Original analogies use kind:"general",cites:[]; generated practice exercises use kind:"practice",cites:[]. NEVER make claims about the student's PDF/course inside general/practice.`;
+const V2_COURSE_OUTPUT_SCHEMA_CONTRACT = buildV2CoursePromptContract();
 
-const V2_GENERAL_OUTPUT_SCHEMA_CONTRACT =
-  `Raw JSON only (no HTML/SVG/external links or images; Markdown headings/lists/tables/code + $LaTeX$/$$LaTeX$$ ok in body): ` +
-  `{"status":"answer"|"insufficient_evidence","reason":null|"<=400c","sections":[{"kind":"general"|"practice"|"callout","body":"...","cites":[]}]}. ` +
-  `ABSTAIN RULE: When status is "insufficient_evidence", sections MUST be [] (empty) and put the short explanation in reason; for status:"answer", set reason:null. ` +
-  `STRICT PROVENANCE: Use ONLY kind:"general", "practice", or "callout" with cites:[] on EVERY section. NEVER emit kind:"course" or any citations.`;
+const V2_GENERAL_OUTPUT_SCHEMA_CONTRACT = buildV2GeneralPromptContract();
 
 const GRAPH_BLOCKS_SCHEMA_ADDON =
   ` Optional graph blocks (ONLY when plotting/variations are requested): ` +
   `variation_table_block(variable,functionLabel,points:[{x,value?|discontinuous,leftValue?,rightValue?}],intervals:[{derivativeSign?,trend:"up"|"down"|"const"|"undef"}]); ` +
   `plot_block(xLabel,yLabel,xDomain:[a,b],yDomain:[a,b],series:[{label,points:[[x,y]|null]}]).`;
 
+// v6 PR 4: Strict mathematical plotting / variation-table trigger ONLY — never revert routine CS
+// ("théorie des graphes", "trace le code C") or physics ("variation d'entropie") turns to v1!
 const GRAPH_INTENT_RE =
-  /\b(?:graph|plot|curve|courbe|graphe|trace[rz]?|tableau\s+de\s+variation|variations?|asymptote|signe\s+de\s+f|d[eé]riv[eé]e.*variation|منحنى|جدول\s+التغيرات)\b/iu;
+  /(?:(?<![\p{L}\p{N}_])(?:tableau\s+de\s+variations?|variation\s+table|sens\s+de\s+variation|[eé]tude\s+de\s+fonction|courbe\s+repr[eé]sentative|asymptotes?|signe\s+de\s+f['’]?|d[eé]riv[eé]e\s+et\s+variations?)(?![\p{L}\p{N}_])|\b(?:trace[rz]?|dessine[rz]?|affiche[rz]?|repr[eé]sente[rz]?)\s+(?:(?:la\s+|le\s+|un\s+|une\s+)?(?:courbe|graphe|graphique|fonction|tableau\s+de\s+variations?)\b|f\s*\(|y\s*=)|\b(?:plot|sketch|draw|graph)\s+(?:(?:the\s+|a\s+)?(?:function|curve|graph)\b|f\s*\(|y\s*=)|\bgraph\s+of\s+(?:the\s+function\b|f\s*\(|y\s*=)|(?:جدول\s+التغيرات|ارسم\s+(?:منحنى|الدالة)|منحنى\s+الدالة))/iu;
 
 export function isGraphIntentQuestion(question: string): boolean {
   return typeof question === 'string' && GRAPH_INTENT_RE.test(question);

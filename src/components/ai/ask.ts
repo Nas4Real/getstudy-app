@@ -182,8 +182,7 @@ export async function ask(
     const discovered = result.autoDiscovered && result.discoveredDocuments?.length === 1
       ? result.discoveredDocuments[0].title
       : null;
-    const isGenerated =
-      result.generation?.mode === 'generated' && result.generation.blocks.length > 0;
+    const isGenerated = result.generation?.mode === 'generated';
     const fallbackDisposition =
       result.generation?.mode === 'fallback_excerpts_only'
         ? result.generation.retryDisposition ??
