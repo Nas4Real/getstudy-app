@@ -170,16 +170,21 @@ const COMPARISON_LATIN_RE =
 
 const COMPARISON_AR_RE = /(?:قارن\s+(?:هذا|ذلك)\s+مع|ما\s+(?:هو\s+)?الفرق\s+(?:بين|مع))/u;
 
-// Pattern 1: Short / explicit continuation ("Explique mieux", "Et pourquoi ?", "Je n'ai pas compris", "Donne un exemple")
+// Pattern 1: Short / explicit continuation ("Explique mieux", "Et pourquoi ?", "Je n'ai pas compris", "Donne un exemple", "oui", "ok")
 const CONTINUATION_LATIN_RE =
-  /^(?:(?:et\s+)?pourquoi\b|(?:et\s+)?comment\b|explique(?:[\s-]moi)?\s+(?:mieux|plus\s+simplement|autrement|encore|ca|cela|en\s+detail)|reexplique|pas\s+compris\b|je\s+n['’]?(?:ai\s+)?(?:toujours\s+)?pas\s+compris|j['’]?ai\s+(?:toujours\s+)?pas\s+compris|donne(?:[\s-]moi)?\s+(?:un\s+(?:autre\s+)?exemple|plus\s+de\s+details|un\s+indice|la\s+suite)|continue[rz]?|la\s+suite|plus\s+simple|plus\s+court|en\s+bref|resume(?:[\s-]le|[\s-]ca)?|why\b|how\s+so\b|explain\s+(?:better|more|again|simply|that|this)|i\s+(?:still\s+)?don['’]?t\s+understand|didn['’]?t\s+understand|give\s+me\s+(?:an(?:other)?\s+example|a\s+hint|more\s+details)|go\s+on|continue\b|simpler\b|shorter\b|fasserli\s+(?:akther|belgda)|ma\s+fhemtech|mafhemtch|zid\s+(?:fasser|exemple)|3lach\b)/iu;
+  /^(?:(?:et\s+)?pourquoi\b|(?:et\s+)?comment\b|explique(?:[\s-]moi)?\s+(?:mieux|plus\s+simplement|autrement|encore|ca|cela|en\s+detail)|reexplique|pas\s+compris\b|je\s+n['’]?(?:ai\s+)?(?:toujours\s+)?pas\s+compris|j['’]?ai\s+(?:toujours\s+)?pas\s+compris|donne(?:[\s-]moi)?\s+(?:un\s+(?:autre\s+)?exemple|plus\s+de\s+details|un\s+indice|la\s+suite)|continue[rz]?|la\s+suite|plus\s+simple|plus\s+court|en\s+bref|resume(?:[\s-]le|[\s-]ca)?|why\b|how\s+so\b|explain\s+(?:better|more|again|simply|that|this)|i\s+(?:still\s+)?don['’]?t\s+understand|didn['’]?t\s+understand|give\s+me\s+(?:an(?:other)?\s+example|a\s+hint|more\s+details)|go\s+on|go\s+ahead|continue\b|simpler\b|shorter\b|fasserli\s+(?:akther|belgda)|ma\s+fhemtech|mafhemtch|zid\s+(?:fasser|exemple)|3lach\b|(?:oui|ouais|ok|okay|d['’]?accord|vas[\s-]y|yes|yeah|yep|sure|ey|iyeh)[\s!.,]*$)/iu;
 
 const CONTINUATION_AR_RE =
-  /^(?:لماذا|علاش|كيف|اشرح\s+(?:أكثر|اكثر|ببساطة|مجددا|مجدداً)|ما\s+فهمتش|لم\s+أفهم|اعطني\s+(?:مثال|تلميح)|أعطني\s+(?:مثال|تلميح)|واصل|أكمل|اكمل|باختصار)/u;
+  /^(?:لماذا|علاش|كيف|اشرح\s+(?:أكثر|اكثر|ببساطة|مجددا|مجدداً)|ما\s+فهمتش|لم\s+أفهم|اعطني\s+(?:مثال|تلميح)|أعطني\s+(?:مثال|تلميح)|واصل|أكمل|اكمل|باختصار|(?:نعم|أوكي|حسنا|حسناً|ايه|اي)[\s!.,]*$)/u;
 
-// Strict short vague follow-up (no named topic, e.g. "pas compris", "pourquoi ?", "what?", "ma fhemtech", "لم أفهم")
+const BARE_AFFIRMATION_LATIN_RE =
+  /^(?:oui|ouais|ok|okay|d['’]?accord|vas[\s-]y|yes|yeah|yep|sure|ey|iyeh)[\s!.,]*$/iu;
+
+const BARE_AFFIRMATION_AR_RE = /^(?:نعم|أوكي|حسنا|حسناً|ايه|اي)[\s!.,]*$/u;
+
+// Strict short vague follow-up (no named topic, e.g. "pas compris", "pas compris ce cours", "pourquoi ?", "what?", "ma fhemtech", "لم أفهم")
 const SHORT_VAGUE_FOLLOWUP_LATIN_RE =
-  /^(?:(?:j['’]?ai\s+|je\s+n['’]?ai\s+)?(?:toujours\s+)?pas\s+compris|comprends?\s+pas|(?:et\s+)?pourquoi|comment\s+ca|quoi|hein|c['’]?est[\s-]a[\s-]dire|i\s+(?:still\s+)?don['’]?t\s+understand|didn['’]?t\s+get\s+(?:it|that)|what\s+do\s+you\s+mean|what|why|huh|ma\s*fhemt(?:e?ch|ch)|mafhemtch|kifech|3lach|chnowa)[\s?!.,]*$/iu;
+  /^(?:(?:(?:j['’]?ai\s+|je\s+n['’]?ai\s+)?(?:toujours\s+)?pas\s+compris|comprends?\s+pas|i\s+(?:still\s+)?don['’]?t\s+understand|didn['’]?t\s+(?:understand|get))(?:\s+(?:(?:it|that|ca|cela)|(?:ce|cet|cette|le|la|mon|ma|this|the|my)\s+(?:c?ours|chapitre|pdf|doc(?:ument)?|fichier|course|chapter)))?|(?:et\s+)?pourquoi|comment\s+ca|quoi|hein|c['’]?est[\s-]a[\s-]dire|what\s+do\s+you\s+mean|what|why|huh|ma\s*fhemt(?:e?ch|ch)|mafhemtch|kifech|3lach|chnowa)[\s?!.,]*$/iu;
 
 const SHORT_VAGUE_FOLLOWUP_AR_RE =
   /^(?:لم\s+أفهم|ما\s+فهمتش|مفهمتش|مش\s+فاهم|لماذا|علاش|كيف|ماذا|يعني\s+إيه)[\s؟?!.,]*$/u;
@@ -209,7 +214,7 @@ const TOPIC_STOPWORDS = new Set([
   'what', 'when', 'where', 'which', 'about', 'from', 'that', 'this', 'these', 'those', 'have',
   'does', 'dont', 'didnt', 'still', 'just', 'only', 'simple', 'simply', 'simpler', 'brief', 'briefly',
   'short', 'shorter', 'court', 'bref', 'detail', 'details', 'detailed', 'mieux', 'better', 'more',
-  'again', 'encore', 'autrement', 'suite', 'continue', 'continuer', 'toujours', 'indice', 'hint',
+  'again', 'encore', 'autrement', 'suite', 'continue', 'continuer', 'toujours', 'indice', 'hint', 'ahead',
   'another', 'other', 'please', 'merci', 'thanks', 'bonjour', 'salut', 'hello', 'pratique',
   'annee', 'genie', 'licence', 'master', 'prepa', 'exercice', 'exercices', 'exemple', 'exemples',
   'example', 'examples', 'fasserli', 'fassarli', 'fasarli', 'fasser', 'akther', 'belgda', 'fhemtech',
@@ -423,6 +428,8 @@ export function resolveStructuredConversationContext(
   const isExplicitDocSelfRef =
     EXPLICIT_DOC_SELF_REF_LATIN_RE.test(folded) || EXPLICIT_DOC_SELF_REF_AR_RE.test(trimmed);
   const isShortVague = isShortVagueFollowUp(trimmed);
+  const isBareAffirmation =
+    BARE_AFFIRMATION_LATIN_RE.test(strippedForCheck) || BARE_AFFIRMATION_AR_RE.test(strippedAr);
   const isContinuationText =
     CONTINUATION_LATIN_RE.test(strippedForCheck) ||
     CONTINUATION_AR_RE.test(strippedAr) ||
@@ -469,12 +476,12 @@ export function resolveStructuredConversationContext(
     };
   }
 
-  // 3a. Ambiguous short follow-up ("pas compris", "pourquoi ?", "what?", "ma fhemtech") right after
-  // a local workspace/calendar/tasks/exams/profile/clarify turn — DO NOT silently jump back to a retained sticky PDF!
+  // 3a. Ambiguous short follow-up ("pas compris", "pourquoi ?", "what?", "oui", "ok", "ma fhemtech") right after
+  // a local workspace/calendar/tasks/exams/profile/proposal/workflow/clarify turn — DO NOT silently jump back to a retained sticky PDF!
   if (
     LOCAL_NON_COURSE_CLARIFY_FOCUS_DOMAINS.has(effectiveFocusDomain) &&
     input.explicitAction !== 'attach' &&
-    isShortVague &&
+    (isShortVague || isBareAffirmation) &&
     pageParse.kind !== 'pages' &&
     !isExplicitDocSelfRef
   ) {
@@ -685,6 +692,7 @@ export function resolveStructuredConversationContext(
       !effectiveAvailableChapterId &&
       !isExplicitDocSelfRef &&
       !isShortVague &&
+      !isBareAffirmation &&
       !isAnaphoricPageReference(trimmed) &&
       !isAnaphoricDocumentOrPageFollowUp(trimmed) &&
       singleDocId &&

@@ -8,7 +8,11 @@ import {
   buildV2GeneralPromptContract,
 } from '../src/lib/ai/gateway/structured-schema-v2.ts';
 import { compileTutorPrompt, isGraphIntentQuestion } from '../src/lib/ai/tutor-context.ts';
-import { normalizeAndValidateV2Draft } from '../src/lib/ai/semantic-normalizer.ts';
+import { normalizeAndValidateV2Draft, stripInlineMicroSpanTags } from '../src/lib/ai/semantic-normalizer.ts';
+import { classifyProactiveSituation } from '../src/lib/ai/proactive-study-coach.ts';
+import { resolveStructuredConversationContext } from '../src/lib/ai/conversation-context-resolver.ts';
+import { routeStudentChatIntent } from '../src/lib/ai/chat-intent-router.ts';
+import { matchConversationalGreeting } from '../src/lib/ai/live-tutor.ts';
 import { buildMicroSpanIndex } from '../src/lib/ai/micro-spans.ts';
 import { verifyAcademicAnswer } from '../src/lib/ai/academic-verifier.ts';
 import {
@@ -322,4 +326,188 @@ test('v6 PR 4 review regressions: per-clause misconception scoping, NFD ≠ + \\
     null,
     'accurate claim starting with "Tandis qu\'une variable normale..." must not be falsely flagged',
   );
+});
+
+test('v6 live transcript bug regressions: strip raw [S1] tags, pause_and_resume fatigue match, vague "pas compris ce ours"/"oui", and smalltalk "How are you"', () => {
+  // 1. Strip raw inline [S5][S6] tags from prose while preserving code spans & C array syntax S[1]
+  assert.equal(
+    stripInlineMicroSpanTags('Une chaîne se termine par `\\0`. [S5][S6] Attention à `S[1]` et `[S2]` dans le code. [S2][S3]'),
+    'Une chaîne se termine par `\\0`. Attention à `S[1]` et `[S2]` dans le code.',
+  );
+  const ptrSpan = makeSpan(SYNTHETIC_DOC_IDS.chap5Pointers, 1);
+  const ptrIdx = buildMicroSpanIndex([ptrSpan]);
+  const proj = normalizeAndValidateV2Draft(
+    {
+      status: 'answer',
+      reason: null,
+      sections: [{ kind: 'course', body: 'Un pointeur contient une adresse mémoire. [S1]', cites: ['S1'] }],
+    },
+    { groundingMode: 'course_grounded', microSpanIndex: ptrIdx },
+  );
+  assert.equal(proj.status, 'completed');
+  assert.equal(proj.blocks[0]?.type, 'text_block');
+  assert.equal(proj.blocks[0]?.text, 'Un pointeur contient une adresse mémoire.');
+  assert.equal(proj.blocks[0]?.citations.length, 1);
+
+  // 2. Fatigue / stop-for-today message routes to Proactive Study Coach pause_and_resume (NEVER random C pointers PDF!)
+  const fatigue = classifyProactiveSituation('je suis fatigué maintenant, je vais completer demain');
+  assert.equal(fatigue.matched, true);
+  assert.equal(fatigue.situation, 'pause_and_resume');
+  assert.equal(fatigue.language, 'fr');
+
+  // 3. "pas compris ce ours" (typo for "ce cours") on explicit attach orients from Page 1; "oui" stays continuation
+  const chap6Id = SYNTHETIC_DOC_IDS.chap6Strings;
+  const vagueAttach = resolveStructuredConversationContext({
+    question: 'pas compris ce ours',
+    explicitDocumentId: chap6Id,
+    explicitDocumentTitle: SYNTHETIC_DOCUMENTS[chap6Id].title,
+    explicitAction: 'attach',
+    workingSet: null,
+  });
+  assert.equal(vagueAttach.effectiveDocumentId, chap6Id);
+  assert.deepEqual(vagueAttach.effectivePages, [1]);
+  assert.equal(vagueAttach.isDocumentOrientationOverview, true);
+
+  const ouiFollowup = resolveStructuredConversationContext({
+    question: 'oui',
+    explicitDocumentId: chap6Id,
+    explicitDocumentTitle: SYNTHETIC_DOCUMENTS[chap6Id].title,
+    explicitAction: 'inherit',
+    workingSet: {
+      exists: true,
+      conversationId: '00000000-0000-4000-8000-000000007777',
+      workingSetVersion: 1,
+      scopeKind: 'document',
+      activeChapterId: null,
+      documents: [{ documentId: chap6Id, title: SYNTHETIC_DOCUMENTS[chap6Id].title, version: 'v1', sha256: '', pages: [1] }],
+      privacyEpoch: 0,
+      invalidated: false,
+      lastFocusDomain: 'course',
+    },
+  });
+  assert.equal(ouiFollowup.pattern, 'continuation');
+  assert.equal(ouiFollowup.effectiveDocumentId, chap6Id);
+  assert.deepEqual(ouiFollowup.effectivePages, [1]);
+
+  // 4. Casual smalltalk "How are you" / "ça va ?" / "ca va ?" / "labes ?" / "kifek ?" answers locally in matching language
+  assert.equal(routeStudentChatIntent('How are you').intent, 'greeting');
+  assert.equal(routeStudentChatIntent('ça va ?').intent, 'greeting');
+  assert.equal(routeStudentChatIntent('ca va ?').intent, 'greeting');
+  assert.equal(routeStudentChatIntent('ca va ?').language, 'fr');
+  assert.equal(routeStudentChatIntent('labes ?').intent, 'greeting');
+  assert.equal(routeStudentChatIntent('labes ?').language, 'ar');
+  assert.equal(routeStudentChatIntent('kifek ?').language, 'ar');
+  assert.match(matchConversationalGreeting('How are you', 'en') ?? '', /doing great/i);
+  assert.match(matchConversationalGreeting('ça va ?', 'fr') ?? '', /très bien/i);
+  assert.match(matchConversationalGreeting('ca va ?', 'auto') ?? '', /très bien/i);
+  assert.match(matchConversationalGreeting('labes ?', 'auto') ?? '', /بخير/u);
+
+  // 5. P0 security regressions: splitting forbidden HTML/URI/KaTeX/fence with [S1] MUST NOT bypass validation!
+  for (const smuggled of [
+    '<scr[S1]ipt>alert(1)</scr[S1]ipt>',
+    '<im[S1]g src=x on[S1]error=alert(1)>',
+    '![x](ht[S1]tps://evil.com/a)',
+    '[x](java[S1]script:alert(1))',
+    '$\\hr[S1]ef{ht[S1]tps://evil.com}{x}$',
+    '``[S1]`',
+  ]) {
+    const res = normalizeAndValidateV2Draft(
+      {
+        status: 'answer',
+        reason: null,
+        sections: [{ kind: 'course', body: smuggled, cites: ['S1'] }],
+      },
+      { groundingMode: 'course_grounded', microSpanIndex: ptrIdx },
+    );
+    if (res.status !== 'validation_failed') {
+      const rendered = res.blocks.map((b) => ('text' in b ? b.text : '')).join('\n');
+      assert.equal(/<script|<img|https:\/\/evil|javascript:|\\href/i.test(rendered), false, `smuggled payload must never survive: ${smuggled} -> ${rendered}`);
+    }
+  }
+
+  // 6. P1 STEM & French punctuation preservation: (S1), $P(S1, S2)$, tab[S1], and French " : " / " ! " are NEVER mangled!
+  assert.equal(
+    stripInlineMicroSpanTags('Soit le système (S1) de masse m1 et la sphère (S2). [S1]'),
+    'Soit le système (S1) de masse m1 et la sphère (S2).',
+  );
+  assert.equal(
+    stripInlineMicroSpanTags('On calcule $P(S1, S2) = P(S1) \\times P(S2)$ et `tab[S1] = 0` ou tab[S1] = 0. [S2]'),
+    'On calcule $P(S1, S2) = P(S1) \\times P(S2)$ et `tab[S1] = 0` ou tab[S1] = 0.',
+  );
+  assert.equal(
+    stripInlineMicroSpanTags('Soit un pointeur : voici comment ça marche ! [S3]'),
+    'Soit un pointeur : voici comment ça marche !',
+  );
+  // P2 spacing regression: no stray space before period or double space mid-sentence
+  assert.equal(
+    stripInlineMicroSpanTags('Un pointeur contient une adresse mémoire [S1].'),
+    'Un pointeur contient une adresse mémoire.',
+  );
+  assert.equal(
+    stripInlineMicroSpanTags('Un pointeur [S1] contient une adresse.'),
+    'Un pointeur contient une adresse.',
+  );
+  assert.equal(
+    stripInlineMicroSpanTags('Ligne 1 [S1]\nLigne 2 [S2]'),
+    'Ligne 1\nLigne 2',
+  );
+
+  // P1 >=4-char affirmations & "go ahead" stay continuation on active course focus (NEVER drop active PDF via topic_shift!)
+  for (const longAffirm of ["d'accord", 'ouais', 'okay', 'yeah', 'sure', 'iyeh', 'حسنا', 'go ahead']) {
+    const afterCourse = resolveStructuredConversationContext({
+      question: longAffirm,
+      explicitDocumentId: chap6Id,
+      explicitDocumentTitle: SYNTHETIC_DOCUMENTS[chap6Id].title,
+      explicitAction: 'inherit',
+      workingSet: {
+        exists: true,
+        conversationId: '00000000-0000-4000-8000-000000007779',
+        workingSetVersion: 2,
+        scopeKind: 'document',
+        activeChapterId: null,
+        documents: [{ documentId: chap6Id, title: SYNTHETIC_DOCUMENTS[chap6Id].title, version: 'v1', sha256: '', pages: [1] }],
+        privacyEpoch: 0,
+        invalidated: false,
+        lastFocusDomain: 'course',
+      },
+    });
+    assert.equal(afterCourse.pattern, 'continuation', `"${longAffirm}" on course focus must stay continuation`);
+    assert.equal(afterCourse.effectiveDocumentId, chap6Id);
+    assert.deepEqual(afterCourse.effectivePages, [1]);
+  }
+
+  // 7. P1: Bare affirmation ("oui", "ok", "yes", "نعم") after local calendar/tasks/profile focus clarifies instead of hijacking back to stale PDF!
+  for (const affirm of ['oui', 'ok', 'yes', 'نعم']) {
+    const afterCal = resolveStructuredConversationContext({
+      question: affirm,
+      explicitDocumentId: chap6Id,
+      explicitDocumentTitle: SYNTHETIC_DOCUMENTS[chap6Id].title,
+      explicitAction: 'inherit',
+      workingSet: {
+        exists: true,
+        conversationId: '00000000-0000-4000-8000-000000007778',
+        workingSetVersion: 2,
+        scopeKind: 'document',
+        activeChapterId: null,
+        documents: [{ documentId: chap6Id, title: SYNTHETIC_DOCUMENTS[chap6Id].title, version: 'v1', sha256: '', pages: [4] }],
+        privacyEpoch: 0,
+        invalidated: false,
+        lastFocusDomain: 'calendar',
+      },
+    });
+    assert.equal(afterCal.pattern, 'ambiguous_followup_clarify', `"${affirm}" after calendar focus must clarify, not hijack stale PDF`);
+    assert.equal(afterCal.effectiveDocumentId, undefined);
+  }
+
+  // 8. P2: Genuine study/help/tonight prompts MUST NOT false-match pause_and_resume
+  for (const studyPrompt of [
+    'Aide-moi à finir ce soir ce chapitre',
+    'Je dois finir ce soir mon rapport de TP',
+    "Help me finish tomorrow's lab",
+    'Je suis fatigué de ce cours, aide-moi à comprendre les pointeurs',
+    'I am tired, give me a quick summary of page 2',
+  ]) {
+    const cls = classifyProactiveSituation(studyPrompt);
+    assert.equal(cls.matched, false, `study prompt must NOT trigger proactive coach: "${studyPrompt}"`);
+  }
 });

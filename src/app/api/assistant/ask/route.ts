@@ -419,7 +419,9 @@ export async function POST(request: Request) {
           // Best-effort detach on greeting
         }
       }
-      const greeting = formatConversationalGreeting(detectedLanguage);
+      const greeting =
+        matchConversationalGreeting(input.question, detectedLanguage) ??
+        formatConversationalGreeting(detectedLanguage);
       const durationMs = elapsedMsSince(startedAtMs);
       logServerEvent({
         level: 'info',

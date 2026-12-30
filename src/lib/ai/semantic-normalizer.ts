@@ -258,6 +258,117 @@ function hasUnbalancedCodeFence(text: string): boolean {
   return count % 2 !== 0;
 }
 
+// Strictly standalone `[S1]`..`[S36]` (or `[S1, S2]`) micro-span tags ONLY — NEVER `(S1)` (math/physics system labels),
+// NEVER mid-token (`<scr[S1]ipt>`, `tab[S1]`, `\hr[S1]ef`), and NEVER touching French punctuation spacing elsewhere!
+const STANDALONE_MICRO_SPAN_TAG_RE =
+  /(?:[ \t]+|(?<![\p{L}\p{N}_\\<`]))(?:\[S(?:[1-9]|[12]\d|3[0-6])(?:\s*,\s*S(?:[1-9]|[12]\d|3[0-6]))*\])+(?![\p{L}\p{N}_>])/gu;
+
+/**
+ * Strips redundant standalone inline micro-span citation tags (`[S1]`, `[S2][S3]`, `[S1, S2]`)
+ * from prose outside fenced/inline code spans AND outside LaTeX math spans (`$...$`, `$$...$$`,
+ * `\(...\)`, `\[...\]`), preserving C array syntax (`S[1]`, `tab[S1]`), STEM labels (`(S1)`),
+ * and standard French punctuation spacing (` : `, ` ! `, ` ? `).
+ */
+export function stripInlineMicroSpanTags(text: string): string {
+  if (!text.includes('[S')) return text;
+  let out = '';
+  let i = 0;
+  const len = text.length;
+  let proseStart = 0;
+
+  const flushProse = (end: number) => {
+    if (end <= proseStart) return;
+    const chunk = text.slice(proseStart, end);
+    if (!chunk.includes('[S')) {
+      out += chunk;
+      return;
+    }
+    out += chunk.replace(STANDALONE_MICRO_SPAN_TAG_RE, '');
+  };
+
+  while (i < len) {
+    // Skip fenced code blocks (```...```)
+    if (text[i] === '`' && text.startsWith('```', i)) {
+      flushProse(i);
+      const close = text.indexOf('```', i + 3);
+      if (close === -1) {
+        out += text.slice(i);
+        return out.trim();
+      }
+      out += text.slice(i, close + 3);
+      i = close + 3;
+      proseStart = i;
+      continue;
+    }
+    // Skip single or multi-backtick inline code spans (`...`, ``...``)
+    if (text[i] === '`') {
+      flushProse(i);
+      let tickCount = 1;
+      while (i + tickCount < len && text[i + tickCount] === '`') tickCount += 1;
+      const delim = '`'.repeat(tickCount);
+      const close = text.indexOf(delim, i + tickCount);
+      if (close === -1) {
+        out += text.slice(i);
+        return out.trim();
+      }
+      out += text.slice(i, close + tickCount);
+      i = close + tickCount;
+      proseStart = i;
+      continue;
+    }
+    // Skip escaped dollar
+    if (text[i] === '\\' && text[i + 1] === '$') {
+      i += 2;
+      continue;
+    }
+    // Skip display math $$...$$
+    if (text[i] === '$' && text[i + 1] === '$') {
+      const close = text.indexOf('$$', i + 2);
+      if (close !== -1) {
+        flushProse(i);
+        out += text.slice(i, close + 2);
+        i = close + 2;
+        proseStart = i;
+        continue;
+      }
+    }
+    // Skip display math \[...\] and inline math \(...\)
+    if (text[i] === '\\' && (text[i + 1] === '[' || text[i + 1] === '(')) {
+      const endTok = text[i + 1] === '[' ? '\\]' : '\\)';
+      const close = text.indexOf(endTok, i + 2);
+      if (close !== -1) {
+        flushProse(i);
+        out += text.slice(i, close + 2);
+        i = close + 2;
+        proseStart = i;
+        continue;
+      }
+    }
+    // Skip inline math $...$
+    if (text[i] === '$') {
+      let j = i + 1;
+      while (j < len && text[j] !== '\n') {
+        if (text[j] === '\\' && text[j + 1] === '$') {
+          j += 2;
+          continue;
+        }
+        if (text[j] === '$') break;
+        j += 1;
+      }
+      if (j < len && text[j] === '$' && j > i + 1) {
+        flushProse(i);
+        out += text.slice(i, j + 1);
+        i = j + 1;
+        proseStart = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  flushProse(len);
+  return out.trim();
+}
+
 function resolveMicroSpanCitations(
   rawCites: unknown,
   microSpanIndex: ImmutableMicroSpanIndex | null,
@@ -468,11 +579,29 @@ export function normalizeAndValidateV2Draft(
     const sectionRole =
       kind === 'practice' ? ('practice' as const) : kind === 'callout' ? ('callout' as const) : undefined;
 
+    const cleanBody = stripInlineMicroSpanTags(body);
+    if (!cleanBody) {
+      noteReject('invalid_block_fields');
+      continue;
+    }
+    // P0 Security invariant: ALWAYS re-validate post-strip `cleanBody` against every output security
+    // gate so splitting a forbidden tag/URI/KaTeX/code-fence with `[S1]` can NEVER bypass validation!
+    if (
+      !isSafeBoundedTutorText(cleanBody, TUTOR_OUTPUT_LIMITS.maxTextChars) ||
+      hasUnsafeMarkdownMediaOrLink(cleanBody) ||
+      hasUnbalancedCodeFence(cleanBody)
+    ) {
+      noteReject('unsafe_content');
+      continue;
+    }
+
     if (kind === 'callout') {
-      const { title, text } = extractCalloutTitleAndBody(body);
+      const { title, text } = extractCalloutTitleAndBody(cleanBody);
       if (
         !isSafeBoundedTutorText(title, TUTOR_OUTPUT_LIMITS.maxTitleChars) ||
-        !isSafeBoundedTutorText(text, TUTOR_OUTPUT_LIMITS.maxTextChars)
+        !isSafeBoundedTutorText(text, TUTOR_OUTPUT_LIMITS.maxTextChars) ||
+        hasUnsafeMarkdownMediaOrLink(title) ||
+        hasUnsafeMarkdownMediaOrLink(text)
       ) {
         noteReject('unsafe_content');
         continue;
@@ -491,7 +620,7 @@ export function normalizeAndValidateV2Draft(
     }
 
     // Split Markdown body into prose + verified GFM tables
-    const segments = splitBodyWithGfmTables(body);
+    const segments = splitBodyWithGfmTables(cleanBody);
     if (segments.length === 0) {
       noteReject('invalid_block_fields');
       continue;

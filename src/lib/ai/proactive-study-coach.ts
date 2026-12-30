@@ -167,7 +167,7 @@ const CHAT_ONLY_BOUNDARY_RE =
   /\b(?:no\s+suggestions?|don['’]?t\s+suggest|just\s+(?:venting|talking|chatting)|pas\s+de\s+suggestions?|juste\s+parler|ne\s+propose\s+rien)\b|بلاش\s+اقتراحات|نحب\s+نحكي\s+برك/iu;
 
 const ACADEMIC_QUESTION_SHIELD_LATIN_RE =
-  /\b(?:explain|explique[rz]?|fasarli|fasserli|fassarli|show\s+me|solve|resoudre|resous|calcule[rz]?|calculate|derive|prove|demontre[rz]?|how\s+to|how\s+do|what\s+is|why\s+do|comment\s+(?:faire|resoudre|calculer)|kifeh|kifech|chma3neha|chnowa|step\s+by\s+step|intuitively|de\s+ne\s+pas\s+comprendre|of\s+not\s+understanding|prepare\s+un\s+planning|programme\s+de\s+revision)\b/i;
+  /\b(?:explain|explique[rz]?|fasarli|fasserli|fassarli|show\s+me|solve|resoudre|resous|calcule[rz]?|calculate|derive|prove|demontre[rz]?|how\s+to|how\s+do|what\s+is|why\s+do|comment\s+(?:faire|resoudre|calculer)|kifeh|kifech|chma3neha|chnowa|step\s+by\s+step|intuitively|de\s+ne\s+pas\s+comprendre|of\s+not\s+understanding|prepare\s+un\s+planning|programme\s+de\s+revision|aide[\s-]moi|aidez[\s-]moi|help\s+me|donne[\s-]moi|give\s+me|summary|summarize|resumer|resumez|resume(?:-moi|\s+(?:moi|ce|cet|cette|le|la|les|mon|ma|un|une))|pas\s+compris|ne\s+comprends?\s+pas)\b/i;
 
 const ACADEMIC_QUESTION_SHIELD_AR_RE =
   /(?:فسرلي|فسّرلي|اشرح|كيفاش|كيف\s+نحسب|نعملو\s+برنامج|برهان|حل\s+التمرين|ما\s+هو|ما\s+هي)/u;
@@ -186,7 +186,7 @@ const GREETING_ONLY_RE =
 // ---------------------------------------------------------------------------
 
 const PAUSE_FATIGUE_LATIN_RE =
-  /\b(?:too\s+tired|so\s+tired|exhausted|brain\s+is\s+fried|need\s+a\s+break|trop\s+fatigue[e]?|je\s+suis\s+creve[e]?|j['’]?en\s+peux\s+plus|on\s+reprend\s+(?:demain|plus\s+tard)|reprendre\s+demain|continue[r]?\s+(?:tomorrow|later|une\s+autre\s+fois)|maybe\s+(?:another\s+time|tomorrow)|ta3eb\s+barcha|t3ebt\s+(?:yesser|barcha)|nkemlou\s+ghodwa|nwaqef\s+tawa)\b/i;
+  /\b(?:too\s+tired|so\s+tired|i(?:'m|\s+am)\s+(?:a\s+bit\s+|really\s+|getting\s+)?tired|exhausted|brain\s+is\s+fried|need\s+a\s+break|trop\s+fatigue[e]?|je\s+suis\s+(?:un\s+peu\s+|vraiment\s+|bien\s+|tellement\s+)?fatigue[e]?|je\s+suis\s+creve[e]?|j['’]?en\s+peux\s+plus|on\s+reprend\s+(?:demain|plus\s+tard)|(?:je\s+vais|on\s+va)\s+(?:completer|continuer|finir|terminer|reprendre)\s+(?:demain|plus\s+tard|une\s+autre\s+fois)|(?:reprendre|completer|continuer)\s+(?:demain|plus\s+tard|une\s+autre\s+fois)|(?:i['’]?ll|we['’]?ll|let['’]?s|let\s+us)\s+(?:finish|continue|resume|complete)\s+(?:this\s+|it\s+)?(?:tomorrow(?!['’]s)|later|another\s+time)|continue\s+(?:tomorrow(?!['’]s)|later|another\s+time)|maybe\s+(?:another\s+time|tomorrow(?!['’]s))|ta3eb\s+barcha|t3ebt\s+(?:yesser|barcha)|nkemlou\s+ghodwa|nkemel\s+(?:ghodwa|ba3d)|nwaqef\s+tawa)\b/i;
 const PAUSE_FATIGUE_AR_RE = /(?:تعبان\s+برشا|تعبت\s+برشا|انا\s+متعب|أنا\s+متعب|نكملو\s+غدوة|لنكمل\s+الدراسة\s+غدا|معدش\s+نجم)/u;
 
 const EXAM_MENTION_LATIN_RE =

@@ -265,9 +265,16 @@ const stopWords = new Set((
   'a à ai au aux avec ce ces cet cette comment dans de des du d elle est et il ils je l la le les leur lui ' +
   'me nous on où ou par pour qu que quel quelle quelles quels qui quoi s sa se ses son sur tu un une vos votre y ' +
   'explique expliquer expliquez moi stp svp sil plait donne donner fais faire resume resumer cours chapitre partie page ' +
+  'maintenant demain aujourd hier soir matin tard suis vais vas vont allons allez etre avoir fatigué fatiguée ' +
+  'fatiguee fatigues completer compléter continuer terminer finir arreter arrêter pause merci oui ouais non ok okay ' +
+  'daccord salut bonjour bonsoir bien mal tres très trop peu juste vraiment toujours jamais encore deja déjà alors ' +
+  'donc mais car parce puis ensuite ici ' +
   'about an and are as by can do does for from how in is it of on or that the this to was what when where which who with you ' +
   'please explain tell give show help understand summary summarize ' +
-  'ما هو هي في من على إلى الى عن مع هذا هذه التي الذي كيف لماذا هل أشرح اشرح لي شرح درس'
+  'now tomorrow today yesterday later soon tired exhausted sleepy done finish going gonna ' +
+  'want need feel feeling yes yeah yep nope sure thanks thank good great fine well really just very too much more again ' +
+  'ما هو هي في من على إلى الى عن مع هذا هذه التي الذي كيف لماذا هل أشرح اشرح لي شرح درس ' +
+  'نعم لا أوكي حسنا حسناً شكرا شكراً غدا غداً الآن اليوم'
 ).split(' '));
 
 export function parseAskInput(value: unknown): AskInput | null {

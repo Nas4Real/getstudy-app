@@ -48,11 +48,11 @@ const EXPLICIT_AR_RE =
 const FRENCH_DIACRITIC_RE = /[àâäéèêëîïôöùûüçœæ«»]/i;
 // Unambiguous French words (explicitly excluding English-French cognates like `page`, `notes`, `code`, `signal`, `table`).
 const FRENCH_WORD_RE =
-  /\b(?:bonjour|bonsoir|salut|coucou|merci|explique|expliquer|explique-moi|montre|montre-moi|calcule|calculer|comment|pourquoi|quels?|quelles?|qu['’]est|est-ce|c['’]est|j['’]ai|n['’]ai|pas|compris|comprends|premiere|1ere|1er|2eme|3eme|toujours|autrement|bri[eè]vement|sans|exemple|exemples|donne-moi|juste|formule|indice|solution|corrige|correction|complete|resume|prepare-moi|tableau|comparatif|pointeur|pointeurs|derivee|dans|avec|pour|mes|mon|ma|taches?|devoirs?|seances?|examens?|cours|exercice|chapitre|matiere|demain|aujourd['’]hui|semaine|stp|svp|peux-tu|pouvez-vous|fais|fais-moi|ajoute|planifie|cree|verifie|decoupe|planning|quoi|un|une|les|des|du|au|aux|sur|cette|ce|cet)\b/gi;
+  /\b(?:bonjour|bonsoir|salut|coucou|ca\s+va|merci|explique|expliquer|explique-moi|montre|montre-moi|calcule|calculer|comment|pourquoi|quels?|quelles?|qu['’]est|est-ce|c['’]est|j['’]ai|n['’]ai|pas|compris|comprends|premiere|1ere|1er|2eme|3eme|toujours|autrement|bri[eè]vement|sans|exemple|exemples|donne-moi|juste|formule|indice|solution|corrige|correction|complete|resume|prepare-moi|tableau|comparatif|pointeur|pointeurs|derivee|dans|avec|pour|mes|mon|ma|taches?|devoirs?|seances?|examens?|cours|exercice|chapitre|matiere|demain|aujourd['’]hui|semaine|stp|svp|peux-tu|pouvez-vous|fais|fais-moi|ajoute|planifie|cree|verifie|decoupe|planning|quoi|un|une|les|des|du|au|aux|sur|cette|ce|cet)\b/gi;
 const ENGLISH_WORD_RE =
   /\b(?:hello|hey|hi|thanks|thank|please|explain|show|solve|calculate|derive|prove|check|what|why|how|where|when|which|the|this|that|my|your|tasks?|todos?|assignments?|deadlines?|schedule|calendar|classes?|exams?|midterm|tomorrow|today|week|help|can\s+you|could\s+you|add|create|make|flashcards?|hints?|steps?|intuitively|subject|chapter|quiz|without|briefly|formula|summary|understand|didn['’]t)\b/gi;
 const DARIJA_ARABIC_CUES_RE =
-  /\b(?:aslema|marhba|ahla|salam|chnowa|chneya|chnouwa|kifech|fasarli|fasserli|fassarli|tfasserli|jawebni|a3tini|3andi|ghodwa|3lech|alech|houni|derja|darija|nesta3mlou|kif\s*ma|famma|behi|yesser|mazelt|mafhemtch|ma\s*fhemtch|najem|na3mel|naaml|tari9a|o5ra|okhra|ta3rafni|chkoun|ena|3liya|barcha|chwaya)\b/i;
+  /\b(?:aslema|marhba|ahla|salam|labes|kifek|chnowa|chneya|chnouwa|kifech|fasarli|fasserli|fassarli|tfasserli|jawebni|a3tini|3andi|ghodwa|3lech|alech|houni|derja|darija|nesta3mlou|kif\s*ma|famma|behi|yesser|mazelt|mafhemtch|ma\s*fhemtch|najem|na3mel|naaml|tari9a|o5ra|okhra|ta3rafni|chkoun|ena|3liya|barcha|chwaya)\b/i;
 
 export interface PromptLanguageDetection {
   readonly language: ResolvedTutorLanguage;
@@ -280,7 +280,7 @@ export function detectTurnCompositionCues(question: string): TurnCompositionSign
 }
 
 const GREETING_RE =
-  /^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhba|ahla|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا|help|aide|what\s+can\s+you\s+do|who\s+are\s+you|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches|ca\s+marche|\u00e7a\s+marche)|ماذا\s+يمكنك\s+ان\s+تفعل|كيف\s+تساعدني)[\s!?.،؟]*$/iu;
+  /^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you(?:\s+doing)?|how['’]?s\s+it\s+going|bonjour|bonsoir|salut|coucou|ca\s+va|comment\s+(?:ca\s+va|vas[\s-]tu|allez[\s-]vous)|salam|aslema|marhba|ahla|labes|kifek|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا|كيف\s+حالك|لاباس|help|aide|what\s+can\s+you\s+do|who\s+are\s+you|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches|ca\s+marche|\u00e7a\s+marche)|ماذا\s+يمكنك\s+ان\s+تفعل|كيف\s+تساعدني)[\s!?.،؟]*$/iu;
 
 const PROFILE_SELF_QUERY_LATIN_RE =
   /^(?:do\s+you\s+know\s+me|who\s+am\s+i|what\s+do\s+you\s+(?:know|remember)\s+about\s+me|tell\s+me\s+what\s+you\s+(?:know|remember)\s+about\s+me|tu\s+me\s+connais|est-ce\s+que\s+tu\s+me\s+connais|qui\s+suis-je|tu\s+sais\s+quoi\s+sur\s+moi|qu['’]est-ce\s+que\s+tu\s+(?:sais|connais|retiens)\s+sur\s+moi|ta3rafni|chkoun\s+ena|chnowa\s+ta3raf\s+3liya)[\s!?.،؟]*$/i;

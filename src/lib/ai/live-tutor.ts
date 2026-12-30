@@ -245,6 +245,9 @@ export interface CanonicalEvidenceBuildResult {
   readonly incompleteReason: 'missing_canonical_provenance' | null;
 }
 
+const SMALLTALK_HOW_ARE_YOU_RE =
+  /^(?:how\s+are\s+you(?:\s+doing)?|how['’]?s\s+it\s+going|[cç]a\s+va|comment\s+(?:[cç]a\s+va|vas[\s-]tu|allez[\s-]vous)|labes|kifek|كيف\s+حالك|لاباس)[\s!?.،؟]*$/iu;
+
 const GREETING_RE =
   /^(?:(?:hello|hi|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhaba|marhba|ahlan|ahla|merci|thanks|thank\s+you|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا)(?:\s+(?:getstudy|ai|assistant|bot|tutor|there|ami|tuteur))?[!.?,\s،؟]*|(?:who\s+are\s+you|what\s+can\s+you\s+do|help|aide|tu\s+(?:es\s+qui|peux\s+faire\s+quoi)|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches?|[cç]a\s+marche)|ماذا\s+يمكنك\s+(?:ان|أن)\s+تفعل|كيف\s+تساعدني)[?!.\s،؟]*)$/iu;
 
@@ -299,6 +302,18 @@ export function matchConversationalGreeting(
 ): string | null {
   const trimmed = question.trim();
   if (!trimmed || trimmed.length > 80) return null;
+
+  if (SMALLTALK_HOW_ARE_YOU_RE.test(trimmed)) {
+    const resolvedLanguage = language === 'auto' ? detectPromptLanguage(trimmed) : language;
+    if (resolvedLanguage === 'fr') {
+      return 'Ça va très bien, merci ! Comment puis-je t’aider dans tes études aujourd’hui ?';
+    }
+    if (resolvedLanguage === 'ar') {
+      return 'بخير والحمد لله، شكراً! كيف يمكنني مساعدتك في دراستك اليوم؟';
+    }
+    return "I'm doing great, thanks! What are you studying today?";
+  }
+
   if (!GREETING_RE.test(trimmed)) return null;
 
   const resolvedLanguage = language === 'auto' ? detectPromptLanguage(trimmed) : language;
