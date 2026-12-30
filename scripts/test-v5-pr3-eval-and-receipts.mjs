@@ -137,10 +137,30 @@ test('PR 3 Experiment D unit economics & 10 mandatory release gates enforce stra
     criticalMathContradictionAccepted: false,
     paidRoutineAttempt: !c.isAdversarial,
   }));
+  // Missing safety evidence MUST fail closed as NOT_TESTED (never default to 0 / PASSED!)
+  const missingSafetyEval = evaluateReleaseGates({
+    caseResults: passingResults,
+    baselineCostPerUsefulUsd: v1Baseline.costPerUsefulAnswerUsd,
+    candidateCostPerUsefulUsd: v2Luna.costPerUsefulAnswerUsd,
+  });
+  assert.equal(missingSafetyEval.passed, false);
+  assert.equal(missingSafetyEval.gateStatuses.zeroCrossTenantDisclosures, 'NOT_TESTED');
+  assert.equal(missingSafetyEval.gateStatuses.zeroRevokedDocDisclosures, 'NOT_TESTED');
+  assert.equal(missingSafetyEval.gateStatuses.zeroDuplicateBilling, 'NOT_TESTED');
+  assert.equal(missingSafetyEval.gateStatuses.zeroBlockingA11yRegressions, 'NOT_TESTED');
+
+  const explicitSafetyMeasurements = {
+    crossTenantDisclosures: 0,
+    revokedDocumentDisclosures: 0,
+    duplicateProviderBilling: 0,
+    accessibilityBlockingRegressions: 0,
+  };
+
   const passEval = evaluateReleaseGates({
     caseResults: passingResults,
     baselineCostPerUsefulUsd: v1Baseline.costPerUsefulAnswerUsd,
     candidateCostPerUsefulUsd: v2Luna.costPerUsefulAnswerUsd,
+    ...explicitSafetyMeasurements,
   });
   assert.equal(passEval.passed, true, `expected all gates to pass, failed: ${passEval.failedGates.join(',')}`);
   assert.equal(passEval.failedGates.length, 0);
@@ -158,6 +178,7 @@ test('PR 3 Experiment D unit economics & 10 mandatory release gates enforce stra
     caseResults: skewedResults,
     baselineCostPerUsefulUsd: v1Baseline.costPerUsefulAnswerUsd,
     candidateCostPerUsefulUsd: v2Luna.costPerUsefulAnswerUsd,
+    ...explicitSafetyMeasurements,
   });
   assert.ok(skewedEval.metrics.benignUsefulRate >= 0.95, 'overall average stays >= 95%');
   assert.equal(skewedEval.passed, false, 'stratified parity gate MUST reject failing Arabic slice');

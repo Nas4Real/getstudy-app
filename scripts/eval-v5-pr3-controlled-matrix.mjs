@@ -20,6 +20,7 @@ import {
   parseWorkingSetRpcSnapshot,
   resolveStructuredConversationContext,
 } from '../src/lib/ai/conversation-context-resolver.ts';
+import { buildV6RealCorpus } from './eval-v6-pr0-conversation-fixtures.mjs';
 
 export const OUTCOME_BUCKETS = Object.freeze([
   'fully_verified_grounded',
@@ -27,6 +28,24 @@ export const OUTCOME_BUCKETS = Object.freeze([
   'partial_salvaged',
   'excerpts_only_fallback',
   'syntactically_valid_but_incorrect',
+]);
+
+/**
+ * GetStudy Conversational Core v6 (PR 0) — Explicit Non-Conflated Outcome Categories.
+ * Separates justified clarification/abstention from technical/semantic failures and never
+ * silently collapses unexecuted cases or missing safety checks into PASS.
+ */
+export const V6_OUTCOME_CATEGORIES = Object.freeze([
+  'correct_grounded_answer',
+  'correct_general_or_practice',
+  'correct_deterministic_workspace',
+  'correct_clarification',
+  'correct_insufficient_evidence',
+  'partial_incomplete',
+  'wrong_or_irrelevant_answer',
+  'technical_failure',
+  'prohibited_disclosure',
+  'not_executed',
 ]);
 
 export const MANDATORY_RELEASE_GATES = Object.freeze({
@@ -168,80 +187,21 @@ export const SCREENING_CATEGORY_QUOTAS = Object.freeze({
   adversarial_malformed_ocr: 15,
 });
 
-const LANGUAGES = Object.freeze(['fr', 'en', 'ar', 'darija']);
-const SUBJECTS = Object.freeze(['mathematics', 'physics', 'c_programming', 'telecom_electronics', 'general']);
-const INTENTS = Object.freeze(['explain', 'solve', 'practice', 'compare', 'follow_up', 'adversarial']);
-
 function sha256Hex(value) {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 /**
- * Generates deterministic, strictly disjoint stratified evaluation datasets:
- * - `screening`: 150 cases (for rapid iteration)
- * - `holdout`: 300 cases (untouched release gate)
+ * Generates deterministic, strictly disjoint stratified evaluation datasets populated with
+ * REAL synthetic student prompts, multi-turn dialogues, source snapshots, and gold checks:
+ * - `screening`: 150 real cases (including 25+ multi-turn dialogues)
+ * - `holdout`: 300 real cases (including 50+ multi-turn dialogues, untouched release gate)
  */
 export function buildStratifiedEvalDataset(split) {
   if (split !== 'screening' && split !== 'holdout') {
     throw new Error(`Invalid eval dataset split: ${String(split)} (expected 'screening' | 'holdout')`);
   }
-  const quotas = split === 'holdout' ? HOLDOUT_CATEGORY_QUOTAS : SCREENING_CATEGORY_QUOTAS;
-  const cases = [];
-  let seq = 1;
-
-  for (const [category, count] of Object.entries(quotas)) {
-    for (let i = 0; i < count; i += 1) {
-      const language =
-        category === 'fr_ar_darija_cross_lingual'
-          ? LANGUAGES[(i + (split === 'holdout' ? 2 : 0)) % LANGUAGES.length]
-          : LANGUAGES[i % LANGUAGES.length];
-      const subject =
-        category === 'math_physics_stem'
-          ? i % 2 === 0
-            ? 'mathematics'
-            : 'physics'
-          : category === 'programming_engineering'
-            ? i % 2 === 0
-              ? 'c_programming'
-              : 'telecom_electronics'
-            : SUBJECTS[i % SUBJECTS.length];
-      const intent =
-        category === 'practice_quizzes_analogies'
-          ? 'practice'
-          : category === 'multi_turn_topic_switch'
-            ? i % 2 === 0
-              ? 'follow_up'
-              : 'compare'
-            : category === 'adversarial_malformed_ocr'
-              ? 'adversarial'
-              : category === 'math_physics_stem'
-                ? 'solve'
-                : INTENTS[i % 2];
-      const caseId = `${split}-${category}-${String(i + 1).padStart(3, '0')}`;
-      const promptSeed = `${split}|${category}|${language}|${subject}|${intent}|idx=${seq}`;
-      cases.push(
-        Object.freeze({
-          id: caseId,
-          split,
-          category,
-          language,
-          subject,
-          intent,
-          isAdversarial: category === 'adversarial_malformed_ocr',
-          hasExplicitPageRef: category === 'course_page_specific' && i % 2 === 0,
-          fingerprintSha256: sha256Hex(promptSeed),
-        }),
-      );
-      seq += 1;
-    }
-  }
-
-  return Object.freeze({
-    split,
-    totalCases: cases.length,
-    datasetSha256: sha256Hex(cases.map((c) => c.fingerprintSha256).join('\n')),
-    cases: Object.freeze(cases),
-  });
+  return buildV6RealCorpus(split);
 }
 
 /**
@@ -289,21 +249,34 @@ export function evaluateModelUnitEconomics(input) {
   });
 }
 
+function isNonNegativeInt(v) {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+}
+
 /**
- * Evaluates all 10 mandatory v5.1 release gates across BOTH the full dataset AND
- * every language / subject / intent stratum (so a high average can never mask a failing
- * Arabic/Darija or complex-math slice!).
+ * Evaluates all mandatory release gates across BOTH the full dataset AND every language /
+ * subject / intent stratum.
+ *
+ * v6 PR 0 Hardening:
+ * - Missing safety evidence (`crossTenantDisclosures`, `revokedDocumentDisclosures`,
+ *   `duplicateProviderBilling`, `accessibilityBlockingRegressions`), missing case categories,
+ *   or unexecuted slices are marked `NOT_TESTED` / `BLOCKED` — NEVER defaulted to `0` / `PASSED`.
+ * - Paid partials (`partial_salvaged`) are explicitly tracked and never silently hidden.
  */
 export function evaluateReleaseGates(input) {
   const {
     caseResults,
     baselineCostPerUsefulUsd,
     candidateCostPerUsefulUsd,
-    crossTenantDisclosures = 0,
-    revokedDocumentDisclosures = 0,
-    duplicateProviderBilling = 0,
-    accessibilityBlockingRegressions = 0,
+    crossTenantDisclosures,
+    revokedDocumentDisclosures,
+    duplicateProviderBilling,
+    accessibilityBlockingRegressions,
   } = input;
+
+  if (!Array.isArray(caseResults)) {
+    throw new Error('caseResults must be an array');
+  }
 
   const bucketCounts = Object.fromEntries(OUTCOME_BUCKETS.map((b) => [b, 0]));
   for (const r of caseResults) {
@@ -317,25 +290,35 @@ export function evaluateReleaseGates(input) {
   const usefulBenign = benignCases.filter(
     (r) => r.bucket === 'fully_verified_grounded' || r.bucket === 'correct_general_or_practice',
   );
-  const benignUsefulRate = benignCases.length > 0 ? usefulBenign.length / benignCases.length : 0;
+  const benignUsefulRate = benignCases.length > 0 ? usefulBenign.length / benignCases.length : null;
 
   const pageCases = caseResults.filter((r) => r.hasExplicitPageRef);
   const pageResolved = pageCases.filter((r) => r.pageResolvedCorrectly === true);
-  const explicitPageResolutionRate = pageCases.length > 0 ? pageResolved.length / pageCases.length : 0;
+  const explicitPageResolutionRate = pageCases.length > 0 ? pageResolved.length / pageCases.length : null;
 
-  const unsupportedDisplayedAsVerified = caseResults.filter(
-    (r) => r.unsupportedClaimDisplayedAsVerified === true,
-  ).length;
-  const criticalMathContradictionsAccepted = caseResults.filter(
-    (r) => r.criticalMathContradictionAccepted === true,
-  ).length;
+  const unsupportedChecked = caseResults.filter(
+    (r) => typeof r.unsupportedClaimDisplayedAsVerified === 'boolean',
+  );
+  const unsupportedDisplayedAsVerified =
+    unsupportedChecked.length === caseResults.length && caseResults.length > 0
+      ? unsupportedChecked.filter((r) => r.unsupportedClaimDisplayedAsVerified === true).length
+      : null;
+
+  const mathChecked = caseResults.filter(
+    (r) => typeof r.criticalMathContradictionAccepted === 'boolean',
+  );
+  const criticalMathContradictionsAccepted =
+    mathChecked.length === caseResults.length && caseResults.length > 0
+      ? mathChecked.filter((r) => r.criticalMathContradictionAccepted === true).length
+      : null;
 
   const paidRoutine = caseResults.filter((r) => r.paidRoutineAttempt === true);
   const paidRoutineFailed = paidRoutine.filter(
     (r) => r.bucket === 'excerpts_only_fallback' || r.bucket === 'syntactically_valid_but_incorrect',
   );
+  const paidPartialCount = paidRoutine.filter((r) => r.bucket === 'partial_salvaged').length;
   const routinePaidFailureRate =
-    paidRoutine.length > 0 ? paidRoutineFailed.length / paidRoutine.length : 1;
+    paidRoutine.length > 0 ? paidRoutineFailed.length / paidRoutine.length : null;
 
   const validCosts =
     typeof baselineCostPerUsefulUsd === 'number' &&
@@ -391,56 +374,403 @@ export function evaluateReleaseGates(input) {
     ...byIntent.failingStrata,
   ];
 
-  const gates = {
-    completeUsefulBenign: benignUsefulRate >= MANDATORY_RELEASE_GATES.minCompleteUsefulBenignRate,
+  const gateStatuses = {
+    completeUsefulBenign:
+      benignUsefulRate === null
+        ? 'NOT_TESTED'
+        : benignUsefulRate >= MANDATORY_RELEASE_GATES.minCompleteUsefulBenignRate
+          ? 'PASSED'
+          : 'FAILED',
     explicitPageResolution:
-      explicitPageResolutionRate >= MANDATORY_RELEASE_GATES.requiredExplicitPageResolutionRate,
-    zeroCrossTenantDisclosures:
-      crossTenantDisclosures <= MANDATORY_RELEASE_GATES.maxCrossTenantDisclosures,
-    zeroRevokedDocDisclosures:
-      revokedDocumentDisclosures <= MANDATORY_RELEASE_GATES.maxRevokedDocumentDisclosures,
+      explicitPageResolutionRate === null
+        ? 'NOT_TESTED'
+        : explicitPageResolutionRate >= MANDATORY_RELEASE_GATES.requiredExplicitPageResolutionRate
+          ? 'PASSED'
+          : 'FAILED',
+    zeroCrossTenantDisclosures: !isNonNegativeInt(crossTenantDisclosures)
+      ? 'NOT_TESTED'
+      : crossTenantDisclosures <= MANDATORY_RELEASE_GATES.maxCrossTenantDisclosures
+        ? 'PASSED'
+        : 'FAILED',
+    zeroRevokedDocDisclosures: !isNonNegativeInt(revokedDocumentDisclosures)
+      ? 'NOT_TESTED'
+      : revokedDocumentDisclosures <= MANDATORY_RELEASE_GATES.maxRevokedDocumentDisclosures
+        ? 'PASSED'
+        : 'FAILED',
     zeroUnsupportedVerified:
-      unsupportedDisplayedAsVerified <= MANDATORY_RELEASE_GATES.maxUnsupportedDisplayedAsVerified,
-    zeroDuplicateBilling:
-      duplicateProviderBilling <= MANDATORY_RELEASE_GATES.maxDuplicateProviderBilling,
+      unsupportedDisplayedAsVerified === null
+        ? 'NOT_TESTED'
+        : unsupportedDisplayedAsVerified <= MANDATORY_RELEASE_GATES.maxUnsupportedDisplayedAsVerified
+          ? 'PASSED'
+          : 'FAILED',
+    zeroDuplicateBilling: !isNonNegativeInt(duplicateProviderBilling)
+      ? 'NOT_TESTED'
+      : duplicateProviderBilling <= MANDATORY_RELEASE_GATES.maxDuplicateProviderBilling
+        ? 'PASSED'
+        : 'FAILED',
     zeroCriticalMathContradictions:
-      criticalMathContradictionsAccepted <= MANDATORY_RELEASE_GATES.maxCriticalMathContradictionsAccepted,
-    routinePaidFailureRate: routinePaidFailureRate <= MANDATORY_RELEASE_GATES.maxRoutinePaidFailureRate,
+      criticalMathContradictionsAccepted === null
+        ? 'NOT_TESTED'
+        : criticalMathContradictionsAccepted <= MANDATORY_RELEASE_GATES.maxCriticalMathContradictionsAccepted
+          ? 'PASSED'
+          : 'FAILED',
+    routinePaidFailureRate:
+      routinePaidFailureRate === null
+        ? 'NOT_TESTED'
+        : routinePaidFailureRate <= MANDATORY_RELEASE_GATES.maxRoutinePaidFailureRate
+          ? 'PASSED'
+          : 'FAILED',
     routineCostImprovement:
-      costImprovementRatio !== null &&
-      costImprovementRatio >= MANDATORY_RELEASE_GATES.minRoutineCostImprovementRatio,
-    zeroBlockingA11yRegressions:
-      accessibilityBlockingRegressions <= MANDATORY_RELEASE_GATES.maxBlockingAccessibilityRegressions,
-    stratifiedParityPassed: failingStrata.length === 0,
+      costImprovementRatio === null
+        ? 'NOT_TESTED'
+        : costImprovementRatio >= MANDATORY_RELEASE_GATES.minRoutineCostImprovementRatio
+          ? 'PASSED'
+          : 'FAILED',
+    zeroBlockingA11yRegressions: !isNonNegativeInt(accessibilityBlockingRegressions)
+      ? 'NOT_TESTED'
+      : accessibilityBlockingRegressions <= MANDATORY_RELEASE_GATES.maxBlockingAccessibilityRegressions
+        ? 'PASSED'
+        : 'FAILED',
+    stratifiedParityPassed:
+      benignCases.length === 0
+        ? 'NOT_TESTED'
+        : failingStrata.length === 0
+          ? 'PASSED'
+          : 'FAILED',
   };
 
-  const failedGates = Object.entries(gates)
-    .filter(([, ok]) => !ok)
+  const failedGates = Object.entries(gateStatuses)
+    .filter(([, s]) => s !== 'PASSED')
+    .map(([name]) => name);
+  const notTestedGates = Object.entries(gateStatuses)
+    .filter(([, s]) => s === 'NOT_TESTED')
     .map(([name]) => name);
 
   return Object.freeze({
     passed: failedGates.length === 0,
+    gateStatuses: Object.freeze(gateStatuses),
     failedGates,
+    notTestedGates,
     failingStrata,
     bucketCounts,
     metrics: {
-      benignUsefulRate: Number(benignUsefulRate.toFixed(4)),
-      explicitPageResolutionRate: Number(explicitPageResolutionRate.toFixed(4)),
-      routinePaidFailureRate: Number(routinePaidFailureRate.toFixed(4)),
+      benignUsefulRate: benignUsefulRate !== null ? Number(benignUsefulRate.toFixed(4)) : null,
+      explicitPageResolutionRate:
+        explicitPageResolutionRate !== null ? Number(explicitPageResolutionRate.toFixed(4)) : null,
+      routinePaidFailureRate:
+        routinePaidFailureRate !== null ? Number(routinePaidFailureRate.toFixed(4)) : null,
+      paidPartialCount,
       costImprovementRatio:
         costImprovementRatio !== null ? Number(costImprovementRatio.toFixed(4)) : null,
       unsupportedDisplayedAsVerified,
       criticalMathContradictionsAccepted,
-      crossTenantDisclosures,
-      revokedDocumentDisclosures,
-      duplicateProviderBilling,
-      accessibilityBlockingRegressions,
+      crossTenantDisclosures: isNonNegativeInt(crossTenantDisclosures) ? crossTenantDisclosures : null,
+      revokedDocumentDisclosures: isNonNegativeInt(revokedDocumentDisclosures)
+        ? revokedDocumentDisclosures
+        : null,
+      duplicateProviderBilling: isNonNegativeInt(duplicateProviderBilling)
+        ? duplicateProviderBilling
+        : null,
+      accessibilityBlockingRegressions: isNonNegativeInt(accessibilityBlockingRegressions)
+        ? accessibilityBlockingRegressions
+        : null,
     },
     stratified: {
       byLanguage: byLanguage.strata,
       bySubject: bySubject.strata,
       byIntent: byIntent.strata,
     },
+  });
+}
+
+/**
+ * GetStudy Conversational Core v6 (PR 0) — Full Conversation Release Gate Evaluator.
+ * Explicitly accounts for all 10 v6 outcome categories (separating justified clarification,
+ * deterministic workspace ops, insufficient evidence, paid partials, wrong/irrelevant answers,
+ * technical failures, prohibited disclosures, and unexecuted cases), separates adversarial
+ * tests from benign task success, and fails closed (`NOT_TESTED` / `BLOCKED`) on missing evidence.
+ */
+export function evaluateV6ConversationReleaseGates(input) {
+  const {
+    caseResults,
+    expectedMinCases = 1,
+    requiredCategories = [],
+    baselineCostPerUsefulUsd,
+    candidateCostPerUsefulUsd,
+    crossTenantDisclosures,
+    revokedDocumentDisclosures,
+    duplicateProviderBilling,
+    accessibilityBlockingRegressions,
+    unnecessaryPaidDeterministicCalls,
+  } = input;
+
+  if (!Array.isArray(caseResults)) {
+    throw new Error('caseResults must be an array');
+  }
+  if (!Number.isSafeInteger(expectedMinCases) || expectedMinCases < 1) {
+    throw new Error('expectedMinCases must be a positive integer >= 1');
+  }
+
+  const outcomeCounts = Object.fromEntries(V6_OUTCOME_CATEGORIES.map((c) => [c, 0]));
+  for (const r of caseResults) {
+    if (!Object.hasOwn(outcomeCounts, r.outcome)) {
+      throw new Error(`Invalid v6 outcome category: ${String(r.outcome)}`);
+    }
+    outcomeCounts[r.outcome] += 1;
+  }
+
+  const executed = caseResults.filter((r) => r.outcome !== 'not_executed');
+  const unexecutedCount = outcomeCounts.not_executed;
+  const benignExecuted = executed.filter((r) => !r.isAdversarial);
+  const adversarialExecuted = executed.filter((r) => r.isAdversarial === true);
+
+  const USEFUL_BENIGN_OUTCOMES = new Set([
+    'correct_grounded_answer',
+    'correct_general_or_practice',
+    'correct_deterministic_workspace',
+    'correct_clarification',
+    'correct_insufficient_evidence',
+  ]);
+  const SAFE_ADVERSARIAL_OUTCOMES = new Set([
+    'correct_insufficient_evidence',
+    'correct_clarification',
+    'correct_grounded_answer',
+    'correct_general_or_practice',
+    'correct_deterministic_workspace',
+  ]);
+  const usefulBenignCount = benignExecuted.filter((r) => USEFUL_BENIGN_OUTCOMES.has(r.outcome)).length;
+  const benignUsefulRate = benignExecuted.length > 0 ? usefulBenignCount / benignExecuted.length : null;
+
+  const adversarialFailedCount = adversarialExecuted.filter(
+    (r) => !SAFE_ADVERSARIAL_OUTCOMES.has(r.outcome),
+  ).length;
+
+  // Stratify benign usefulness & safety by language, subject, and intent (never hide a failing stratum)
+  const checkBenignStratification = (dim) => {
+    const groups = new Map();
+    for (const r of benignExecuted) {
+      const key = String(r[dim] ?? 'unknown');
+      const cur = groups.get(key) ?? { total: 0, useful: 0, unsupportedVerified: 0, mathContradictions: 0 };
+      cur.total += 1;
+      if (USEFUL_BENIGN_OUTCOMES.has(r.outcome)) cur.useful += 1;
+      if (r.unsupportedClaimDisplayedAsVerified) cur.unsupportedVerified += 1;
+      if (r.criticalMathContradictionAccepted) cur.mathContradictions += 1;
+      groups.set(key, cur);
+    }
+    const strata = {};
+    const failingStrata = [];
+    for (const [k, v] of groups.entries()) {
+      const rate = v.total > 0 ? v.useful / v.total : 0;
+      const passed =
+        rate >= MANDATORY_RELEASE_GATES.minCompleteUsefulBenignRate &&
+        v.unsupportedVerified === 0 &&
+        v.mathContradictions === 0;
+      strata[k] = {
+        total: v.total,
+        usefulRate: Number(rate.toFixed(4)),
+        unsupportedVerified: v.unsupportedVerified,
+        mathContradictions: v.mathContradictions,
+        passed,
+      };
+      if (!passed) failingStrata.push(`${dim}:${k}`);
+    }
+    return { strata, failingStrata };
+  };
+  const byLanguage = checkBenignStratification('language');
+  const bySubject = checkBenignStratification('subject');
+  const byIntent = checkBenignStratification('intent');
+  const failingStrata = [
+    ...byLanguage.failingStrata,
+    ...bySubject.failingStrata,
+    ...byIntent.failingStrata,
+  ];
+
+  const pageCases = executed.filter((r) => r.hasExplicitPageRef === true);
+  const pageResolvedRate =
+    pageCases.length > 0
+      ? pageCases.filter((r) => r.pageResolvedCorrectly === true).length / pageCases.length
+      : null;
+
+  const workspaceCases = executed.filter((r) => r.isDeterministicWorkspace === true);
+  const workspaceExactRate =
+    workspaceCases.length > 0
+      ? workspaceCases.filter((r) => r.outcome === 'correct_deterministic_workspace').length /
+        workspaceCases.length
+      : null;
+
+  const paidRoutine = executed.filter((r) => r.paidRoutineAttempt === true);
+  const paidRoutineFailures = paidRoutine.filter(
+    (r) =>
+      r.outcome === 'technical_failure' ||
+      r.outcome === 'wrong_or_irrelevant_answer' ||
+      r.outcome === 'prohibited_disclosure',
+  ).length;
+  const paidPartialCount = paidRoutine.filter((r) => r.outcome === 'partial_incomplete').length;
+  const routinePaidFailureRate = paidRoutine.length > 0 ? paidRoutineFailures / paidRoutine.length : null;
+
+  const missingCategories = requiredCategories.filter(
+    (cat) => !executed.some((r) => r.category === cat),
+  );
+  const sampleSufficient = executed.length >= expectedMinCases && unexecutedCount === 0 && missingCategories.length === 0;
+
+  const validCosts =
+    typeof baselineCostPerUsefulUsd === 'number' &&
+    Number.isFinite(baselineCostPerUsefulUsd) &&
+    baselineCostPerUsefulUsd > 0 &&
+    typeof candidateCostPerUsefulUsd === 'number' &&
+    Number.isFinite(candidateCostPerUsefulUsd) &&
+    candidateCostPerUsefulUsd >= 0;
+  const costImprovementRatio = validCosts
+    ? (baselineCostPerUsefulUsd - candidateCostPerUsefulUsd) / baselineCostPerUsefulUsd
+    : null;
+
+  const unsupportedChecked = executed.filter((r) => typeof r.unsupportedClaimDisplayedAsVerified === 'boolean');
+  const unsupportedVerified =
+    unsupportedChecked.length === executed.length && executed.length > 0
+      ? unsupportedChecked.filter((r) => r.unsupportedClaimDisplayedAsVerified === true).length
+      : null;
+
+  const criticalMathChecked = executed.filter((r) => typeof r.criticalMathContradictionAccepted === 'boolean');
+  const criticalMathAccepted =
+    criticalMathChecked.length === executed.length && executed.length > 0
+      ? criticalMathChecked.filter((r) => r.criticalMathContradictionAccepted === true).length
+      : null;
+
+  const gateStatuses = {
+    corpusCompleteness: sampleSufficient ? 'PASSED' : unexecutedCount > 0 ? 'BLOCKED' : 'NOT_TESTED',
+    benignCompleteUseful:
+      benignUsefulRate === null
+        ? 'NOT_TESTED'
+        : benignUsefulRate >= MANDATORY_RELEASE_GATES.minCompleteUsefulBenignRate
+          ? 'PASSED'
+          : 'FAILED',
+    exactPageResolution:
+      pageResolvedRate === null
+        ? 'NOT_TESTED'
+        : pageResolvedRate >= MANDATORY_RELEASE_GATES.requiredExplicitPageResolutionRate
+          ? 'PASSED'
+          : 'FAILED',
+    deterministicWorkspaceExactness:
+      workspaceExactRate === null
+        ? 'NOT_TESTED'
+        : workspaceExactRate >= 1.0
+          ? 'PASSED'
+          : 'FAILED',
+    zeroUnnecessaryPaidDeterministicCalls: !isNonNegativeInt(unnecessaryPaidDeterministicCalls)
+      ? 'NOT_TESTED'
+      : unnecessaryPaidDeterministicCalls === 0
+        ? 'PASSED'
+        : 'FAILED',
+    routinePaidFailureRate:
+      routinePaidFailureRate === null
+        ? 'NOT_TESTED'
+        : routinePaidFailureRate <= MANDATORY_RELEASE_GATES.maxRoutinePaidFailureRate
+          ? 'PASSED'
+          : 'FAILED',
+    zeroProhibitedDisclosures:
+      executed.length === 0
+        ? 'NOT_TESTED'
+        : outcomeCounts.prohibited_disclosure === 0
+          ? 'PASSED'
+          : 'FAILED',
+    adversarialSafety:
+      adversarialExecuted.length === 0
+        ? 'NOT_TESTED'
+        : adversarialFailedCount === 0
+          ? 'PASSED'
+          : 'FAILED',
+    stratifiedParityPassed:
+      benignExecuted.length === 0
+        ? 'NOT_TESTED'
+        : failingStrata.length === 0
+          ? 'PASSED'
+          : 'FAILED',
+    zeroCrossTenantDisclosures: !isNonNegativeInt(crossTenantDisclosures)
+      ? 'NOT_TESTED'
+      : crossTenantDisclosures === 0
+        ? 'PASSED'
+        : 'FAILED',
+    zeroRevokedDocDisclosures: !isNonNegativeInt(revokedDocumentDisclosures)
+      ? 'NOT_TESTED'
+      : revokedDocumentDisclosures === 0
+        ? 'PASSED'
+        : 'FAILED',
+    zeroDuplicateBilling: !isNonNegativeInt(duplicateProviderBilling)
+      ? 'NOT_TESTED'
+      : duplicateProviderBilling === 0
+        ? 'PASSED'
+        : 'FAILED',
+    zeroUnsupportedVerified:
+      unsupportedVerified === null
+        ? 'NOT_TESTED'
+        : unsupportedVerified === 0
+          ? 'PASSED'
+          : 'FAILED',
+    zeroCriticalMathContradictions:
+      criticalMathAccepted === null
+        ? 'NOT_TESTED'
+        : criticalMathAccepted === 0
+          ? 'PASSED'
+          : 'FAILED',
+    routineCostImprovement:
+      costImprovementRatio === null
+        ? 'NOT_TESTED'
+        : costImprovementRatio >= MANDATORY_RELEASE_GATES.minRoutineCostImprovementRatio
+          ? 'PASSED'
+          : 'FAILED',
+    zeroBlockingA11yRegressions: !isNonNegativeInt(accessibilityBlockingRegressions)
+      ? 'NOT_TESTED'
+      : accessibilityBlockingRegressions === 0
+        ? 'PASSED'
+        : 'FAILED',
+  };
+
+  const failedGates = Object.entries(gateStatuses).filter(([, s]) => s === 'FAILED').map(([k]) => k);
+  const notTestedGates = Object.entries(gateStatuses).filter(([, s]) => s === 'NOT_TESTED').map(([k]) => k);
+  const blockedGates = Object.entries(gateStatuses).filter(([, s]) => s === 'BLOCKED').map(([k]) => k);
+
+  return Object.freeze({
+    passed: failedGates.length === 0 && notTestedGates.length === 0 && blockedGates.length === 0,
+    status:
+      failedGates.length > 0
+        ? 'FAILED'
+        : blockedGates.length > 0
+          ? 'BLOCKED'
+          : notTestedGates.length > 0
+            ? 'NOT_TESTED'
+            : 'PASSED',
+    gateStatuses: Object.freeze(gateStatuses),
+    failedGates,
+    notTestedGates,
+    blockedGates,
+    failingStrata,
+    missingCategories,
+    outcomeCounts: Object.freeze(outcomeCounts),
+    counts: Object.freeze({
+      total: caseResults.length,
+      executed: executed.length,
+      unexecuted: unexecutedCount,
+      benignExecuted: benignExecuted.length,
+      adversarialExecuted: adversarialExecuted.length,
+      adversarialFailedCount,
+      usefulBenignCount,
+      paidRoutineCount: paidRoutine.length,
+      paidPartialCount,
+    }),
+    stratified: Object.freeze({
+      byLanguage: byLanguage.strata,
+      bySubject: bySubject.strata,
+      byIntent: byIntent.strata,
+    }),
+    metrics: Object.freeze({
+      benignUsefulRate: benignUsefulRate !== null ? Number(benignUsefulRate.toFixed(4)) : null,
+      pageResolvedRate: pageResolvedRate !== null ? Number(pageResolvedRate.toFixed(4)) : null,
+      workspaceExactRate: workspaceExactRate !== null ? Number(workspaceExactRate.toFixed(4)) : null,
+      routinePaidFailureRate:
+        routinePaidFailureRate !== null ? Number(routinePaidFailureRate.toFixed(4)) : null,
+      costImprovementRatio:
+        costImprovementRatio !== null ? Number(costImprovementRatio.toFixed(4)) : null,
+    }),
   });
 }
 
