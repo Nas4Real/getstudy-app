@@ -269,6 +269,7 @@ select ok(
 );
 
 reset role;
+delete from storage.objects where id = 'b6200000-0000-4000-8000-000000000001';
 delete from public.documents where id = 'b6300000-0000-4000-8000-000000000001';
 
 set local role authenticated;
