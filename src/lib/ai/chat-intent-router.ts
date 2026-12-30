@@ -611,7 +611,20 @@ export function routeStudentChatIntent(
   const folded = foldLatin(trimmed);
   const hasExplicitScope = options.hasExplicitScope === true;
 
-  if (!hasExplicitScope && trimmed.length <= 120 && (PROFILE_SELF_QUERY_LATIN_RE.test(folded) || PROFILE_SELF_QUERY_AR_RE.test(trimmed))) {
+  // GetStudy Conversational Core v6 (PR 1):
+  // Obvious self-profile queries and pure anchored greetings route locally independent of
+  // any retained PDF chip in the composer, while still refusing to hijack document-referential
+  // prompts (e.g. "What does this PDF say about me?").
+  const mentionsDocumentRef =
+    isDocumentReferentialWithoutScope(trimmed) ||
+    WORKSPACE_READ_DOC_GUARD_RE.test(folded) ||
+    WORKSPACE_READ_DOC_GUARD_RE.test(trimmed);
+
+  if (
+    !mentionsDocumentRef &&
+    trimmed.length <= 120 &&
+    (PROFILE_SELF_QUERY_LATIN_RE.test(folded) || PROFILE_SELF_QUERY_AR_RE.test(trimmed))
+  ) {
     return {
       intent: 'profile_self_query',
       language,
@@ -619,7 +632,11 @@ export function routeStudentChatIntent(
     };
   }
 
-  if (!hasExplicitScope && trimmed.length <= 80 && (GREETING_RE.test(folded) || GREETING_RE.test(trimmed))) {
+  if (
+    !mentionsDocumentRef &&
+    trimmed.length <= 80 &&
+    (GREETING_RE.test(folded) || GREETING_RE.test(trimmed))
+  ) {
     return {
       intent: 'greeting',
       language,

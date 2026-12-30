@@ -2856,6 +2856,21 @@ export type Database = {
         }
         Returns: Json
       }
+      upsert_assistant_conversation_working_set_v2: {
+        Args: {
+          p_active_chapter_id?: string
+          p_active_topic_ref?: string
+          p_conversation_id: string
+          p_documents?: Json
+          p_expected_version?: number
+          p_last_focus_domain?: string
+          p_last_turn_id?: string
+          p_pending_clarification_kind?: string
+          p_preserve_scope?: boolean
+          p_scope_kind?: string
+        }
+        Returns: Json
+      }
       verify_assistant_conversation_history: {
         Args: {
           p_conversation_id: string

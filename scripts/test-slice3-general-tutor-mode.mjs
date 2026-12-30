@@ -123,10 +123,15 @@ test('Slice 3: profile_self_query routes locally (0 LLM) with Guardrail G5 accur
     assert.equal(decision.intent, 'profile_self_query', `expected profile_self_query for "${prompt}", got ${decision.intent}`);
   }
 
-  // With an explicit attached document, do not hijack document-scoped turns
-  assert.notEqual(
+  // GetStudy v6 PR 1: Pure profile self-queries route locally even when a sticky PDF chip sits
+  // in the composer, while document-referential questions stay strictly course_tutor!
+  assert.equal(
     routeStudentChatIntent('do you know me?', { hasExplicitScope: true }).intent,
     'profile_self_query',
+  );
+  assert.equal(
+    routeStudentChatIntent('What does this PDF say about me?', { hasExplicitScope: true }).intent,
+    'course_tutor',
   );
 
   // Guardrail G5: distinguish memoryEnabled true, false, and undefined honestly
