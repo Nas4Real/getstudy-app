@@ -123,6 +123,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workspaceSnapshot ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
       ...(result.workingSet ? { workingSet: result.workingSet } : {}),
       ...(retryableGeneralFailure ? { retry: true, retryDisposition: disposition } : {}),
     };
@@ -214,6 +215,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workspaceSnapshot ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
       ...(result.workingSet ? { workingSet: result.workingSet } : {}),
       ...(retryableFallback ? { retry: true, retryDisposition: fallbackDisposition } : {}),
     };
@@ -224,6 +226,7 @@ export async function ask(
       choices: result.documents,
       canAskGenerally: true,
       detectedLanguage: result.detectedLanguage,
+      ...(result.workspaceSnapshot ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
       ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     };
   }
@@ -240,7 +243,10 @@ export async function ask(
     };
   }
   if (result.status === 'no_evidence') {
-    const wsPatch = result.workingSet ? { workingSet: result.workingSet } : {};
+    const wsPatch = {
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
+      ...(result.workspaceSnapshot ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
+    };
     if (result.invalidPageReference) {
       return {
         text: 'Please specify a valid physical PDF page number (between 1 and 500).',
@@ -281,6 +287,7 @@ export async function ask(
     detectedLanguage: result.detectedLanguage,
     suggestedMemory: result.suggestedMemory,
     autoSavedMemory: result.autoSavedMemory,
+    ...(result.workspaceSnapshot ? { workspaceSnapshot: result.workspaceSnapshot } : {}),
     ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     retry: result.status === 'indexing' || result.status === 'needs_scope' || result.status === 'not_indexed',
   };

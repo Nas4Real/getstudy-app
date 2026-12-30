@@ -7,8 +7,19 @@ import {
   elapsedEnvelopeSeconds,
   type ExecutionEnvelope,
 } from './execution-envelope.ts';
-import { PREMIUM_STANDARD_HARD_SECONDS } from './gateway-policy.ts';
+import {
+  MVP_ROUTE_ENVELOPES,
+  computeReserveMicroUsd,
+  PREMIUM_STANDARD_HARD_SECONDS,
+} from './gateway-policy.ts';
 import { executeRoutedTutorTurn } from './model-router.ts';
+import {
+  dispatchSemanticIntentClassifier,
+  isV6SemanticPlannerEnabled,
+  type DispatchSemanticClassifierResult,
+  type MinimizedClassifierContext,
+} from './semantic-intent-planner.ts';
+import { isStructuredOutputQualified } from './gateway/structured-schema.ts';
 import {
   resolveRuntimeDeciders,
   scoreDifficultyRisk,
@@ -1178,4 +1189,154 @@ export async function runLiveRoutedTutorForAsk(input: {
     reason: publicReason,
     retryDisposition,
   };
+}
+
+export interface RunLiveSemanticClassifierInput {
+  readonly userId: string;
+  readonly idempotencyKey?: string | null;
+  readonly context: MinimizedClassifierContext;
+  readonly executionEnvelope: ExecutionEnvelope;
+  readonly authorizeInputManifest: () => Promise<{ readonly authorized: boolean; readonly reason?: string }>;
+  readonly signal?: AbortSignal;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly serviceRpcClient?: ServiceRoleRpcClient;
+  readonly now?: () => Date;
+}
+
+/**
+ * Feature-flagged selective semantic intent classifier wired through the exact existing
+ * Studio routing config, kill switches, release posture, ZDR gateway, and Postgres ledger.
+ */
+export async function runLiveSemanticIntentClassificationForAsk(
+  input: RunLiveSemanticClassifierInput,
+): Promise<DispatchSemanticClassifierResult> {
+  if (!isV6SemanticPlannerEnabled(input.env)) {
+    return {
+      status: 'skipped',
+      reason: 'semantic_planner_flag_disabled',
+      settledMicroUsd: 0,
+      durationMs: 0,
+      uncertainFinancialState: false,
+    };
+  }
+
+  const cfg = resolveLiveTutorRuntimeConfig(input.env);
+  if (!cfg.supabaseUrl || !cfg.serviceRoleKey || !cfg.openRouterApiKey || !cfg.environment) {
+    return {
+      status: 'skipped',
+      reason: 'semantic_planner_runtime_unconfigured',
+      settledMicroUsd: 0,
+      durationMs: 0,
+      uncertainFinancialState: false,
+    };
+  }
+
+  let rpcClient: ServiceRoleRpcClient;
+  if (input.serviceRpcClient) {
+    rpcClient = input.serviceRpcClient;
+  } else {
+    const admin = getServiceRoleSupabase({ url: cfg.supabaseUrl, key: cfg.serviceRoleKey });
+    if (!admin) {
+      return {
+        status: 'skipped',
+        reason: 'semantic_planner_missing_service_client',
+        settledMicroUsd: 0,
+        durationMs: 0,
+        uncertainFinancialState: false,
+      };
+    }
+    rpcClient = createPublicServiceRoleRpcAdapter(async (fn, args) => {
+      const res = await admin.rpc(fn as never, (args ?? {}) as never);
+      return { data: res.data, error: res.error ? { message: res.error.message } : null };
+    });
+  }
+
+  const nowFn = input.now ?? (() => new Date());
+  const periodKey = currentUtcPeriodKey(nowFn());
+  const routingState = await loadActiveRoutingState(rpcClient, {
+    environment: cfg.environment,
+    userId: input.userId,
+    periodKey,
+  });
+
+  const publishedConfig = routingState ? parsePublishedStudioConfig(routingState) : null;
+  if (
+    !routingState ||
+    !publishedConfig ||
+    !routingState.configValid ||
+    !routingState.reviewCurrent ||
+    routingState.activeProfile === 'lean' ||
+    publishedConfig.v83Policy?.activeProfile === 'lean' ||
+    publishedConfig.routing.routineTutorEndpointId === null ||
+    routingState.emergencyControls.globalAiDisabled ||
+    routingState.emergencyControls.externalInferenceDisabled ||
+    routingState.budget.accountPaused ||
+    !routingState.budget.policyConfigured ||
+    routingState.budget.remainingBudgetMicroUsd <= 0n
+  ) {
+    return {
+      status: 'skipped',
+      reason: 'semantic_planner_routing_unavailable_or_disabled',
+      settledMicroUsd: 0,
+      durationMs: 0,
+      uncertainFinancialState: false,
+    };
+  }
+
+  const deploymentPosture = cfg.releasePosture ?? defaultReleasePostureForEnvironment(cfg.environment);
+  const dbPosture = routingState.releasePosture ?? defaultReleasePostureForEnvironment(routingState.environment);
+  const effectivePosture = intersectReleasePosture(deploymentPosture, dbPosture);
+  // Fail closed when canaryEligible is undefined or false under CANARY posture (P0-2)
+  if (effectivePosture === 'NO_GO' || (effectivePosture === 'CANARY' && routingState.canaryEligible !== true)) {
+    return {
+      status: 'skipped',
+      reason: 'semantic_planner_posture_blocked',
+      settledMicroUsd: 0,
+      durationMs: 0,
+      uncertainFinancialState: false,
+    };
+  }
+
+  const primaryEndpoint = routingState.primaryEndpoint ?? routingState.backupEndpoint ?? null;
+  const routeMaxCost = MVP_ROUTE_ENVELOPES.standard.maxReservedMicroUsd;
+  const effectiveRemainingBudget =
+    routingState.budget.remainingBudgetMicroUsd < routeMaxCost
+      ? routingState.budget.remainingBudgetMicroUsd
+      : routeMaxCost;
+
+  if (!primaryEndpoint || !isStructuredOutputQualified(primaryEndpoint) || effectiveRemainingBudget <= 0n) {
+    return {
+      status: 'skipped',
+      reason: 'semantic_planner_no_qualified_endpoint',
+      settledMicroUsd: 0,
+      durationMs: 0,
+      uncertainFinancialState: false,
+    };
+  }
+
+  const rawClientKey = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
+  const parentIdempotencyKey = IDEMPOTENCY_KEY_RE.test(rawClientKey) ? rawClientKey : randomUUID();
+  const ledger = createCourseAiLedgerPort(rpcClient);
+  const estimatedDownstreamTutorReserveMicroUsd = computeReserveMicroUsd(4000, 1200, {
+    inputNanoUsdPerToken: primaryEndpoint.inputNanoUsdPerToken,
+    outputNanoUsdPerToken: primaryEndpoint.outputNanoUsdPerToken,
+  });
+
+  return dispatchSemanticIntentClassifier({
+    endpoint: primaryEndpoint,
+    apiKey: cfg.openRouterApiKey,
+    origin: cfg.openRouterOrigin,
+    originOptions: { allowLoopbackMock: cfg.allowLoopbackMock },
+    ledger,
+    userId: input.userId,
+    periodKey,
+    parentIdempotencyKey,
+    context: input.context,
+    executionEnvelope: input.executionEnvelope,
+    remainingRouteBudgetMicroUsd: effectiveRemainingBudget,
+    estimatedDownstreamTutorReserveMicroUsd,
+    authorizeInputManifest: input.authorizeInputManifest,
+    signal: input.signal,
+    now: nowFn,
+  });
 }

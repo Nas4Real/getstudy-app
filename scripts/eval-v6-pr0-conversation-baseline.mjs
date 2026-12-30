@@ -553,10 +553,13 @@ export function runMessySmokeRoutingBaseline() {
         workingSet,
       });
 
-      if (isLast && sc.expectedIntent && plan.legacyRouteIntent !== sc.expectedIntent) {
-        passed = false;
-        failureCode = `intent:${plan.legacyRouteIntent}_expected_${sc.expectedIntent}`;
-        break;
+      if (isLast && sc.expectedIntent) {
+        const observedIntent = plan.intent === 'mixed' ? 'mixed' : plan.legacyRouteIntent;
+        if (observedIntent !== sc.expectedIntent) {
+          passed = false;
+          failureCode = `intent:${observedIntent}_expected_${sc.expectedIntent}`;
+          break;
+        }
       }
       if (isLast && sc.expectedWorkspaceReadKind && plan.workspaceReadKind !== sc.expectedWorkspaceReadKind) {
         passed = false;

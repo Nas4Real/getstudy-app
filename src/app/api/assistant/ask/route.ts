@@ -16,6 +16,7 @@ import {
   formatConversationalGreeting,
   matchConversationalGreeting,
   runLiveRoutedTutorForAsk,
+  runLiveSemanticIntentClassificationForAsk,
   type LiveTutorServerTelemetry,
 } from '@/lib/ai/live-tutor';
 import { resolveConfiguredSchemaVersion } from '@/lib/ai/gateway/structured-schema-v2';
@@ -74,9 +75,15 @@ import {
 import {
   checkStaleWorkingSetPrecondition,
   commitTurnWorkingSetAndFocus,
+  formatContextualClarificationReply,
   resolveTurnPlan,
   type WorkingSetRpcClientLike,
 } from '@/lib/ai/turn-orchestrator';
+import {
+  isV6SemanticPlannerEnabled,
+  reconcileSemanticProposalToTurnPlan,
+  shouldInvokeSemanticPlanner,
+} from '@/lib/ai/semantic-intent-planner';
 import { classifyTelemetryIntentKind } from '@/lib/ai/router/adaptive-tier';
 import {
   EXECUTION_ENVELOPE_DEFAULTS,
@@ -737,7 +744,7 @@ export async function POST(request: Request) {
           input.documentName ??
           null
         : serverWorkingSet?.documents[0]?.title ?? input.documentName ?? null;
-    const turnPlan = isAutoMode
+    let turnPlan = isAutoMode
       ? resolveTurnPlan({
           question: input.question,
           explicitDocumentId: input.documentId,
@@ -751,12 +758,181 @@ export async function POST(request: Request) {
         })
       : null;
 
+    // v6 PR 2: Selective, feature-flagged semantic intent classifier ONLY for genuinely ambiguous
+    // turns that deterministic fast paths did not resolve cleanly (default OFF; max 1 call; zero retries).
+    if (
+      isAutoMode &&
+      turnPlan &&
+      isV6SemanticPlannerEnabled() &&
+      shouldInvokeSemanticPlanner(turnPlan, {
+        question: input.question,
+        explicitAction: input.workingSetAction,
+      })
+    ) {
+      // P1-4: Omit titles/activeTopicRef when working set is invalidated, and bind EVERY
+      // server-owned working-set document tuple `(documentId, version, sha256)` into Fence 1!
+      const validClassifierWs =
+        serverWorkingSet && !serverWorkingSet.invalidated ? serverWorkingSet : null;
+      const classifierBoundDocs = validClassifierWs ? validClassifierWs.documents : [];
+      const classifierAvailableTitle = validClassifierWs
+        ? input.documentId
+          ? validClassifierWs.documents.find((d) => d.documentId === input.documentId)?.title ?? null
+          : validClassifierWs.documents[0]?.title ?? null
+        : null;
+      const classifierActiveTopic = validClassifierWs?.activeTopicRef ?? null;
+
+      // P0-3: Keep classifier settlement alive via after() if client disconnects mid-flight.
+      const clsPromise = runLiveSemanticIntentClassificationForAsk({
+        userId: data.user.id,
+        idempotencyKey,
+        context: {
+          userMessage: input.question,
+          detectedLanguage,
+          lastFocusDomain: validClassifierWs?.lastFocusDomain ?? 'none',
+          hasAvailableResource: Boolean(classifierAvailableTitle || classifierBoundDocs.length > 0),
+          availableResourceTitle: classifierAvailableTitle,
+          activeTopicRef: classifierActiveTopic,
+        },
+        executionEnvelope,
+        authorizeInputManifest: async () => {
+          const dynRpc = client as unknown as {
+            rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>;
+          };
+          const { data: fData, error: fErr } = await dynRpc.rpc('verify_assistant_input_manifest', {
+            p_document_ids: classifierBoundDocs.map((d) => d.documentId),
+            p_expected_versions: classifierBoundDocs.map((d) => d.version ?? ''),
+            p_expected_sha256s: classifierBoundDocs.map((d) => d.sha256 ?? ''),
+            p_expected_privacy_epoch: studentMemory.privacyEpoch ?? 0,
+            p_require_memory_enabled: false,
+          });
+          if (fErr || !fData || typeof fData !== 'object' || Array.isArray(fData)) {
+            return { authorized: false, reason: 'fence_unavailable' };
+          }
+          const rec = fData as { authorized?: unknown; reason?: unknown };
+          return rec.authorized === true
+            ? { authorized: true }
+            : { authorized: false, reason: typeof rec.reason === 'string' ? rec.reason : 'session_revoked' };
+        },
+        signal,
+      });
+      scheduleAfterResponse(() => clsPromise.then(() => undefined, () => undefined));
+      const clsRes = await clsPromise;
+
+      if (clsRes.status === 'classified') {
+        turnPlan = reconcileSemanticProposalToTurnPlan(
+          turnPlan,
+          clsRes.proposal,
+          validClassifierWs?.lastFocusDomain ?? 'none',
+        );
+      } else if (clsRes.authorizationRevoked) {
+        return problem(
+          clsRes.authorizationRevokedReason === 'session_revoked'
+            ? 'sign_in_required'
+            : 'authorization_revoked',
+          clsRes.authorizationRevokedReason === 'session_revoked' ? 401 : 403,
+          { 'X-Request-Id': requestId },
+        );
+      } else if (clsRes.uncertainFinancialState || clsRes.status === 'fallback_clarify') {
+        // Fail closed on classifier timeout/error/uncertainty: do NOT blindly run PDF retrieval or
+        // start a second paid tutor leaf under financial uncertainty!
+        const clarifyReply = formatContextualClarificationReply(
+          detectedLanguage,
+          validClassifierWs?.lastFocusDomain ?? 'none',
+          classifierAvailableTitle ?? undefined,
+        );
+        const clarifyWs = await finalizeLocalTurn('clarify', {
+          pendingClarificationKind: 'ambiguous_reference',
+          replyText: clarifyReply,
+        });
+        emitEarlyAskOk('ask_semantic_classifier_clarify', 'clarify');
+        return Response.json(
+          {
+            status: 'chat',
+            reply: clarifyReply,
+            answeredLocally: true,
+            detectedLanguage,
+            ...(clarifyWs ? { workingSet: clarifyWs } : {}),
+          },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
+    }
+
+    // v6 PR 2: Bounded mixed-intent local read ($0) executed alongside tutoring (never blocks tutor half on DB error!).
+    let mixedWorkspaceSnapshot:
+      | {
+          readonly kind: 'schedule' | 'tasks' | 'mixed';
+          readonly title: string;
+          readonly summary: string;
+          readonly items: Awaited<ReturnType<typeof loadWorkspaceReadSnapshot>>['items'];
+        }
+      | undefined;
+    if (isAutoMode && turnPlan?.intent === 'mixed' && turnPlan.workspaceReadKind) {
+      try {
+        const { data: profileData } = await client
+          .from('profiles')
+          .select('time_zone')
+          .eq('id', data.user.id)
+          .maybeSingle();
+        const profileTz = typeof profileData?.time_zone === 'string' ? profileData.time_zone.trim() : '';
+        const clientTz = input.timeZone?.trim() || '';
+        const resolvedTz =
+          profileTz && isValidIanaTimeZone(profileTz)
+            ? profileTz
+            : clientTz && isValidIanaTimeZone(clientTz)
+              ? clientTz
+              : 'UTC';
+        const snap = await loadWorkspaceReadSnapshot(
+          client,
+          turnPlan.workspaceQuery ?? input.question,
+          detectedLanguage,
+          { readKind: turnPlan.workspaceReadKind, timeZone: resolvedTz },
+        );
+        mixedWorkspaceSnapshot = {
+          kind: snap.kind,
+          title: snap.title,
+          summary: snap.summary,
+          items: snap.items,
+        };
+      } catch {
+        // P1-6: Best-effort mixed local snapshot must never crash the tutoring half with HTTP 503.
+        mixedWorkspaceSnapshot = undefined;
+      }
+    }
+    const effectiveTutorQuestion =
+      isAutoMode && turnPlan?.intent === 'mixed' && turnPlan.tutorSubQuestion
+        ? turnPlan.tutorSubQuestion
+        : input.question;
+
     // Unified zero-mode routing when Student UI sends `mode: 'auto'`.
     let autoRouteIntent: string = input.generate === true ? 'legacy_generate' : 'legacy_search';
     let autoSuggestedSkill: PedagogicalSkillId | undefined;
     if (isAutoMode && turnPlan) {
       autoRouteIntent = turnPlan.legacyRouteIntent;
       autoSuggestedSkill = turnPlan.suggestedSkill;
+
+      // Semantic classifier greeting/chat fast-path (P2-8): handle non-regex chat directly without retrieval.
+      if (turnPlan.intent === 'chat' && turnPlan.legacyRouteIntent === 'greeting') {
+        const chatReply =
+          matchConversationalGreeting(input.question, studentMemory.language) ??
+          (detectedLanguage === 'fr'
+            ? 'Bonjour ! Je suis ton assistant d’étude GetStudy. Pose une question sur tes cours, un exercice, ton planning ou tes tâches.'
+            : detectedLanguage === 'ar'
+              ? 'مرحبًا! أنا مساعدك الدراسي في GetStudy. اسألني عن دروسك أو تمارينك أو جدولك ومهامك.'
+              : 'Hello! I’m your GetStudy assistant. Ask me about your courses, exercises, schedule, or tasks.');
+        const chatWs = await finalizeLocalTurn('general', { replyText: chatReply });
+        emitEarlyAskOk('ask_semantic_chat', 'greeting');
+        return Response.json(
+          {
+            status: 'chat',
+            reply: chatReply,
+            answeredLocally: true,
+            detectedLanguage,
+            ...(chatWs ? { workingSet: chatWs } : {}),
+          },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
 
       // Contextual clarification when a vague follow-up ("pas compris") immediately follows a local
       // workspace/calendar/tasks turn while a PDF chip is still retained in the composer (v6 PR 1).
@@ -963,7 +1139,8 @@ export async function POST(request: Request) {
       }
 
       // Deterministic Proactive Contextual Study Coach (0 LLM calls, 0 DB calls when not matched).
-      if (turnPlan.legacyRouteIntent === 'course_tutor') {
+      // P1-6: Never hijack a mixed workspace+tutor turn after computing mixedWorkspaceSnapshot.
+      if (turnPlan.legacyRouteIntent === 'course_tutor' && turnPlan.intent !== 'mixed') {
         const coachClass = classifyProactiveSituation(input.question);
         if (coachClass.matched || coachClass.chatOnly) {
           const clientTz = input.timeZone?.trim() || '';
@@ -1019,44 +1196,64 @@ export async function POST(request: Request) {
       }
     }
 
-    // PR 2A / v6 PR 1 Structured Multilingual Conversation Context Resolver:
-    // Reuse TurnPlan's resolved context when in auto mode; release retained sticky doc lock on topic_shift
-    // so auto-discovery can find the genuinely relevant chapter (or route cleanly to General Tutor Mode).
+    // PR 2A / v6 PR 1 + PR 2 Structured Multilingual Conversation Context Resolver:
+    // Reuse TurnPlan's resolved context when in auto mode — EXCEPT on mixed turns where we re-resolve
+    // against `effectiveTutorQuestion` so the calendar/tasks prefix never distorts PDF/page resolution (P1-5).
     const contextResolution =
-      turnPlan?.contextResolution ??
-      resolveStructuredConversationContext({
-        question: input.question,
-        explicitDocumentId: input.documentId,
-        explicitDocumentTitle: activeDocTitleHint,
-        explicitChapterId: input.chapterId,
-        explicitAction: input.workingSetAction,
-        workingSet: serverWorkingSet,
-      });
+      turnPlan && !(turnPlan.intent === 'mixed' && turnPlan.tutorSubQuestion)
+        ? turnPlan.contextResolution
+        : resolveStructuredConversationContext({
+            question: effectiveTutorQuestion,
+            explicitDocumentId: input.documentId,
+            explicitDocumentTitle: activeDocTitleHint,
+            explicitChapterId: input.chapterId,
+            explicitAction: input.workingSetAction,
+            workingSet: serverWorkingSet,
+          });
+
+    // P1-5: Honor semantic classifier evidencePolicy (`none` -> general, `required` -> no silent general fallback).
+    const semanticForceGeneral =
+      turnPlan?.plannerSource === 'semantic_classifier' &&
+      turnPlan.teaching?.evidence === 'none' &&
+      !input.documentId &&
+      !input.chapterId &&
+      !input.documentName;
+    const semanticRequireEvidence =
+      turnPlan?.plannerSource === 'semantic_classifier' &&
+      turnPlan.teaching?.evidence === 'required' &&
+      input.allowGeneralFallback !== true;
 
     const isGeneralFocusContinuation =
       contextResolution.pattern === 'continuation' &&
       !contextResolution.effectiveDocumentId &&
       serverWorkingSet?.lastFocusDomain === 'general';
     const effectiveAllowGeneralFallback =
-      input.allowGeneralFallback === true ||
-      contextResolution.forceGeneralDetach ||
-      isGeneralFocusContinuation;
+      !semanticRequireEvidence &&
+      (input.allowGeneralFallback === true ||
+        contextResolution.forceGeneralDetach ||
+        isGeneralFocusContinuation ||
+        semanticForceGeneral);
     const releaseStickyDocForTopicShift = contextResolution.pattern === 'topic_shift';
     const effectiveAskInput =
-      contextResolution.forceGeneralDetach || releaseStickyDocForTopicShift || isGeneralFocusContinuation
+      contextResolution.forceGeneralDetach ||
+      releaseStickyDocForTopicShift ||
+      isGeneralFocusContinuation ||
+      semanticForceGeneral
         ? {
             ...input,
+            question: effectiveTutorQuestion,
             documentId: undefined,
             chapterId: undefined,
             documentName: undefined,
             workingSetPages: undefined,
             workingSetMultiDocumentIds: undefined,
-            ...(contextResolution.forceGeneralDetach || isGeneralFocusContinuation
+            ...(contextResolution.forceGeneralDetach || isGeneralFocusContinuation || semanticForceGeneral
               ? { allowGeneralFallback: true }
               : {}),
           }
         : {
             ...input,
+            question: effectiveTutorQuestion,
             ...(contextResolution.effectiveDocumentId
               ? { documentId: contextResolution.effectiveDocumentId }
               : {}),
@@ -1235,8 +1432,9 @@ export async function POST(request: Request) {
         : isAutoMode &&
             autoRouteIntent === 'course_tutor' &&
             !hasExplicitScope &&
+            !semanticRequireEvidence &&
             (response.status === 'needs_scope' || response.status === 'no_evidence') &&
-            (effectiveAllowGeneralFallback || !isDocumentReferentialWithoutScope(input.question))
+            (effectiveAllowGeneralFallback || !isDocumentReferentialWithoutScope(effectiveTutorQuestion))
           ? ({ kind: 'general_no_evidence', citations: [] as const } as const)
           : null;
 
@@ -1268,7 +1466,7 @@ export async function POST(request: Request) {
           };
       // Keep internal pedagogical style and answer depth cleanly separated while honoring explicit composer selection (G7)
       // and non-sticky Level-1 current-message overrides (v4.2 PR 1).
-      const turnCues = detectTurnCompositionCues(input.question);
+      const turnCues = detectTurnCompositionCues(effectiveTutorQuestion);
       const effectiveTurnIntentCue =
         turnCues.intentCue ??
         (contextResolution.preferPracticeCue
@@ -1384,7 +1582,7 @@ export async function POST(request: Request) {
       const allowWorkspaceContextRead =
         isAutoMode &&
         memoryStrictlyEnabled &&
-        isWorkspaceContextRelevantQuestion(input.question);
+        isWorkspaceContextRelevantQuestion(effectiveTutorQuestion);
 
       // H20: Run optional pre-generation workspace context & scoped memory reads in parallel
       // via fail-fast helper (non-fatal optional reads sharing the request deadline signal).
@@ -1867,7 +2065,7 @@ export async function POST(request: Request) {
               let ssePreReleaseChecked = false;
               let sseTelemetry: LiveTutorServerTelemetry | null = null;
               let sseGen = await runLiveRoutedTutorForAsk({
-                question: input.question,
+                question: effectiveTutorQuestion,
                 userId: data.user.id,
                 grounding: { kind: groundingContract.kind },
                 citations: manifestCitations,
@@ -2004,6 +2202,7 @@ export async function POST(request: Request) {
                 ? {
                     ...response,
                     detectedLanguage: resolvedLanguage,
+                    ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
                     ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                     ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
                     ...(sseWorkingSet ? { workingSet: sseWorkingSet } : {}),
@@ -2014,6 +2213,7 @@ export async function POST(request: Request) {
                     generation: sseGen,
                     detectedLanguage: resolvedLanguage,
                     activeSkill: activeSkill ?? 'general_tutor_v1',
+                    ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
                     ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                     ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
                     ...(sseWorkingSet ? { workingSet: sseWorkingSet } : {}),
@@ -2022,6 +2222,7 @@ export async function POST(request: Request) {
                     ...response,
                     ...(sseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
                     generation: sseGen,
+                    ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
                     ...(sseWorkingSet ? { workingSet: sseWorkingSet } : {}),
                     ...(isAutoMode
                       ? {
@@ -2059,7 +2260,7 @@ export async function POST(request: Request) {
 
       let serverTutorTelemetry: LiveTutorServerTelemetry | null = null;
       const nonSseGenerationPromise = runLiveRoutedTutorForAsk({
-        question: input.question,
+        question: effectiveTutorQuestion,
         userId: data.user.id,
         grounding: { kind: groundingContract.kind },
         citations: manifestCitations,
@@ -2264,6 +2465,7 @@ export async function POST(request: Request) {
         ? {
             ...response,
             detectedLanguage: resolvedLanguage,
+            ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
             ...(suggestedMemory ? { suggestedMemory } : {}),
             ...(autoSavedMemory ? { autoSavedMemory } : {}),
             ...(nonSseWorkingSet ? { workingSet: nonSseWorkingSet } : {}),
@@ -2274,6 +2476,7 @@ export async function POST(request: Request) {
             generation,
             detectedLanguage: resolvedLanguage,
             activeSkill: activeSkill ?? 'general_tutor_v1',
+            ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
             ...(suggestedMemory ? { suggestedMemory } : {}),
             ...(autoSavedMemory ? { autoSavedMemory } : {}),
             ...(nonSseWorkingSet ? { workingSet: nonSseWorkingSet } : {}),
@@ -2282,6 +2485,7 @@ export async function POST(request: Request) {
             ...response,
             ...(nonSseCoverageIncomplete ? { pageCoverageIncomplete: true } : {}),
             generation,
+            ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
             ...(nonSseWorkingSet ? { workingSet: nonSseWorkingSet } : {}),
             ...(isAutoMode
               ? {
@@ -2362,12 +2566,17 @@ export async function POST(request: Request) {
         ? {
             ...response,
             detectedLanguage,
+            ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
             ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
             ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
             ...(nonGenWorkingSet ? { workingSet: nonGenWorkingSet } : {}),
           }
-        : nonGenWorkingSet
-          ? { ...response, workingSet: nonGenWorkingSet }
+        : nonGenWorkingSet || mixedWorkspaceSnapshot
+          ? {
+              ...response,
+              ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
+              ...(nonGenWorkingSet ? { workingSet: nonGenWorkingSet } : {}),
+            }
           : response,
       { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
     );
