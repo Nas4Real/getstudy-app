@@ -1,5 +1,5 @@
 begin;
-select plan(13);
+select plan(14);
 
 -- 1. Privilege check: upsert_assistant_conversation_working_set_v2 is SECURITY INVOKER and authenticated-only
 select ok(
