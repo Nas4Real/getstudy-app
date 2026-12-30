@@ -202,7 +202,8 @@ export type TurnCompositionCue =
   | 'hint_only'
   | 'full_solution'
   | 'comparison_table'
-  | 'practice_exercises';
+  | 'practice_exercises'
+  | 'document_overview_page1';
 
 export interface TurnCompositionSignals {
   readonly intentCue?: TurnCompositionCue;

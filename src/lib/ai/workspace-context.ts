@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { Temporal } from '@js-temporal/polyfill';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Database, Json } from '@backend/database.types';
 import {
   buildDraftActionProposalFromPrompt,
   extractExplicitMentionedSubjectName,
-  localWallClockToUtcIso,
   todayDateInTimeZone,
   validateProposalInput,
 } from './account-proposals.ts';
@@ -14,12 +14,345 @@ import type { AskResult, WorkspaceSnapshotItem } from '../workspace/assistant.ts
 type Client = SupabaseClient<Database>;
 
 const SCHEDULE_CUE_RE =
-  /\b(?:schedule|timetable|calendar|exam|exams|ds|midterm|class|classes|session|sessions|agenda|emploi\s+du\s+temps|calendrier|examen|examens|cours\s+(?:aujourd'?hui|demain|cette\s+semaine)|seance|seances|جدول|امتحان|امتحانات|حصة|حصص)\b/iu;
+  /\b(?:schedule|timetable|calendar|exam|exams|ds|midterm|class|classes|session|sessions|agenda|emploi\s+du\s+temps|calendrier|examen|examens|cours\s+(?:aujourd'?hui|demain|cette\s+semaine)|seance|seances|7essa|hissa|جدول|امتحان|امتحانات|حصة|حصص)\b/iu;
 const TASK_CUE_RE =
   /\b(?:task|tasks|todo|todos|assignment|assignments|homework|deadline|deadlines|due|overdue|tache|taches|devoir|devoirs|a\s+faire|retard|مهمة|مهام|واجب|واجبات)\b/iu;
 
+const CLASS_KIND_LATIN_RE =
+  /\b(?:class|classes|lecture|lectures|course\s+session|cours|seance|seances|td|tp|amphi|en\s+classe|7essa|hissa)\b/i;
+const CLASS_KIND_AR_RE = /(?:حصة|حصتي|حصص|حصصي|محاضرة|محاضرتي|درس\s+(?:القادم|اليوم|غد))/u;
+const EXAM_KIND_LATIN_RE = /\b(?:exam|exams|examen|examens|partiel|partiels|midterm|final|ds|controle|controles|devoir\s+surveille)\b/i;
+const EXAM_KIND_AR_RE = /(?:امتحان|امتحانات|اختبار|اختبارات|فرض\s+مراقب|فرض\s+تأليفي)/u;
+const REVISION_KIND_LATIN_RE = /\b(?:revision|revisions|study\s+session|seance\s+de\s+revision)\b/i;
+const REVISION_KIND_AR_RE = /(?:مراجعة|حصة\s+مراجعة)/u;
+const BROAD_TIMETABLE_LATIN_RE = /\b(?:emploi\s+du\s+temps|schedule|timetable|calendar|calendrier|agenda|planning)\b/i;
+
+const SINGULAR_NEXT_LATIN_RE =
+  /\b(?:next|prochain|prochaine|suivant|suivante|jey|jeya|el\s+jey|el\s+jeya)\b/i;
+const SINGULAR_NEXT_AR_RE = /(?:القادمة|القادم|التالية|التالي|الجاية|الجاي)/u;
+const PLURAL_OR_LIST_LATIN_RE =
+  /\b(?:classes|exams|examens|sessions|seances|prochains|prochaines|suivants|suivantes|jeyin|el\s+jeyin|tous|toutes|all|list|liste|upcoming\s+(?:classes|exams|sessions)|cette\s+semaine|this\s+week|emploi\s+du\s+temps|timetable|schedule|agenda|planning)\b/i;
+const PLURAL_OR_LIST_AR_RE = /(?:حصص|امتحانات|مواعيد|جدول|الجدول|كل|جميع|هذا\s+الأسبوع)/u;
+const ANY_NEXT_LATIN_RE =
+  /\b(?:next|upcoming|prochains?|prochaines?|suivants?|suivantes?|jey|jeya|jeyin|el\s+jey|el\s+jeya|el\s+jeyin)\b/i;
+const ANY_NEXT_AR_RE = /(?:القادمة|القادم|التالية|التالي|الجاية|الجاي)/u;
+
+const TODAY_LATIN_RE = /\b(?:today|aujourd'?hui|auj|elyoum|el\s+youm)\b/i;
+const TODAY_AR_RE = /(?:اليوم)/u;
+const TOMORROW_LATIN_RE = /\b(?:tomorrow|demain|ghodwa)\b/i;
+const TOMORROW_AR_RE = /(?:غدا|غداً|غدوة)/u;
+const WEEK_LATIN_RE = /\b(?:this\s+week|cette\s+semaine|semaine|7\s+(?:jours|days))\b/i;
+const WEEK_AR_RE = /(?:هذا\s+الأسبوع|الأسبوع)/u;
+
+const OVERDUE_LATIN_RE = /\b(?:overdue|late|missed|past\s+due|en\s+retard|retard)\b/i;
+const OVERDUE_AR_RE = /(?:متأخرة|متأخر|متأخرين|فات\s+موعدها)/u;
+
+export type WorkspaceEventKindFilter = 'university' | 'exam' | 'revision' | null;
+export type WorkspaceTemporalWindow = 'next' | 'today' | 'tomorrow' | 'week' | 'default';
+
+export interface WorkspaceReadQuery {
+  readonly domain: 'schedule' | 'tasks' | 'mixed';
+  readonly eventKindFilter: WorkspaceEventKindFilter;
+  readonly isSingularNext: boolean;
+  readonly temporalWindow: WorkspaceTemporalWindow;
+  readonly eventsStartIso: string;
+  readonly eventsEndIso: string;
+  readonly overdueOnly: boolean;
+  readonly resultLimit: number;
+  readonly timeZone: string;
+  readonly todayIso: string;
+}
+
+/**
+ * Typed error raised when an authorized workspace read (calendar/tasks/subjects) fails at the DB layer.
+ * Never exposes raw Postgres error strings; callers distinguish DB failures from genuine empty lists!
+ */
+export class WorkspaceReadError extends Error {
+  readonly code = 'workspace_read_failed' as const;
+  constructor(message = 'Workspace read failed') {
+    super(message);
+    this.name = 'WorkspaceReadError';
+  }
+}
+
 function foldLatinForMatch(text: string): string {
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+/** Pure DST-safe calendar date addition on YYYY-MM-DD strings. */
+function addCalendarDays(dateIso: string, deltaDays: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso);
+  if (!m) return dateIso;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  const y = String(d.getUTCFullYear()).padStart(4, '0');
+  const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const da = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${mo}-${da}`;
+}
+
+function safeLocalMidnightUtcIso(dateIso: string, timeZone: string): string {
+  try {
+    // PlainDate.toZonedDateTime(tz) resolves exact start-of-day across BOTH spring-forward
+    // midnight gaps (e.g. America/Havana, Africa/Cairo) and fall-back midnight overlaps.
+    return Temporal.PlainDate.from(dateIso).toZonedDateTime(timeZone).toInstant().toString();
+  } catch {
+    return `${dateIso}T00:00:00.000Z`;
+  }
+}
+
+function minusOneMsIso(iso: string): string {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? new Date(ms - 1).toISOString() : iso;
+}
+
+/**
+ * Parses a student's multilingual workspace question into a typed, DST-safe `WorkspaceReadQuery`
+ * with explicit DB `calendar_events.kind` filter, singular-next limit (`1`), overdue filter,
+ * and exact local-timezone horizon bounds.
+ */
+export function parseWorkspaceReadQuery(
+  question: string,
+  options: { readonly readKind?: WorkspaceReadKind; readonly timeZone?: string; readonly now?: Date } = {},
+): WorkspaceReadQuery {
+  const folded = foldLatinForMatch(question);
+  const now = options.now ?? new Date();
+  let tz = options.timeZone?.trim() || 'UTC';
+  let todayIso: string;
+  try {
+    todayIso = todayDateInTimeZone(tz, now);
+  } catch {
+    tz = 'UTC';
+    todayIso = todayDateInTimeZone('UTC', now);
+  }
+
+  const domain: 'schedule' | 'tasks' | 'mixed' =
+    options.readKind === 'exams' || options.readKind === 'schedule'
+      ? 'schedule'
+      : options.readKind === 'tasks'
+        ? 'tasks'
+        : (() => {
+            const wantsSchedule = SCHEDULE_CUE_RE.test(folded) || SCHEDULE_CUE_RE.test(question);
+            const wantsTasks = TASK_CUE_RE.test(folded) || TASK_CUE_RE.test(question);
+            return wantsSchedule && !wantsTasks ? 'schedule' : wantsTasks && !wantsSchedule ? 'tasks' : 'mixed';
+          })();
+
+  const mentionsExam =
+    options.readKind === 'exams' || EXAM_KIND_LATIN_RE.test(folded) || EXAM_KIND_AR_RE.test(question);
+  const mentionsRevision = REVISION_KIND_LATIN_RE.test(folded) || REVISION_KIND_AR_RE.test(question);
+  const mentionsClass = CLASS_KIND_LATIN_RE.test(folded) || CLASS_KIND_AR_RE.test(question);
+  const mentionsBroadTimetable = BROAD_TIMETABLE_LATIN_RE.test(folded);
+
+  let eventKindFilter: WorkspaceEventKindFilter = null;
+  if (options.readKind === 'exams') {
+    eventKindFilter = 'exam';
+  } else if (mentionsRevision && !mentionsExam && !mentionsBroadTimetable) {
+    eventKindFilter = 'revision';
+  } else if (mentionsExam && !mentionsClass && !mentionsBroadTimetable) {
+    eventKindFilter = 'exam';
+  } else if (mentionsClass && !mentionsExam && !mentionsRevision && !mentionsBroadTimetable) {
+    eventKindFilter = 'university';
+  }
+
+  const asksAnyNext = ANY_NEXT_LATIN_RE.test(folded) || ANY_NEXT_AR_RE.test(question);
+  const asksToday = TODAY_LATIN_RE.test(folded) || TODAY_AR_RE.test(question);
+  const asksTomorrow = TOMORROW_LATIN_RE.test(folded) || TOMORROW_AR_RE.test(question);
+  const asksWeek = WEEK_LATIN_RE.test(folded) || WEEK_AR_RE.test(question);
+  const asksPluralOrList = PLURAL_OR_LIST_LATIN_RE.test(folded) || PLURAL_OR_LIST_AR_RE.test(question);
+  const asksSingularNext =
+    domain === 'schedule' &&
+    (SINGULAR_NEXT_LATIN_RE.test(folded) || SINGULAR_NEXT_AR_RE.test(question)) &&
+    !asksPluralOrList &&
+    !(asksToday && asksTomorrow) &&
+    !asksWeek;
+
+  const startOfTodayIso = safeLocalMidnightUtcIso(todayIso, tz);
+  const tomorrowIso = addCalendarDays(todayIso, 1);
+  const startOfTomorrowIso = safeLocalMidnightUtcIso(tomorrowIso, tz);
+  const endOfTodayIso = minusOneMsIso(startOfTomorrowIso);
+  const startOfDayAfterTomorrowIso = safeLocalMidnightUtcIso(addCalendarDays(todayIso, 2), tz);
+  const endOfTomorrowIso = minusOneMsIso(startOfDayAfterTomorrowIso);
+  const endOfWeekIso = minusOneMsIso(safeLocalMidnightUtcIso(addCalendarDays(todayIso, 7), tz));
+  const horizonDays = eventKindFilter === 'exam' || asksSingularNext ? 30 : 14;
+  const defaultHorizonIso = minusOneMsIso(safeLocalMidnightUtcIso(addCalendarDays(todayIso, horizonDays), tz));
+
+  let temporalWindow: WorkspaceTemporalWindow = 'default';
+  let eventsStartIso = startOfTodayIso;
+  let eventsEndIso = defaultHorizonIso;
+
+  if (asksToday && asksTomorrow) {
+    temporalWindow = 'default';
+    eventsStartIso = asksAnyNext ? now.toISOString() : startOfTodayIso;
+    eventsEndIso = endOfTomorrowIso;
+  } else if (asksTomorrow) {
+    temporalWindow = 'tomorrow';
+    eventsStartIso = startOfTomorrowIso;
+    eventsEndIso = endOfTomorrowIso;
+  } else if (asksAnyNext) {
+    temporalWindow = 'next';
+    eventsStartIso = now.toISOString();
+    eventsEndIso = asksToday ? endOfTodayIso : asksWeek ? endOfWeekIso : defaultHorizonIso;
+  } else if (asksToday) {
+    temporalWindow = 'today';
+    eventsStartIso = startOfTodayIso;
+    eventsEndIso = endOfTodayIso;
+  } else if (asksWeek) {
+    temporalWindow = 'week';
+    eventsStartIso = startOfTodayIso;
+    eventsEndIso = endOfWeekIso;
+  }
+
+  const overdueOnly =
+    domain !== 'schedule' && (OVERDUE_LATIN_RE.test(folded) || OVERDUE_AR_RE.test(question));
+  const resultLimit = asksSingularNext ? 1 : 8;
+
+  return {
+    domain,
+    eventKindFilter,
+    isSingularNext: asksSingularNext,
+    temporalWindow,
+    eventsStartIso,
+    eventsEndIso,
+    overdueOnly,
+    resultLimit,
+    timeZone: tz,
+    todayIso,
+  };
+}
+
+const SUBJECT_MATCH_STOPWORDS = new Set<string>([
+  'cours',
+  'temps',
+  'emploi',
+  'seance',
+  'seances',
+  'classe',
+  'classes',
+  'class',
+  'lecture',
+  'lectures',
+  'exam',
+  'exams',
+  'examen',
+  'examens',
+  'partiel',
+  'partiels',
+  'midterm',
+  'final',
+  'controle',
+  'controles',
+  'devoir',
+  'devoirs',
+  'tache',
+  'taches',
+  'task',
+  'tasks',
+  'homework',
+  'assignment',
+  'assignments',
+  'revision',
+  'revisions',
+  'study',
+  'session',
+  'sessions',
+  'schedule',
+  'timetable',
+  'agenda',
+  'planning',
+  'calendrier',
+  'calendar',
+  'demain',
+  'today',
+  'tomorrow',
+  'aujourd',
+  'semaine',
+  'week',
+  'retard',
+  'overdue',
+  'prochain',
+  'prochaine',
+  'prochains',
+  'prochaines',
+  'suivant',
+  'suivante',
+  'suivants',
+  'suivantes',
+  'upcoming',
+  'module',
+  'modules',
+  'matiere',
+  'matieres',
+  'subject',
+  'subjects',
+  'chapitre',
+  'chapitres',
+  'chapter',
+  'chapters',
+  'travaux',
+  'etude',
+  'etudes',
+  'introduction',
+  'general',
+  'generale',
+  'projet',
+  'projets',
+  'atelier',
+  'systeme',
+  'systemes',
+  'systems',
+  'system',
+  'langue',
+  'langues',
+  'reel',
+  'reelle',
+  'reels',
+]);
+
+function matchMentionedSubjectId(
+  question: string,
+  subjects: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+): { readonly id: string; readonly name: string } | null {
+  const foldedQ = foldLatinForMatch(question);
+  const qTokens = foldedQ
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (qTokens.length === 0) return null;
+  const qTokenSet = new Set(qTokens);
+  const paddedQ = ` ${qTokens.join(' ')} `;
+
+  let best: { readonly id: string; readonly name: string; readonly score: number } | null = null;
+  for (const subj of subjects) {
+    const subjTokens = foldLatinForMatch(subj.name)
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (subjTokens.length === 0) continue;
+    const foldedName = subjTokens.join(' ');
+
+    // 1. Whole-phrase exact match (anchored on token boundaries; single generic stopwords excluded)
+    if (
+      foldedName.length >= 3 &&
+      !(subjTokens.length === 1 && SUBJECT_MATCH_STOPWORDS.has(subjTokens[0]!)) &&
+      paddedQ.includes(` ${foldedName} `)
+    ) {
+      const score = foldedName.length + 100;
+      if (!best || score > best.score) best = { ...subj, score };
+      continue;
+    }
+
+    // 2. Whole-token distinctive subject keyword match (length >= 5, excluding generic schedule/academic words)
+    const distinctiveTokens = subjTokens.filter(
+      (t) => t.length >= 5 && !SUBJECT_MATCH_STOPWORDS.has(t),
+    );
+    const matchedTokens = distinctiveTokens.filter((t) => qTokenSet.has(t));
+    if (matchedTokens.length > 0) {
+      const score = matchedTokens.reduce((acc, t) => acc + t.length, 0);
+      if (!best || score > best.score) best = { ...subj, score };
+    }
+  }
+  return best ? { id: best.id, name: best.name } : null;
 }
 
 function formatShortDateTime(iso: string, language: ResolvedTutorLanguage, timeZone: string): string {
@@ -47,150 +380,264 @@ function formatShortDateTime(iso: string, language: ResolvedTutorLanguage, timeZ
 }
 
 function localizedSnapshotHeader(
-  kind: 'schedule' | 'tasks' | 'mixed',
-  count: number,
+  query: WorkspaceReadQuery,
+  items: readonly WorkspaceSnapshotItem[],
   language: ResolvedTutorLanguage,
+  matchedSubjectName: string | null,
 ): { title: string; summary: string } {
+  const count = items.length;
+  const subjSuffixFr = matchedSubjectName ? ` (${matchedSubjectName})` : '';
+  const subjSuffixEn = matchedSubjectName ? ` (${matchedSubjectName})` : '';
+  const subjSuffixAr = matchedSubjectName ? ` (${matchedSubjectName})` : '';
+
+  if (query.isSingularNext && query.domain === 'schedule') {
+    const first = items[0];
+    if (language === 'fr') {
+      const label =
+        query.eventKindFilter === 'exam'
+          ? 'Prochain examen'
+          : query.eventKindFilter === 'revision'
+            ? 'Prochaine séance de révision'
+            : query.eventKindFilter === 'university'
+              ? 'Prochain cours'
+              : 'Prochaine séance';
+      if (!first) {
+        return {
+          title: `${label}${subjSuffixFr}`,
+          summary: `Aucun événement correspondant prévu sur les 30 prochains jours${subjSuffixFr}.`,
+        };
+      }
+      return {
+        title: `${label}${subjSuffixFr}`,
+        summary: `${label} : ${first.title}${first.meta ? ` (${first.meta})` : ''}.`,
+      };
+    }
+    if (language === 'ar') {
+      const label =
+        query.eventKindFilter === 'exam'
+          ? 'الامتحان القادم'
+          : query.eventKindFilter === 'revision'
+            ? 'حصة المراجعة القادمة'
+            : 'الحصة القادمة';
+      if (!first) {
+        return {
+          title: `${label}${subjSuffixAr}`,
+          summary: `لا توجد مواعيد مطابقة خلال الأيام الـ 30 القادمة${subjSuffixAr}.`,
+        };
+      }
+      return {
+        title: `${label}${subjSuffixAr}`,
+        summary: `${label}: ${first.title}${first.meta ? ` (${first.meta})` : ''}.`,
+      };
+    }
+    const label =
+      query.eventKindFilter === 'exam'
+        ? 'Next exam'
+        : query.eventKindFilter === 'revision'
+          ? 'Next revision session'
+          : query.eventKindFilter === 'university'
+            ? 'Next class'
+            : 'Next session';
+    if (!first) {
+      return {
+        title: `${label}${subjSuffixEn}`,
+        summary: `No matching upcoming session scheduled in the next 30 days${subjSuffixEn}.`,
+      };
+    }
+    return {
+      title: `${label}${subjSuffixEn}`,
+      summary: `${label}: ${first.title}${first.meta ? ` (${first.meta})` : ''}.`,
+    };
+  }
+
+  if (query.overdueOnly && query.domain === 'tasks') {
+    if (language === 'fr') {
+      return {
+        title: `Tâches en retard${subjSuffixFr}`,
+        summary:
+          count === 0
+            ? `Aucune tâche en retard${subjSuffixFr}.`
+            : `${count} tâche${count > 1 ? 's' : ''} en retard${subjSuffixFr}.`,
+      };
+    }
+    if (language === 'ar') {
+      return {
+        title: `المهام المتأخرة${subjSuffixAr}`,
+        summary: count === 0 ? `لا توجد مهام متأخرة حالياً${subjSuffixAr}.` : `${count} مهام متأخرة${subjSuffixAr}.`,
+      };
+    }
+    return {
+      title: `Overdue tasks${subjSuffixEn}`,
+      summary:
+        count === 0
+          ? `You have no overdue tasks${subjSuffixEn}.`
+          : `${count} overdue task${count > 1 ? 's' : ''}${subjSuffixEn}.`,
+    };
+  }
+
+  const kind = query.domain;
   if (language === 'fr') {
     if (kind === 'schedule') {
       return {
-        title: 'Emploi du temps à venir',
+        title: `Emploi du temps à venir${subjSuffixFr}`,
         summary:
           count === 0
-            ? 'Aucune séance ni examen prévu sur les 14 prochains jours.'
-            : `${count} séance${count > 1 ? 's' : ''} et examen${count > 1 ? 's' : ''} à venir (14 prochains jours).`,
+            ? `Aucune séance ni examen prévu sur cette période${subjSuffixFr}.`
+            : `${count} séance${count > 1 ? 's' : ''} et examen${count > 1 ? 's' : ''} à venir${subjSuffixFr}.`,
       };
     }
     if (kind === 'tasks') {
       return {
-        title: 'Tâches en cours',
+        title: `Tâches en cours${subjSuffixFr}`,
         summary:
           count === 0
-            ? 'Aucune tâche en attente pour le moment.'
-            : `${count} tâche${count > 1 ? 's' : ''} en attente classée${count > 1 ? 's' : ''} par échéance.`,
+            ? `Aucune tâche en attente pour le moment${subjSuffixFr}.`
+            : `${count} tâche${count > 1 ? 's' : ''} en attente classée${count > 1 ? 's' : ''} par échéance${subjSuffixFr}.`,
       };
     }
     return {
-      title: 'Aperçu de ton planning',
+      title: `Aperçu de ton planning${subjSuffixFr}`,
       summary:
         count === 0
-          ? 'Ton planning est libre : aucune tâche ni séance imminente.'
-          : `${count} élément${count > 1 ? 's' : ''} à venir dans ton espace.`,
+          ? `Ton planning est libre : aucune tâche ni séance imminente${subjSuffixFr}.`
+          : `${count} élément${count > 1 ? 's' : ''} à venir dans ton espace${subjSuffixFr}.`,
     };
   }
   if (language === 'ar') {
     if (kind === 'schedule') {
       return {
-        title: 'الجدول والامتحانات القادمة',
-        summary: count === 0 ? 'لا توجد حصص أو امتحانات خلال الأيام الـ 14 القادمة.' : `${count} مواعيد قادمة خلال الأيام الـ 14 القادمة.`,
+        title: `الجدول والامتحانات القادمة${subjSuffixAr}`,
+        summary: count === 0 ? `لا توجد حصص أو امتحانات في هذه الفترة${subjSuffixAr}.` : `${count} مواعيد قادمة${subjSuffixAr}.`,
       };
     }
     if (kind === 'tasks') {
       return {
-        title: 'المهام القادمة',
-        summary: count === 0 ? 'لا توجد مهام معلّقة حالياً.' : `${count} مهام معلّقة مرتبة حسب الموعد.`,
+        title: `المهام القادمة${subjSuffixAr}`,
+        summary: count === 0 ? `لا توجد مهام معلّقة حالياً${subjSuffixAr}.` : `${count} مهام معلّقة مرتبة حسب الموعد${subjSuffixAr}.`,
       };
     }
     return {
-      title: 'ملخص مساحة الدراسة',
-      summary: count === 0 ? 'لا توجد مهام أو حصص قريبة حالياً.' : `${count} عناصر قادمة في مساحتك الدراسية.`,
+      title: `ملخص مساحة الدراسة${subjSuffixAr}`,
+      summary: count === 0 ? `لا توجد مهام أو حصص قريبة حالياً${subjSuffixAr}.` : `${count} عناصر قادمة في مساحتك الدراسية${subjSuffixAr}.`,
     };
   }
   if (kind === 'schedule') {
     return {
-      title: 'Upcoming schedule',
+      title: `Upcoming schedule${subjSuffixEn}`,
       summary:
         count === 0
-          ? 'No classes, revision sessions, or exams scheduled in the next 14 days.'
-          : `${count} upcoming session${count > 1 ? 's' : ''} and exam${count > 1 ? 's' : ''} in the next 14 days.`,
+          ? `No classes, revision sessions, or exams scheduled in this window${subjSuffixEn}.`
+          : `${count} upcoming session${count > 1 ? 's' : ''} and exam${count > 1 ? 's' : ''}${subjSuffixEn}.`,
     };
   }
   if (kind === 'tasks') {
     return {
-      title: 'Pending tasks',
+      title: `Pending tasks${subjSuffixEn}`,
       summary:
         count === 0
-          ? 'You have no pending tasks right now.'
-          : `${count} pending task${count > 1 ? 's' : ''} ordered by due date.`,
+          ? `You have no pending tasks right now${subjSuffixEn}.`
+          : `${count} pending task${count > 1 ? 's' : ''} ordered by due date${subjSuffixEn}.`,
     };
   }
   return {
-    title: 'Workspace overview',
+    title: `Workspace overview${subjSuffixEn}`,
     summary:
       count === 0
-        ? 'Your schedule is clear with no pending tasks or upcoming sessions.'
-        : `${count} upcoming item${count > 1 ? 's' : ''} across your tasks and calendar.`,
+        ? `Your schedule is clear with no pending tasks or upcoming sessions${subjSuffixEn}.`
+        : `${count} upcoming item${count > 1 ? 's' : ''} across your tasks and calendar${subjSuffixEn}.`,
   };
 }
 
 /**
  * Owner-RLS live read of upcoming schedule and/or pending tasks for `workspace_read` chat intents.
  * Zero LLM spend, strictly scoped to the authenticated user's Supabase client.
+ *
+ * v6 PR 3 guarantees:
+ *   - Filters DB `calendar_events.kind` (`university` | `exam` | `revision`), overdue tasks,
+ *     and mentioned subject BEFORE `.limit(...)`.
+ *   - Uses `limit(1)` for singular next-class/next-exam queries.
+ *   - Distinguishes DB errors from genuinely empty lists by throwing `WorkspaceReadError`.
  */
 export async function loadWorkspaceReadSnapshot(
   client: Client,
   question: string,
   language: ResolvedTutorLanguage,
-  options: { readonly readKind?: WorkspaceReadKind; readonly timeZone?: string } = {},
+  options: { readonly readKind?: WorkspaceReadKind; readonly timeZone?: string; readonly now?: Date } = {},
 ): Promise<Extract<AskResult, { status: 'workspace_snapshot' }>> {
-  const folded = foldLatinForMatch(question);
-  const wantsExamsOnly = options.readKind === 'exams';
-  const kind: 'schedule' | 'tasks' | 'mixed' =
-    options.readKind === 'exams' || options.readKind === 'schedule'
-      ? 'schedule'
-      : options.readKind === 'tasks'
-        ? 'tasks'
-        : (() => {
-            const wantsSchedule = SCHEDULE_CUE_RE.test(folded) || SCHEDULE_CUE_RE.test(question);
-            const wantsTasks = TASK_CUE_RE.test(folded) || TASK_CUE_RE.test(question);
-            return wantsSchedule && !wantsTasks ? 'schedule' : wantsTasks && !wantsSchedule ? 'tasks' : 'mixed';
-          })();
+  const query = parseWorkspaceReadQuery(question, options);
 
-  const tz = options.timeZone?.trim() || 'UTC';
-  const todayIso = todayDateInTimeZone(tz);
-  let startOfTodayIso: string;
-  try {
-    startOfTodayIso = localWallClockToUtcIso(todayIso, '00:00', tz);
-  } catch {
-    startOfTodayIso = `${todayIso}T00:00:00Z`;
+  const subjectsRes = await client.from('subjects').select('id,name');
+  if (subjectsRes.error) {
+    throw new WorkspaceReadError('subjects_read_failed');
   }
-  const asksSpecificallyForNext =
-    /\b(?:next|upcoming|prochains?|prochaines?|suivants?|suivantes?|jeya)\b/i.test(folded) ||
-    /(?:القادمة|القادم|التالية|التالي)/u.test(question);
-  const eventsStartIso = asksSpecificallyForNext ? new Date().toISOString() : startOfTodayIso;
-  const horizonMs = Date.parse(startOfTodayIso) + (wantsExamsOnly ? 30 : 14) * 24 * 60 * 60 * 1000;
-  const horizonIso = new Date(horizonMs).toISOString();
+  const subjectsList = (subjectsRes.data ?? []).map((s) => ({
+    id: String(s.id),
+    name: String(s.name),
+  }));
+  const matchedSubject = matchMentionedSubjectId(question, subjectsList);
 
   const eventsQuery = (() => {
     let q = client
       .from('calendar_events')
       .select('id,title,kind,starts_at,room,subject_id')
-      .gte('starts_at', eventsStartIso)
-      .lte('starts_at', horizonIso)
-      .order('starts_at', { ascending: true })
-      .limit(8);
-    if (wantsExamsOnly) q = q.eq('kind', 'exam');
-    return q;
+      .gte('starts_at', query.eventsStartIso)
+      .lte('starts_at', query.eventsEndIso);
+    if (query.eventKindFilter) {
+      q = q.eq('kind', query.eventKindFilter);
+    }
+    if (matchedSubject) {
+      q = q.eq('subject_id', matchedSubject.id);
+    }
+    return q.order('starts_at', { ascending: true }).limit(query.resultLimit);
   })();
 
-  const [subjectsRes, tasksRes, eventsRes] = await Promise.all([
-    client.from('subjects').select('id,name'),
-    kind === 'schedule'
-      ? Promise.resolve({ data: [] as Array<{ id: string; title: string; due_date: string | null; priority: string; subject_id: string | null }> })
-      : client
-          .from('tasks')
-          .select('id,title,due_date,priority,subject_id')
-          .eq('completed', false)
-          .order('due_date', { ascending: true, nullsFirst: false })
-          .limit(8),
-    kind === 'tasks'
-      ? Promise.resolve({ data: [] as Array<{ id: string; title: string; kind: string; starts_at: string; room: string | null; subject_id: string | null }> })
+  const tasksQuery = (() => {
+    let q = client
+      .from('tasks')
+      .select('id,title,due_date,priority,subject_id')
+      .eq('completed', false);
+    if (query.overdueOnly) {
+      q = q.lt('due_date', query.todayIso);
+    }
+    if (matchedSubject) {
+      q = q.eq('subject_id', matchedSubject.id);
+    }
+    return q.order('due_date', { ascending: true, nullsFirst: false }).limit(8);
+  })();
+
+  const [tasksRes, eventsRes] = await Promise.all([
+    query.domain === 'schedule'
+      ? Promise.resolve({
+          data: [] as Array<{
+            id: string;
+            title: string;
+            due_date: string | null;
+            priority: string;
+            subject_id: string | null;
+          }>,
+          error: null,
+        })
+      : tasksQuery,
+    query.domain === 'tasks'
+      ? Promise.resolve({
+          data: [] as Array<{
+            id: string;
+            title: string;
+            kind: string;
+            starts_at: string;
+            room: string | null;
+            subject_id: string | null;
+          }>,
+          error: null,
+        })
       : eventsQuery,
   ]);
 
-  const subjectMap = new Map<string, string>(
-    (subjectsRes.data ?? []).map((s) => [String(s.id), String(s.name)]),
-  );
+  if (eventsRes.error || tasksRes.error) {
+    throw new WorkspaceReadError(eventsRes.error ? 'calendar_read_failed' : 'tasks_read_failed');
+  }
+
+  const subjectMap = new Map<string, string>(subjectsList.map((s) => [s.id, s.name]));
   const items: WorkspaceSnapshotItem[] = [];
 
   for (const ev of eventsRes.data ?? []) {
@@ -199,7 +646,7 @@ export async function loadWorkspaceReadSnapshot(
       id: `event:${ev.id}`,
       title: String(ev.title),
       subtitle: [subjectName, ev.room ? String(ev.room) : null].filter(Boolean).join(' · ') || null,
-      meta: formatShortDateTime(String(ev.starts_at), language, tz),
+      meta: formatShortDateTime(String(ev.starts_at), language, query.timeZone),
       badge: ev.kind === 'exam' ? 'Exam' : ev.kind === 'revision' ? 'Revision' : 'Class',
     });
   }
@@ -207,7 +654,7 @@ export async function loadWorkspaceReadSnapshot(
   for (const t of tasksRes.data ?? []) {
     const subjectName = t.subject_id ? subjectMap.get(String(t.subject_id)) ?? null : null;
     const due = t.due_date ? String(t.due_date) : null;
-    const isOverdue = Boolean(due && due < todayIso);
+    const isOverdue = Boolean(due && due < query.todayIso);
     items.push({
       id: `task:${t.id}`,
       title: String(t.title),
@@ -217,13 +664,14 @@ export async function loadWorkspaceReadSnapshot(
     });
   }
 
-  const header = localizedSnapshotHeader(kind, items.length, language);
+  const boundedItems = items.slice(0, query.isSingularNext ? 1 : 12);
+  const header = localizedSnapshotHeader(query, boundedItems, language, matchedSubject?.name ?? null);
   return {
     status: 'workspace_snapshot',
-    kind,
+    kind: query.domain,
     title: header.title,
     summary: header.summary,
-    items: items.slice(0, 12),
+    items: boundedItems,
     detectedLanguage: language,
   };
 }
