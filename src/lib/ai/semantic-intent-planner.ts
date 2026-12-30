@@ -113,7 +113,7 @@ const VALID_PROPOSED_INTENTS = new Set<string>([
   'clarify',
 ]);
 
-const VALID_WORKSPACE_READ_KINDS = new Set<string>(['schedule', 'tasks', 'exams']);
+const VALID_WORKSPACE_READ_KINDS = new Set<string>(['schedule', 'tasks', 'exams', 'documents']);
 const VALID_WORKFLOW_KINDS = new Set<string>([
   'exam_revision_plan',
   'decompose_task',
@@ -171,7 +171,7 @@ export const SEMANTIC_INTENT_PLAN_JSON_SCHEMA: Readonly<Record<string, unknown>>
       enum: ['chat', 'teach', 'workspace_read', 'workspace_action', 'workspace_workflow', 'mixed', 'clarify'],
     },
     workspaceReadKind: {
-      anyOf: [{ type: 'string', enum: ['schedule', 'tasks', 'exams'] }, { type: 'null' }],
+      anyOf: [{ type: 'string', enum: ['schedule', 'tasks', 'exams', 'documents'] }, { type: 'null' }],
     },
     workflowKind: {
       anyOf: [
@@ -304,7 +304,7 @@ export function buildMinimizedSemanticClassifierPrompt(ctx: MinimizedClassifierC
     'Never output UUIDs, SQL, URLs, or tool execution arguments.',
     'Rules:',
     '- Set negatedOrHypothetical=true if the user asks how something works, asks a hypothetical ("what if"), or explicitly says NOT to create/delete/modify.',
-    '- Use workspace_read (schedule|tasks|exams) ONLY for personal timetable, class, exam, or task status questions across FR/EN/AR/Darija.',
+    '- Use workspace_read (schedule|tasks|exams|documents) ONLY for personal timetable, class, exam, task status, or library document list questions across FR/EN/AR/Darija.',
     '- Use mixed ONLY when the user genuinely asks BOTH a personal workspace_read AND a tutoring question in the same message; put the tutoring part in tutorSubQuestion.',
     '- Use teach for explanations, problem solving, summaries, exercises, or questions about content mentioned inside a PDF.',
     '- Presence of an availableResourceTitle does NOT mean the user is asking about that resource.',

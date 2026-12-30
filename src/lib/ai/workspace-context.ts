@@ -51,7 +51,7 @@ export type WorkspaceEventKindFilter = 'university' | 'exam' | 'revision' | null
 export type WorkspaceTemporalWindow = 'next' | 'today' | 'tomorrow' | 'week' | 'default';
 
 export interface WorkspaceReadQuery {
-  readonly domain: 'schedule' | 'tasks' | 'mixed';
+  readonly domain: 'schedule' | 'tasks' | 'mixed' | 'documents';
   readonly eventKindFilter: WorkspaceEventKindFilter;
   readonly isSingularNext: boolean;
   readonly temporalWindow: WorkspaceTemporalWindow;
@@ -125,16 +125,18 @@ export function parseWorkspaceReadQuery(
     todayIso = todayDateInTimeZone('UTC', now);
   }
 
-  const domain: 'schedule' | 'tasks' | 'mixed' =
-    options.readKind === 'exams' || options.readKind === 'schedule'
-      ? 'schedule'
-      : options.readKind === 'tasks'
-        ? 'tasks'
-        : (() => {
-            const wantsSchedule = SCHEDULE_CUE_RE.test(folded) || SCHEDULE_CUE_RE.test(question);
-            const wantsTasks = TASK_CUE_RE.test(folded) || TASK_CUE_RE.test(question);
-            return wantsSchedule && !wantsTasks ? 'schedule' : wantsTasks && !wantsSchedule ? 'tasks' : 'mixed';
-          })();
+  const domain: 'schedule' | 'tasks' | 'mixed' | 'documents' =
+    options.readKind === 'documents'
+      ? 'documents'
+      : options.readKind === 'exams' || options.readKind === 'schedule'
+        ? 'schedule'
+        : options.readKind === 'tasks'
+          ? 'tasks'
+          : (() => {
+              const wantsSchedule = SCHEDULE_CUE_RE.test(folded) || SCHEDULE_CUE_RE.test(question);
+              const wantsTasks = TASK_CUE_RE.test(folded) || TASK_CUE_RE.test(question);
+              return wantsSchedule && !wantsTasks ? 'schedule' : wantsTasks && !wantsSchedule ? 'tasks' : 'mixed';
+            })();
 
   const mentionsExam =
     options.readKind === 'exams' || EXAM_KIND_LATIN_RE.test(folded) || EXAM_KIND_AR_RE.test(question);
@@ -202,8 +204,10 @@ export function parseWorkspaceReadQuery(
   }
 
   const overdueOnly =
-    domain !== 'schedule' && (OVERDUE_LATIN_RE.test(folded) || OVERDUE_AR_RE.test(question));
-  const resultLimit = asksSingularNext ? 1 : 8;
+    domain !== 'schedule' &&
+    domain !== 'documents' &&
+    (OVERDUE_LATIN_RE.test(folded) || OVERDUE_AR_RE.test(question));
+  const resultLimit = domain === 'documents' ? 12 : asksSingularNext ? 1 : 8;
 
   return {
     domain,
@@ -476,6 +480,33 @@ function localizedSnapshotHeader(
   }
 
   const kind = query.domain;
+  if (kind === 'documents') {
+    if (language === 'fr') {
+      return {
+        title: `Documents de ta bibliothèque${subjSuffixFr}`,
+        summary:
+          count === 0
+            ? `Aucun document trouvé dans ta bibliothèque${subjSuffixFr}. Importe un PDF dans Documents pour poser des questions dessus.`
+            : `${count} document${count > 1 ? 's' : ''} disponible${count > 1 ? 's' : ''} dans ta bibliothèque${subjSuffixFr}. Utilise « Attach » ou mentionne un titre pour que je l’explique.`,
+      };
+    }
+    if (language === 'ar') {
+      return {
+        title: `ملفات مكتبتك${subjSuffixAr}`,
+        summary:
+          count === 0
+            ? `لا توجد ملفات في مكتبتك حالياً${subjSuffixAr}. ارفع ملف PDF من صفحة Documents لأسألك وأشرحه لك.`
+            : `${count} ملفات متاحة في مكتبتك${subjSuffixAr}. استخدم Attach أو اذكر اسم أي ملف لأشرحه لك.`,
+      };
+    }
+    return {
+      title: `Your library documents${subjSuffixEn}`,
+      summary:
+        count === 0
+          ? `You don’t have any documents in your library yet${subjSuffixEn}. Upload a PDF in Documents to ask questions about it.`
+          : `${count} document${count > 1 ? 's' : ''} available in your library${subjSuffixEn}. Use Attach or name a document and I’ll explain it.`,
+    };
+  }
   if (language === 'fr') {
     if (kind === 'schedule') {
       return {
@@ -575,6 +606,77 @@ export async function loadWorkspaceReadSnapshot(
     name: String(s.name),
   }));
   const matchedSubject = matchMentionedSubjectId(question, subjectsList);
+
+  if (query.domain === 'documents') {
+    let docsQuery = client
+      .from('library_documents')
+      .select('id,title,file_name,category,subject_name,subject_id,created_at');
+    if (matchedSubject) {
+      docsQuery = docsQuery.eq('subject_id', matchedSubject.id);
+    }
+    const docsRes = await docsQuery.order('created_at', { ascending: false }).limit(query.resultLimit);
+    if (docsRes.error) {
+      throw new WorkspaceReadError('documents_read_failed');
+    }
+    const docs = (docsRes.data ?? []).filter(
+      (d): d is typeof d & { id: string } => typeof d.id === 'string' && d.id.length > 0,
+    );
+    const docIds = docs.map((d) => d.id);
+    const statusMap = new Map<string, string>();
+    if (docIds.length > 0) {
+      try {
+        const idxRes = await client.rpc('get_documents_index_status', { p_document_ids: docIds });
+        if (!idxRes.error && Array.isArray(idxRes.data)) {
+          for (const row of idxRes.data) {
+            if (row && typeof row === 'object') {
+              const rec = row as Record<string, unknown>;
+              if (typeof rec.document_id === 'string' && typeof rec.status === 'string') {
+                statusMap.set(rec.document_id, rec.status);
+              }
+            }
+          }
+        }
+      } catch {
+        // Best-effort index badge enrichment; never fail an authorized library read.
+      }
+    }
+
+    const docItems: WorkspaceSnapshotItem[] = docs.map((d) => {
+      const id = String(d.id);
+      const rawStatus = statusMap.get(id) ?? null;
+      const badge =
+        rawStatus === 'ready'
+          ? 'Ready'
+          : rawStatus === 'indexing'
+            ? 'Indexing'
+            : rawStatus === 'failed'
+              ? 'Failed'
+              : rawStatus === 'pending'
+                ? 'Pending'
+                : 'PDF';
+      const categoryLabel =
+        typeof d.category === 'string' && d.category.trim().length > 0
+          ? d.category.trim().charAt(0).toUpperCase() + d.category.trim().slice(1)
+          : null;
+      return {
+        id: `doc:${id}`,
+        title: String(d.title || d.file_name || 'Untitled PDF'),
+        subtitle: [d.subject_name ? String(d.subject_name) : null, categoryLabel].filter(Boolean).join(' · ') || null,
+        meta: 'PDF',
+        badge,
+      };
+    });
+
+    const header = localizedSnapshotHeader(query, docItems, language, matchedSubject?.name ?? null);
+    return {
+      status: 'workspace_snapshot',
+      kind: 'documents',
+      title: header.title,
+      summary: header.summary,
+      items: docItems,
+      detectedLanguage: language,
+    };
+  }
 
   const eventsQuery = (() => {
     let q = client

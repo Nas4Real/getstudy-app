@@ -460,8 +460,17 @@ export function buildDraftActionProposalFromPrompt(
   const matchedSubject = findUniqueMatchingSubject(clean, context.subjects).subject;
   const warnings: string[] = [];
 
-  // 1. Flashcard intent (check before task/session because flashcards often use front | back)
-  if (/\b(flashcard|fiche\s+memo|carte\s+memo|anki)\b/.test(folded) || /بطاقة/u.test(clean)) {
+  const hasExplicitTaskNoun =
+    /\b(tache|devoir|todo|to-do|task|assignment|homework|rappel)\b/.test(folded) ||
+    /^(?:je\s+dois|il\s+faut\s+que\s+je|i\s+need\s+to|i\s+have\s+to|i\s+must|remind\s+me\s+to|rappelle(?:-moi)?\s+de)\b/.test(folded) ||
+    /مهمة|واجب|ذكرني|ذكّرني/u.test(clean);
+
+  // 1. Flashcard intent (check before task/session because flashcards often use front | back;
+  //    never hijack explicit task/reminder prompts that merely mention "flashcard" in the task description!)
+  if (
+    !hasExplicitTaskNoun &&
+    (/\b(flashcard|fiche\s+memo|carte\s+memo|anki)\b/.test(folded) || /بطاقة/u.test(clean))
+  ) {
     const body = clean
       .replace(/^(?:cr[eé]e[rz]?|ajoute[rz]?|fais|create|add|make|أضف|اضف|أنشئ|انشئ)\s+(?:une\s+|a\s+|new\s+)?(?:flashcard|fiche\s+m[eé]mo|carte\s+m[eé]mo|بطاقة(?:\s+تعليمية)?)\s*(?::\s*)?/iu, '')
       .trim();
@@ -503,10 +512,6 @@ export function buildDraftActionProposalFromPrompt(
       ? rawTimeRangeMatch
       : null;
 
-  const hasExplicitTaskNoun =
-    /\b(tache|devoir|todo|to-do|task|assignment|homework|rappel)\b/.test(folded) ||
-    /^(?:je\s+dois|il\s+faut\s+que\s+je|i\s+need\s+to|i\s+have\s+to|i\s+must)\b/.test(folded) ||
-    /مهمة|واجب/u.test(clean);
   const hasExplicitSessionNoun = /\b(seance|session|creneau|calendrier|schedule|planifie[rz]?|class|cours)\b/.test(folded) || /حصة|جلسة/u.test(clean);
   const hasTimeRange = Boolean(timeRangeMatch);
 
@@ -521,14 +526,14 @@ export function buildDraftActionProposalFromPrompt(
         : 'medium';
 
     const titleRaw = clean
-      .replace(/^(?:ajoute[rz]?|cr[eé]e[rz]?|add|create|أضف|اضف|أنشئ|انشئ)\s+(?:une\s+|un\s+|a\s+|new\s+)?(?:t[aâ]che|devoir|task|todo|to-do|assignment|homework|مهمة|واجب)\s*(?:(?:pour|to|:)\s*)?/iu, '')
-      .replace(/^(?:i\s+have\s+(?:a\s+|an\s+)?(?:homework|assignment|task)\s*(?:(?:to|:)\s*)?|j['’]?ai\s+(?:un\s+|une\s+)?(?:devoir|t[aâ]che)\s*(?:(?:[àa]|de|:)\s*)?|je\s+dois\s+|il\s+faut\s+que\s+je\s+|i\s+(?:need|have)\s+to\s+|i\s+must\s+)/iu, '')
+      .replace(/^(?:please\s+|svp\s+|stp\s+)?(?:i\s+(?:need|have|want)\s+to\s+|je\s+(?:dois|veux)\s+)?(?:ajoute[rz]?|cr[eé]e[rz]?|add|create|أضف|اضف|أنشئ|انشئ)\s+(?:une\s+|un\s+|a\s+|new\s+)?(?:t[aâ]che|devoir|task|todo|to-do|assignment|homework|مهمة|واجب)\s*(?:(?:pour|to|:)\s*)?/iu, '')
+      .replace(/^(?:i\s+have\s+(?:a\s+|an\s+)?(?:homework|assignment|task)\s*(?:(?:to|:)\s*)?|j['’]?ai\s+(?:un\s+|une\s+)?(?:devoir|t[aâ]che)\s*(?:(?:[àa]|de|:)\s*)?|je\s+dois\s+|il\s+faut\s+que\s+je\s+|i\s+(?:need|have)\s+to\s+|i\s+must\s+|remind\s+me\s+to\s+|rappelle(?:-moi)?\s+de\s+|(?:ذكرني|ذكّرني)\s+(?:ب)?)/iu, '')
       .replace(/(?<![\p{L}\p{N}_])(?:priorit[eé]|priority)\s*(?::\s*)?(?:haute|moyenne|basse|faible|high|medium|low)(?![\p{L}\p{N}_])/giu, '')
-      .replace(/\b(?:pour\s+le|pour|due\s+on|due|before|avant\s+le)\s+\d{4}-\d{2}-\d{2}\b/gi, '')
-      .replace(/\b\d{4}-\d{2}-\d{2}\b/g, '')
-      .replace(/\b(?:in|dans)\s+\d{1,2}\s+(?:days?|jours?)\b/gi, '')
-      .replace(/(?<![\p{L}\p{N}_])(?:pour\s+|due\s+|by\s+|for\s+)?(?:demain|aujourd['’]?hui|tomorrow|today|apr[eè]s-demain)(?![\p{L}\p{N}_])/giu, '')
-      .replace(/(?<![\p{L}\p{N}\p{M}_])(?:غد(?:اً|ا|ً)?|اليوم)(?![\p{L}\p{N}\p{M}_])/gu, '')
+      .replace(/(?<![\p{L}\p{N}_])(?:(?:pour\s+le|pour|due(?:\s+(?:on|by))?|by|for|on|before|until|untill|till|avant\s+le|avant|d['’]ici|jusqu['’][àa](?:\s+le)?)\s+)?\d{4}-\d{2}-\d{2}(?![\p{L}\p{N}_])/giu, '')
+      .replace(/(?<![\p{L}\p{N}_])(?:(?:pour|due(?:\s+(?:on|by))?|by|for|on|before|until|untill|till|avant|d['’]ici|jusqu['’][àa])\s+)?(?:(?:the\s+)?day\s+after\s+tomorrow|apr[eè]s-demain|demain|aujourd['’]?hui|tomorrow|today)(?![\p{L}\p{N}_])/giu, '')
+      .replace(/(?<![\p{L}\p{N}_])(?:(?:pour|due(?:\s+(?:on|by))?|by|for|on|before|until|untill|till|avant|d['’]ici|jusqu['’][àa])\s+)?(?:in|dans)\s+\d{1,2}\s+(?:days?|jours?)(?![\p{L}\p{N}_])/giu, '')
+      .replace(/(?<![\p{L}\p{N}_])(?:(?:pour|due(?:\s+(?:on|by))?|by|for|on|before|until|untill|till|avant|d['’]ici|jusqu['’][àa])\s+)?(?:(?:next|this)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)(?:\s+prochain)?(?![\p{L}\p{N}_])/giu, '')
+      .replace(/(?<![\p{L}\p{N}\p{M}_])(?:(?:قبل|حتى|لـ)\s+)?(?:بعد\s+\d{1,2}\s+(?:أيام|ايام|يوم|يوماً)|غد(?:اً|ا|ً)?|اليوم)(?![\p{L}\p{N}\p{M}_])/gu, '')
       .replace(/\s+/g, ' ')
       .trim();
 

@@ -129,6 +129,10 @@ function parseSnapshotRailMeta(meta?: string | null): {
     };
   }
 
+  if (/^pdf$/i.test(raw)) {
+    return { top: 'LIBRARY', bottom: 'PDF', urgent: false };
+  }
+
   if (/no due date/i.test(raw)) {
     return { top: 'TASK', bottom: 'Anytime', urgent: false };
   }
@@ -175,9 +179,10 @@ function splitSnapshotSubtitle(
 
 function snapshotBadgeClass(badge?: string | null): string {
   const b = (badge ?? '').trim().toLowerCase();
-  if (b === 'exam' || b === 'high') return 'text-rose-400';
-  if (b === 'revision') return 'text-sky-400';
-  if (b === 'class' || b === 'task') return 'text-emerald-400';
+  if (b === 'exam' || b === 'high' || b === 'failed') return 'text-rose-400';
+  if (b === 'revision' || b === 'indexing') return 'text-sky-400';
+  if (b === 'pending') return 'text-amber-400';
+  if (b === 'class' || b === 'task' || b === 'ready') return 'text-emerald-400';
   return 'text-zinc-400';
 }
 
@@ -1593,7 +1598,7 @@ export function AiAssistantView() {
                                 </div>
                               ) : (
                                 <div className="rounded-xl border border-white/[0.12] bg-black px-5 py-4 text-[15.5px] text-zinc-300">
-                                  {msg.workspaceSnapshot.title} · Nothing scheduled.
+                                  {msg.workspaceSnapshot.summary || `${msg.workspaceSnapshot.title} · Nothing scheduled.`}
                                 </div>
                               )}
                             </div>

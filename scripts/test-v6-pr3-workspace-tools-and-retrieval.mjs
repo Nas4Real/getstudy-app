@@ -451,3 +451,120 @@ test('v6 PR 3 review regressions: DST midnight gaps/repeats, invalid timeZone, s
     assert.deepEqual(ctx.effectivePages, [1]);
   }
 });
+
+test('v6 PR 3 library documents workspace_read: lists owner-RLS library_documents with index badges, subject filter, empty state, and DB error propagation', async () => {
+  let capturedSubjectId = null;
+  let capturedRpcIds = null;
+  const mockDocsClient = {
+    from(table) {
+      if (table === 'subjects') {
+        return {
+          select: () =>
+            Promise.resolve({
+              data: [
+                { id: 'subj-c', name: 'Programmation C' },
+                { id: 'subj-alg', name: 'Algèbre' },
+              ],
+              error: null,
+            }),
+        };
+      }
+      if (table === 'library_documents') {
+        const chain = {
+          select: () => chain,
+          eq: (col, val) => {
+            if (col === 'subject_id') capturedSubjectId = val;
+            return chain;
+          },
+          order: () => chain,
+          limit: () => chain,
+          then: (resolve) =>
+            resolve({
+              data: [
+                {
+                  id: 'doc-1',
+                  title: 'Chapitre 5 Les pointeurs',
+                  file_name: 'chap5.pdf',
+                  category: 'course',
+                  subject_name: 'Programmation C',
+                  subject_id: 'subj-c',
+                  created_at: '2026-12-29T10:00:00Z',
+                },
+                {
+                  id: 'doc-2',
+                  title: 'Chapitre 6 Les chaines de caracteres',
+                  file_name: 'chap6.pdf',
+                  category: 'course',
+                  subject_name: 'Programmation C',
+                  subject_id: 'subj-c',
+                  created_at: '2026-12-28T10:00:00Z',
+                },
+              ],
+              error: null,
+            }),
+        };
+        return chain;
+      }
+      throw new Error(`Unexpected table: ${table}`);
+    },
+    rpc(fn, args) {
+      if (fn === 'get_documents_index_status') {
+        capturedRpcIds = args.p_document_ids;
+        return Promise.resolve({
+          data: [
+            { document_id: 'doc-1', status: 'ready' },
+            { document_id: 'doc-2', status: 'indexing' },
+          ],
+          error: null,
+        });
+      }
+      throw new Error(`Unexpected RPC: ${fn}`);
+    },
+  };
+
+  const snap = await loadWorkspaceReadSnapshot(mockDocsClient, 'can you see my available documents ?', 'en', {
+    readKind: 'documents',
+    timeZone: 'Africa/Tunis',
+    now: new Date(SYNTHETIC_CLOCK_ISO),
+  });
+  assert.equal(snap.status, 'workspace_snapshot');
+  assert.equal(snap.kind, 'documents');
+  assert.equal(snap.items.length, 2);
+  assert.equal(snap.items[0].title, 'Chapitre 5 Les pointeurs');
+  assert.equal(snap.items[0].badge, 'Ready');
+  assert.equal(snap.items[0].meta, 'PDF');
+  assert.equal(snap.items[1].badge, 'Indexing');
+  assert.deepEqual(capturedRpcIds, ['doc-1', 'doc-2']);
+  assert.equal(capturedSubjectId, null);
+
+  // Subject filter applied BEFORE .limit(...)
+  await loadWorkspaceReadSnapshot(mockDocsClient, 'quels sont mes documents en Algèbre ?', 'fr', {
+    readKind: 'documents',
+    timeZone: 'Africa/Tunis',
+    now: new Date(SYNTHETIC_CLOCK_ISO),
+  });
+  assert.equal(capturedSubjectId, 'subj-alg');
+
+  // DB failure propagates WorkspaceReadError (never disguised as empty library!)
+  const failingDocsClient = {
+    from(table) {
+      if (table === 'subjects') return { select: () => Promise.resolve({ data: [], error: null }) };
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        order: () => chain,
+        limit: () => chain,
+        then: (resolve) => resolve({ data: null, error: { message: 'db down' } }),
+      };
+      return chain;
+    },
+  };
+  await assert.rejects(
+    () =>
+      loadWorkspaceReadSnapshot(failingDocsClient, 'list my documents', 'en', {
+        readKind: 'documents',
+        timeZone: 'UTC',
+      }),
+    WorkspaceReadError,
+  );
+});

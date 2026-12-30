@@ -93,6 +93,7 @@ export function buildV2CoursePromptContract(): string {
     `ABSTAIN RULE: Use status:"no_evidence"/"insufficient_evidence" ONLY when the question asks for specific facts absent from evidence; when abstaining, sections MUST be [] (empty) and put the short explanation in reason. ` +
     `VAGUE PROMPTS: If the student sends a brief/vague message (e.g. "pas compris", "explain", "help") with excerpts attached, DO NOT abstain — use status:"answer" to clearly explain the core concept from the excerpts (citing S1..Sn) and ask which specific part or page they want to focus on. ` +
     `GROUNDING: For status:"answer", set reason:null and include >=1 kind:"course" section citing >=1 exact micro-span id (S1..Sn) from evidence JSON in cites (NEVER copy UUIDs or verbatim quotes, and NEVER write [S1] or (S1) inline inside body prose — put IDs ONLY in the cites array); keep domain/negation conditions exact. ` +
+    `MULTI-PART STRUCTURE: For multi-part or chapter overviews, split into 2-5 concise sections (1 part per section object, citing only that part's spans) and stay crisp (~150-350 words total) so every section completes cleanly. ` +
     `Original analogies use kind:"general",cites:[]; generated practice exercises use kind:"practice",cites:[]. NEVER make claims about the student's PDF/course inside general/practice.`
   );
 }

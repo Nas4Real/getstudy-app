@@ -120,6 +120,7 @@ function mapFocusDomainForLocalRoute(
     if (workspaceReadKind === 'schedule') return 'calendar';
     if (workspaceReadKind === 'tasks') return 'tasks';
     if (workspaceReadKind === 'exams') return 'exams';
+    if (workspaceReadKind === 'documents') return 'profile';
     return 'calendar';
   }
   if (intent === 'workspace_action') return 'proposal';

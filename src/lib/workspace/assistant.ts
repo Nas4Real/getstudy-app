@@ -92,6 +92,8 @@ export type Citation = {
   continuations?: PassageContinuation[];
 };
 
+export type WorkspaceSnapshotKind = 'schedule' | 'tasks' | 'mixed' | 'documents';
+
 export type WorkspaceSnapshotItem = {
   id: string;
   title: string;
@@ -137,7 +139,7 @@ export type AskResult =
       invalidPageReference?: boolean;
       workingSet?: ClientWorkingSetSummary;
       workspaceSnapshot?: {
-        readonly kind: 'schedule' | 'tasks' | 'mixed';
+        readonly kind: WorkspaceSnapshotKind;
         readonly title: string;
         readonly summary: string;
         readonly items: WorkspaceSnapshotItem[];
@@ -162,7 +164,7 @@ export type AskResult =
       autoSavedMemory?: SuggestedMemoryChip | null;
       workingSet?: ClientWorkingSetSummary;
       workspaceSnapshot?: {
-        readonly kind: 'schedule' | 'tasks' | 'mixed';
+        readonly kind: WorkspaceSnapshotKind;
         readonly title: string;
         readonly summary: string;
         readonly items: WorkspaceSnapshotItem[];
@@ -174,7 +176,7 @@ export type AskResult =
       detectedLanguage?: 'fr' | 'en' | 'ar';
       workingSet?: ClientWorkingSetSummary;
       workspaceSnapshot?: {
-        readonly kind: 'schedule' | 'tasks' | 'mixed';
+        readonly kind: WorkspaceSnapshotKind;
         readonly title: string;
         readonly summary: string;
         readonly items: WorkspaceSnapshotItem[];
@@ -182,7 +184,7 @@ export type AskResult =
     }
   | {
       status: 'workspace_snapshot';
-      kind: 'schedule' | 'tasks' | 'mixed';
+      kind: WorkspaceSnapshotKind;
       title: string;
       summary: string;
       items: WorkspaceSnapshotItem[];
@@ -239,7 +241,7 @@ export type AskResult =
       autoSavedMemory?: SuggestedMemoryChip | null;
       workingSet?: ClientWorkingSetSummary;
       workspaceSnapshot?: {
-        readonly kind: 'schedule' | 'tasks' | 'mixed';
+        readonly kind: WorkspaceSnapshotKind;
         readonly title: string;
         readonly summary: string;
         readonly items: WorkspaceSnapshotItem[];

@@ -9,6 +9,7 @@ import type {
   ProactiveCoachOffer,
   SuggestedMemoryChip,
   WorkspaceSnapshotItem,
+  WorkspaceSnapshotKind,
 } from '@/lib/workspace/assistant';
 import type { AskGenerationResult, ServerRetryDisposition } from '@/lib/ai/tutor-types';
 import type {
@@ -21,7 +22,7 @@ export type { InlineActionProposal, PracticeDrillQuestion };
 export type Source = { id: string; name: string; kind: 'chapter' | 'document' };
 
 export type InlineWorkspaceSnapshot = {
-  kind: 'schedule' | 'tasks' | 'mixed';
+  kind: WorkspaceSnapshotKind;
   title: string;
   summary: string;
   items: WorkspaceSnapshotItem[];

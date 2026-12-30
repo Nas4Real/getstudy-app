@@ -863,7 +863,7 @@ export async function POST(request: Request) {
     // v6 PR 2: Bounded mixed-intent local read ($0) executed alongside tutoring (never blocks tutor half on DB error!).
     let mixedWorkspaceSnapshot:
       | {
-          readonly kind: 'schedule' | 'tasks' | 'mixed';
+          readonly kind: Awaited<ReturnType<typeof loadWorkspaceReadSnapshot>>['kind'];
           readonly title: string;
           readonly summary: string;
           readonly items: Awaited<ReturnType<typeof loadWorkspaceReadSnapshot>>['items'];
@@ -1028,7 +1028,9 @@ export async function POST(request: Request) {
             ? 'tasks'
             : turnPlan.workspaceReadKind === 'exams'
               ? 'exams'
-              : 'calendar';
+              : turnPlan.workspaceReadKind === 'documents'
+                ? 'profile'
+                : 'calendar';
         // H21 & v6 PR 1: Finalize local calendar/tasks/exams focus while preserving any available PDF chip!
         const [readWs] = await Promise.all([
           finalizeLocalTurn(readFocusDomain, { replyText: snapshot.summary }),
