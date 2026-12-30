@@ -58,6 +58,8 @@ function dispatchStudioAction(
       return handleGovernanceStudioAction(ctx, action);
     case 'get_analytics_summary':
     case 'get_stage_metrics_summary':
+    case 'list_canary_traces':
+    case 'clear_canary_traces':
     case 'list_account_usage':
     case 'export_account_usage_csv':
     case 'get_account_usage_detail':

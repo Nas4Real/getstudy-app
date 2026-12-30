@@ -91,6 +91,7 @@ import {
   elapsedEnvelopeSeconds,
   remainingEnvelopeRouteMs,
 } from '@/lib/ai/execution-envelope';
+import { recordCanaryDebugTrace } from '@/lib/ai/canary-debug-trace';
 
 export const maxDuration = 45;
 
@@ -447,13 +448,40 @@ export async function POST(request: Request) {
         outcome: 'ok',
         intent: 'greeting',
       });
-      return Response.json(
-        {
-          status: 'chat',
-          reply: greeting,
+      const greetingPayload = {
+        status: 'chat' as const,
+        reply: greeting,
+        detectedLanguage,
+        ...(greetingWorkingSet ? { workingSet: greetingWorkingSet } : {}),
+      };
+      scheduleAfterResponse(() =>
+        recordCanaryDebugTrace({
+          correlationId: requestId,
+          ownerId: data.user.id,
+          conversationId: input.conversationId ?? null,
+          routeEvent: 'ask_greeting',
+          routeIntent: 'greeting',
+          outcome: 'ok',
+          routeTier: 'local',
           detectedLanguage,
-          ...(greetingWorkingSet ? { workingSet: greetingWorkingSet } : {}),
-        },
+          totalMs: durationMs,
+          promptText: input.question,
+          inputContext: {
+            mode: input.mode,
+            documentId: input.documentId ?? null,
+            workingSetAction: input.workingSetAction ?? null,
+            historyCount: input.history?.length ?? 0,
+            fastPath: true,
+          },
+          responsePayload: greetingPayload,
+          stages: [
+            { stage: 'auth', executed: true, ms: authMs, ok: true },
+            { stage: 'rate_limit', executed: true, ms: rateLimitMs, ok: true },
+          ],
+        }),
+      );
+      return Response.json(
+        greetingPayload,
         { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
       );
     }
@@ -631,7 +659,12 @@ export async function POST(request: Request) {
       });
     };
 
-    const emitEarlyAskOk = (eventName: string, intentTag: string) => {
+    const emitEarlyAskOk = (
+      eventName: string,
+      intentTag: string,
+      tracePayload?: unknown,
+      extraContext?: Record<string, unknown>,
+    ) => {
       const durationMs = elapsedMsSince(startedAtMs);
       logServerEvent({
         level: 'info',
@@ -657,6 +690,35 @@ export async function POST(request: Request) {
         outcome: 'ok',
         intent: intentTag,
       });
+      scheduleAfterResponse(() =>
+        recordCanaryDebugTrace({
+          correlationId: requestId,
+          ownerId: data.user.id,
+          conversationId: input.conversationId ?? null,
+          routeEvent: eventName,
+          routeIntent: intentTag,
+          outcome: 'ok',
+          routeTier: 'local',
+          detectedLanguage,
+          totalMs: durationMs,
+          promptText: input.question,
+          inputContext: {
+            mode: input.mode,
+            documentId: input.documentId ?? null,
+            chapterId: input.chapterId ?? null,
+            workingSetAction: input.workingSetAction ?? null,
+            skillOverride: input.skillOverride ?? null,
+            historyCount: input.history?.length ?? 0,
+            ...(extraContext ?? {}),
+          },
+          responsePayload: tracePayload ?? {},
+          stages: [
+            { stage: 'auth', executed: true, ms: authMs, ok: true },
+            { stage: 'rate_limit', executed: true, ms: rateLimitMs, ok: true },
+            { stage: 'prefs', executed: true, ms: prefsMs, ok: true },
+          ],
+        }),
+      );
     };
 
     // Unified local finalizer (v6 PR 1): records server-owned immediate focus domain while
@@ -923,17 +985,15 @@ export async function POST(request: Request) {
               ? 'مرحبًا! أنا مساعدك الدراسي في GetStudy. اسألني عن دروسك أو تمارينك أو جدولك ومهامك.'
               : 'Hello! I’m your GetStudy assistant. Ask me about your courses, exercises, schedule, or tasks.');
         const chatWs = await finalizeLocalTurn('general', { replyText: chatReply });
-        emitEarlyAskOk('ask_semantic_chat', 'greeting');
-        return Response.json(
-          {
-            status: 'chat',
-            reply: chatReply,
-            answeredLocally: true,
-            detectedLanguage,
-            ...(chatWs ? { workingSet: chatWs } : {}),
-          },
-          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-        );
+        const chatBody = {
+          status: 'chat' as const,
+          reply: chatReply,
+          answeredLocally: true,
+          detectedLanguage,
+          ...(chatWs ? { workingSet: chatWs } : {}),
+        };
+        emitEarlyAskOk('ask_semantic_chat', 'greeting', chatBody, { turnPlanReason: turnPlan.reason });
+        return Response.json(chatBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
       }
 
       // Contextual clarification when a vague follow-up ("pas compris") immediately follows a local
@@ -943,17 +1003,18 @@ export async function POST(request: Request) {
           pendingClarificationKind: turnPlan.clarification ?? 'ambiguous_reference',
           replyText: turnPlan.clarificationReply,
         });
-        emitEarlyAskOk('ask_contextual_clarify', 'clarify');
-        return Response.json(
-          {
-            status: 'chat',
-            reply: turnPlan.clarificationReply,
-            answeredLocally: true,
-            detectedLanguage: turnPlan.language,
-            ...(clarifyWs ? { workingSet: clarifyWs } : {}),
-          },
-          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-        );
+        const clarifyBody = {
+          status: 'chat' as const,
+          reply: turnPlan.clarificationReply,
+          answeredLocally: true,
+          detectedLanguage: turnPlan.language,
+          ...(clarifyWs ? { workingSet: clarifyWs } : {}),
+        };
+        emitEarlyAskOk('ask_contextual_clarify', 'clarify', clarifyBody, {
+          turnPlanReason: turnPlan.reason,
+          clarification: turnPlan.clarification ?? null,
+        });
+        return Response.json(clarifyBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
       }
 
       // Zero-LLM local deterministic profile response ("do you know me?" / "tu me connais?" / "تعرفني").
@@ -961,17 +1022,17 @@ export async function POST(request: Request) {
       if (turnPlan.legacyRouteIntent === 'profile_self_query') {
         const reply = formatLocalProfileSelfReply(studentMemory, detectedLanguage);
         const profileWs = await finalizeLocalTurn('profile', { replyText: reply });
-        emitEarlyAskOk('ask_profile_self_query', 'profile_self_query');
-        return Response.json(
-          {
-            status: 'chat',
-            reply,
-            answeredLocally: true,
-            detectedLanguage,
-            ...(profileWs ? { workingSet: profileWs } : {}),
-          },
-          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-        );
+        const profileBody = {
+          status: 'chat' as const,
+          reply,
+          answeredLocally: true,
+          detectedLanguage,
+          ...(profileWs ? { workingSet: profileWs } : {}),
+        };
+        emitEarlyAskOk('ask_profile_self_query', 'profile_self_query', profileBody, {
+          turnPlanReason: turnPlan.reason,
+        });
+        return Response.json(profileBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
       }
 
       scheduleContextAutoDetection();
@@ -993,16 +1054,17 @@ export async function POST(request: Request) {
           }),
           persistLearnerSignalIfAny(null),
         ]);
-        emitEarlyAskOk(`ask_workflow_${turnPlan.workflowKind}`, 'workspace_workflow');
-        return Response.json(
-          {
-            ...wfResult,
-            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
-            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
-            ...(wfWs ? { workingSet: wfWs } : {}),
-          },
-          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-        );
+        const wfBody = {
+          ...wfResult,
+          ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+          ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+          ...(wfWs ? { workingSet: wfWs } : {}),
+        };
+        emitEarlyAskOk(`ask_workflow_${turnPlan.workflowKind}`, 'workspace_workflow', wfBody, {
+          workflowKind: turnPlan.workflowKind,
+          turnPlanReason: turnPlan.reason,
+        });
+        return Response.json(wfBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
       }
 
       if (turnPlan.legacyRouteIntent === 'workspace_read') {
@@ -1036,16 +1098,18 @@ export async function POST(request: Request) {
           finalizeLocalTurn(readFocusDomain, { replyText: snapshot.summary }),
           persistLearnerSignalIfAny(null),
         ]);
-        emitEarlyAskOk('ask_workspace_read', 'workspace_read');
-        return Response.json(
-          {
-            ...snapshot,
-            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
-            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
-            ...(readWs ? { workingSet: readWs } : {}),
-          },
-          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-        );
+        const readBody = {
+          ...snapshot,
+          ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+          ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+          ...(readWs ? { workingSet: readWs } : {}),
+        };
+        emitEarlyAskOk('ask_workspace_read', `workspace_read:${turnPlan.workspaceReadKind ?? 'mixed'}`, readBody, {
+          workspaceReadKind: turnPlan.workspaceReadKind ?? null,
+          timeZone: resolvedTz,
+          turnPlanReason: turnPlan.reason,
+        });
+        return Response.json(readBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
       }
 
       if (turnPlan.legacyRouteIntent === 'workspace_action') {
@@ -1063,16 +1127,17 @@ export async function POST(request: Request) {
             finalizeLocalTurn('proposal', { replyText: drafted.summary }),
             persistLearnerSignalIfAny(null),
           ]);
-          emitEarlyAskOk('ask_workspace_action', 'workspace_action');
-          return Response.json(
-            {
-              ...drafted,
-              ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
-              ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
-              ...(actionWs ? { workingSet: actionWs } : {}),
-            },
-            { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-          );
+          const actionBody = {
+            ...drafted,
+            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+            ...(actionWs ? { workingSet: actionWs } : {}),
+          };
+          emitEarlyAskOk('ask_workspace_action', 'workspace_action', actionBody, {
+            actionKind: drafted.proposal.actionKind,
+            turnPlanReason: turnPlan.reason,
+          });
+          return Response.json(actionBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
         }
         // If prompt was a casual exam mention or coaching moment that missed strict workspace_action
         // fields, let the Proactive Study Coach respond instead of a generic error hint.
@@ -1106,16 +1171,16 @@ export async function POST(request: Request) {
               finalizeLocalTurn('workflow', { replyText: coachResult.reply }),
               persistLearnerSignalIfAny(null),
             ]);
-            emitEarlyAskOk('ask_proactive_coach', 'proactive_coach');
-            return Response.json(
-              {
-                ...coachResult,
-                ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
-                ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
-                ...(coachWs ? { workingSet: coachWs } : {}),
-              },
-              { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-            );
+            const coachBody = {
+              ...coachResult,
+              ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+              ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+              ...(coachWs ? { workingSet: coachWs } : {}),
+            };
+            emitEarlyAskOk('ask_proactive_coach', 'proactive_coach', coachBody, {
+              situation: fallbackCoachClass.matched ? fallbackCoachClass.situation : null,
+            });
+            return Response.json(coachBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
           }
         }
         // Prompt sounded like an action but missed required fields: give a concise localized hint.
@@ -1129,17 +1194,17 @@ export async function POST(request: Request) {
           pendingClarificationKind: 'missing_required_argument',
           replyText: clarifyReply,
         });
-        emitEarlyAskOk('ask_workspace_action_clarify', 'workspace_action');
-        return Response.json(
-          {
-            status: 'chat',
-            reply: clarifyReply,
-            answeredLocally: true,
-            detectedLanguage,
-            ...(clarifyActionWs ? { workingSet: clarifyActionWs } : {}),
-          },
-          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-        );
+        const clarifyActionBody = {
+          status: 'chat' as const,
+          reply: clarifyReply,
+          answeredLocally: true,
+          detectedLanguage,
+          ...(clarifyActionWs ? { workingSet: clarifyActionWs } : {}),
+        };
+        emitEarlyAskOk('ask_workspace_action_clarify', 'workspace_action', clarifyActionBody, {
+          turnPlanReason: turnPlan.reason,
+        });
+        return Response.json(clarifyActionBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
       }
 
       // Deterministic Proactive Contextual Study Coach (0 LLM calls, 0 DB calls when not matched).
@@ -1175,16 +1240,16 @@ export async function POST(request: Request) {
               finalizeLocalTurn('workflow', { replyText: coachResult.reply }),
               persistLearnerSignalIfAny(null),
             ]);
-            emitEarlyAskOk('ask_proactive_coach', 'proactive_coach');
-            return Response.json(
-              {
-                ...coachResult,
-                ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
-                ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
-                ...(coachWs ? { workingSet: coachWs } : {}),
-              },
-              { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-            );
+            const coachBody = {
+              ...coachResult,
+              ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+              ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+              ...(coachWs ? { workingSet: coachWs } : {}),
+            };
+            emitEarlyAskOk('ask_proactive_coach', 'proactive_coach', coachBody, {
+              situation: coachClass.matched ? coachClass.situation : null,
+            });
+            return Response.json(coachBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
           }
         }
       }
@@ -1192,11 +1257,9 @@ export async function POST(request: Request) {
       // Legacy explicit generate=true greeting fast-path.
       const greeting = matchConversationalGreeting(input.question, studentMemory.language);
       if (greeting) {
-        emitEarlyAskOk('ask_request', 'greeting');
-        return Response.json(
-          { status: 'chat', reply: greeting },
-          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
-        );
+        const legacyGreetingBody = { status: 'chat' as const, reply: greeting };
+        emitEarlyAskOk('ask_request', 'greeting', legacyGreetingBody);
+        return Response.json(legacyGreetingBody, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
       }
     }
 
@@ -2252,7 +2315,57 @@ export async function POST(request: Request) {
                   };
               safeEnqueue(sseEvent('answer', sseAnswerPayload));
               safeClose();
-              await persistAskStageMetrics(sseMetricsSummary.rpcPayload);
+              await Promise.all([
+                persistAskStageMetrics(sseMetricsSummary.rpcPayload),
+                recordCanaryDebugTrace({
+                  correlationId: requestId,
+                  ownerId: data.user.id,
+                  conversationId: input.conversationId ?? null,
+                  routeEvent: isGeneralMode ? 'ask_general_tutor_sse' : isAutoMode ? 'ask_course_tutor_sse' : 'ask_request_sse',
+                  routeIntent: isGeneralMode ? 'general_tutor' : turnPlan?.intent ?? autoRouteIntent,
+                  outcome: sseGen.mode === 'generated' ? 'ok' : 'fallback',
+                  failureCode: sseMetricsSummary.internalFailureCode ?? null,
+                  routeTier: tSse?.routeTier ?? (isGeneralMode ? 'affordable' : null),
+                  activeProfile: tSse?.profileId ?? null,
+                  endpointId: tSse?.endpointId ?? null,
+                  modelRevision: tSse?.modelRevision ?? (sseGen.mode === 'generated' ? sseGen.modelRevision : null),
+                  providerName: tSse?.providerName ?? (sseGen.mode === 'generated' ? sseGen.provider : null),
+                  schemaVersion: tSse?.schemaVersion ?? resolveConfiguredSchemaVersion(),
+                  activeSkill: isGeneralMode ? 'general_tutor_v1' : activeSkill ?? null,
+                  detectedLanguage: resolvedLanguage,
+                  inputTokens: tSse?.inputTokens ?? 0,
+                  outputTokens: tSse?.outputTokens ?? 0,
+                  reasoningOutputTokens: tSse?.reasoningOutputTokens ?? 0,
+                  cachedInputTokens: tSse?.cachedInputTokens ?? 0,
+                  settledMicroUsd: tSse?.settledMicroUsd ?? 0,
+                  totalMs: ttVerifiedAnswerMs,
+                  promptText: input.question,
+                  inputContext: {
+                    mode: input.mode,
+                    groundingMode: groundingContract.kind,
+                    documentId: input.documentId ?? null,
+                    chapterId: input.chapterId ?? null,
+                    workingSetAction: input.workingSetAction ?? null,
+                    skillOverride: input.skillOverride ?? null,
+                    allowGeneralFallback: input.allowGeneralFallback ?? false,
+                    turnPlanReason: turnPlan?.reason ?? null,
+                    contextPattern: contextResolution?.pattern ?? null,
+                    effectiveDocumentId: contextResolution?.effectiveDocumentId ?? null,
+                    effectivePages: contextResolution?.effectivePages ?? null,
+                    retrievedPassages: manifestCitations.slice(0, 10).map((c) => ({
+                      documentTitle: c.title,
+                      page: c.page,
+                      chars: c.excerpt.length,
+                    })),
+                    adaptiveDecision: tSse?.adaptiveDecision ?? null,
+                  },
+                  systemPromptMeta: tSse?.systemPromptMeta ?? null,
+                  rawModelOutput: tSse?.rawModelOutput ?? null,
+                  responsePayload: sseAnswerPayload,
+                  stages: sseMetricsSummary.rpcPayload.p_stages as readonly unknown[],
+                  attempts: tSse?.attemptsDetail ?? [],
+                }),
+              ]);
             } catch {
               safeEnqueue(sseEvent('error', { code: signal.aborted ? 'request_timeout' : 'temporarily_unavailable' }));
             } finally {
@@ -2412,6 +2525,25 @@ export async function POST(request: Request) {
           outcome: 'invalid',
           mode: generation.mode,
         });
+        scheduleAfterResponse(() =>
+          recordCanaryDebugTrace({
+            correlationId: requestId,
+            ownerId: data.user.id,
+            conversationId: input.conversationId ?? null,
+            routeEvent: 'ask_request',
+            routeIntent: isGeneralMode ? 'general_tutor' : turnPlan?.intent ?? autoRouteIntent,
+            outcome: 'denied',
+            failureCode: 'idempotency_payload_mismatch',
+            routeTier: t?.routeTier ?? null,
+            activeProfile: t?.profileId ?? null,
+            endpointId: t?.endpointId ?? null,
+            detectedLanguage: resolvedLanguage,
+            totalMs,
+            promptText: input.question,
+            responsePayload: { error: 'idempotency_payload_mismatch', status: 422 },
+            stages: nonSseMetricsSummary.rpcPayload.p_stages as readonly unknown[],
+          }),
+        );
         return problem('idempotency_payload_mismatch', 422, { 'X-Request-Id': requestId });
       }
       // H21: Persist optional learner signal ONLY AFTER the tutor turn reaches an authorized,
@@ -2513,6 +2645,56 @@ export async function POST(request: Request) {
                 }
               : {}),
           };
+      scheduleAfterResponse(() =>
+        recordCanaryDebugTrace({
+          correlationId: requestId,
+          ownerId: data.user.id,
+          conversationId: input.conversationId ?? null,
+          routeEvent: isGeneralMode ? 'ask_general_tutor' : isAutoMode ? 'ask_course_tutor' : 'ask_request',
+          routeIntent: isGeneralMode ? 'general_tutor' : turnPlan?.intent ?? autoRouteIntent,
+          outcome: generation.mode === 'generated' ? 'ok' : 'fallback',
+          failureCode: nonSseMetricsSummary.internalFailureCode ?? null,
+          routeTier: t?.routeTier ?? (isGeneralMode ? 'affordable' : null),
+          activeProfile: t?.profileId ?? null,
+          endpointId: t?.endpointId ?? null,
+          modelRevision: t?.modelRevision ?? (generation.mode === 'generated' ? generation.modelRevision : null),
+          providerName: t?.providerName ?? (generation.mode === 'generated' ? generation.provider : null),
+          schemaVersion: t?.schemaVersion ?? resolveConfiguredSchemaVersion(),
+          activeSkill: isGeneralMode ? 'general_tutor_v1' : activeSkill ?? null,
+          detectedLanguage: resolvedLanguage,
+          inputTokens: t?.inputTokens ?? 0,
+          outputTokens: t?.outputTokens ?? 0,
+          reasoningOutputTokens: t?.reasoningOutputTokens ?? 0,
+          cachedInputTokens: t?.cachedInputTokens ?? 0,
+          settledMicroUsd: t?.settledMicroUsd ?? 0,
+          totalMs,
+          promptText: input.question,
+          inputContext: {
+            mode: input.mode,
+            groundingMode: groundingContract.kind,
+            documentId: input.documentId ?? null,
+            chapterId: input.chapterId ?? null,
+            workingSetAction: input.workingSetAction ?? null,
+            skillOverride: input.skillOverride ?? null,
+            allowGeneralFallback: input.allowGeneralFallback ?? false,
+            turnPlanReason: turnPlan?.reason ?? null,
+            contextPattern: contextResolution?.pattern ?? null,
+            effectiveDocumentId: contextResolution?.effectiveDocumentId ?? null,
+            effectivePages: contextResolution?.effectivePages ?? null,
+            retrievedPassages: manifestCitations.slice(0, 10).map((c) => ({
+              documentTitle: c.title,
+              page: c.page,
+              chars: c.excerpt.length,
+            })),
+            adaptiveDecision: t?.adaptiveDecision ?? null,
+          },
+          systemPromptMeta: t?.systemPromptMeta ?? null,
+          rawModelOutput: t?.rawModelOutput ?? null,
+          responsePayload: nonSsePayload,
+          stages: nonSseMetricsSummary.rpcPayload.p_stages as readonly unknown[],
+          attempts: t?.attemptsDetail ?? [],
+        }),
+      );
       return Response.json(nonSsePayload, { headers: { ...cacheHeaders, 'X-Request-Id': requestId } });
     }
 
@@ -2578,23 +2760,55 @@ export async function POST(request: Request) {
       intent: autoRouteIntent,
     });
     const nonGenWorkingSet = serverWorkingSet ? toClientWorkingSetSummary(serverWorkingSet) : undefined;
-    return Response.json(
-      isAutoMode
+    const nonGenBody = isAutoMode
+      ? {
+          ...response,
+          detectedLanguage,
+          ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
+          ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
+          ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+          ...(nonGenWorkingSet ? { workingSet: nonGenWorkingSet } : {}),
+        }
+      : nonGenWorkingSet || mixedWorkspaceSnapshot
         ? {
             ...response,
-            detectedLanguage,
             ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
-            ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
-            ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
             ...(nonGenWorkingSet ? { workingSet: nonGenWorkingSet } : {}),
           }
-        : nonGenWorkingSet || mixedWorkspaceSnapshot
-          ? {
-              ...response,
-              ...(mixedWorkspaceSnapshot ? { workspaceSnapshot: mixedWorkspaceSnapshot } : {}),
-              ...(nonGenWorkingSet ? { workingSet: nonGenWorkingSet } : {}),
-            }
-          : response,
+        : response;
+    scheduleAfterResponse(() =>
+      recordCanaryDebugTrace({
+        correlationId: requestId,
+        ownerId: data.user.id,
+        conversationId: input.conversationId ?? null,
+        routeEvent: isAutoMode ? `ask_${autoRouteIntent}` : 'ask_request',
+        routeIntent: autoRouteIntent,
+        outcome: 'ok',
+        routeTier: 'local',
+        detectedLanguage,
+        totalMs,
+        promptText: input.question,
+        inputContext: {
+          mode: input.mode,
+          documentId: input.documentId ?? null,
+          chapterId: input.chapterId ?? null,
+          workingSetAction: input.workingSetAction ?? null,
+          turnPlanReason: turnPlan?.reason ?? null,
+          contextPattern: contextResolution?.pattern ?? null,
+          responseStatus: response.status,
+        },
+        responsePayload: nonGenBody,
+        stages: [
+          { stage: 'auth', executed: true, ms: authMs, ok: true },
+          { stage: 'rate_limit', executed: true, ms: rateLimitMs, ok: true },
+          { stage: 'prefs', executed: true, ms: prefsMs, ok: true },
+          { stage: 'embed', executed: embedCalled, ms: embedMs, ok: lexicalFallbackReason === 'none' },
+          { stage: 'retrieve', executed: true, ms: retrievalMs, ok: true },
+        ],
+      }),
+    );
+    return Response.json(
+      nonGenBody,
       { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
     );
   } catch (err) {

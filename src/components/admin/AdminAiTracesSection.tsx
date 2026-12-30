@@ -1,105 +1,80 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUpRight, Play, Search, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { AdminMetricStrip, type AdminLayoutVariant, type AdminMetricItem } from './AdminMetricStrip';
 import { AdminDropdown } from './AdminDropdown';
-import {
-  AI_PROFILE_IDS,
-  PROFILE_DEFINITIONS,
-  computeProfileLatencyAndCost,
-  formatLatencyMs,
-  formatMicroUsdBigInt,
-  type AiProfileId,
-} from './aiStudioV83Helpers';
+import { formatLatencyMs, formatMicroUsdBigInt } from './aiStudioV83Helpers';
 
-interface TraceStage {
-  readonly stage: string;
-  readonly ms: number;
-  readonly tokens: number;
-  readonly cost: string;
-  readonly status: 'ok' | 'repaired' | 'failed';
+interface LiveTraceStage {
+  readonly stage?: string;
+  readonly ms?: number | null;
+  readonly ok?: boolean;
+  readonly executed?: boolean;
 }
 
-interface SampleRunTrace {
-  readonly runId: string;
-  readonly student: string;
-  readonly promptPreview: string;
-  readonly profile: AiProfileId;
-  readonly ttftMs: number;
+interface LiveTraceAttempt {
+  readonly role?: string;
+  readonly endpointId?: string;
+  readonly provider?: string;
+  readonly modelRevision?: string;
+  readonly status?: string;
+  readonly httpStatus?: number | null;
+  readonly finishReason?: string | null;
+  readonly generationId?: string | null;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cachedInputTokens?: number;
+  readonly reasoningOutputTokens?: number;
+  readonly settledMicroUsd?: number;
+  readonly reason?: string | null;
+  readonly timings?: Record<string, unknown> | null;
+}
+
+interface LiveCanaryTrace {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly correlationId: string;
+  readonly ownerId: string;
+  readonly ownerName: string | null;
+  readonly conversationId: string | null;
+  readonly environment: string;
+  readonly releasePosture: string;
+  readonly routeEvent: string;
+  readonly routeIntent: string | null;
+  readonly outcome: 'ok' | 'fallback' | 'denied' | 'error';
+  readonly failureCode: string | null;
+  readonly routeTier: 'local' | 'affordable' | 'premium' | null;
+  readonly activeProfile: string | null;
+  readonly endpointId: string | null;
+  readonly modelRevision: string | null;
+  readonly providerName: string | null;
+  readonly schemaVersion: string | null;
+  readonly activeSkill: string | null;
+  readonly detectedLanguage: string | null;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningOutputTokens: number;
+  readonly cachedInputTokens: number;
+  readonly settledMicroUsd: number;
   readonly totalMs: number;
-  readonly tokPerSec: number;
-  readonly outcome: 'Verified' | 'Repaired' | 'Failed';
-  readonly cost: string;
-  readonly stages: readonly TraceStage[];
+  readonly promptText: string | null;
+  readonly inputContext: Record<string, unknown> | null;
+  readonly systemPromptMeta: Record<string, unknown> | null;
+  readonly rawModelOutput: string | null;
+  readonly responsePayload: unknown;
+  readonly stages: readonly LiveTraceStage[];
+  readonly attempts: readonly LiveTraceAttempt[];
 }
 
-const SAMPLE_TRACES: readonly SampleRunTrace[] = [
-  {
-    runId: 'run-8841',
-    student: 'Lina Ben Ali',
-    promptPreview: "Solve differential equation y'' + 4y = cos(2x) with y(0)=1",
-    profile: 'affordable',
-    ttftMs: 420,
-    totalMs: 2890,
-    tokPerSec: 68,
-    outcome: 'Verified',
-    cost: '$0.001420',
-    stages: [
-      { stage: 'Understand Request', ms: 210, tokens: 180, cost: '$0.000000', status: 'ok' },
-      { stage: 'Read & Search Courses', ms: 460, tokens: 640, cost: '$0.000110', status: 'ok' },
-      { stage: 'Solver (Qwen4 35B)', ms: 1120, tokens: 1450, cost: '$0.000840', status: 'ok' },
-      { stage: 'Independent V2 Critic + SymPy', ms: 920, tokens: 780, cost: '$0.000470', status: 'ok' },
-      { stage: 'Format & Citations', ms: 180, tokens: 0, cost: '$0.000000', status: 'ok' },
-    ],
-  },
-  {
-    runId: 'run-8839',
-    student: 'Youssef Mansour',
-    promptPreview: 'Explain Theorem 3.2 from Linear Algebra Ch3 PDF p.14',
-    profile: 'lean',
-    ttftMs: 180,
-    totalMs: 690,
-    tokPerSec: 0,
-    outcome: 'Verified',
-    cost: '$0.000000',
-    stages: [
-      { stage: 'Understand Request', ms: 160, tokens: 0, cost: '$0.000000', status: 'ok' },
-      { stage: 'Local Hybrid Search', ms: 410, tokens: 0, cost: '$0.000000', status: 'ok' },
-      { stage: 'Verified Excerpt Grounding', ms: 120, tokens: 0, cost: '$0.000000', status: 'ok' },
-    ],
-  },
-  {
-    runId: 'run-8834',
-    student: 'Omar Trabelsi',
-    promptPreview: 'Verify integral from handwritten scan page 9',
-    profile: 'premium',
-    ttftMs: 690,
-    totalMs: 4120,
-    tokPerSec: 52,
-    outcome: 'Failed',
-    cost: '$0.002100',
-    stages: [
-      { stage: 'Understand Request', ms: 240, tokens: 210, cost: '$0.000000', status: 'ok' },
-      { stage: 'Vision OCR Read', ms: 1680, tokens: 1200, cost: '$0.000950', status: 'ok' },
-      { stage: 'Context Fit Preflight', ms: 40, tokens: 0, cost: '$0.000000', status: 'failed' },
-    ],
-  },
-];
-
-const FAILURE_CLUSTERS: readonly {
-  readonly code: string;
-  readonly label: string;
-  readonly count24h: number;
-  readonly severity: 'red' | 'neutral';
-}[] = [
-  { code: 'checker_context_exceeded', label: 'Critic context preflight overflow', count24h: 3, severity: 'red' },
-  { code: 'ocr_unreadable', label: 'Low-DPI handwritten scan unreadable', count24h: 2, severity: 'red' },
-  { code: 'sandbox_timeout', label: 'Scientific sandbox >3s timeout', count24h: 1, severity: 'red' },
-  { code: 'no_evidence', label: 'Course passage not found (safe refusal)', count24h: 4, severity: 'neutral' },
-  { code: 'openrouter_429', label: 'OpenRouter rate-limited (fallback)', count24h: 0, severity: 'neutral' },
-];
+interface LiveTracesApiResponse {
+  readonly traces: readonly LiveCanaryTrace[];
+  readonly totalCount: number;
+  readonly productionPosture: string;
+  readonly captureActiveInProduction: boolean;
+}
 
 const CARD_CLS =
   'rounded-2xl border border-white/[0.11] bg-[#07070A] shadow-[0_18px_36px_-15px_rgba(0,0,0,0.9),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-hidden';
@@ -107,538 +82,662 @@ const CARD_CLS =
 const SECTION_HEADING_CLS =
   'text-[26px] font-extrabold tracking-[-0.025em] text-white leading-tight';
 
+function formatTraceTime(iso: string): string {
+  try {
+    const d = new Date(iso);
+    return new Intl.DateTimeFormat('en-GB', {
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).format(d);
+  } catch {
+    return iso;
+  }
+}
+
+function prettyJson(value: unknown): string {
+  if (typeof value === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(value), null, 2);
+    } catch {
+      return value;
+    }
+  }
+  try {
+    return JSON.stringify(value ?? null, null, 2);
+  } catch {
+    return String(value ?? '');
+  }
+}
+
+function outcomeBadgeClass(outcome: LiveCanaryTrace['outcome']): string {
+  if (outcome === 'ok') return 'border-emerald-400/35 bg-emerald-400/10 text-emerald-300';
+  if (outcome === 'fallback') return 'border-amber-400/35 bg-amber-400/10 text-amber-300';
+  return 'border-rose-400/35 bg-rose-400/10 text-rose-300';
+}
+
+function tierBadgeClass(tier: LiveCanaryTrace['routeTier']): string {
+  if (tier === 'premium') return 'border-violet-400/35 bg-violet-400/10 text-violet-300';
+  if (tier === 'affordable') return 'border-sky-400/35 bg-sky-400/10 text-sky-300';
+  return 'border-white/15 bg-white/[0.04] text-zinc-300';
+}
+
 interface AdminAiTracesSectionProps {
   readonly variant: AdminLayoutVariant;
   readonly hideHeader?: boolean;
 }
 
-export function AdminAiTracesSection({ hideHeader = false }: AdminAiTracesSectionProps) {
-  const [speedProfile, setSpeedProfile] = useState<AiProfileId>('affordable');
+export function AdminAiTracesSection({ variant, hideHeader = false }: AdminAiTracesSectionProps) {
+  const [traces, setTraces] = useState<readonly LiveCanaryTrace[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [productionPosture, setProductionPosture] = useState<string>('CANARY');
+  const [captureActive, setCaptureActive] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
   const [traceSearch, setTraceSearch] = useState('');
-  const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'Verified' | 'Repaired' | 'Failed'>('all');
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'ok' | 'fallback' | 'denied' | 'error'>('all');
+  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
-  // Dry-run Policy & Prompt Playground ($0)
-  const [testQuestion, setTestQuestion] = useState(
-    'Solve the eigenvalues of matrix A from Ch2 TD3 and create a flashcard for the theorem.',
-  );
-  const [compareA, setCompareA] = useState<AiProfileId>('lean');
-  const [compareB, setCompareB] = useState<AiProfileId>('affordable');
-  const [simRunCount, setSimRunCount] = useState(1);
+  const loadTraces = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const params = new URLSearchParams({ limit: '100' });
+      if (outcomeFilter !== 'all') params.set('outcome', outcomeFilter);
+      if (traceSearch.trim().length > 0) params.set('search', traceSearch.trim().slice(0, 120));
+      const res = await fetch(`/api/admin/ai/traces?${params.toString()}`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error ?? `HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as LiveTracesApiResponse;
+      setTraces(Array.isArray(data.traces) ? data.traces : []);
+      setTotalCount(typeof data.totalCount === 'number' ? data.totalCount : 0);
+      setProductionPosture(typeof data.productionPosture === 'string' ? data.productionPosture : 'UNKNOWN');
+      setCaptureActive(Boolean(data.captureActiveInProduction));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to load traces');
+    } finally {
+      setLoading(false);
+    }
+  }, [outcomeFilter, traceSearch]);
 
-  const latencyBench = useMemo(
-    () => computeProfileLatencyAndCost(new Set(PROFILE_DEFINITIONS[speedProfile].allowedFeatures)),
-    [speedProfile],
-  );
-  const simA = useMemo(
-    () => computeProfileLatencyAndCost(new Set(PROFILE_DEFINITIONS[compareA].allowedFeatures)),
-    [compareA],
-  );
-  const simB = useMemo(
-    () => computeProfileLatencyAndCost(new Set(PROFILE_DEFINITIONS[compareB].allowedFeatures)),
-    [compareB],
-  );
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadTraces();
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [loadTraces]);
 
-  const filteredTraces = useMemo(() => {
-    const q = traceSearch.trim().toLowerCase();
-    return SAMPLE_TRACES.filter(tr => {
-      if (outcomeFilter !== 'all' && tr.outcome !== outcomeFilter) return false;
-      if (!q) return true;
-      return (
-        tr.runId.toLowerCase().includes(q) ||
-        tr.student.toLowerCase().includes(q) ||
-        tr.promptPreview.toLowerCase().includes(q)
-      );
+  const handleClearTraces = async () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setClearing(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/admin/ai/traces', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Owner cleared canary debug traces from /admin/ai/traces' }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error ?? `HTTP ${res.status}`);
+      }
+      setConfirmClear(false);
+      setSelectedTraceId(null);
+      await loadTraces();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to clear traces');
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const copyText = (key: string, text: string) => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(prev => (prev === key ? null : prev)), 1800);
     });
-  }, [traceSearch, outcomeFilter]);
+  };
 
-  const selectedTrace = selectedRunId
-    ? (SAMPLE_TRACES.find(t => t.runId === selectedRunId) ?? null)
-    : null;
+  const selectedTrace = selectedTraceId ? (traces.find(t => t.id === selectedTraceId) ?? null) : null;
 
   useEffect(() => {
     if (!selectedTrace) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setSelectedRunId(null);
-      }
+      if (e.key === 'Escape') setSelectedTraceId(null);
     };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedTrace]);
 
-  const slowestStageMs = Math.max(1, ...latencyBench.perStage.map(s => s.latencyMs));
+  const stats = useMemo(() => {
+    let okCount = 0;
+    let fallbackOrErrorCount = 0;
+    let totalMicroUsd = 0n;
+    let totalLatency = 0;
+    const failureMap = new Map<string, number>();
 
-  const kpiItems: readonly AdminMetricItem[] = [
-    { label: 'Avg TTFT', value: '420ms', note: 'Time to first token', tone: 'green' },
-    { label: 'Stream Speed', value: '68 tok/s', note: 'Affordable profile', tone: 'neutral' },
+    for (const tr of traces) {
+      if (tr.outcome === 'ok') okCount += 1;
+      else fallbackOrErrorCount += 1;
+      totalMicroUsd += BigInt(Math.max(0, Math.round(tr.settledMicroUsd || 0)));
+      totalLatency += tr.totalMs || 0;
+      if (tr.failureCode) {
+        failureMap.set(tr.failureCode, (failureMap.get(tr.failureCode) ?? 0) + 1);
+      }
+    }
+
+    const failureClusters = [...failureMap.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6);
+
+    return {
+      okCount,
+      fallbackOrErrorCount,
+      totalMicroUsd,
+      avgMs: traces.length > 0 ? Math.round(totalLatency / traces.length) : 0,
+      failureClusters,
+    };
+  }, [traces]);
+
+  const metrics: AdminMetricItem[] = [
     {
-      label: 'Avg Turn Speed',
-      value: formatLatencyMs(latencyBench.totalLatencyMs),
-      note: PROFILE_DEFINITIONS[speedProfile].label.replace(' (Local-First)', ''),
-      tone: 'neutral',
+      label: 'Captured Traces',
+      value: String(totalCount),
+      note: captureActive ? `CANARY capture active (${traces.length} loaded)` : `Posture: ${productionPosture}`,
     },
-    { label: 'V2 Verify Pass', value: '94.2%', note: '3 preflight blocks', tone: 'green' },
+    {
+      label: 'OK / Verified',
+      value: String(stats.okCount),
+      note: traces.length > 0 ? `${Math.round((stats.okCount / traces.length) * 100)}% of loaded` : 'No traces yet',
+    },
+    {
+      label: 'Fallbacks & Errors',
+      value: String(stats.fallbackOrErrorCount),
+      note: stats.failureClusters[0] ? `Top: ${stats.failureClusters[0][0]}` : 'Zero failures in window',
+    },
+    {
+      label: 'Total Spend (Loaded)',
+      value: formatMicroUsdBigInt(stats.totalMicroUsd),
+      note: `Avg latency: ${formatLatencyMs(stats.avgMs)}`,
+    },
   ];
 
-  const body = (
-    <div className="space-y-9">
-      <AdminMetricStrip items={kpiItems} title="Trace Metrics" />
-
-      {/* Row 1: Speed by AI Layer + Failure Clusters */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start">
-        <section className="xl:col-span-7 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <h2 className={SECTION_HEADING_CLS}>Speed &amp; Cost by Stage</h2>
-            <div className="inline-flex rounded-xl border border-white/[0.15] bg-[#000000] p-1 gap-1">
-              {(['lean', 'affordable', 'premium'] as const).map(pid => (
-                <button
-                  key={pid}
-                  type="button"
-                  onClick={() => setSpeedProfile(pid)}
-                  className={`px-4 py-1.5 rounded-lg text-[14.5px] font-extrabold capitalize cursor-pointer transition-colors ${
-                    speedProfile === pid ? 'bg-white text-black' : 'text-zinc-300 hover:text-white'
-                  }`}
-                >
-                  {pid}
-                </button>
-              ))}
+  return (
+    <div className="space-y-8">
+      {!hideHeader && (
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.04] px-3 py-1 text-[12px] font-semibold tracking-wide text-zinc-200">
+              <span
+                className={`h-2 w-2 rounded-full ${captureActive ? 'bg-emerald-400' : 'bg-amber-400'}`}
+              />
+              {captureActive
+                ? 'CANARY · Live Full Request & Model Trace Capture Active (Auto-shuts off on GO)'
+                : `Production Posture: ${productionPosture} · Full Prompt/Output Capture Paused`}
             </div>
+            <h1 className="text-[36px] font-extrabold tracking-[-0.03em] text-white leading-tight">
+              Live AI Request Traces
+            </h1>
+            <p className="text-[15.5px] text-zinc-400 max-w-3xl">
+              Inspect every CANARY test request end-to-end: exact student prompt, routing &amp; TurnPlan,
+              retrieved PDF pages, model/provider, tokens, cost, raw OpenRouter output, final student response,
+              and stage latencies. Auto-expires after 14 days and hard-disables on GO.
+            </p>
           </div>
-
-          <div className={`${CARD_CLS} divide-y divide-white/[0.08]`}>
-            {latencyBench.perStage.map(st => {
-              const pct =
-                latencyBench.totalLatencyMs > 0
-                  ? Math.max(6, Math.round((st.latencyMs / latencyBench.totalLatencyMs) * 100))
-                  : 0;
-              const isSlowest = st.latencyMs === slowestStageMs && st.latencyMs > 0;
-              const p95 = Math.round(st.latencyMs * 1.45);
-              return (
-                <div key={st.stageId} className="px-7 py-5 space-y-2.5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-3">
-                    <span className="text-[18px] font-extrabold text-white">{st.title}</span>
-                    <div className="flex items-baseline gap-3 font-num">
-                      <span className={`text-[18px] font-extrabold ${isSlowest ? 'text-red-400' : 'text-white'}`}>
-                        {formatLatencyMs(st.latencyMs)}
-                      </span>
-                      <span className="text-[14.5px] font-bold text-zinc-300">
-                        P95 {formatLatencyMs(p95)}
-                      </span>
-                      <span className="text-[15px] font-extrabold text-emerald-400">
-                        {st.microUsd === 0n ? '$0.00' : formatMicroUsdBigInt(st.microUsd)}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="h-2 w-full rounded-full bg-white/[0.10] overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${isSlowest ? 'bg-red-400' : 'bg-white'}`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void loadTraces()}
+              disabled={loading}
+              className="h-10 px-4 rounded-xl border border-white/15 bg-white/[0.05] hover:bg-white/[0.1] text-[14px] font-semibold text-white inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClearTraces()}
+              onBlur={() => setConfirmClear(false)}
+              disabled={clearing || totalCount === 0}
+              className={`h-10 px-4 rounded-xl border text-[14px] font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-40 ${
+                confirmClear
+                  ? 'border-rose-400/60 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                  : 'border-white/15 bg-white/[0.04] text-zinc-300 hover:bg-white/[0.08] hover:text-white'
+              }`}
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>{clearing ? 'Clearing…' : confirmClear ? 'Click again to clear all' : 'Clear Traces'}</span>
+            </button>
           </div>
-        </section>
+        </div>
+      )}
 
-        <section className="xl:col-span-5 space-y-4">
-          <div className="flex items-baseline justify-between gap-3">
-            <h2 className={SECTION_HEADING_CLS}>Failure Clusters (24h)</h2>
-            <span className="text-[16.5px] font-extrabold font-num text-red-400">
-              {FAILURE_CLUSTERS.filter(f => f.severity === 'red').reduce((s, f) => s + f.count24h, 0)} errors
-            </span>
+      <AdminMetricStrip variant={variant} items={metrics} />
+
+      {errorMsg && (
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-5 py-3.5 text-[14.5px] text-rose-200">
+          Could not load live traces: {errorMsg}
+        </div>
+      )}
+
+      {stats.failureClusters.length > 0 && (
+        <div className={CARD_CLS}>
+          <div className="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between">
+            <h2 className="text-[17px] font-bold text-white">Failure Code Breakdown (Loaded Traces)</h2>
+            <span className="text-[13px] text-zinc-400">Click any code to filter</span>
           </div>
-
-          <div className={`${CARD_CLS} divide-y divide-white/[0.08]`}>
-            {FAILURE_CLUSTERS.map(fc => (
-              <div key={fc.code} className="px-6 py-4 flex items-center justify-between gap-4 hover:bg-white/[0.02]">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-[16.5px] font-extrabold text-white">{fc.label}</div>
-                  <div className="font-num text-[14px] font-semibold text-zinc-400">{fc.code}</div>
-                </div>
-                <span
-                  className={`font-num text-[22px] font-extrabold shrink-0 ${
-                    fc.count24h > 0 && fc.severity === 'red' ? 'text-red-400' : 'text-zinc-300'
-                  }`}
-                >
-                  {fc.count24h}
-                </span>
-              </div>
+          <div className="p-5 flex flex-wrap gap-2.5">
+            {stats.failureClusters.map(([code, count]) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setTraceSearch(code)}
+                className="px-3.5 py-2 rounded-xl border border-rose-400/30 bg-rose-500/10 hover:bg-rose-500/20 text-[13.5px] font-mono text-rose-200 inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <span>{code}</span>
+                <span className="px-1.5 py-0.5 rounded bg-rose-400/20 text-[12px] font-bold">{count}</span>
+              </button>
             ))}
           </div>
-        </section>
-      </div>
-
-      {/* Row 2: Recent AI Run Traces */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <div className="flex items-baseline gap-3">
-            <h2 className={SECTION_HEADING_CLS}>Recent Run Traces</h2>
-            <span className="text-[18px] font-bold font-num text-zinc-300">{filteredTraces.length}</span>
-          </div>
-          <span className="text-[15.5px] font-semibold text-zinc-300">Click any run to open waterfall</span>
         </div>
+      )}
 
-        <div className="rounded-2xl border border-white/[0.11] bg-[#07070A] shadow-[0_18px_36px_-15px_rgba(0,0,0,0.9),inset_0_1px_0_0_rgba(255,255,255,0.06)] overflow-visible">
-          <div className="rounded-t-2xl border-b border-white/[0.08] bg-[#040406] flex flex-wrap lg:flex-nowrap items-stretch">
-            <div className="flex-1 min-w-[260px] flex items-center px-6 py-4 gap-3.5">
-              <Search className="w-5 h-5 text-white shrink-0 pointer-events-none" />
+      <div className={CARD_CLS}>
+        <div className="px-6 py-5 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className={SECTION_HEADING_CLS}>Captured Requests</h2>
+            <p className="text-[14px] text-zinc-400 mt-1">
+              Click any row to inspect full prompt, raw model JSON, response payload, and stage timings.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={traceSearch}
                 onChange={e => setTraceSearch(e.target.value)}
-                placeholder="Search run ID, student, or prompt..."
-                aria-label="Search run traces"
-                className="flex-1 bg-transparent text-[17.5px] font-semibold text-white placeholder:text-zinc-400 focus:outline-none min-w-0"
-              />
-              {traceSearch && (
-                <button
-                  type="button"
-                  onClick={() => setTraceSearch('')}
-                  aria-label="Clear trace search"
-                  className="p-1.5 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-            <div className="border-t lg:border-t-0 lg:border-l border-white/[0.08] px-6 py-3.5 flex items-center gap-3 shrink-0">
-              <span className="text-[16.5px] font-extrabold text-white">Outcome</span>
-              <AdminDropdown
-                ariaLabel="Filter traces by outcome"
-                value={outcomeFilter}
-                onChange={v => setOutcomeFilter(v as typeof outcomeFilter)}
-                roundedClass="rounded-xl"
-                menuMinWidthClass="min-w-[170px]"
-                options={[
-                  { value: 'all', label: 'All' },
-                  { value: 'Verified', label: 'Verified' },
-                  { value: 'Repaired', label: 'Repaired' },
-                  { value: 'Failed', label: 'Failed' },
-                ]}
+                placeholder="Search prompt, model, route, failure, correlationId…"
+                className="h-10 w-72 sm:w-80 rounded-xl border border-white/15 bg-black pl-10 pr-3.5 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/35"
               />
             </div>
+            <AdminDropdown
+              ariaLabel="Filter traces by outcome"
+              value={outcomeFilter}
+              onChange={val => setOutcomeFilter(val as typeof outcomeFilter)}
+              options={[
+                { value: 'all', label: 'All outcomes' },
+                { value: 'ok', label: 'OK / Verified' },
+                { value: 'fallback', label: 'Fallback' },
+                { value: 'denied', label: 'Denied' },
+                { value: 'error', label: 'Error' },
+              ]}
+            />
           </div>
+        </div>
 
+        {loading && traces.length === 0 ? (
+          <div className="p-10 text-center text-[15px] text-zinc-400">Loading live CANARY traces…</div>
+        ) : traces.length === 0 ? (
+          <div className="p-10 text-center space-y-2">
+            <p className="text-[16px] font-semibold text-zinc-200">No traces captured yet</p>
+            <p className="text-[14px] text-zinc-400">
+              Send a message in the AI Assistant while Production is in CANARY and hit Refresh to see every
+              request, prompt, model, token count, raw output, and response here.
+            </p>
+          </div>
+        ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-white/[0.08] bg-[#040406] text-[15px] font-bold text-zinc-200">
-                  <th className="py-4 px-6">Run &amp; Student</th>
-                  <th className="py-4 px-4 text-right whitespace-nowrap">TTFT / Total</th>
-                  <th className="py-4 px-4 text-right whitespace-nowrap">Cost</th>
-                  <th className="py-4 px-4 whitespace-nowrap">Outcome</th>
-                  <th className="py-4 px-6 text-right whitespace-nowrap">Waterfall</th>
+                <tr className="border-b border-white/[0.08] text-[12px] font-bold uppercase tracking-[0.08em] text-zinc-400 bg-black/40">
+                  <th className="py-3.5 px-5">Time</th>
+                  <th className="py-3.5 px-4">Prompt &amp; Route</th>
+                  <th className="py-3.5 px-4">Model / Tier</th>
+                  <th className="py-3.5 px-4">Tokens</th>
+                  <th className="py-3.5 px-4">Cost</th>
+                  <th className="py-3.5 px-4">Latency</th>
+                  <th className="py-3.5 px-5 text-right">Outcome</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/[0.08]">
-                {filteredTraces.map(tr => (
+              <tbody className="divide-y divide-white/[0.07] text-[14px]">
+                {traces.map(tr => (
                   <tr
-                    key={tr.runId}
-                    onClick={() => setSelectedRunId(tr.runId)}
-                    className="group hover:bg-white/[0.03] transition-colors cursor-pointer"
+                    key={tr.id}
+                    onClick={() => setSelectedTraceId(tr.id)}
+                    className="hover:bg-white/[0.04] transition-colors cursor-pointer"
                   >
-                    <td className="py-5 px-6">
-                      <div className="text-[17.5px] font-extrabold text-white">
-                        <span className="font-num">{tr.runId}</span> · {tr.student}
+                    <td className="py-3.5 px-5 whitespace-nowrap font-mono text-[12.5px] text-zinc-400">
+                      <div>{formatTraceTime(tr.createdAt)}</div>
+                      <div className="text-[11px] text-zinc-500">{tr.correlationId.slice(0, 8)}</div>
+                    </td>
+                    <td className="py-3.5 px-4 max-w-[340px]">
+                      <div className="font-semibold text-white truncate">
+                        {tr.promptText || '(no prompt text)'}
                       </div>
-                      <div className="text-[15px] font-medium text-zinc-200 truncate max-w-xl mt-0.5">
-                        {tr.promptPreview}
+                      <div className="text-[12.5px] text-zinc-400 mt-0.5 flex items-center gap-2 truncate">
+                        <span className="font-mono text-zinc-300">{tr.routeEvent}</span>
+                        {tr.routeIntent && <span className="text-zinc-500">· {tr.routeIntent}</span>}
+                        {tr.detectedLanguage && (
+                          <span className="uppercase text-[11px] text-zinc-500">· {tr.detectedLanguage}</span>
+                        )}
                       </div>
                     </td>
-                    <td className="py-5 px-4 text-right font-num whitespace-nowrap">
-                      <div className="text-[17px] font-extrabold text-white">
-                        {(tr.totalMs / 1000).toFixed(2)}s
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <div className="font-mono text-[13px] text-zinc-200">
+                        {tr.modelRevision ?? (tr.routeTier === 'local' ? 'local ($0)' : '—')}
                       </div>
-                      <div className="text-[14.5px] font-semibold text-zinc-300">TTFT {tr.ttftMs}ms</div>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        {tr.routeTier && (
+                          <span
+                            className={`px-2 py-0.5 rounded-full border text-[11px] font-bold uppercase ${tierBadgeClass(tr.routeTier)}`}
+                          >
+                            {tr.routeTier}
+                          </span>
+                        )}
+                        {tr.providerName && (
+                          <span className="text-[11.5px] text-zinc-400">{tr.providerName}</span>
+                        )}
+                      </div>
                     </td>
-                    <td className="py-5 px-4 text-right font-num text-[17px] font-extrabold text-white whitespace-nowrap">
-                      {tr.cost}
+                    <td className="py-3.5 px-4 whitespace-nowrap font-mono text-[13px] text-zinc-300">
+                      {tr.inputTokens > 0 || tr.outputTokens > 0 ? (
+                        <div>
+                          <span>{tr.inputTokens.toLocaleString()}</span>
+                          <span className="text-zinc-500"> / </span>
+                          <span className="text-white font-semibold">{tr.outputTokens.toLocaleString()}</span>
+                          {tr.cachedInputTokens > 0 && (
+                            <div className="text-[11px] text-emerald-400">
+                              cached: {tr.cachedInputTokens.toLocaleString()}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-zinc-500">0 / 0</span>
+                      )}
                     </td>
-                    <td className="py-5 px-4 whitespace-nowrap">
-                      <span
-                        className={`text-[16px] font-extrabold ${
-                          tr.outcome === 'Failed'
-                            ? 'text-red-400'
-                            : tr.outcome === 'Repaired'
-                              ? 'text-amber-400'
-                              : 'text-emerald-400'
-                        }`}
-                      >
-                        {tr.outcome}
-                      </span>
+                    <td className="py-3.5 px-4 whitespace-nowrap font-mono text-[13px] text-zinc-200">
+                      {formatMicroUsdBigInt(BigInt(Math.max(0, Math.round(tr.settledMicroUsd || 0))))}
                     </td>
-                    <td className="py-5 px-6 text-right whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1.5 text-[15.5px] font-bold text-zinc-200 group-hover:text-white">
-                        <span>Inspect</span>
-                        <ArrowUpRight className="w-4 h-4" />
-                      </span>
+                    <td className="py-3.5 px-4 whitespace-nowrap font-mono text-[13px] text-zinc-300">
+                      {formatLatencyMs(tr.totalMs)}
+                    </td>
+                    <td className="py-3.5 px-5 whitespace-nowrap text-right">
+                      <div className="inline-flex flex-col items-end gap-1">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[12px] font-bold uppercase ${outcomeBadgeClass(tr.outcome)}`}
+                        >
+                          {tr.outcome}
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </span>
+                        {tr.failureCode && (
+                          <span className="text-[11.5px] font-mono text-rose-300">{tr.failureCode}</span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
+        )}
+      </div>
 
-      {/* Row 3: Zero-Spend Profile Dry-Run Lab */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-3">
-          <h2 className={SECTION_HEADING_CLS}>Dry-Run Profile Comparison</h2>
-          <span className="text-[15.5px] font-extrabold font-num text-emerald-400">
-            $0 Simulation · Run #{simRunCount}
-          </span>
-        </div>
-
-        <div className={CARD_CLS}>
-          <div className="p-7 space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
-              <div className="lg:col-span-5 space-y-2">
-                <label htmlFor="playground-question" className="block text-[16px] font-extrabold text-white">
-                  Test Prompt
-                </label>
-                <input
-                  id="playground-question"
-                  type="text"
-                  value={testQuestion}
-                  onChange={e => setTestQuestion(e.target.value)}
-                  className="w-full h-[52px] rounded-xl border border-white/[0.16] bg-[#000000] px-4 text-[16px] font-semibold text-white focus:border-white/55 focus:outline-none"
-                />
-              </div>
-              <div className="lg:col-span-2.5 lg:col-span-3 space-y-2">
-                <label htmlFor="playground-prof-a" className="block text-[16px] font-extrabold text-white">
-                  Profile A
-                </label>
-                <AdminDropdown
-                  id="playground-prof-a"
-                  ariaLabel="Choose Profile A"
-                  value={compareA}
-                  onChange={v => setCompareA(v as AiProfileId)}
-                  fullWidth
-                  roundedClass="rounded-xl"
-                  options={AI_PROFILE_IDS.map(id => ({
-                    value: id,
-                    label: PROFILE_DEFINITIONS[id].label.replace(' (Local-First)', ''),
-                  }))}
-                />
-              </div>
-              <div className="lg:col-span-2 space-y-2">
-                <label htmlFor="playground-prof-b" className="block text-[16px] font-extrabold text-white">
-                  Profile B
-                </label>
-                <AdminDropdown
-                  id="playground-prof-b"
-                  ariaLabel="Choose Profile B"
-                  value={compareB}
-                  onChange={v => setCompareB(v as AiProfileId)}
-                  fullWidth
-                  roundedClass="rounded-xl"
-                  options={AI_PROFILE_IDS.map(id => ({
-                    value: id,
-                    label: PROFILE_DEFINITIONS[id].label.replace(' (Local-First)', ''),
-                  }))}
-                />
-              </div>
-              <div className="lg:col-span-2">
-                <button
-                  type="button"
-                  onClick={() => setSimRunCount(c => c + 1)}
-                  className="w-full h-[52px] inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-zinc-200 px-5 text-[15.5px] font-extrabold text-black cursor-pointer transition-colors"
-                >
-                  <Play className="w-4 h-4" />
-                  <span>Compare</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {[
-                { id: compareA, calc: simA },
-                { id: compareB, calc: simB },
-              ].map((entry, idx) => {
-                const def = PROFILE_DEFINITIONS[entry.id];
-                return (
-                  <div
-                    key={`${entry.id}-${idx}`}
-                    className="rounded-xl border border-white/[0.12] bg-[#040406] p-6 space-y-4"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-[20px] font-extrabold text-white">
-                        {def.label.replace(' (Local-First)', '')}
-                      </span>
-                      <span
-                        className={`text-[15px] font-extrabold ${
-                          def.allowIndependentV2Critic ? 'text-emerald-400' : 'text-zinc-400'
-                        }`}
-                      >
-                        {def.allowIndependentV2Critic ? 'V2 Verified' : 'Local Only'}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-4 pt-2 border-t border-white/[0.08]">
-                      <div>
-                        <div className="text-[14px] font-bold text-zinc-300">Speed</div>
-                        <div className="text-[22px] font-extrabold font-num text-white mt-0.5">
-                          {formatLatencyMs(entry.calc.totalLatencyMs)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[14px] font-bold text-zinc-300">Cost / Turn</div>
-                        <div className="text-[22px] font-extrabold font-num text-emerald-400 mt-0.5">
-                          {entry.calc.totalMicroUsd === 0n ? '$0.00' : formatMicroUsdBigInt(entry.calc.totalMicroUsd)}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[14px] font-bold text-zinc-300">Ops Active</div>
-                        <div className="text-[22px] font-extrabold font-num text-white mt-0.5">
-                          {def.allowedFeatures.length}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Portaled Run Trace Waterfall Modal */}
       {selectedTrace &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Trace waterfall for ${selectedTrace.runId}`}
-            onClick={() => setSelectedRunId(null)}
-            className="fixed inset-0 z-[180] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex justify-end"
+            onClick={() => setSelectedTraceId(null)}
           >
             <div
+              className="w-full max-w-4xl h-full bg-[#07070A] border-l border-white/[0.14] overflow-y-auto p-6 sm:p-8 space-y-6"
               onClick={e => e.stopPropagation()}
-              className="w-full max-w-[640px] rounded-2xl border border-white/[0.15] bg-[#07070A] shadow-[0_32px_80px_rgba(0,0,0,0.96)] overflow-hidden"
             >
-              <div className="px-7 py-5 bg-[#09090D] border-b border-white/[0.09] flex items-center justify-between gap-4">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <h3 className="font-num text-[22px] font-extrabold text-white leading-none">
-                      {selectedTrace.runId}
-                    </h3>
+              <div className="flex items-start justify-between gap-4 border-b border-white/[0.1] pb-5">
+                <div className="space-y-2 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`rounded-lg border px-2.5 py-0.5 text-[13.5px] font-extrabold ${
-                        selectedTrace.outcome === 'Failed'
-                          ? 'border-red-400/35 bg-red-500/15 text-red-300'
-                          : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
-                      }`}
+                      className={`px-2.5 py-0.5 rounded-full border text-[12px] font-bold uppercase ${outcomeBadgeClass(selectedTrace.outcome)}`}
                     >
                       {selectedTrace.outcome}
                     </span>
+                    {selectedTrace.failureCode && (
+                      <span className="px-2.5 py-0.5 rounded-full border border-rose-400/35 bg-rose-500/15 text-[12px] font-mono text-rose-200">
+                        {selectedTrace.failureCode}
+                      </span>
+                    )}
+                    {selectedTrace.routeTier && (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full border text-[12px] font-bold uppercase ${tierBadgeClass(selectedTrace.routeTier)}`}
+                      >
+                        {selectedTrace.routeTier}
+                      </span>
+                    )}
+                    <span className="text-[13px] font-mono text-zinc-400">
+                      {formatTraceTime(selectedTrace.createdAt)}
+                    </span>
                   </div>
-                  <div className="text-[15px] font-bold text-zinc-300">
-                    {selectedTrace.student} · {selectedTrace.profile}
+                  <h3 className="text-[22px] font-extrabold text-white break-words">
+                    {selectedTrace.routeEvent}
+                    {selectedTrace.routeIntent ? ` · ${selectedTrace.routeIntent}` : ''}
+                  </h3>
+                  <div className="text-[12.5px] font-mono text-zinc-400 flex flex-wrap gap-x-4 gap-y-1">
+                    <span>correlationId: {selectedTrace.correlationId}</span>
+                    {selectedTrace.conversationId && <span>conv: {selectedTrace.conversationId}</span>}
+                    <span>env: {selectedTrace.environment} ({selectedTrace.releasePosture})</span>
+                    {selectedTrace.ownerName && <span>user: {selectedTrace.ownerName}</span>}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedRunId(null)}
-                  aria-label="Close trace waterfall"
-                  className="w-10 h-10 rounded-xl border border-white/[0.15] bg-[#000000] hover:bg-white/[0.08] flex items-center justify-center text-zinc-200 hover:text-white cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => copyText('full', prettyJson(selectedTrace))}
+                    className="h-9 px-3.5 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-[13px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedKey === 'full' ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                    <span>{copiedKey === 'full' ? 'Copied' : 'Copy Full JSON'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTraceId(null)}
+                    className="h-9 w-9 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.1] text-zinc-300 hover:text-white inline-flex items-center justify-center cursor-pointer"
+                    aria-label="Close trace inspector"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
-              <div className="p-7 space-y-5">
-                <div className="rounded-xl border border-white/[0.10] bg-[#040406] divide-y divide-white/[0.08]">
-                  <div className="px-5 py-4 space-y-1">
-                    <div className="text-[14px] font-bold text-zinc-300">Student Question</div>
-                    <div className="text-[16.5px] font-bold text-white leading-snug">
-                      {selectedTrace.promptPreview}
-                    </div>
+              {/* Key telemetry strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-white/[0.1] bg-black p-3.5">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">Model &amp; Provider</div>
+                  <div className="text-[13.5px] font-mono font-semibold text-white mt-1 break-all">
+                    {selectedTrace.modelRevision ?? 'local ($0)'}
                   </div>
-                  <div className="grid grid-cols-3 divide-x divide-white/[0.08] text-center">
-                    <div className="px-4 py-4">
-                      <div className="text-[13.5px] font-bold text-zinc-300">TTFT</div>
-                      <div className="text-[20px] font-extrabold font-num text-white mt-0.5">
-                        {selectedTrace.ttftMs}ms
-                      </div>
-                    </div>
-                    <div className="px-4 py-4">
-                      <div className="text-[13.5px] font-bold text-zinc-300">Total Speed</div>
-                      <div className="text-[20px] font-extrabold font-num text-white mt-0.5">
-                        {(selectedTrace.totalMs / 1000).toFixed(2)}s
-                      </div>
-                    </div>
-                    <div className="px-4 py-4">
-                      <div className="text-[13.5px] font-bold text-zinc-300">Run Cost</div>
-                      <div className="text-[20px] font-extrabold font-num text-emerald-400 mt-0.5">
-                        {selectedTrace.cost}
-                      </div>
-                    </div>
+                  <div className="text-[12px] text-zinc-400 mt-0.5">
+                    {selectedTrace.providerName ?? '—'} · {selectedTrace.activeProfile ?? '—'}
                   </div>
                 </div>
+                <div className="rounded-xl border border-white/[0.1] bg-black p-3.5">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">Tokens (In / Out)</div>
+                  <div className="text-[15px] font-mono font-bold text-white mt-1">
+                    {selectedTrace.inputTokens.toLocaleString()} / {selectedTrace.outputTokens.toLocaleString()}
+                  </div>
+                  <div className="text-[12px] text-zinc-400 mt-0.5">
+                    cached: {selectedTrace.cachedInputTokens} · reason: {selectedTrace.reasoningOutputTokens}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.1] bg-black p-3.5">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">Settled Cost</div>
+                  <div className="text-[15px] font-mono font-bold text-white mt-1">
+                    {formatMicroUsdBigInt(BigInt(Math.max(0, Math.round(selectedTrace.settledMicroUsd || 0))))}
+                  </div>
+                  <div className="text-[12px] text-zinc-400 mt-0.5">
+                    schema: {selectedTrace.schemaVersion ?? '—'} · skill: {selectedTrace.activeSkill ?? '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/[0.1] bg-black p-3.5">
+                  <div className="text-[11px] uppercase tracking-wider text-zinc-400">Total Latency</div>
+                  <div className="text-[15px] font-mono font-bold text-white mt-1">
+                    {formatLatencyMs(selectedTrace.totalMs)}
+                  </div>
+                  <div className="text-[12px] text-zinc-400 mt-0.5">
+                    lang: {selectedTrace.detectedLanguage ?? '—'} · endpoint: {selectedTrace.endpointId ?? 'local'}
+                  </div>
+                </div>
+              </div>
 
-                <div className="rounded-xl border border-white/[0.10] bg-[#040406] p-5 space-y-3.5">
-                  <div className="text-[15.5px] font-extrabold text-white">Stage Waterfall</div>
-                  {selectedTrace.stages.map(st => {
-                    const pct = Math.max(8, Math.round((st.ms / Math.max(1, selectedTrace.totalMs)) * 100));
-                    return (
-                      <div key={st.stage} className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-3 text-[15px]">
-                          <span className="font-bold text-white">{st.stage}</span>
-                          <span className="font-num font-bold text-zinc-200">
-                            {st.ms}ms{st.tokens > 0 ? ` · ${st.tokens} tok` : ''} · {st.cost}
+              {/* Student Prompt */}
+              <div className="rounded-xl border border-white/[0.1] bg-black p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">Student Prompt (Input)</h4>
+                  <button
+                    type="button"
+                    onClick={() => copyText('prompt', selectedTrace.promptText ?? '')}
+                    className="text-[12px] text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedKey === 'prompt' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre className="text-[14px] text-white whitespace-pre-wrap break-words font-sans leading-relaxed">
+                  {selectedTrace.promptText || '(empty)'}
+                </pre>
+              </div>
+
+              {/* Raw Model Output */}
+              {selectedTrace.rawModelOutput !== null && selectedTrace.rawModelOutput !== undefined && (
+                <div className="rounded-xl border border-amber-400/25 bg-black p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-[13px] font-bold uppercase tracking-wider text-amber-300">
+                      Raw Model Output (Verbatim from OpenRouter)
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => copyText('raw', selectedTrace.rawModelOutput ?? '')}
+                      className="text-[12px] text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedKey === 'raw' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <pre className="text-[12.5px] font-mono text-zinc-200 whitespace-pre-wrap break-words max-h-80 overflow-y-auto bg-[#050507] rounded-lg p-3 border border-white/[0.08]">
+                    {prettyJson(selectedTrace.rawModelOutput)}
+                  </pre>
+                </div>
+              )}
+
+              {/* Final Student Response Payload */}
+              <div className="rounded-xl border border-white/[0.1] bg-black p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+                    Final Student Response Payload
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => copyText('resp', prettyJson(selectedTrace.responsePayload))}
+                    className="text-[12px] text-zinc-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedKey === 'resp' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <pre className="text-[12.5px] font-mono text-zinc-200 whitespace-pre-wrap break-words max-h-80 overflow-y-auto bg-[#050507] rounded-lg p-3 border border-white/[0.08]">
+                  {prettyJson(selectedTrace.responsePayload)}
+                </pre>
+              </div>
+
+              {/* Input Context, Routing & Retrieved Passages */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-white/[0.1] bg-black p-4 space-y-2">
+                  <h4 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+                    Routing, Scope &amp; Retrieved Passages
+                  </h4>
+                  <pre className="text-[12px] font-mono text-zinc-300 whitespace-pre-wrap break-words max-h-64 overflow-y-auto bg-[#050507] rounded-lg p-3 border border-white/[0.08]">
+                    {prettyJson(selectedTrace.inputContext)}
+                  </pre>
+                </div>
+                <div className="rounded-xl border border-white/[0.1] bg-black p-4 space-y-2">
+                  <h4 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+                    Prompt &amp; Generation Config
+                  </h4>
+                  <pre className="text-[12px] font-mono text-zinc-300 whitespace-pre-wrap break-words max-h-64 overflow-y-auto bg-[#050507] rounded-lg p-3 border border-white/[0.08]">
+                    {prettyJson(selectedTrace.systemPromptMeta)}
+                  </pre>
+                </div>
+              </div>
+
+              {/* Stage Waterfall */}
+              {Array.isArray(selectedTrace.stages) && selectedTrace.stages.length > 0 && (
+                <div className="rounded-xl border border-white/[0.1] bg-black p-4 space-y-3">
+                  <h4 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+                    Pipeline Stage Waterfall
+                  </h4>
+                  <div className="space-y-2">
+                    {selectedTrace.stages.map((st, idx) => {
+                      const ms = typeof st.ms === 'number' ? st.ms : 0;
+                      const pct =
+                        selectedTrace.totalMs > 0
+                          ? Math.min(100, Math.max(2, Math.round((ms / selectedTrace.totalMs) * 100)))
+                          : 0;
+                      return (
+                        <div key={`${st.stage ?? 'stage'}-${idx}`} className="flex items-center gap-3 text-[13px]">
+                          <span className="w-28 font-mono text-zinc-300 truncate">{st.stage ?? 'stage'}</span>
+                          <div className="flex-1 h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                st.executed === false
+                                  ? 'bg-zinc-600'
+                                  : st.ok === false
+                                    ? 'bg-rose-400'
+                                    : 'bg-sky-400'
+                              }`}
+                              style={{ width: `${st.executed === false ? 0 : pct}%` }}
+                            />
+                          </div>
+                          <span className="w-20 text-right font-mono text-zinc-300">
+                            {st.executed === false ? 'skipped' : `${Math.round(ms)}ms`}
                           </span>
                         </div>
-                        <div className="h-2 w-full rounded-full bg-white/[0.10] overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${st.status === 'failed' ? 'bg-red-400' : 'bg-white'}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
-              <div className="px-7 py-4 bg-[#09090D] border-t border-white/[0.09] flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setSelectedRunId(null)}
-                  className="h-11 rounded-xl bg-white hover:bg-zinc-200 px-5 text-[15.5px] font-extrabold text-black cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
+              {/* Provider Attempts */}
+              {Array.isArray(selectedTrace.attempts) && selectedTrace.attempts.length > 0 && (
+                <div className="rounded-xl border border-white/[0.1] bg-black p-4 space-y-2">
+                  <h4 className="text-[13px] font-bold uppercase tracking-wider text-zinc-300">
+                    Provider Attempts ({selectedTrace.attempts.length})
+                  </h4>
+                  <pre className="text-[12px] font-mono text-zinc-300 whitespace-pre-wrap break-words max-h-60 overflow-y-auto bg-[#050507] rounded-lg p-3 border border-white/[0.08]">
+                    {prettyJson(selectedTrace.attempts)}
+                  </pre>
+                </div>
+              )}
             </div>
           </div>,
           document.body,
         )}
-    </div>
-  );
-
-  if (hideHeader) return body;
-
-  return (
-    <div className="flex flex-col h-full w-full min-h-0 overflow-hidden">
-      <header className="px-5 sm:px-8 pt-5 sm:pt-7 pb-4 sm:pb-5 shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/[0.08] bg-black/95 sticky top-0 z-20">
-        <div>
-          <h1 className="text-[30px] sm:text-[34px] font-extrabold tracking-[-0.025em] text-white leading-none mb-2">
-            AI Traces &amp; Lab
-          </h1>
-          <p className="text-[15.5px] font-medium text-zinc-200 leading-snug">
-            Turn speed, failure clusters, run waterfalls, and profile comparisons.
-          </p>
-        </div>
-      </header>
-
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-5 sm:px-8 py-6 sm:py-8 pb-16 scrollbar-hide">
-        <div className="mx-auto w-full max-w-[1440px]">{body}</div>
-      </div>
     </div>
   );
 }

@@ -292,6 +292,15 @@ export function validateBilledTutorChoice(
   const content = message?.content;
   const isV2 = options.schemaVersion === 'v2';
   const groundingMode = options.groundingMode ?? 'course_grounded';
+  const diagMeta = {
+    finishReason: typeof finishReason === 'string' ? finishReason.slice(0, 64) : null,
+    rawModelOutput: typeof content === 'string' ? content.slice(0, 24_000) : null,
+    cachedInputTokens: receipt.cachedInputTokens,
+    reasoningOutputTokens: receipt.reasoningOutputTokens,
+    servedModelRevision: receipt.servedModelRevision,
+    servedProvider: receipt.servedProvider,
+  };
+  const enrichedFallback = { ...baseFallback, ...diagMeta };
 
   if (finishReason !== 'stop') {
     const isEmptyContent = typeof content !== 'string' || content.trim().length === 0;
@@ -321,13 +330,14 @@ export function validateBilledTutorChoice(
             settledInputTokens: receipt.inputTokens,
             settledOutputTokens: receipt.outputTokens,
             reportedMicroUsd: receipt.reportedMicroUsd,
+            ...diagMeta,
           };
         }
       }
     }
 
     return {
-      ...baseFallback,
+      ...enrichedFallback,
       reason:
         finishReason === 'length'
           ? 'truncated_output'
@@ -337,21 +347,21 @@ export function validateBilledTutorChoice(
   }
 
   if (typeof content !== 'string' || content.trim().length === 0) {
-    return { ...baseFallback, reason: 'empty_model_content' };
+    return { ...enrichedFallback, reason: 'empty_model_content' };
   }
 
   if (isV2) {
     // F06: Unambiguous single-envelope strict parser (rejects duplicate keys, multi-object ambiguity, leading prose).
     const parsedV2 = parseStrictSingleJsonEnvelope(content);
     if (!parsedV2.ok) {
-      return { ...baseFallback, reason: 'invalid_model_json' };
+      return { ...enrichedFallback, reason: 'invalid_model_json' };
     }
     const projection = normalizeAndValidateV2Draft(parsedV2.value, {
       microSpanIndex: options.microSpanIndex ?? null,
       groundingMode,
     });
     if (projection.status === 'validation_failed') {
-      return { ...baseFallback, reason: projection.reason ?? 'draft_validation_failed' };
+      return { ...enrichedFallback, reason: projection.reason ?? 'draft_validation_failed' };
     }
     return {
       status: projection.status,
@@ -360,6 +370,7 @@ export function validateBilledTutorChoice(
       settledInputTokens: receipt.inputTokens,
       settledOutputTokens: receipt.outputTokens,
       reportedMicroUsd: receipt.reportedMicroUsd,
+      ...diagMeta,
     };
   }
 
@@ -369,10 +380,10 @@ export function validateBilledTutorChoice(
   try {
     draftJson = JSON.parse(jsonText);
   } catch {
-    return { ...baseFallback, reason: 'invalid_model_json' };
+    return { ...enrichedFallback, reason: 'invalid_model_json' };
   }
   if (!draftJson || typeof draftJson !== 'object' || Array.isArray(draftJson)) {
-    return { ...baseFallback, reason: 'invalid_model_json' };
+    return { ...enrichedFallback, reason: 'invalid_model_json' };
   }
 
   const adaptedDraft = options.useStrictSchema
@@ -383,7 +394,7 @@ export function validateBilledTutorChoice(
     groundingMode,
   });
   if (projection.status === 'validation_failed') {
-    return { ...baseFallback, reason: projection.reason ?? 'draft_validation_failed' };
+    return { ...enrichedFallback, reason: projection.reason ?? 'draft_validation_failed' };
   }
 
   return {
@@ -393,5 +404,6 @@ export function validateBilledTutorChoice(
     settledInputTokens: receipt.inputTokens,
     settledOutputTokens: receipt.outputTokens,
     reportedMicroUsd: receipt.reportedMicroUsd,
+    ...diagMeta,
   };
 }

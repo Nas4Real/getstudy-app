@@ -8,6 +8,7 @@ import {
   computeAiRuntimeContractSha256,
 } from '../src/lib/ai/runtime-contract.ts';
 import { handleAdminStudioApi } from '../src/lib/ai/studio-api.ts';
+import { validateBilledTutorChoice } from '../src/lib/ai/gateway/transport.ts';
 import { MAX_JSON_BODY_BYTES } from '../src/lib/ai/studio/shared.ts';
 
 function makeStudioClient({ actorRole = 'owner', onRpc }) {
@@ -321,4 +322,134 @@ test('PR 4 UI integrity: 4-pillar analytics has zero fake profile state, endpoin
   assert.match(govSrc, /\/api\/admin\/ai\/governance\/posture/);
   assert.match(govSrc, /\/api\/admin\/ai\/governance\/canary/);
   assert.match(govSrc, /Commercial hosting attested/);
+});
+
+test('CANARY full debug traces: admin API RBAC, zero-oracle route, live UI wiring, and rawModelOutput capture on truncation', async () => {
+  const captured = [];
+
+  // 1. Observer lacks ai.usage.account.read -> 403 forbidden
+  const observerReq = new Request('https://getstudy.local/api/admin/ai/traces?limit=25', {
+    method: 'GET',
+    headers: { 'sec-fetch-site': 'same-origin' },
+  });
+  const observerRes = await handleAdminStudioApi(
+    observerReq,
+    { kind: 'list_canary_traces' },
+    async () => makeStudioClient({ actorRole: 'observer' }),
+  );
+  assert.equal(observerRes.status, 403);
+
+  // 2. Owner lists traces with outcome + search filters -> 200
+  const ownerReq = new Request('https://getstudy.local/api/admin/ai/traces?limit=20&outcome=fallback&search=truncated', {
+    method: 'GET',
+    headers: { 'sec-fetch-site': 'same-origin' },
+  });
+  const ownerRes = await handleAdminStudioApi(
+    ownerReq,
+    { kind: 'list_canary_traces' },
+    async () =>
+      makeStudioClient({
+        actorRole: 'owner',
+        async onRpc(fn, args) {
+          captured.push({ fn, args });
+          return { data: { traces: [], totalCount: 0, productionPosture: 'CANARY', captureActiveInProduction: true }, error: null };
+        },
+      }),
+  );
+  assert.equal(ownerRes.status, 200);
+  assert.equal(captured[0].fn, 'course_ai_admin_list_canary_traces');
+  assert.deepEqual(captured[0].args, { p_limit: 20, p_outcome: 'fallback', p_search: 'truncated' });
+
+  // 3. Invalid outcome filter rejected with 400
+  const badOutcomeReq = new Request('https://getstudy.local/api/admin/ai/traces?outcome=bogus', {
+    method: 'GET',
+    headers: { 'sec-fetch-site': 'same-origin' },
+  });
+  const badOutcomeRes = await handleAdminStudioApi(
+    badOutcomeReq,
+    { kind: 'list_canary_traces' },
+    async () => makeStudioClient({ actorRole: 'owner' }),
+  );
+  assert.equal(badOutcomeRes.status, 400);
+
+  // 4. DELETE clear_canary_traces requires same-origin header + ai.config.publish
+  const missingOriginDelete = new Request('https://getstudy.local/api/admin/ai/traces', {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ reason: 'test clear' }),
+  });
+  const missingOriginRes = await handleAdminStudioApi(
+    missingOriginDelete,
+    { kind: 'clear_canary_traces' },
+    async () => makeStudioClient({ actorRole: 'owner' }),
+  );
+  assert.equal(missingOriginRes.status, 403);
+
+  const validDelete = new Request('https://getstudy.local/api/admin/ai/traces', {
+    method: 'DELETE',
+    headers: {
+      origin: 'https://getstudy.local',
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ reason: 'Cleanup after canary test' }),
+  });
+  const validDeleteRes = await handleAdminStudioApi(
+    validDelete,
+    { kind: 'clear_canary_traces' },
+    async () =>
+      makeStudioClient({
+        actorRole: 'owner',
+        async onRpc(fn, args) {
+          captured.push({ fn, args });
+          return { data: { deletedCount: 5 }, error: null };
+        },
+      }),
+  );
+  assert.equal(validDeleteRes.status, 200);
+  assert.equal(captured[1].fn, 'course_ai_admin_clear_canary_traces');
+  assert.equal(captured[1].args.p_reason, 'Cleanup after canary test');
+
+  // 5. validateBilledTutorChoice preserves rawModelOutput & finishReason even on truncated_output fallback
+  const truncRes = validateBilledTutorChoice(
+    {
+      choices: [
+        {
+          finish_reason: 'length',
+          message: { content: '{"status":"answer","sections":[{"kind":"course","body":"Partie 1: cut off' },
+        },
+      ],
+    },
+    {
+      generationId: 'gen-trunc-1',
+      inputTokens: 1200,
+      outputTokens: 884,
+      reportedMicroUsd: 500n,
+      servedModelRevision: 'openai/gpt-6-luna',
+      servedProvider: 'OpenAI',
+      cachedInputTokens: 300,
+      reasoningOutputTokens: 0,
+      modelRevisionDrift: false,
+      providerDrift: false,
+      suspiciousZeroCost: false,
+    },
+    [],
+    { schemaVersion: 'v2', groundingMode: 'general_no_evidence' },
+  );
+  assert.equal(truncRes.status, 'fallback_excerpts_only');
+  assert.equal(truncRes.reason, 'truncated_output');
+  assert.equal(truncRes.finishReason, 'length');
+  assert.match(truncRes.rawModelOutput ?? '', /Partie 1: cut off/);
+  assert.equal(truncRes.cachedInputTokens, 300);
+
+  // 6. Live /admin/ai/traces UI has zero SAMPLE_TRACES demo data and calls /api/admin/ai/traces
+  const tracesUiSrc = readFileSync('src/components/admin/AdminAiTracesSection.tsx', 'utf8');
+  assert.doesNotMatch(tracesUiSrc, /SAMPLE_TRACES|Lina Ben Ali|Youssef Mansour/);
+  assert.match(tracesUiSrc, /\/api\/admin\/ai\/traces/);
+  assert.match(tracesUiSrc, /Raw Model Output/);
+
+  const tracesRouteSrc = readFileSync('src/app/api/admin/ai/traces/route.ts', 'utf8');
+  assert.match(tracesRouteSrc, /zeroOracleMethodNotFound/);
+  assert.match(tracesRouteSrc, /list_canary_traces/);
+  assert.match(tracesRouteSrc, /clear_canary_traces/);
 });

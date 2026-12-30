@@ -245,6 +245,12 @@ export type DispatchTutorResult =
       readonly reportedMicroUsd: bigint | null;
       readonly settledMicroUsd?: bigint | null;
       readonly timings?: DispatchStageTimings;
+      readonly finishReason?: string | null;
+      readonly rawModelOutput?: string | null;
+      readonly cachedInputTokens?: number | null;
+      readonly reasoningOutputTokens?: number | null;
+      readonly servedModelRevision?: string | null;
+      readonly servedProvider?: string | null;
     }
   | {
       readonly status: 'fallback_excerpts_only';
@@ -257,6 +263,12 @@ export type DispatchTutorResult =
       readonly settledMicroUsd?: bigint | null;
       readonly reasoningStarved?: boolean;
       readonly timings?: DispatchStageTimings;
+      readonly finishReason?: string | null;
+      readonly rawModelOutput?: string | null;
+      readonly cachedInputTokens?: number | null;
+      readonly reasoningOutputTokens?: number | null;
+      readonly servedModelRevision?: string | null;
+      readonly servedProvider?: string | null;
     }
   | {
       readonly status: 'denied';

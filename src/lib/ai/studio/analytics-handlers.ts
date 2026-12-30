@@ -24,6 +24,8 @@ export type AnalyticsStudioAction = Extract<
     kind:
       | 'get_analytics_summary'
       | 'get_stage_metrics_summary'
+      | 'list_canary_traces'
+      | 'clear_canary_traces'
       | 'list_account_usage'
       | 'export_account_usage_csv'
       | 'get_account_usage_detail'
@@ -63,6 +65,48 @@ export async function handleAnalyticsStudioAction(
       }
       const { data, error } = await supabase.rpc('course_ai_admin_stage_metrics_summary', {
         p_window_days: windowDays,
+      });
+      return mapRpcResponse(data, error, 200);
+    }
+
+    case 'list_canary_traces': {
+      if (!canRolePerform(actorRole, requiredPermissionFor(action))) {
+        return jsonNoStore(403, { error: 'forbidden' });
+      }
+      const limit = parseStrictPositiveIntParam(url.searchParams.get('limit'), 50, 1, 100);
+      if (limit === null) {
+        return jsonNoStore(400, { error: 'invalid_request' });
+      }
+      const rawOutcome = url.searchParams.get('outcome')?.trim() ?? '';
+      const outcome = rawOutcome === '' || rawOutcome === 'all' ? null : rawOutcome;
+      if (outcome !== null && !['ok', 'fallback', 'denied', 'error'].includes(outcome)) {
+        return jsonNoStore(400, { error: 'invalid_request' });
+      }
+      const rawSearch = url.searchParams.get('search')?.trim() ?? '';
+      if (rawSearch.length > 120) {
+        return jsonNoStore(400, { error: 'invalid_request' });
+      }
+      const { data, error } = await supabase.rpc('course_ai_admin_list_canary_traces', {
+        p_limit: limit,
+        p_outcome: outcome,
+        p_search: rawSearch === '' ? null : rawSearch,
+      });
+      return mapRpcResponse(data, error, 200);
+    }
+
+    case 'clear_canary_traces': {
+      if (!canRolePerform(actorRole, requiredPermissionFor(action))) {
+        return jsonNoStore(403, { error: 'forbidden' });
+      }
+      const parsed = await readBoundedJsonBody(request, signal);
+      if (!parsed.ok) return jsonNoStore(parsed.status, { error: parsed.error });
+      const rawReason = parsed.value.reason;
+      const reason =
+        typeof rawReason === 'string' && rawReason.trim().length > 0
+          ? rawReason.trim().slice(0, 500)
+          : 'Cleared canary debug traces from Admin Studio';
+      const { data, error } = await supabase.rpc('course_ai_admin_clear_canary_traces', {
+        p_reason: reason,
       });
       return mapRpcResponse(data, error, 200);
     }
