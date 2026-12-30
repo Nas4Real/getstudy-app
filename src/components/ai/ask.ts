@@ -139,6 +139,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     };
   }
   if (result.status === 'action_proposal') {
@@ -149,6 +150,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     };
   }
   if (result.status === 'action_proposals_batch') {
@@ -159,6 +161,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     };
   }
   if (result.status === 'practice_drill') {
@@ -171,6 +174,7 @@ export async function ask(
       detectedLanguage: result.detectedLanguage,
       suggestedMemory: result.suggestedMemory,
       autoSavedMemory: result.autoSavedMemory,
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     };
   }
   if (result.status === 'evidence') {
@@ -220,6 +224,7 @@ export async function ask(
       choices: result.documents,
       canAskGenerally: true,
       detectedLanguage: result.detectedLanguage,
+      ...(result.workingSet ? { workingSet: result.workingSet } : {}),
     };
   }
   if (

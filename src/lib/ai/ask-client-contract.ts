@@ -237,6 +237,84 @@ export function buildAskWirePayload(params: BuildAskWirePayloadParams): AskWireR
   };
 }
 
+export interface ResolveComposerWorkingSetActionParams {
+  readonly isExplicitDetach: boolean;
+  readonly hasScope: boolean;
+  readonly isExplicitAttachOnTurn: boolean;
+  readonly isNewConversationWithScope?: boolean;
+}
+
+/**
+ * GetStudy Conversational Core v6 (PR 1):
+ * Separates an explicit user attachment event (`'attach'`) from a merely retained composer
+ * chip (`'inherit'`), and honors explicit detach (`'detach'`) first.
+ *
+ * Retained chips stay visible as available context without forcing every subsequent turn
+ * (such as greetings, profile questions, calendar queries, or topic shifts) to behave like
+ * a brand-new manual document attach.
+ */
+export function resolveComposerWorkingSetAction(
+  params: ResolveComposerWorkingSetActionParams,
+): 'attach' | 'detach' | 'inherit' {
+  if (params.isExplicitDetach) return 'detach';
+  if (params.hasScope && (params.isExplicitAttachOnTurn || params.isNewConversationWithScope === true)) {
+    return 'attach';
+  }
+  return 'inherit';
+}
+
+export interface WorkingSetSyncSummaryLike {
+  readonly scopeKind: 'none' | 'document' | 'chapter' | 'multi_document';
+  readonly activeChapterId?: string | null;
+  readonly documents: readonly {
+    readonly documentId: string;
+    readonly title?: string;
+  }[];
+  readonly invalidated?: boolean;
+}
+
+/**
+ * Reconciles the composer's visible `source` chip against the authoritative server-owned
+ * `workingSet` returned by `/api/assistant/ask` (v6 PR 1).
+ *
+ * Prevents detached PDFs ("Hors cours...", "Ask generally"), topic-shift chapter switches
+ * (e.g. Chapitre 6 -> Chapitre 5), out-of-band invalidations, or stale multi-tab states
+ * from resurrecting an outdated document on the next turn.
+ */
+export function reconcileComposerSourceWithWorkingSet(
+  currentSource: ContractAskSource | undefined,
+  workingSet: WorkingSetSyncSummaryLike | undefined,
+): ContractAskSource | undefined {
+  if (!workingSet) return currentSource;
+  if (workingSet.invalidated || workingSet.scopeKind === 'none') {
+    return undefined;
+  }
+  if (workingSet.scopeKind === 'document' && workingSet.documents.length === 1) {
+    const serverDoc = workingSet.documents[0]!;
+    if (currentSource?.kind === 'document' && currentSource.id === serverDoc.documentId) {
+      return serverDoc.title && serverDoc.title !== currentSource.name
+        ? { ...currentSource, name: serverDoc.title }
+        : currentSource;
+    }
+    return {
+      id: serverDoc.documentId,
+      kind: 'document',
+      name: serverDoc.title ?? currentSource?.name ?? 'Document',
+    };
+  }
+  if (workingSet.scopeKind === 'chapter' && workingSet.activeChapterId) {
+    if (currentSource?.kind === 'chapter' && currentSource.id === workingSet.activeChapterId) {
+      return currentSource;
+    }
+    return {
+      id: workingSet.activeChapterId,
+      kind: 'chapter',
+      name: currentSource?.name ?? 'Chapter',
+    };
+  }
+  return currentSource;
+}
+
 export function serializeAskWirePayload(params: BuildAskWirePayloadParams): {
   readonly payload: AskWireRequestPayload;
   readonly serializedBody: string;

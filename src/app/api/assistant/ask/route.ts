@@ -22,7 +22,6 @@ import { resolveConfiguredSchemaVersion } from '@/lib/ai/gateway/structured-sche
 import {
   detectPromptLanguage,
   detectTurnCompositionCues,
-  filterTrustedProviderHistory,
   formatLocalProfileSelfReply,
   isDocumentReferentialWithoutScope,
   isWorkspaceContextRelevantQuestion,
@@ -67,9 +66,17 @@ import {
   parseWorkingSetRpcSnapshot,
   resolveStructuredConversationContext,
   toClientWorkingSetSummary,
+  type ClarificationKind,
   type ClientWorkingSetSummary,
+  type ConversationFocusDomain,
   type ConversationWorkingSetSnapshot,
 } from '@/lib/ai/conversation-context-resolver';
+import {
+  checkStaleWorkingSetPrecondition,
+  commitTurnWorkingSetAndFocus,
+  resolveTurnPlan,
+  type WorkingSetRpcClientLike,
+} from '@/lib/ai/turn-orchestrator';
 import { classifyTelemetryIntentKind } from '@/lib/ai/router/adaptive-tier';
 import {
   EXECUTION_ENVELOPE_DEFAULTS,
@@ -386,14 +393,18 @@ export async function POST(request: Request) {
           });
           const curWs = parseWorkingSetRpcSnapshot(wsRead, input.conversationId);
           if (curWs && curWs.scopeKind !== 'none') {
-            const { data: detData } = await client.rpc('upsert_assistant_conversation_working_set', {
-              p_conversation_id: input.conversationId,
-              p_scope_kind: 'none',
-              p_documents: [],
-              p_expected_version: curWs.workingSetVersion,
+            const committed = await commitTurnWorkingSetAndFocus({
+              client: client as unknown as WorkingSetRpcClientLike,
+              conversationId: input.conversationId,
+              expectedVersion: input.expectedWorkingSetVersion ?? curWs.workingSetVersion,
+              preserveScope: false,
+              scopeKind: 'none',
+              documents: [],
+              lastTurnId: requestId,
+              lastFocusDomain: 'none',
+              fallbackSnapshot: curWs,
             });
-            const detWs = parseWorkingSetRpcSnapshot(detData, input.conversationId);
-            if (detWs) greetingWorkingSet = toClientWorkingSetSummary(detWs);
+            greetingWorkingSet = committed.summary;
           } else if (curWs) {
             greetingWorkingSet = toClientWorkingSetSummary(curWs);
           }
@@ -460,6 +471,45 @@ export async function POST(request: Request) {
       if (input.conversationId && wsOutcome.status === 'fulfilled' && !wsOutcome.value.error) {
         serverWorkingSet = parseWorkingSetRpcSnapshot(wsOutcome.value.data, input.conversationId);
       }
+      // v6 PR 1: Check client optimistic concurrency precondition BEFORE mutating scope or starting
+      // optional paid work so stale multi-tab mutations sync the authoritative working set safely.
+      const staleCheck = checkStaleWorkingSetPrecondition({
+        conversationId: input.conversationId,
+        workingSetAction: input.workingSetAction,
+        expectedWorkingSetVersion: input.expectedWorkingSetVersion,
+        serverWorkingSet,
+      });
+      if (staleCheck.stale) {
+        const conflictReply =
+          detectedLanguage === 'fr'
+            ? 'Le contexte de cette conversation a été mis à jour dans un autre onglet. Je viens de synchroniser la dernière version — renvoie ta question.'
+            : detectedLanguage === 'ar'
+              ? 'تم تحديث سياق هذه المحادثة في تبويب آخر. لقد قمت بمزامنة أحدث نسخة — أعد إرسال سؤالك.'
+              : 'This conversation’s attached context changed in another tab. I’ve synced the latest state — please resend your message.';
+        logServerEvent({
+          level: 'info',
+          scope: 'assistant.ask',
+          event: 'ask_working_set_stale_sync',
+          status: 200,
+          durationMs: elapsedMsSince(startedAtMs),
+          outcome: 'denied',
+          errorCode: 'working_set_version_conflict',
+          correlationId: requestId,
+          entryPoint: 'http',
+          stages: { authMs, rateLimitMs, prefsMs },
+        });
+        return Response.json(
+          {
+            status: 'chat',
+            reply: conflictReply,
+            answeredLocally: true,
+            detectedLanguage,
+            ...(staleCheck.currentSummary ? { workingSet: staleCheck.currentSummary } : {}),
+          },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
+
       // Persist explicit user detach immediately BEFORE any early local return (profile/workspace/coach)
       // so detaching a PDF followed by a local question never resurrects the PDF on the next turn.
       if (
@@ -468,22 +518,37 @@ export async function POST(request: Request) {
         serverWorkingSet &&
         serverWorkingSet.scopeKind !== 'none'
       ) {
-        try {
-          const { data: detData, error: detErr } = await client.rpc(
-            'upsert_assistant_conversation_working_set',
+        const detached = await commitTurnWorkingSetAndFocus({
+          client: client as unknown as WorkingSetRpcClientLike,
+          conversationId: input.conversationId,
+          expectedVersion: serverWorkingSet.workingSetVersion,
+          preserveScope: false,
+          scopeKind: 'none',
+          documents: [],
+          lastTurnId: requestId,
+          lastFocusDomain: 'none',
+          fallbackSnapshot: serverWorkingSet,
+        });
+        if (detached.conflicted) {
+          const conflictReply =
+            detectedLanguage === 'fr'
+              ? 'Le contexte de cette conversation a été mis à jour dans un autre onglet. Je viens de synchroniser la dernière version — renvoie ta question.'
+              : detectedLanguage === 'ar'
+                ? 'تم تحديث سياق هذه المحادثة في تبويب آخر. لقد قمت بمزامنة أحدث نسخة — أعد إرسال سؤالك.'
+                : 'This conversation’s attached context changed in another tab. I’ve synced the latest state — please resend your message.';
+          return Response.json(
             {
-              p_conversation_id: input.conversationId,
-              p_scope_kind: 'none',
-              p_documents: [],
-              p_expected_version: serverWorkingSet.workingSetVersion,
+              status: 'chat',
+              reply: conflictReply,
+              answeredLocally: true,
+              detectedLanguage,
+              ...(detached.summary ? { workingSet: detached.summary } : {}),
             },
+            { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
           );
-          if (!detErr) {
-            const detParsed = parseWorkingSetRpcSnapshot(detData, input.conversationId);
-            if (detParsed) serverWorkingSet = detParsed;
-          }
-        } catch {
-          // Best-effort early detach; later generation persistence will retry if reached.
+        }
+        if (detached.snapshot) {
+          serverWorkingSet = detached.snapshot;
         }
       }
       prefsMs = Math.max(0, Math.round((performance.now() - prefsStart) * 100) / 100);
@@ -585,18 +650,139 @@ export async function POST(request: Request) {
       });
     };
 
+    // Unified local finalizer (v6 PR 1): records server-owned immediate focus domain while
+    // preserving available PDF scope AND records `grounding_kind = 'local'` turn provenance
+    // so local sensitive data (calendar, tasks, profile) stays strictly local.
+    const finalizeLocalTurn = async (
+      focusDomain: ConversationFocusDomain,
+      options?: {
+        readonly pendingClarificationKind?: ClarificationKind | null;
+        readonly replyText?: string;
+        readonly recordLocalProvenance?: boolean;
+      },
+    ): Promise<ClientWorkingSetSummary | undefined> => {
+      if (!input.conversationId) return undefined;
+      const convId = input.conversationId;
+      const expectedVer = serverWorkingSet?.workingSetVersion ?? 0;
+
+      const commitPromise = commitTurnWorkingSetAndFocus({
+        client: client as unknown as WorkingSetRpcClientLike,
+        conversationId: convId,
+        expectedVersion: expectedVer,
+        preserveScope: true,
+        lastTurnId: requestId,
+        lastFocusDomain: focusDomain,
+        pendingClarificationKind: options?.pendingClarificationKind ?? null,
+        fallbackSnapshot: serverWorkingSet,
+      });
+
+      const localProvPromise =
+        options?.recordLocalProvenance === false
+          ? Promise.resolve()
+          : (async () => {
+              try {
+                const serviceClient = getServiceRoleSupabase();
+                if (!serviceClient) return;
+                const liveEpoch = studentMemory.privacyEpoch ?? 0;
+                const localManifestDigest = sha256Hex(
+                  JSON.stringify({ grounding: 'local', focusDomain, privacyEpoch: liveEpoch }),
+                );
+                const userSnippet = canonicalizeHistoryTurnText(input.question);
+                if (userSnippet) {
+                  await serviceClient.rpc('record_assistant_turn_provenance', {
+                    p_owner_id: data.user.id,
+                    p_conversation_id: convId,
+                    p_role: 'user',
+                    p_grounding_kind: 'local',
+                    p_content_sha256: sha256Hex(userSnippet),
+                    p_input_manifest_sha256: localManifestDigest,
+                    p_source_documents: [],
+                    p_privacy_epoch: liveEpoch,
+                  });
+                }
+                const replySnippet = options?.replyText
+                  ? canonicalizeHistoryTurnText(options.replyText)
+                  : '';
+                if (replySnippet) {
+                  await serviceClient.rpc('record_assistant_turn_provenance', {
+                    p_owner_id: data.user.id,
+                    p_conversation_id: convId,
+                    p_role: 'assistant',
+                    p_grounding_kind: 'local',
+                    p_content_sha256: sha256Hex(replySnippet),
+                    p_input_manifest_sha256: localManifestDigest,
+                    p_source_documents: [],
+                    p_privacy_epoch: liveEpoch,
+                  });
+                }
+              } catch {
+                // Best-effort local provenance recording
+              }
+            })();
+
+      const [commitRes] = await Promise.allSettled([commitPromise, localProvPromise]);
+      if (commitRes.status === 'fulfilled') {
+        if (commitRes.value.snapshot) {
+          serverWorkingSet = commitRes.value.snapshot;
+        }
+        return commitRes.value.summary;
+      }
+      return serverWorkingSet ? toClientWorkingSetSummary(serverWorkingSet) : undefined;
+    };
+
+    // Resolve single authoritative TurnPlan uniting route intent, server focus, and scope (v6 PR 1).
+    const activeDocTitleHint =
+      input.documentId
+        ? serverWorkingSet?.documents.find((d) => d.documentId === input.documentId)?.title ??
+          input.documentName ??
+          null
+        : serverWorkingSet?.documents[0]?.title ?? input.documentName ?? null;
+    const turnPlan = isAutoMode
+      ? resolveTurnPlan({
+          question: input.question,
+          explicitDocumentId: input.documentId,
+          explicitDocumentTitle: activeDocTitleHint,
+          explicitChapterId: input.chapterId,
+          explicitDocumentName: input.documentName,
+          explicitAction: input.workingSetAction,
+          allowGeneralFallback: input.allowGeneralFallback,
+          workingSet: serverWorkingSet,
+          fallbackLanguage: detectedLanguage,
+        })
+      : null;
+
     // Unified zero-mode routing when Student UI sends `mode: 'auto'`.
     let autoRouteIntent: string = input.generate === true ? 'legacy_generate' : 'legacy_search';
     let autoSuggestedSkill: PedagogicalSkillId | undefined;
-    if (isAutoMode && preRoute) {
-      const route = preRoute;
-      autoRouteIntent = route.intent;
-      autoSuggestedSkill = route.suggestedSkill;
+    if (isAutoMode && turnPlan) {
+      autoRouteIntent = turnPlan.legacyRouteIntent;
+      autoSuggestedSkill = turnPlan.suggestedSkill;
+
+      // Contextual clarification when a vague follow-up ("pas compris") immediately follows a local
+      // workspace/calendar/tasks turn while a PDF chip is still retained in the composer (v6 PR 1).
+      if (turnPlan.intent === 'clarify' && turnPlan.clarificationReply) {
+        const clarifyWs = await finalizeLocalTurn('clarify', {
+          pendingClarificationKind: turnPlan.clarification ?? 'ambiguous_reference',
+          replyText: turnPlan.clarificationReply,
+        });
+        emitEarlyAskOk('ask_contextual_clarify', 'clarify');
+        return Response.json(
+          {
+            status: 'chat',
+            reply: turnPlan.clarificationReply,
+            answeredLocally: true,
+            detectedLanguage: turnPlan.language,
+            ...(clarifyWs ? { workingSet: clarifyWs } : {}),
+          },
+          { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
+        );
+      }
 
       // Zero-LLM local deterministic profile response ("do you know me?" / "tu me connais?" / "تعرفني").
       // Zero external AI inference, zero external data disclosure, Guardrail G5 accurate memory wording.
-      if (route.intent === 'profile_self_query') {
+      if (turnPlan.legacyRouteIntent === 'profile_self_query') {
         const reply = formatLocalProfileSelfReply(studentMemory, detectedLanguage);
+        const profileWs = await finalizeLocalTurn('profile', { replyText: reply });
         emitEarlyAskOk('ask_profile_self_query', 'profile_self_query');
         return Response.json(
           {
@@ -604,6 +790,7 @@ export async function POST(request: Request) {
             reply,
             answeredLocally: true,
             detectedLanguage,
+            ...(profileWs ? { workingSet: profileWs } : {}),
           },
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
         );
@@ -611,30 +798,36 @@ export async function POST(request: Request) {
 
       scheduleContextAutoDetection();
 
-      if (route.intent === 'workspace_workflow' && route.workflowKind) {
+      if (turnPlan.legacyRouteIntent === 'workspace_workflow' && turnPlan.workflowKind) {
         const wfResult = await runChatStudyWorkflow({
           client,
           userId: data.user.id,
-          workflow: route.workflowKind,
+          workflow: turnPlan.workflowKind,
           question: input.question,
           language: detectedLanguage,
           timeZone: input.timeZone,
           idempotencyKey,
         });
-        // H21: Persist optional learner signal ONLY AFTER workflow reaches successful response state.
-        await persistLearnerSignalIfAny(null);
-        emitEarlyAskOk(`ask_workflow_${route.workflowKind}`, 'workspace_workflow');
+        // H21 & v6 PR 1: Finalize focus & optional learner signal ONLY AFTER workflow succeeds.
+        const [wfWs] = await Promise.all([
+          finalizeLocalTurn('workflow', {
+            replyText: 'summary' in wfResult && typeof wfResult.summary === 'string' ? wfResult.summary : undefined,
+          }),
+          persistLearnerSignalIfAny(null),
+        ]);
+        emitEarlyAskOk(`ask_workflow_${turnPlan.workflowKind}`, 'workspace_workflow');
         return Response.json(
           {
             ...wfResult,
             ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
             ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+            ...(wfWs ? { workingSet: wfWs } : {}),
           },
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
         );
       }
 
-      if (route.intent === 'workspace_read') {
+      if (turnPlan.legacyRouteIntent === 'workspace_read') {
         const { data: profileData } = await client
           .from('profiles')
           .select('time_zone')
@@ -649,23 +842,33 @@ export async function POST(request: Request) {
               ? clientTz
               : 'UTC';
         const snapshot = await loadWorkspaceReadSnapshot(client, input.question, detectedLanguage, {
-          readKind: route.workspaceReadKind,
+          readKind: turnPlan.workspaceReadKind,
           timeZone: resolvedTz,
         });
-        // H21: Persist optional learner signal ONLY AFTER workspace read succeeds.
-        await persistLearnerSignalIfAny(null);
+        const readFocusDomain: ConversationFocusDomain =
+          turnPlan.workspaceReadKind === 'tasks'
+            ? 'tasks'
+            : turnPlan.workspaceReadKind === 'exams'
+              ? 'exams'
+              : 'calendar';
+        // H21 & v6 PR 1: Finalize local calendar/tasks/exams focus while preserving any available PDF chip!
+        const [readWs] = await Promise.all([
+          finalizeLocalTurn(readFocusDomain, { replyText: snapshot.summary }),
+          persistLearnerSignalIfAny(null),
+        ]);
         emitEarlyAskOk('ask_workspace_read', 'workspace_read');
         return Response.json(
           {
             ...snapshot,
             ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
             ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+            ...(readWs ? { workingSet: readWs } : {}),
           },
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
         );
       }
 
-      if (route.intent === 'workspace_action') {
+      if (turnPlan.legacyRouteIntent === 'workspace_action') {
         const drafted = await tryDraftChatActionProposal({
           client,
           userId: data.user.id,
@@ -675,14 +878,18 @@ export async function POST(request: Request) {
           language: detectedLanguage,
         });
         if (drafted) {
-          // H21: Persist optional learner signal ONLY AFTER proposal drafting succeeds.
-          await persistLearnerSignalIfAny(null);
+          // H21 & v6 PR 1: Finalize proposal focus & learner signal ONLY AFTER drafting succeeds.
+          const [actionWs] = await Promise.all([
+            finalizeLocalTurn('proposal', { replyText: drafted.summary }),
+            persistLearnerSignalIfAny(null),
+          ]);
           emitEarlyAskOk('ask_workspace_action', 'workspace_action');
           return Response.json(
             {
               ...drafted,
               ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
               ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+              ...(actionWs ? { workingSet: actionWs } : {}),
             },
             { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
           );
@@ -715,13 +922,17 @@ export async function POST(request: Request) {
             requestId,
           });
           if (coachResult) {
-            await persistLearnerSignalIfAny(null);
+            const [coachWs] = await Promise.all([
+              finalizeLocalTurn('workflow', { replyText: coachResult.reply }),
+              persistLearnerSignalIfAny(null),
+            ]);
             emitEarlyAskOk('ask_proactive_coach', 'proactive_coach');
             return Response.json(
               {
                 ...coachResult,
                 ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                 ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+                ...(coachWs ? { workingSet: coachWs } : {}),
               },
               { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
             );
@@ -734,19 +945,25 @@ export async function POST(request: Request) {
             : detectedLanguage === 'ar'
               ? 'يمكنني إنشاء مادة أو فصل أو مهمة أو حصة مراجعة أو بطاقة تعليمية لك. أضف العنوان والمادة أو الموعد (مثال: «أضف مادة الفيزياء» أو «أضف فصل المصفوفات في الجبر»).'
               : 'I can draft a subject, chapter, task, revision session, or flashcard for you. Include a title and optional subject or date (e.g., “Add subject Thermodynamics coeff 4” or “Add chapter 3 Integrals in Calculus”).';
+        const clarifyActionWs = await finalizeLocalTurn('clarify', {
+          pendingClarificationKind: 'missing_required_argument',
+          replyText: clarifyReply,
+        });
         emitEarlyAskOk('ask_workspace_action_clarify', 'workspace_action');
         return Response.json(
           {
             status: 'chat',
             reply: clarifyReply,
+            answeredLocally: true,
             detectedLanguage,
+            ...(clarifyActionWs ? { workingSet: clarifyActionWs } : {}),
           },
           { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
         );
       }
 
       // Deterministic Proactive Contextual Study Coach (0 LLM calls, 0 DB calls when not matched).
-      if (route.intent === 'course_tutor') {
+      if (turnPlan.legacyRouteIntent === 'course_tutor') {
         const coachClass = classifyProactiveSituation(input.question);
         if (coachClass.matched || coachClass.chatOnly) {
           const clientTz = input.timeZone?.trim() || '';
@@ -773,13 +990,17 @@ export async function POST(request: Request) {
             requestId,
           });
           if (coachResult) {
-            await persistLearnerSignalIfAny(null);
+            const [coachWs] = await Promise.all([
+              finalizeLocalTurn('workflow', { replyText: coachResult.reply }),
+              persistLearnerSignalIfAny(null),
+            ]);
             emitEarlyAskOk('ask_proactive_coach', 'proactive_coach');
             return Response.json(
               {
                 ...coachResult,
                 ...(turnSuggestedMemory ? { suggestedMemory: turnSuggestedMemory } : {}),
                 ...(turnAutoSavedMemory ? { autoSavedMemory: turnAutoSavedMemory } : {}),
+                ...(coachWs ? { workingSet: coachWs } : {}),
               },
               { headers: { ...cacheHeaders, 'X-Request-Id': requestId } },
             );
@@ -798,50 +1019,63 @@ export async function POST(request: Request) {
       }
     }
 
-    // PR 2A Structured Multilingual Conversation Context Resolver (F04):
-    // Cleanly handles continuation, practice, page_shift, cross_topic_comparison,
-    // explicit_detach_general, profile_or_workspace, and mixed_intent across FR/EN/AR/Darija.
-    const contextResolution = resolveStructuredConversationContext({
-      question: input.question,
-      explicitDocumentId: input.documentId,
-      explicitChapterId: input.chapterId,
-      explicitAction: input.workingSetAction,
-      workingSet: serverWorkingSet,
-    });
+    // PR 2A / v6 PR 1 Structured Multilingual Conversation Context Resolver:
+    // Reuse TurnPlan's resolved context when in auto mode; release retained sticky doc lock on topic_shift
+    // so auto-discovery can find the genuinely relevant chapter (or route cleanly to General Tutor Mode).
+    const contextResolution =
+      turnPlan?.contextResolution ??
+      resolveStructuredConversationContext({
+        question: input.question,
+        explicitDocumentId: input.documentId,
+        explicitDocumentTitle: activeDocTitleHint,
+        explicitChapterId: input.chapterId,
+        explicitAction: input.workingSetAction,
+        workingSet: serverWorkingSet,
+      });
 
+    const isGeneralFocusContinuation =
+      contextResolution.pattern === 'continuation' &&
+      !contextResolution.effectiveDocumentId &&
+      serverWorkingSet?.lastFocusDomain === 'general';
     const effectiveAllowGeneralFallback =
-      input.allowGeneralFallback === true || contextResolution.forceGeneralDetach;
-    const effectiveAskInput = contextResolution.forceGeneralDetach
-      ? {
-          ...input,
-          documentId: undefined,
-          chapterId: undefined,
-          documentName: undefined,
-          workingSetPages: undefined,
-          workingSetMultiDocumentIds: undefined,
-          allowGeneralFallback: true,
-        }
-      : {
-          ...input,
-          ...(contextResolution.effectiveDocumentId && !input.documentId
-            ? { documentId: contextResolution.effectiveDocumentId }
-            : {}),
-          ...(contextResolution.effectiveChapterId && !input.chapterId
-            ? { chapterId: contextResolution.effectiveChapterId }
-            : {}),
-          ...(contextResolution.effectivePages && contextResolution.effectivePages.length > 0
-            ? { workingSetPages: contextResolution.effectivePages }
-            : {}),
-          ...(contextResolution.effectiveMultiDocumentIds &&
-          contextResolution.effectiveMultiDocumentIds.length >= 2
-            ? {
-                workingSetMultiDocumentIds: contextResolution.effectiveMultiDocumentIds,
-                ...(contextResolution.perDocumentPages
-                  ? { workingSetPerDocumentPages: contextResolution.perDocumentPages }
-                  : {}),
-              }
-            : {}),
-        };
+      input.allowGeneralFallback === true ||
+      contextResolution.forceGeneralDetach ||
+      isGeneralFocusContinuation;
+    const releaseStickyDocForTopicShift = contextResolution.pattern === 'topic_shift';
+    const effectiveAskInput =
+      contextResolution.forceGeneralDetach || releaseStickyDocForTopicShift || isGeneralFocusContinuation
+        ? {
+            ...input,
+            documentId: undefined,
+            chapterId: undefined,
+            documentName: undefined,
+            workingSetPages: undefined,
+            workingSetMultiDocumentIds: undefined,
+            ...(contextResolution.forceGeneralDetach || isGeneralFocusContinuation
+              ? { allowGeneralFallback: true }
+              : {}),
+          }
+        : {
+            ...input,
+            ...(contextResolution.effectiveDocumentId
+              ? { documentId: contextResolution.effectiveDocumentId }
+              : {}),
+            ...(contextResolution.effectiveChapterId && !input.chapterId
+              ? { chapterId: contextResolution.effectiveChapterId }
+              : {}),
+            ...(contextResolution.effectivePages && contextResolution.effectivePages.length > 0
+              ? { workingSetPages: contextResolution.effectivePages }
+              : {}),
+            ...(contextResolution.effectiveMultiDocumentIds &&
+            contextResolution.effectiveMultiDocumentIds.length >= 2
+              ? {
+                  workingSetMultiDocumentIds: contextResolution.effectiveMultiDocumentIds,
+                  ...(contextResolution.perDocumentPages
+                    ? { workingSetPerDocumentPages: contextResolution.perDocumentPages }
+                    : {}),
+                }
+              : {}),
+          };
 
     const hasExplicitScope = Boolean(
       effectiveAskInput.documentId || effectiveAskInput.chapterId || effectiveAskInput.documentName,
@@ -858,44 +1092,67 @@ export async function POST(request: Request) {
     let embedSource: string = 'none';
     let embedCalled = false;
     const incomingOidcToken = request.headers.get('x-vercel-oidc-token');
-    const response = skipRetrievalForExplicitGeneral
-      ? ({ status: 'no_evidence' } as const)
-      : await retrieveAssistantEvidence(
-          client,
-          effectiveAskInput,
-          async (question) => {
-            // Reserve at least 4,000 ms for Postgres lexical FTS fallback + generation settlement.
-            // PR 2B: Interactive remote timeout defaults to 800 ms (overridable via
-            // GETSTUDY_EMBEDDINGS_INTERACTIVE_TIMEOUT_MS) so warm ~260 ms calls succeed while
-            // scale-to-zero cold starts fail fast and trip the 60s circuit breaker.
-            const configuredInteractiveCapMs = resolveInteractiveEmbeddingTimeoutMs();
-            const embedBudgetMs = Math.min(configuredInteractiveCapMs, remainingRouteMs() - 4_000);
-            if (embedBudgetMs < 200) {
-              embedCalled = true;
-              lexicalFallbackReason = 'timeout';
-              return undefined;
-            }
-            embedCalled = true;
-            const outcome = await getLocalAssistantEmbeddingDetailed(question, signal, {
-              oidcToken: incomingOidcToken,
-              timeoutMs: embedBudgetMs,
-            });
-            embedMs = Math.round((embedMs + outcome.durationMs) * 100) / 100;
-            lexicalFallbackReason = outcome.fallbackReason;
-            embedSource = outcome.source;
-            if (outcome.source === 'remote_https' && outcome.fallbackReason === 'timeout') {
-              // Non-blocking zero-PII /healthz wake-up via after() so the cold container is warm
-              // (~260 ms) for subsequent turns without adding latency to this request.
-              scheduleAfterResponse(() =>
-                warmRemoteEmbeddingService({ oidcToken: incomingOidcToken }).then(
-                  () => undefined,
-                  () => undefined,
-                ),
-              );
-            }
-            return outcome.vector;
-          },
+    let memoizedEmbedKey: string | null = null;
+    let memoizedEmbedVector: string | undefined;
+    const embedForRetrieval = async (question: string) => {
+      if (memoizedEmbedKey === question) {
+        return memoizedEmbedVector;
+      }
+      // Reserve at least 4,000 ms for Postgres lexical FTS fallback + generation settlement.
+      // PR 2B: Interactive remote timeout defaults to 800 ms (overridable via
+      // GETSTUDY_EMBEDDINGS_INTERACTIVE_TIMEOUT_MS) so warm ~260 ms calls succeed while
+      // scale-to-zero cold starts fail fast and trip the 60s circuit breaker.
+      const configuredInteractiveCapMs = resolveInteractiveEmbeddingTimeoutMs();
+      const embedBudgetMs = Math.min(configuredInteractiveCapMs, remainingRouteMs() - 4_000);
+      if (embedBudgetMs < 200) {
+        embedCalled = true;
+        lexicalFallbackReason = 'timeout';
+        memoizedEmbedKey = question;
+        memoizedEmbedVector = undefined;
+        return undefined;
+      }
+      embedCalled = true;
+      const outcome = await getLocalAssistantEmbeddingDetailed(question, signal, {
+        oidcToken: incomingOidcToken,
+        timeoutMs: embedBudgetMs,
+      });
+      embedMs = Math.round((embedMs + outcome.durationMs) * 100) / 100;
+      lexicalFallbackReason = outcome.fallbackReason;
+      embedSource = outcome.source;
+      if (outcome.source === 'remote_https' && outcome.fallbackReason === 'timeout') {
+        // Non-blocking zero-PII /healthz wake-up via after() so the cold container is warm
+        // (~260 ms) for subsequent turns without adding latency to this request.
+        scheduleAfterResponse(() =>
+          warmRemoteEmbeddingService({ oidcToken: incomingOidcToken }).then(
+            () => undefined,
+            () => undefined,
+          ),
         );
+      }
+      memoizedEmbedKey = question;
+      memoizedEmbedVector = outcome.vector;
+      return outcome.vector;
+    };
+
+    let response = skipRetrievalForExplicitGeneral
+      ? ({ status: 'no_evidence' } as const)
+      : await retrieveAssistantEvidence(client, effectiveAskInput, embedForRetrieval);
+
+    // v6 PR 1 soft tie-breaker on topic_shift: if workspace-wide auto-discovery found multiple
+    // matching documents including the retained available document (e.g. a sub-topic query like
+    // "strlen" or "théorème du rang"), break the tie cleanly in favor of the retained document!
+    if (
+      releaseStickyDocForTopicShift &&
+      contextResolution.availableDocumentId &&
+      response.status === 'choose_document' &&
+      response.documents.some((d) => d.documentId === contextResolution.availableDocumentId)
+    ) {
+      response = await retrieveAssistantEvidence(
+        client,
+        { ...effectiveAskInput, documentId: contextResolution.availableDocumentId },
+        embedForRetrieval,
+      );
+    }
     const retrievalTotalMs = skipRetrievalForExplicitGeneral
       ? 0
       : Math.max(0, Math.round((performance.now() - retrievalStartedAtMs) * 100) / 100);
@@ -920,16 +1177,20 @@ export async function POST(request: Request) {
       expectedPrivacyEpoch: number | null,
       requireMemoryEnabled: boolean,
     ): Promise<{ readonly authorized: boolean; readonly reason?: string }> => {
-      const seen = new Set<string>();
+      const seenTuples = new Set<string>();
       const docIds: string[] = [];
       const versions: string[] = [];
       const sha256s: string[] = [];
       for (const c of citationsToCheck) {
-        if (!c.documentId || seen.has(c.documentId)) continue;
-        seen.add(c.documentId);
+        if (!c.documentId) continue;
+        const ver = typeof c.sourceVersion === 'string' ? c.sourceVersion : '';
+        const sha = typeof c.sourceSha256 === 'string' ? c.sourceSha256 : '';
+        const tupleKey = `${c.documentId}|${ver}|${sha}`;
+        if (seenTuples.has(tupleKey)) continue;
+        seenTuples.add(tupleKey);
         docIds.push(c.documentId);
-        versions.push(typeof c.sourceVersion === 'string' ? c.sourceVersion : '');
-        sha256s.push(typeof c.sourceSha256 === 'string' ? c.sourceSha256 : '');
+        versions.push(ver);
+        sha256s.push(sha);
       }
       try {
         const dynRpc = client as unknown as {
@@ -1023,54 +1284,69 @@ export async function POST(request: Request) {
             ? ('detailed' as const)
             : undefined);
 
-      // PR 2A F05 Authoritative Server-Owned History Provenance Verification:
-      // Never trust browser-supplied assistant turns or client-attested grounding flags alone.
-      // When conversationId is present, verify every candidate turn against server-owned
-      // `course_ai.conversation_turn_provenance` (enforcing Option A in General Mode and live
-      // document/version/visibility/privacy_epoch checks in Course Mode). Strictly fail CLOSED (`[]`)
-      // on any RPC error, thrown exception, or non-ok response (and 401 on `session_revoked`).
+      // PR 2A / v6 PR 1 F05 Authoritative Server-Owned History Provenance Verification:
+      // Never trust browser-supplied history without server provenance. When conversationId is
+      // absent, fail strictly CLOSED (`[]`) — zero bypass of F05! Also capture transitive
+      // `allowedSourceDocuments` so Fence 1/2 and derived turn provenance bind history dependencies.
       let safeRecentTurns: readonly { readonly role: 'user' | 'assistant'; readonly content: string }[] = [];
-      if (Array.isArray(input.history) && input.history.length > 0) {
-        if (input.conversationId) {
-          try {
-            const turnHashes = input.history.map((turn) => ({
-              role: turn.role,
-              contentSha256: sha256Hex(canonicalizeHistoryTurnText(turn.content)),
-            }));
-            const { data: histData, error: histErr } = await client.rpc(
-              'verify_assistant_conversation_history',
-              {
-                p_conversation_id: input.conversationId,
-                p_turns: turnHashes,
-                p_target_grounding_mode: groundingContract.kind,
-              },
+      const transitiveHistoryDocs: Array<{
+        readonly documentId: string;
+        readonly sourceVersion?: string | null;
+        readonly sourceSha256?: string | null;
+      }> = [];
+      if (Array.isArray(input.history) && input.history.length > 0 && input.conversationId) {
+        try {
+          const turnHashes = input.history.map((turn) => ({
+            role: turn.role,
+            contentSha256: sha256Hex(canonicalizeHistoryTurnText(turn.content)),
+          }));
+          const { data: histData, error: histErr } = await client.rpc(
+            'verify_assistant_conversation_history',
+            {
+              p_conversation_id: input.conversationId,
+              p_turns: turnHashes,
+              p_target_grounding_mode: groundingContract.kind,
+            },
+          );
+          const rec =
+            !histErr && histData && typeof histData === 'object' && !Array.isArray(histData)
+              ? (histData as {
+                  ok?: unknown;
+                  error?: unknown;
+                  allowedIndices?: unknown;
+                  allowedSourceDocuments?: unknown;
+                })
+              : null;
+          if (rec?.error === 'session_revoked') {
+            return problem('sign_in_required', 401, { 'X-Request-Id': requestId });
+          }
+          if (rec?.ok === true && Array.isArray(rec.allowedIndices)) {
+            const allowedSet = new Set<number>(
+              rec.allowedIndices.filter(
+                (idx): idx is number =>
+                  typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < input.history!.length,
+              ),
             );
-            const rec =
-              !histErr && histData && typeof histData === 'object' && !Array.isArray(histData)
-                ? (histData as { ok?: unknown; error?: unknown; allowedIndices?: unknown })
-                : null;
-            if (rec?.error === 'session_revoked') {
-              return problem('sign_in_required', 401, { 'X-Request-Id': requestId });
+            safeRecentTurns = input.history.filter((_, idx) => allowedSet.has(idx));
+            if (Array.isArray(rec.allowedSourceDocuments)) {
+              for (const rawDoc of rec.allowedSourceDocuments) {
+                if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) continue;
+                const d = rawDoc as { documentId?: unknown; version?: unknown; sha256?: unknown };
+                if (typeof d.documentId === 'string' && d.documentId.length > 0) {
+                  transitiveHistoryDocs.push({
+                    documentId: d.documentId,
+                    sourceVersion: typeof d.version === 'string' ? d.version : '',
+                    sourceSha256: typeof d.sha256 === 'string' ? d.sha256 : '',
+                  });
+                }
+              }
             }
-            if (rec?.ok === true && Array.isArray(rec.allowedIndices)) {
-              const allowedSet = new Set<number>(
-                rec.allowedIndices.filter(
-                  (idx): idx is number =>
-                    typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < input.history!.length,
-                ),
-              );
-              safeRecentTurns = input.history.filter((_, idx) => allowedSet.has(idx));
-            } else {
-              // Fail closed: never fall back to client-trusted flags when server verification fails.
-              safeRecentTurns = [];
-            }
-          } catch {
+          } else {
+            // Fail closed: never fall back to client-trusted flags when server verification fails.
             safeRecentTurns = [];
           }
-        } else {
-          safeRecentTurns = filterTrustedProviderHistory(input.history, groundingContract.kind, {
-            conversationHasHadDocuments: input.conversationHasHadDocuments,
-          });
+        } catch {
+          safeRecentTurns = [];
         }
       }
       const evidenceTextSample =
@@ -1152,8 +1428,16 @@ export async function POST(request: Request) {
       const scopedMemoryNotes =
         preGenReads.results.scopedMemoryNotes.ok ? preGenReads.results.scopedMemoryNotes.value : [];
 
-      // Guardrail G1: safeRecentTurns already filtered above with conversationHasHadDocuments.
+      // Guardrail G1 / v6 PR 1: Bind BOTH current turn citations AND transitive history document
+      // dependencies into Fence 1/2 manifest verification and derived turn provenance.
       const manifestCitations = groundingContract.citations;
+      const manifestCitationsForFence: ReadonlyArray<{
+        readonly documentId: string;
+        readonly sourceVersion?: string | null;
+        readonly sourceSha256?: string | null;
+      }> = isGeneralMode
+        ? manifestCitations
+        : [...manifestCitations, ...transitiveHistoryDocs];
       const manifestPrivacyEpoch = studentMemory.privacyEpoch ?? 0;
       const manifestRequireMemory = Boolean(
         scopedMemoryNotes.length > 0 ||
@@ -1168,125 +1452,139 @@ export async function POST(request: Request) {
       ): Promise<ClientWorkingSetSummary | undefined> => {
         if (!input.conversationId) return undefined;
         const convId = input.conversationId;
-        // Use the authoritative working-set version observed at turn start so concurrent
-        // in-flight writes still conflict while pre-turn DB trigger invalidations never
-        // cause spurious version_conflict errors on newly attached documents.
         const expectedVer =
           serverWorkingSet?.workingSetVersion ?? input.expectedWorkingSetVersion ?? 0;
 
-        // Build canonical source_documents array and input_manifest_sha256 for F05 provenance binding.
-        const seenDocIds = new Set<string>();
-        const provDocs: Array<{ documentId: string; version: string; sha256: string }> = [];
-        for (const c of manifestCitations) {
-          if (!c.documentId || seenDocIds.has(c.documentId)) continue;
-          seenDocIds.add(c.documentId);
-          provDocs.push({
-            documentId: c.documentId,
-            version: typeof c.sourceVersion === 'string' ? c.sourceVersion : '',
-            sha256: typeof c.sourceSha256 === 'string' ? c.sourceSha256 : '',
-          });
+        // v6 PR 1: Failed responses MUST NOT overwrite last successful focus or working set!
+        const turnSucceeded =
+          gen.mode === 'generated' || (!isGeneralMode && manifestCitations.length > 0 && !gen.authorizationRevoked);
+        if (!turnSucceeded) {
+          return serverWorkingSet ? toClientWorkingSetSummary(serverWorkingSet) : undefined;
         }
+
+        // Build canonical source_documents array (preserving pinned version/sha256 hashes and
+        // respecting the SQL `<= 8` cap with current-turn citations prioritized first) and
+        // `input_manifest_sha256` covering ALL transitive history document dependencies.
+        const mergedDocsById = new Map<string, { documentId: string; version: string; sha256: string }>();
+        const allManifestDocs: Array<{ documentId: string; version: string; sha256: string }> = [];
+        const seenAllTuple = new Set<string>();
+        for (const c of manifestCitationsForFence) {
+          if (!c.documentId) continue;
+          const ver = typeof c.sourceVersion === 'string' ? c.sourceVersion : '';
+          const sha = typeof c.sourceSha256 === 'string' ? c.sourceSha256 : '';
+          const tupleKey = `${c.documentId}|${ver}|${sha}`;
+          if (!seenAllTuple.has(tupleKey)) {
+            seenAllTuple.add(tupleKey);
+            allManifestDocs.push({ documentId: c.documentId, version: ver, sha256: sha });
+          }
+          const existing = mergedDocsById.get(c.documentId);
+          if (!existing) {
+            mergedDocsById.set(c.documentId, { documentId: c.documentId, version: ver, sha256: sha });
+          } else {
+            // Upgrade empty version/sha256 when a transitive or duplicate entry carries a pinned hash!
+            mergedDocsById.set(c.documentId, {
+              documentId: c.documentId,
+              version: existing.version || ver,
+              sha256: existing.sha256 || sha,
+            });
+          }
+        }
+        const provDocs = [...mergedDocsById.values()].slice(0, 8);
+        const historyTurnDigests = safeRecentTurns.map((t) => ({
+          role: t.role,
+          sha256: sha256Hex(canonicalizeHistoryTurnText(t.content)),
+        }));
         const manifestDigest = sha256Hex(
           JSON.stringify({
             grounding: groundingContract.kind,
             privacyEpoch: manifestPrivacyEpoch,
-            docs: provDocs,
+            docs: allManifestDocs,
+            historyDigests: historyTurnDigests,
           }),
         );
 
-        // 1. Upsert F04 working set with required optimistic concurrency precondition.
+        // 1. Upsert F04/v6 PR 1 working set + focus with atomic CAS and fresh reload on conflict.
         const wsUpsertPromise = (async (): Promise<ClientWorkingSetSummary | undefined> => {
-          try {
-            let targetScopeKind: 'none' | 'document' | 'chapter' | 'multi_document' = 'none';
-            let targetChapterId: string | undefined;
-            let targetDocs: Array<{ documentId: string; pages: number[] | null }> = [];
+          let targetScopeKind: 'none' | 'document' | 'chapter' | 'multi_document' = 'none';
+          let targetChapterId: string | undefined;
+          let targetDocs: Array<{ documentId: string; pages: number[] | null }> = [];
+          let preserveScope = false;
 
-            if (contextResolution.forceGeneralDetach || isGeneralMode) {
-              targetScopeKind = 'none';
-              targetDocs = [];
-            } else if (response.status === 'evidence' && manifestCitations.length > 0) {
-              const uniqueCitedDocs: string[] = [];
-              for (const c of manifestCitations) {
-                if (c.documentId && !uniqueCitedDocs.includes(c.documentId)) {
-                  uniqueCitedDocs.push(c.documentId);
-                }
-              }
-              const activePages =
-                response.pageDirect && response.requestedPages && response.requestedPages.length > 0
-                  ? [...response.requestedPages]
-                  : contextResolution.effectivePages && contextResolution.effectivePages.length > 0
-                    ? [...contextResolution.effectivePages]
-                    : null;
-
-              const resolvePagesForDoc = (docId: string): number[] | null => {
-                // Only apply single-target activePages to the document that was explicitly targeted
-                // (or when only one document was cited). For multi-doc/chapter sets, preserve each
-                // document's own per-document page scope keyed strictly by docId (never idx === 0!).
-                if (
-                  activePages &&
-                  (uniqueCitedDocs.length === 1 || effectiveAskInput.documentId === docId)
-                ) {
-                  return [...activePages];
-                }
-                const fromResolver = contextResolution.perDocumentPages?.[docId];
-                if (fromResolver && fromResolver.length > 0) return [...fromResolver];
-                const fromServerWs = serverWorkingSet?.documents.find((d) => d.documentId === docId)?.pages;
-                return fromServerWs && fromServerWs.length > 0 ? [...fromServerWs] : null;
-              };
-
-              if (effectiveAskInput.chapterId) {
-                targetScopeKind = 'chapter';
-                targetChapterId = effectiveAskInput.chapterId;
-                targetDocs = uniqueCitedDocs.slice(0, 4).map((docId) => ({
-                  documentId: docId,
-                  pages: resolvePagesForDoc(docId),
-                }));
-              } else if (uniqueCitedDocs.length === 1) {
-                targetScopeKind = 'document';
-                targetDocs = [{ documentId: uniqueCitedDocs[0]!, pages: activePages }];
-              } else if (uniqueCitedDocs.length >= 2) {
-                targetScopeKind = 'multi_document';
-                targetDocs = uniqueCitedDocs.slice(0, 4).map((docId) => ({
-                  documentId: docId,
-                  pages: resolvePagesForDoc(docId),
-                }));
-              }
-            } else if (serverWorkingSet) {
-              return toClientWorkingSetSummary(serverWorkingSet);
-            }
-
-            const { data: wsUpsertData, error: wsUpsertErr } = await client.rpc(
-              'upsert_assistant_conversation_working_set',
-              {
-                p_conversation_id: convId,
-                p_scope_kind: targetScopeKind,
-                p_documents: targetDocs,
-                ...(targetChapterId ? { p_active_chapter_id: targetChapterId } : {}),
-                p_expected_version: expectedVer,
-              },
-            );
-            if (!wsUpsertErr && wsUpsertData && typeof wsUpsertData === 'object' && !Array.isArray(wsUpsertData)) {
-              const parsed = parseWorkingSetRpcSnapshot(wsUpsertData, convId);
-              if (parsed) {
-                return toClientWorkingSetSummary(parsed);
-              }
-              const conflictRec = wsUpsertData as { error?: unknown; currentVersion?: unknown };
-              if (conflictRec.error === 'version_conflict' && typeof conflictRec.currentVersion === 'number') {
-                return {
-                  version: conflictRec.currentVersion,
-                  scopeKind: serverWorkingSet?.scopeKind ?? 'none',
-                  documents: (serverWorkingSet?.documents ?? []).map((d) => ({
-                    documentId: d.documentId,
-                    ...(d.title ? { title: d.title } : {}),
-                    pages: d.pages,
-                  })),
-                };
+          if (contextResolution.forceGeneralDetach) {
+            targetScopeKind = 'none';
+            targetDocs = [];
+          } else if (isGeneralMode) {
+            // General tutoring without explicit detach preserves any retained available PDF chip
+            // while shifting immediate focus to 'general' (and never claiming course focus).
+            preserveScope = !contextResolution.forceGeneralDetach && Boolean(serverWorkingSet && serverWorkingSet.scopeKind !== 'none');
+            targetScopeKind = 'none';
+            targetDocs = [];
+          } else if (response.status === 'evidence' && manifestCitations.length > 0) {
+            const uniqueCitedDocs: string[] = [];
+            for (const c of manifestCitations) {
+              if (c.documentId && !uniqueCitedDocs.includes(c.documentId)) {
+                uniqueCitedDocs.push(c.documentId);
               }
             }
-          } catch {
-            // Best-effort working-set update never drops an already verified answer.
+            const activePages =
+              response.pageDirect && response.requestedPages && response.requestedPages.length > 0
+                ? [...response.requestedPages]
+                : contextResolution.effectivePages && contextResolution.effectivePages.length > 0
+                  ? [...contextResolution.effectivePages]
+                  : null;
+
+            const resolvePagesForDoc = (docId: string): number[] | null => {
+              if (
+                activePages &&
+                (uniqueCitedDocs.length === 1 || effectiveAskInput.documentId === docId)
+              ) {
+                return [...activePages];
+              }
+              const fromResolver = contextResolution.perDocumentPages?.[docId];
+              if (fromResolver && fromResolver.length > 0) return [...fromResolver];
+              const fromServerWs = serverWorkingSet?.documents.find((d) => d.documentId === docId)?.pages;
+              return fromServerWs && fromServerWs.length > 0 ? [...fromServerWs] : null;
+            };
+
+            if (effectiveAskInput.chapterId) {
+              targetScopeKind = 'chapter';
+              targetChapterId = effectiveAskInput.chapterId;
+              targetDocs = uniqueCitedDocs.slice(0, 4).map((docId) => ({
+                documentId: docId,
+                pages: resolvePagesForDoc(docId),
+              }));
+            } else if (uniqueCitedDocs.length === 1) {
+              targetScopeKind = 'document';
+              targetDocs = [{ documentId: uniqueCitedDocs[0]!, pages: activePages }];
+            } else if (uniqueCitedDocs.length >= 2) {
+              targetScopeKind = 'multi_document';
+              targetDocs = uniqueCitedDocs.slice(0, 4).map((docId) => ({
+                documentId: docId,
+                pages: resolvePagesForDoc(docId),
+              }));
+            }
+          } else if (serverWorkingSet) {
+            return toClientWorkingSetSummary(serverWorkingSet);
           }
-          return serverWorkingSet ? toClientWorkingSetSummary(serverWorkingSet) : undefined;
+
+          const activeTopicRef = isGeneralMode
+            ? null
+            : (manifestCitations[0]?.title ?? discoveredSubject ?? null);
+          const committed = await commitTurnWorkingSetAndFocus({
+            client: client as unknown as WorkingSetRpcClientLike,
+            conversationId: convId,
+            expectedVersion: expectedVer,
+            preserveScope,
+            scopeKind: targetScopeKind,
+            documents: targetDocs,
+            activeChapterId: targetChapterId ?? null,
+            lastTurnId: requestId,
+            lastFocusDomain: isGeneralMode ? 'general' : 'course',
+            pendingClarificationKind: null,
+            activeTopicRef,
+            fallbackSnapshot: serverWorkingSet,
+          });
+          return committed.summary;
         })();
 
         // 2. Record F05 authoritative server-owned turn provenance (service_role ONLY; zero raw text stored).
@@ -1540,9 +1838,9 @@ export async function POST(request: Request) {
                 }),
               );
 
-              // Fence 1 BEFORE emitting citations or calling external provider (C44)
+              // Fence 1 BEFORE emitting citations or calling external provider (C44 + v6 PR 1 transitive history docs)
               const fence1 = await verifyCompleteInputManifest(
-                manifestCitations,
+                manifestCitationsForFence,
                 manifestPrivacyEpoch,
                 manifestRequireMemory,
               );
@@ -1587,7 +1885,7 @@ export async function POST(request: Request) {
                 executionEnvelope,
                 authorizeInputManifest: async (phase) => {
                   const decision = await verifyCompleteInputManifest(
-                    manifestCitations,
+                    manifestCitationsForFence,
                     manifestPrivacyEpoch,
                     manifestRequireMemory,
                   );
@@ -1604,7 +1902,7 @@ export async function POST(request: Request) {
 
               if (!ssePreReleaseChecked && !(sseGen.mode === 'fallback_excerpts_only' && sseGen.authorizationRevoked)) {
                 const fallbackFence = await verifyCompleteInputManifest(
-                  manifestCitations,
+                  manifestCitationsForFence,
                   manifestPrivacyEpoch,
                   manifestRequireMemory,
                 );
@@ -1779,7 +2077,7 @@ export async function POST(request: Request) {
         executionEnvelope,
         authorizeInputManifest: async (phase) => {
           const decision = await verifyCompleteInputManifest(
-            manifestCitations,
+            manifestCitationsForFence,
             manifestPrivacyEpoch,
             manifestRequireMemory,
           );
@@ -1798,7 +2096,7 @@ export async function POST(request: Request) {
       // before reaching its internal pre_release check, so excerpt fallbacks can never leak revoked sources (C44).
       if (!preReleaseFenceChecked && !(generation.mode === 'fallback_excerpts_only' && generation.authorizationRevoked)) {
         const fallbackFence = await verifyCompleteInputManifest(
-          manifestCitations,
+          manifestCitationsForFence,
           manifestPrivacyEpoch,
           manifestRequireMemory,
         );

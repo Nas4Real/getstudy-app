@@ -37,6 +37,8 @@ import {
   createImmutableRetryPayload,
   createTransientStreamGuard,
   formatProgressStageLabel,
+  reconcileComposerSourceWithWorkingSet,
+  resolveComposerWorkingSetAction,
   resolveRetryScope,
   type ImmutableAskRetryPayload,
   type TransientStreamGuard,
@@ -249,6 +251,7 @@ export function AiAssistantView() {
   const request = useRef<AbortController | null>(null);
   const activeConvIdRef = useRef(activeConvId);
   const explicitDetachForConvRef = useRef<string | null>(null);
+  const explicitAttachForConvRef = useRef<{ readonly convId: string | null; readonly sourceKey: string } | null>(null);
   const streamGuardRef = useRef<TransientStreamGuard<Citation> | null>(null);
   const [v83Guard] = useState(() => new V83ConversationRunGuard());
   const [activeV83Run, setActiveV83Run] = useState<V83StudentRunSnapshot | null>(null);
@@ -480,8 +483,15 @@ export function AiAssistantView() {
   function selectSource(next?: Source) {
     if (next) {
       explicitDetachForConvRef.current = null;
-    } else if (active?.id) {
-      explicitDetachForConvRef.current = active.id;
+      explicitAttachForConvRef.current = {
+        convId: active?.id ?? null,
+        sourceKey: `${next.kind}:${next.id}`,
+      };
+    } else {
+      explicitAttachForConvRef.current = null;
+      if (active?.id) {
+        explicitDetachForConvRef.current = active.id;
+      }
     }
     if (!active) setDraftSource(next);
     else setConversations(list => list.map(c => c.id === active.id ? { ...c, source: next } : c));
@@ -494,6 +504,8 @@ export function AiAssistantView() {
     setIsThinking(false);
     composerRef.current?.clear();
     setDraftSource(undefined);
+    explicitAttachForConvRef.current = null;
+    explicitDetachForConvRef.current = null;
     activeConvIdRef.current = id;
     setActiveConvId(id);
     setIsHistorySidebarOpen(false);
@@ -1029,6 +1041,7 @@ export function AiAssistantView() {
       readonly allowGeneralFallback?: boolean;
       readonly preserveHistoryOnGeneral?: boolean;
       readonly replaceMessageId?: string;
+      readonly explicitAttach?: boolean;
     },
   ) {
     const question = (replayPayload ? replayPayload.question : (rawQuestion ?? '')).trim();
@@ -1065,13 +1078,29 @@ export function AiAssistantView() {
         ? undefined
         : (scope ?? inheritedFollowUpScope);
     const expectedWorkingSetVersion = active?.workingSetVersion ?? 0;
-    const workingSetAction: 'attach' | 'detach' | 'inherit' = isExplicitDetach
-      ? 'detach'
-      : scope
-        ? 'attach'
-        : 'inherit';
+    const scopeKey = scope ? `${scope.kind}:${scope.id}` : null;
+    const isExplicitAttachOnTurn = Boolean(
+      !replayPayload &&
+        !isExplicitDetach &&
+        scopeKey &&
+        (sendOptions?.explicitAttach === true ||
+          (explicitAttachForConvRef.current &&
+            explicitAttachForConvRef.current.sourceKey === scopeKey &&
+            (explicitAttachForConvRef.current.convId === null || explicitAttachForConvRef.current.convId === id))),
+    );
+    const workingSetAction: 'attach' | 'detach' | 'inherit' = replayPayload?.workingSetAction
+      ? replayPayload.workingSetAction
+      : resolveComposerWorkingSetAction({
+          isExplicitDetach,
+          hasScope: Boolean(scope),
+          isExplicitAttachOnTurn,
+          isNewConversationWithScope: !active && Boolean(scope),
+        });
     if (explicitDetachForConvRef.current === id) {
       explicitDetachForConvRef.current = null;
+    }
+    if (isExplicitAttachOnTurn) {
+      explicitAttachForConvRef.current = null;
     }
     const conversationHasHadDocuments = Boolean(
       effectiveScope ||
@@ -1226,11 +1255,7 @@ export function AiAssistantView() {
         if (c.id !== id) return c;
         const nextWorkingSetVersion =
           result.workingSet?.version !== undefined ? result.workingSet.version : c.workingSetVersion;
-        const shouldClearSource = Boolean(
-          result.workingSet?.invalidated ||
-            (result.workingSet?.scopeKind === 'none' && !scope),
-        );
-        const nextSource = shouldClearSource ? undefined : c.source;
+        const nextSource = reconcileComposerSourceWithWorkingSet(c.source, result.workingSet);
         if (replaceMessageId && c.messages.some((m) => m.id === replaceMessageId)) {
           return {
             ...c,
@@ -1262,6 +1287,7 @@ export function AiAssistantView() {
   }, []);
 
   const handleRemoveAttachment = useCallback(() => {
+    explicitAttachForConvRef.current = null;
     if (!activeId) setDraftSource(undefined);
     else {
       explicitDetachForConvRef.current = activeId;
@@ -1957,7 +1983,14 @@ export function AiAssistantView() {
                               type="button"
                               className={`w-full rounded-xl border border-white/[0.14] bg-black hover:bg-white/[0.04] hover:border-white/30 px-5 py-4 text-left text-[16px] text-zinc-100 transition-colors cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
                               disabled={isThinking}
-                              onClick={() => handleSend(msg.question, { id: doc.documentId, kind: 'document', name: doc.title })}
+                              onClick={() =>
+                                handleSend(
+                                  msg.question,
+                                  { id: doc.documentId, kind: 'document', name: doc.title },
+                                  undefined,
+                                  { explicitAttach: true },
+                                )
+                              }
                             >
                               <span className="font-bold text-white">{doc.title}</span>
                               <span className="text-zinc-300"> · {doc.fileName}{doc.subjectName ? ` · ${doc.subjectName}` : ''}</span>

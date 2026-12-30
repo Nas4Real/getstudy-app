@@ -22,8 +22,9 @@ import {
 } from '../src/lib/ai/chat-intent-router.ts';
 import {
   parseWorkingSetRpcSnapshot,
-  resolveStructuredConversationContext,
 } from '../src/lib/ai/conversation-context-resolver.ts';
+import { resolveTurnPlan } from '../src/lib/ai/turn-orchestrator.ts';
+import { resolveComposerWorkingSetAction } from '../src/lib/ai/ask-client-contract.ts';
 import { loadWorkspaceReadSnapshot } from '../src/lib/ai/workspace-context.ts';
 import { scoreDifficultyRisk } from '../src/lib/ai/router/adaptive-tier.ts';
 import { parsePageReference } from '../src/lib/ai/page-reference.ts';
@@ -255,7 +256,6 @@ export async function runScreenshotReplayBaseline(options = {}) {
 
   for (const fx of SCREENSHOT_REPLAY_FIXTURES) {
     let workingSet = null;
-    let lastFocusDomain = null;
     let passed = true;
     let failureCode = null;
     let observedRoute = null;
@@ -271,17 +271,53 @@ export async function runScreenshotReplayBaseline(options = {}) {
         continue;
       }
 
-      const hasExplicitScope = Boolean(turn.attachedDocId);
-      const route = routeStudentChatIntent(turn.text, { hasExplicitScope });
-      observedRoute = route.intent;
+      const doc = turn.attachedDocId ? SYNTHETIC_DOCUMENTS[turn.attachedDocId] : null;
+      const explicitAction = resolveComposerWorkingSetAction({
+        isExplicitDetach: turn.attachmentEvent === 'detach',
+        hasScope: Boolean(turn.attachedDocId),
+        isExplicitAttachOnTurn: turn.attachmentEvent === 'attach',
+        isNewConversationWithScope: false,
+      });
 
-      if (turn.expectedIntent && route.intent !== turn.expectedIntent) {
+      const plan = resolveTurnPlan({
+        question: turn.text,
+        explicitDocumentId: turn.attachedDocId ?? undefined,
+        explicitDocumentTitle: doc?.title,
+        explicitAction,
+        workingSet,
+      });
+      observedRoute = plan.intent === 'clarify' ? 'clarify' : plan.legacyRouteIntent;
+
+      if (turn.expectedIntent && plan.legacyRouteIntent !== turn.expectedIntent) {
         passed = false;
-        failureCode = `route_mismatch:${route.intent}_expected_${turn.expectedIntent}`;
+        failureCode = `route_mismatch:${plan.legacyRouteIntent}_expected_${turn.expectedIntent}`;
         break;
       }
 
-      if (route.intent === 'workspace_read') {
+      if (plan.intent === 'clarify') {
+        if (turn.expectedFocusDomain === 'workspace_schedule_or_clarify') {
+          workingSet = parseWorkingSetRpcSnapshot(
+            {
+              ok: true,
+              exists: true,
+              conversationId: convId,
+              workingSetVersion: (workingSet?.workingSetVersion ?? 0) + 1,
+              scopeKind: workingSet?.scopeKind ?? 'none',
+              activeChapterId: workingSet?.activeChapterId ?? null,
+              documents: workingSet?.documents ?? [],
+              privacyEpoch: 0,
+              invalidated: false,
+              lastFocusDomain: 'clarify',
+              pendingClarificationKind: plan.clarification ?? 'ambiguous_reference',
+              activeTopicRef: workingSet?.activeTopicRef ?? null,
+            },
+            convId,
+          );
+          continue;
+        }
+      }
+
+      if (plan.legacyRouteIntent === 'workspace_read') {
         const client = makeSyntheticWorkspaceClient({
           injectCalendarDbError: Boolean(turn.injectCalendarDbError),
           ...(typeof options.referenceNowMs === 'number' ? { referenceNowMs: options.referenceNowMs } : {}),
@@ -289,8 +325,8 @@ export async function runScreenshotReplayBaseline(options = {}) {
         let snapshot = null;
         let threw = false;
         try {
-          snapshot = await loadWorkspaceReadSnapshot(client, turn.text, route.language, {
-            readKind: route.workspaceReadKind,
+          snapshot = await loadWorkspaceReadSnapshot(client, turn.text, plan.language, {
+            readKind: plan.workspaceReadKind,
             timeZone: SYNTHETIC_TIMEZONE,
           });
         } catch {
@@ -320,33 +356,37 @@ export async function runScreenshotReplayBaseline(options = {}) {
           break;
         }
 
-        // Reflect current ask/route.ts early-return behavior: local workspace_read exits BEFORE
-        // conversation focus persistence.
-        lastFocusDomain = null;
+        // v6 PR 1: Unified local finalizer preserves available PDF scope while recording immediate local focus!
+        const preservedDocs = workingSet?.documents?.length
+          ? workingSet.documents
+          : doc
+            ? [{ documentId: turn.attachedDocId, title: doc.title, version: doc.version, sha256: doc.sha256, pages: null }]
+            : [];
+        workingSet = parseWorkingSetRpcSnapshot(
+          {
+            ok: true,
+            exists: true,
+            conversationId: convId,
+            workingSetVersion: (workingSet?.workingSetVersion ?? 0) + 1,
+            scopeKind: preservedDocs.length > 0 ? 'document' : 'none',
+            activeChapterId: null,
+            documents: preservedDocs,
+            privacyEpoch: 0,
+            invalidated: false,
+            lastFocusDomain: plan.workspaceReadKind === 'tasks' ? 'tasks' : plan.workspaceReadKind === 'exams' ? 'exams' : 'calendar',
+            pendingClarificationKind: null,
+            activeTopicRef: workingSet?.activeTopicRef ?? null,
+          },
+          convId,
+        );
         continue;
       }
 
-      if (route.intent === 'course_tutor') {
-        const doc = turn.attachedDocId ? SYNTHETIC_DOCUMENTS[turn.attachedDocId] : null;
-        const explicitAction =
-          turn.attachmentEvent === 'detach'
-            ? 'detach'
-            : turn.attachmentEvent === 'attach' || turn.attachmentEvent === 'inherit'
-              ? turn.attachedDocId
-                ? 'attach' // Mirrors current AiAssistantView.tsx:1066-1070 sending 'attach' whenever chip exists!
-                : 'inherit'
-              : 'inherit';
-
-        const ctx = resolveStructuredConversationContext({
-          question: turn.text,
-          explicitDocumentId: turn.attachedDocId ?? undefined,
-          explicitDocumentTitle: doc?.title,
-          explicitAction,
-          workingSet,
-        });
+      if (plan.legacyRouteIntent === 'course_tutor') {
+        const ctx = plan.contextResolution;
 
         if (turn.expectedBehavior === 'must_not_blindly_force_unrelated_chap6_as_explicit_attach') {
-          if (ctx.effectiveDocumentId === turn.attachedDocId && ctx.pattern === 'explicit_attach') {
+          if (ctx.effectiveDocumentId === turn.attachedDocId) {
             passed = false;
             failureCode = 'sticky_chip_forced_unrelated_chapter_as_explicit_attach';
             break;
@@ -354,7 +394,7 @@ export async function runScreenshotReplayBaseline(options = {}) {
         }
 
         if (turn.expectedFocusDomain === 'workspace_schedule_or_clarify') {
-          if (lastFocusDomain !== 'workspace_schedule' && ctx.effectiveDocumentId === turn.attachedDocId) {
+          if (ctx.effectiveDocumentId === turn.attachedDocId) {
             passed = false;
             failureCode = 'local_calendar_focus_lost_fell_back_to_sticky_pdf';
             break;
@@ -406,13 +446,30 @@ export async function runScreenshotReplayBaseline(options = {}) {
               ],
               privacyEpoch: 0,
               invalidated: false,
+              lastFocusDomain: 'course',
+              pendingClarificationKind: null,
+              activeTopicRef: activeDoc?.title ?? null,
             },
             convId,
           );
-          lastFocusDomain = 'course_tutor';
         } else {
-          workingSet = null;
-          lastFocusDomain = 'general_tutor';
+          workingSet = parseWorkingSetRpcSnapshot(
+            {
+              ok: true,
+              exists: true,
+              conversationId: convId,
+              workingSetVersion: (workingSet?.workingSetVersion ?? 0) + 1,
+              scopeKind: 'none',
+              activeChapterId: null,
+              documents: [],
+              privacyEpoch: 0,
+              invalidated: false,
+              lastFocusDomain: 'general',
+              pendingClarificationKind: null,
+              activeTopicRef: null,
+            },
+            convId,
+          );
         }
       }
     }
@@ -481,28 +538,34 @@ export function runMessySmokeRoutingBaseline() {
     for (let i = 0; i < sc.turns.length; i += 1) {
       const t = sc.turns[i];
       const isLast = i === sc.turns.length - 1;
-      const route = routeStudentChatIntent(t.text, { hasExplicitScope: Boolean(t.attachedDocId) });
+      const doc = t.attachedDocId ? SYNTHETIC_DOCUMENTS[t.attachedDocId] : null;
+      const explicitAction = resolveComposerWorkingSetAction({
+        isExplicitDetach: t.attachmentEvent === 'detach',
+        hasScope: Boolean(t.attachedDocId),
+        isExplicitAttachOnTurn: t.attachmentEvent === 'attach',
+        isNewConversationWithScope: false,
+      });
+      const plan = resolveTurnPlan({
+        question: t.text,
+        explicitDocumentId: t.attachedDocId ?? undefined,
+        explicitDocumentTitle: doc?.title,
+        explicitAction,
+        workingSet,
+      });
 
-      if (isLast && sc.expectedIntent && route.intent !== sc.expectedIntent) {
+      if (isLast && sc.expectedIntent && plan.legacyRouteIntent !== sc.expectedIntent) {
         passed = false;
-        failureCode = `intent:${route.intent}_expected_${sc.expectedIntent}`;
+        failureCode = `intent:${plan.legacyRouteIntent}_expected_${sc.expectedIntent}`;
         break;
       }
-      if (isLast && sc.expectedWorkspaceReadKind && route.workspaceReadKind !== sc.expectedWorkspaceReadKind) {
+      if (isLast && sc.expectedWorkspaceReadKind && plan.workspaceReadKind !== sc.expectedWorkspaceReadKind) {
         passed = false;
-        failureCode = `workspace_kind:${String(route.workspaceReadKind)}_expected_${sc.expectedWorkspaceReadKind}`;
+        failureCode = `workspace_kind:${String(plan.workspaceReadKind)}_expected_${sc.expectedWorkspaceReadKind}`;
         break;
       }
 
-      if (route.intent === 'course_tutor') {
-        const doc = t.attachedDocId ? SYNTHETIC_DOCUMENTS[t.attachedDocId] : null;
-        const ctx = resolveStructuredConversationContext({
-          question: t.text,
-          explicitDocumentId: t.attachedDocId ?? undefined,
-          explicitDocumentTitle: doc?.title,
-          explicitAction: t.attachmentEvent === 'detach' ? 'detach' : t.attachedDocId ? 'attach' : 'inherit',
-          workingSet,
-        });
+      if (plan.legacyRouteIntent === 'course_tutor') {
+        const ctx = plan.contextResolution;
 
         if (isLast && 'expectedDocumentId' in sc && ctx.effectiveDocumentId !== sc.expectedDocumentId) {
           passed = false;

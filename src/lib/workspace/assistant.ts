@@ -154,7 +154,12 @@ export type AskResult =
       autoSavedMemory?: SuggestedMemoryChip | null;
       workingSet?: ClientWorkingSetSummary;
     }
-  | { status: 'choose_document'; documents: DocumentChoice[]; detectedLanguage?: 'fr' | 'en' | 'ar' }
+  | {
+      status: 'choose_document';
+      documents: DocumentChoice[];
+      detectedLanguage?: 'fr' | 'en' | 'ar';
+      workingSet?: ClientWorkingSetSummary;
+    }
   | {
       status: 'workspace_snapshot';
       kind: 'schedule' | 'tasks' | 'mixed';
@@ -164,6 +169,7 @@ export type AskResult =
       detectedLanguage?: 'fr' | 'en' | 'ar';
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
+      workingSet?: ClientWorkingSetSummary;
     }
   | {
       status: 'action_proposal';
@@ -173,6 +179,7 @@ export type AskResult =
       detectedLanguage?: 'fr' | 'en' | 'ar';
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
+      workingSet?: ClientWorkingSetSummary;
     }
   | {
       status: 'action_proposals_batch';
@@ -183,6 +190,7 @@ export type AskResult =
       detectedLanguage?: 'fr' | 'en' | 'ar';
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
+      workingSet?: ClientWorkingSetSummary;
     }
   | {
       status: 'practice_drill';
@@ -191,6 +199,7 @@ export type AskResult =
       detectedLanguage?: 'fr' | 'en' | 'ar';
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
+      workingSet?: ClientWorkingSetSummary;
     }
   | {
       status: 'evidence';

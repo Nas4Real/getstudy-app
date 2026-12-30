@@ -104,32 +104,40 @@ test('v6 PR 0: 10 historical screenshot replays and 30 messy smoke dialogues are
   assert.ok(Array.isArray(shiftedSnap.items));
 
   const byId = new Map(replays.results.map((r) => [r.id, r]));
-  assert.equal(byId.get('replay-01-profile-no-pdf')?.passed, true);
-  assert.equal(byId.get('replay-04-page1-then-exercises')?.passed, true);
-  assert.equal(byId.get('replay-09-detach-and-general-followup')?.passed, true);
-
-  const defectIds = new Set(replays.reproducedDefects.map((d) => d.id));
-  for (const expectedDefect of [
+  // Control + v6 PR 1 fixed screenshot replays MUST PASS (8 / 10)
+  for (const passedId of [
+    'replay-01-profile-no-pdf',
     'replay-02-profile-with-sticky-pdf',
     'replay-03-greeting-with-sticky-pdf',
+    'replay-04-page1-then-exercises',
     'replay-05-chap6-sticky-vs-pointers-topic',
-    'replay-06-next-class-filters-exam',
-    'replay-07-calendar-db-error-not-empty',
     'replay-08-pas-compris-after-calendar-focus',
+    'replay-09-detach-and-general-followup',
     'replay-10-composer-inherit-not-attach',
   ]) {
-    assert.ok(defectIds.has(expectedDefect), `expected PR 0 baseline to reproduce defect ${expectedDefect}`);
+    assert.equal(byId.get(passedId)?.passed, true, `expected ${passedId} to PASS after PR 1`);
+  }
+
+  // Remaining PR 3 defects still honestly reproduced until PR 3 lands
+  const defectIds = new Set(replays.reproducedDefects.map((d) => d.id));
+  for (const expectedDefect of [
+    'replay-06-next-class-filters-exam',
+    'replay-07-calendar-db-error-not-empty',
+  ]) {
+    assert.ok(defectIds.has(expectedDefect), `expected remaining PR 3 defect ${expectedDefect}`);
   }
 
   const chipCheck = inspectComposerStickyChipActionContract();
-  assert.equal(chipCheck.sendsAttachWheneverScopePresent, true);
+  assert.equal(chipCheck.sendsAttachWheneverScopePresent, false);
+  assert.equal(chipCheck.passed, true);
 
   const smoke = runMessySmokeRoutingBaseline();
   assert.equal(smoke.total, 30);
   assert.equal(smoke.notTestedCount, 1, 'live-LLM-only smoke-24 must be marked NOT_TESTED (never falsely PASSED)');
   assert.equal(smoke.notTested[0]?.id, 'smoke-24');
-  assert.ok(smoke.passedCount >= 20, `expected >= 20 offline baseline smoke passes, got ${smoke.passedCount}`);
-  assert.ok(smoke.failedCount >= 6, `expected >= 6 reproduced baseline smoke failures, got ${smoke.failedCount}`);
+  assert.equal(smoke.results.find((r) => r.id === 'smoke-22')?.passed, true, 'PR 1 fixes smoke-22 sticky profile query');
+  assert.ok(smoke.passedCount >= 22, `expected >= 22 offline smoke passes after PR 1, got ${smoke.passedCount}`);
+  assert.ok(smoke.failedCount >= 5, `expected remaining PR 2/3/4 smoke failures, got ${smoke.failedCount}`);
 });
 
 test('v6 PR 0: Hardened v6 release gate scorer enforces NOT_TESTED/BLOCKED on missing safety, adversarial, stratified parity, and expectedMinCases >= 1', () => {
