@@ -19,6 +19,10 @@
  */
 
 import type { ImmutableMicroSpanIndex } from './micro-spans.ts';
+import {
+  TUTOR_V2_ALLOWED_SECTION_KINDS,
+  TUTOR_V2_ALLOWED_STATUSES,
+} from './gateway/structured-schema-v2.ts';
 import { TUTOR_OUTPUT_LIMITS, isSafeBoundedTutorText, isSafeTutorTableCell } from './tutor-output.ts';
 import type {
   ValidatedCalloutBlock,
@@ -29,8 +33,8 @@ import type {
 } from './tutor-types.ts';
 import type { ValidatedTutorProjection } from './tutor-output.ts';
 
-const ALLOWED_V2_STATUS = new Set<string>(['answer', 'no_evidence', 'insufficient_evidence']);
-const ALLOWED_V2_KINDS = new Set<string>(['course', 'general', 'practice', 'callout']);
+const ALLOWED_V2_STATUS = new Set<string>(TUTOR_V2_ALLOWED_STATUSES);
+const ALLOWED_V2_KINDS = new Set<string>(TUTOR_V2_ALLOWED_SECTION_KINDS);
 
 // Block external Markdown images (`![alt](url)`) and Markdown links (`[label](url)`) so models
 // cannot trigger automatic external image loading or unauthorized link navigation (Q4).
@@ -336,10 +340,33 @@ export function normalizeAndValidateV2Draft(
   }
 
   if (status === 'no_evidence' || status === 'insufficient_evidence') {
-    if (obj.sections !== undefined && (!Array.isArray(obj.sections) || obj.sections.length > 0)) {
+    const rawReason = obj.reason;
+    const hasExtraSections =
+      obj.sections !== undefined && (!Array.isArray(obj.sections) || obj.sections.length > 0);
+    if (hasExtraSections) {
+      // v6 PR 4 graceful abstention-mismatch recovery:
+      // If the model explicitly signaled `insufficient_evidence` WITH a safe non-empty `reason`
+      // string AND also attached extra sections (e.g. a redundant note), honor the abstention cleanly
+      // with `blocks: []` (discarding all extra sections so zero unverified claims can smuggle through)
+      // instead of throwing the whole turn into an "Excerpts only" format error wall.
+      // `no_evidence` with blocks or empty/null/unsafe reason STILL fails closed (`abstain_must_not_emit_blocks`).
+      if (
+        status === 'insufficient_evidence' &&
+        Array.isArray(obj.sections) &&
+        typeof rawReason === 'string' &&
+        rawReason.trim().length > 0 &&
+        isSafeBoundedTutorText(rawReason, TUTOR_OUTPUT_LIMITS.maxAbstainReasonChars) &&
+        !hasUnsafeMarkdownMediaOrLink(rawReason)
+      ) {
+        return {
+          status: 'insufficient_evidence',
+          blocks: [],
+          rejectedBlockCount: obj.sections.length,
+          reason: rawReason.trim(),
+        };
+      }
       return { status: 'validation_failed', blocks: [], rejectedBlockCount: 1, reason: 'abstain_must_not_emit_blocks' };
     }
-    const rawReason = obj.reason;
     if (rawReason === null || rawReason === undefined || (typeof rawReason === 'string' && rawReason.trim().length === 0)) {
       return {
         status,

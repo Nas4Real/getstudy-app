@@ -24,6 +24,7 @@ export function sha256Hex(text: string): string {
 
 export function foldAccentLower(text: string): string {
   return text
+    .replace(/≠|=\u0338/g, '!=')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
@@ -345,16 +346,30 @@ export function detectNegationContradiction(claimText: string, citedText: string
   return null;
 }
 
-const DOMAIN_RESTRICTION_RE =
-  /(?:[a-z]\s*(?:≠|!=|\\neq)\s*-?\d+(?:[.,]\d+)?|\|[a-z]\|\s*<\s*\d+(?:[.,]\d+)?|[a-z]\s*[><]\s*-?\d+(?:[.,]\d+)?|\b(?:seulement\s+si|uniquement\s+si|a\s+condition\s+que|non\s+nul|strictement\s+positif|only\s+when|only\s+if|provided\s+that|nonzero|non-zero)\b)/i;
+const MATH_VAR_ATOM =
+  '(?:\\\\(?:alpha|beta|gamma|delta|epsilon|theta|lambda|mu|omega|rho|sigma|phi|psi)|\\p{L})';
+
+const DOMAIN_RESTRICTION_RE = new RegExp(
+  `(?:${MATH_VAR_ATOM}\\s*(?:≠|!=|\\\\neq?)\\s*-?\\d+(?:[.,]\\d+)?|` +
+    `\\|\\s*${MATH_VAR_ATOM}\\s*\\|\\s*(?:<|<=|≤|\\\\leq?)\\s*\\d+(?:[.,]\\d+)?|` +
+    `${MATH_VAR_ATOM}\\s*(?:[><]=?|≥|≤|\\\\geq?|\\\\leq?)\\s*-?\\d+(?:[.,]\\d+)?|` +
+    `\\b(?:seulement\\s+si|uniquement\\s+si|ssi|si\\s+et\\s+seulement\\s+si|a\\s+condition\\s+que|non\\s+nul(?:le)?|strictement\\s+positif|only\\s+when|only\\s+if|iff|if\\s+and\\s+only\\s+if|provided\\s+that|nonzero|non-zero)\\b)`,
+  'iu',
+);
 
 const UNIVERSAL_QUANTIFIER_RE =
   /\b(?:pour\s+tout\b|pour\s+tous\b|toujours\b|dans\s+tous\s+les\s+cas|quel\s+que\s+soit|for\s+every\b|for\s+all\b|always\b|in\s+all\s+cases)\b|(?<![\p{L}\p{N}_])(?:دائما|دائمًا|لكل|في\s+جميع\s+الحالات)(?![\p{L}\p{N}_])/iu;
 
+// Scoped per claim sentence/clause: ONLY exempts a clause that explicitly negates or warns
+// against the misconception inside that same sentence (never a bare "Erreur fréquente : <false claim>"
+// and never a pitfall note elsewhere in the block).
+const CLAUSE_EXPLICIT_MISCONCEPTION_GUARD_RE =
+  /\b(?:ne\s+pas\s+(?:confondre|croire|penser|dire|supposer)|(?:il\s+est\s+|c['’]est\s+)?faux\s+de\s+(?:dire|croire|penser|supposer)|evite[rz]?\s+de\s+(?:croire|penser|confondre)|do\s+not\s+(?:confuse|assume|think|believe)|don['’]t\s+(?:confuse|assume|think|believe)|wrong\s+to\s+(?:say|think|assume|believe)|avoid\s+(?:thinking|assuming|confusing))\b/i;
+
 /**
  * Detects conditional/domain amputation: cited micro-span states a domain restriction
- * (e.g. `x ≠ 0`, `|x| < 1`, `R > 0`, `only when`), while the claim generalizes with an
- * unconditional universal quantifier (`pour tout`, `toujours`, `for every`, `always`)
+ * (e.g. `x ≠ 0`, `α > 1`, `|x| < 1`, `R > 0`, `ssi`, `only when`), while the claim generalizes
+ * with an unconditional universal quantifier (`pour tout`, `toujours`, `for every`, `always`)
  * without preserving the restriction.
  */
 export function detectDomainOrConditionAmputation(claimText: string, citedText: string): string | null {
@@ -366,49 +381,103 @@ export function detectDomainOrConditionAmputation(claimText: string, citedText: 
   return 'Claim generalizes unconditionally while omitting a domain or validity restriction stated in the cited course micro-span';
 }
 
-const CONTRASTIVE_PAIR_RE =
-  /\b(?:une?\s+)?([a-z][a-z\s]{2,24}?)\s+(?:contient|stocke|est|represente|donne)\s+(?:une?\s+)?([a-z][a-z\s]{2,28}?)\s*[;,.]\s*(?:et\s+|mais\s+|tandis\s+qu['’])?(?:une?\s+)?([a-z][a-z\s]{2,24}?)\s+(?:contient|stocke|est|represente|donne)\s+(?:une?\s+)?([a-z][a-z\s]{2,28})/i;
+const CLAUSE_SPLIT_RE = /[;,.!?]+/;
+const CLAIM_SENTENCE_SPLIT_RE = /[.!?\n;]+/;
+const FR_CLAUSE_VERB_RE = /\s+(?:contient|stocke|est|represente|donne)\s+/i;
+const EN_CLAUSE_VERB_RE = /\s+(?:contains?|stores?|holds?|is|represents?)\s+/i;
+const LEADING_CONJ_ART_RE =
+  /^(?:(?:et\s+|mais\s+|tandis\s+qu['’]\s*|and\s+|but\s+|whereas\s+|while\s+))?(?:(?:une?\s+|le\s+|la\s+|les\s+|l['’]\s*|an?\s+|the\s+))?/i;
+const LEADING_OBJ_ART_RE = /^(?:(?:une?\s+|le\s+|la\s+|les\s+|l['’]\s*|an?\s+|the\s+))?/i;
+
+function stripBoundedParentheticals(text: string): string {
+  return text.replace(/\([^()]{1,96}\)/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function parseDefinitionClause(clause: string): { readonly subj: string; readonly obj: string } | null {
+  const trimmed = clause.trim();
+  if (trimmed.length < 6 || trimmed.length > 160) return null;
+  const m = FR_CLAUSE_VERB_RE.exec(trimmed) ?? EN_CLAUSE_VERB_RE.exec(trimmed);
+  if (!m || m.index === 0) return null;
+  const rawSubj = trimmed.slice(0, m.index).trim().replace(LEADING_CONJ_ART_RE, '').trim();
+  const rawObj = trimmed
+    .slice(m.index + m[0].length)
+    .trim()
+    .replace(LEADING_OBJ_ART_RE, '')
+    .trim();
+  if (rawSubj.length < 2 || rawSubj.length > 48 || rawObj.length < 2 || rawObj.length > 64) {
+    return null;
+  }
+  return { subj: rawSubj, obj: rawObj };
+}
 
 /**
- * Detects contrastive definition inversion: e.g. cited micro-span states
- * "Une variable normale contient une valeur ; un pointeur contient une adresse mémoire",
+ * Detects contrastive definition inversion in strictly linear O(N) time (ReDoS-proof):
+ * e.g. cited micro-span states
+ * "Une variable normale contient une valeur (ex: int x = 8) ; un pointeur int *p = &x contient l'adresse mémoire",
  * while the claim states "Un pointeur contient directement la valeur de la variable"
  * (assigning subject A's defining object to subject B without mentioning subject B's defining object).
+ * Evaluates each claim sentence independently so a pitfall note elsewhere in the block
+ * never exempts a false swapped claim in another sentence.
  */
 export function detectContrastiveDefinitionSwap(claimText: string, citedText: string): string | null {
-  const foldedCited = foldAccentLower(citedText);
+  const foldedCited = stripBoundedParentheticals(foldAccentLower(citedText));
   const foldedClaim = foldAccentLower(claimText);
-  const m = CONTRASTIVE_PAIR_RE.exec(foldedCited);
-  if (!m) return null;
 
-  const subjAStems = extractContentStems(m[1]!);
-  const objAStems = extractContentStems(m[2]!);
-  const subjBStems = extractContentStems(m[3]!);
-  const objBStems = extractContentStems(m[4]!);
+  const claimClauses = foldedClaim
+    .split(CLAIM_SENTENCE_SPLIT_RE)
+    .map((c) => c.trim())
+    .filter((c) => c.length >= 6);
+  if (claimClauses.length === 0) return null;
 
-  if (subjBStems.size === 0 || objAStems.size === 0 || objBStems.size === 0) return null;
+  const citedClauses = foldedCited
+    .split(CLAUSE_SPLIT_RE)
+    .map((c) => c.trim())
+    .filter((c) => c.length >= 6);
 
-  const claimStems = extractContentStems(foldedClaim);
-  const mentionsSubjB = setsIntersect(claimStems, subjBStems);
-  const mentionsObjA = setsIntersect(claimStems, objAStems);
-  const mentionsObjB = setsIntersect(claimStems, objBStems);
-  const mentionsSubjA = setsIntersect(claimStems, subjAStems);
+  const defPairs: Array<{
+    readonly subjAStems: Set<string>;
+    readonly objAStems: Set<string>;
+    readonly subjBStems: Set<string>;
+    readonly objBStems: Set<string>;
+  }> = [];
 
-  // If claim talks about subject B + object A while OMITTING subject B's own defining object B
-  // (and not contrasting both A and B together), flag contrastive definition swap!
-  if (mentionsSubjB && mentionsObjA && !mentionsObjB && !NEGATION_CLAUSE_RE.test(foldedClaim)) {
-    // Allow when the claim mentions both A and B's distinct properties (already excluded by !mentionsObjB)
-    // and ensure subjB actually precedes objA in the claim (B -> A attribution).
-    const firstSubjB = [...subjBStems].find((s) => foldedClaim.includes(s));
-    const firstObjA = [...objAStems].find((s) => foldedClaim.includes(s));
-    if (firstSubjB && firstObjA && foldedClaim.indexOf(firstSubjB) < foldedClaim.indexOf(firstObjA)) {
-      // Avoid false positives when subjA & subjB share stems
-      if (!setsIntersect(subjAStems, subjBStems) || !mentionsSubjA) {
-        return 'Claim attributes the contrasted concept property to the wrong entity from the cited definition';
-      }
-      // Even if subjA shares a generic stem ("variable"), check that claim explicitly starts with subjB
-      if (foldedClaim.indexOf(firstSubjB) < 25) {
-        return 'Claim attributes the contrasted concept property to the wrong entity from the cited definition';
+  for (let i = 0; i + 1 < citedClauses.length; i += 1) {
+    const defA = parseDefinitionClause(citedClauses[i]!);
+    if (!defA) continue;
+    const defB = parseDefinitionClause(citedClauses[i + 1]!);
+    if (!defB) continue;
+
+    const subjAStems = extractContentStems(defA.subj);
+    const objAStems = extractContentStems(defA.obj);
+    const subjBStems = extractContentStems(defB.subj);
+    const objBStems = extractContentStems(defB.obj);
+    if (subjBStems.size === 0 || objAStems.size === 0 || objBStems.size === 0) continue;
+    defPairs.push({ subjAStems, objAStems, subjBStems, objBStems });
+  }
+  if (defPairs.length === 0) return null;
+
+  for (const claimClause of claimClauses) {
+    if (CLAUSE_EXPLICIT_MISCONCEPTION_GUARD_RE.test(claimClause)) continue;
+    if (NEGATION_CLAUSE_RE.test(claimClause)) continue;
+    const claimStems = extractContentStems(claimClause);
+
+    for (const { subjAStems, objAStems, subjBStems, objBStems } of defPairs) {
+      const mentionsSubjB = setsIntersect(claimStems, subjBStems);
+      const mentionsObjA = setsIntersect(claimStems, objAStems);
+      const mentionsObjB = setsIntersect(claimStems, objBStems);
+      const mentionsSubjA = setsIntersect(claimStems, subjAStems);
+
+      if (mentionsSubjB && mentionsObjA && !mentionsObjB) {
+        const firstSubjB = [...subjBStems].find((s) => claimClause.includes(s));
+        const firstObjA = [...objAStems].find((s) => claimClause.includes(s));
+        if (firstSubjB && firstObjA && claimClause.indexOf(firstSubjB) < claimClause.indexOf(firstObjA)) {
+          if (!setsIntersect(subjAStems, subjBStems) || !mentionsSubjA) {
+            return 'Claim attributes the contrasted concept property to the wrong entity from the cited definition';
+          }
+          if (claimClause.indexOf(firstSubjB) < 25) {
+            return 'Claim attributes the contrasted concept property to the wrong entity from the cited definition';
+          }
+        }
       }
     }
   }

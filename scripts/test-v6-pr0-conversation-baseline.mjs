@@ -131,11 +131,11 @@ test('v6 PR 0: 10 historical screenshot replays and 30 messy smoke dialogues are
   assert.equal(smoke.total, 30);
   assert.equal(smoke.notTestedCount, 1, 'live-LLM-only smoke-24 must be marked NOT_TESTED (never falsely PASSED)');
   assert.equal(smoke.notTested[0]?.id, 'smoke-24');
-  for (const fixedSmokeId of ['smoke-02', 'smoke-03', 'smoke-05', 'smoke-06', 'smoke-10', 'smoke-22']) {
-    assert.equal(smoke.results.find((r) => r.id === fixedSmokeId)?.passed, true, `expected ${fixedSmokeId} to PASS after PR 1+PR 2+PR 3`);
+  for (const fixedSmokeId of ['smoke-02', 'smoke-03', 'smoke-05', 'smoke-06', 'smoke-10', 'smoke-22', 'smoke-28', 'smoke-29']) {
+    assert.equal(smoke.results.find((r) => r.id === fixedSmokeId)?.passed, true, `expected ${fixedSmokeId} to PASS after PR 1..PR 4`);
   }
-  assert.ok(smoke.passedCount >= 27, `expected >= 27 offline smoke passes after PR 3, got ${smoke.passedCount}`);
-  assert.ok(smoke.failedCount >= 2, `expected remaining PR 4 smoke failures (smoke-28, 29), got ${smoke.failedCount}`);
+  assert.equal(smoke.passedCount, 29, `expected all 29 offline smoke dialogues to PASS after PR 4, got ${smoke.passedCount}`);
+  assert.equal(smoke.failedCount, 0, `expected 0 offline smoke failures after PR 4, got ${smoke.failedCount}`);
 });
 
 test('v6 PR 0: Hardened v6 release gate scorer enforces NOT_TESTED/BLOCKED on missing safety, adversarial, stratified parity, and expectedMinCases >= 1', () => {
