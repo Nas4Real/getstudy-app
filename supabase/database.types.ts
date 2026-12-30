@@ -1100,6 +1100,10 @@ export type Database = {
         Args: { p_limit?: number }
         Returns: Json
       }
+      course_ai_admin_clear_canary_traces: {
+        Args: { p_reason?: string }
+        Returns: Json
+      }
       course_ai_admin_create_draft: {
         Args: { p_config_json: Json; p_environment: string; p_reason: string }
         Returns: Json
@@ -1118,6 +1122,10 @@ export type Database = {
       }
       course_ai_admin_list_account_usage: {
         Args: { p_after?: string; p_limit?: number; p_period_key?: string }
+        Returns: Json
+      }
+      course_ai_admin_list_canary_traces: {
+        Args: { p_limit?: number; p_outcome?: string; p_search?: string }
         Returns: Json
       }
       course_ai_admin_authorize_probe_request: {
@@ -2376,6 +2384,40 @@ export type Database = {
         Returns: number
       }
       purge_orphaned_pdf_index_jobs: { Args: never; Returns: number }
+      record_ai_canary_debug_trace: {
+        Args: {
+          p_active_profile?: string
+          p_active_skill?: string
+          p_attempts?: Json
+          p_cached_input_tokens?: number
+          p_conversation_id?: string
+          p_correlation_id: string
+          p_detected_language?: string
+          p_endpoint_id?: string
+          p_environment?: string
+          p_failure_code?: string
+          p_input_context?: Json
+          p_input_tokens?: number
+          p_model_revision?: string
+          p_outcome?: string
+          p_output_tokens?: number
+          p_owner_id: string
+          p_prompt_text?: string
+          p_provider_name?: string
+          p_raw_model_output?: string
+          p_reasoning_output_tokens?: number
+          p_response_payload?: Json
+          p_route_event?: string
+          p_route_intent?: string
+          p_route_tier?: string
+          p_schema_version?: string
+          p_settled_micro_usd?: number
+          p_stages?: Json
+          p_system_prompt_meta?: Json
+          p_total_ms?: number
+        }
+        Returns: string
+      }
       record_ai_run_stage_metric: {
         Args: {
           p_failure_code?: string

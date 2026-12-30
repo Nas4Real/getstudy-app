@@ -41,6 +41,12 @@ export interface AttemptTelemetry {
   readonly reason: string | null;
   readonly ledgerState?: string;
   readonly timings?: DispatchStageTimings;
+  readonly finishReason?: string | null;
+  readonly rawModelOutput?: string | null;
+  readonly cachedInputTokens?: number | null;
+  readonly reasoningOutputTokens?: number | null;
+  readonly servedModelRevision?: string | null;
+  readonly servedProvider?: string | null;
 }
 
 export interface ExecuteRoutedTutorInput {
@@ -344,6 +350,12 @@ export function toTelemetry(
         settledOutputTokens: result.settledOutputTokens,
         reportedMicroUsd: result.reportedMicroUsd,
         ...(result.settledMicroUsd !== undefined ? { settledMicroUsd: result.settledMicroUsd } : {}),
+        ...(result.finishReason !== undefined ? { finishReason: result.finishReason } : {}),
+        ...(result.rawModelOutput !== undefined ? { rawModelOutput: result.rawModelOutput } : {}),
+        ...(result.cachedInputTokens !== undefined ? { cachedInputTokens: result.cachedInputTokens } : {}),
+        ...(result.reasoningOutputTokens !== undefined ? { reasoningOutputTokens: result.reasoningOutputTokens } : {}),
+        ...(result.servedModelRevision !== undefined ? { servedModelRevision: result.servedModelRevision } : {}),
+        ...(result.servedProvider !== undefined ? { servedProvider: result.servedProvider } : {}),
         reason: null,
         ...timingsOpt,
       };
@@ -360,6 +372,12 @@ export function toTelemetry(
         settledOutputTokens: result.settledOutputTokens,
         reportedMicroUsd: result.reportedMicroUsd,
         ...(result.settledMicroUsd !== undefined ? { settledMicroUsd: result.settledMicroUsd } : {}),
+        ...(result.finishReason !== undefined ? { finishReason: result.finishReason } : {}),
+        ...(result.rawModelOutput !== undefined ? { rawModelOutput: result.rawModelOutput } : {}),
+        ...(result.cachedInputTokens !== undefined ? { cachedInputTokens: result.cachedInputTokens } : {}),
+        ...(result.reasoningOutputTokens !== undefined ? { reasoningOutputTokens: result.reasoningOutputTokens } : {}),
+        ...(result.servedModelRevision !== undefined ? { servedModelRevision: result.servedModelRevision } : {}),
+        ...(result.servedProvider !== undefined ? { servedProvider: result.servedProvider } : {}),
         reason: result.reason,
         ...timingsOpt,
       };

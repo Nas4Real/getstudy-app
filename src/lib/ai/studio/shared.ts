@@ -30,6 +30,8 @@ export type AdminStudioAction =
   | { readonly kind: 'set_canary_account' }
   | { readonly kind: 'get_analytics_summary' }
   | { readonly kind: 'get_stage_metrics_summary' }
+  | { readonly kind: 'list_canary_traces' }
+  | { readonly kind: 'clear_canary_traces' }
   | { readonly kind: 'list_account_usage' }
   | { readonly kind: 'export_account_usage_csv' }
   | { readonly kind: 'get_account_usage_detail'; readonly accountId: string }
@@ -220,7 +222,8 @@ export function isMutation(kind: AdminStudioAction['kind']): boolean {
     kind !== 'list_uncertain_attempts' &&
     kind !== 'list_release_governance' &&
     kind !== 'get_analytics_summary' &&
-    kind !== 'get_stage_metrics_summary'
+    kind !== 'get_stage_metrics_summary' &&
+    kind !== 'list_canary_traces'
   );
 }
 
@@ -303,7 +306,10 @@ export function requiredPermissionFor(action: AdminStudioAction, disabledFlag?: 
       return 'ai.usage.aggregate.read';
     case 'list_account_usage':
     case 'get_account_usage_detail':
+    case 'list_canary_traces':
       return 'ai.usage.account.read';
+    case 'clear_canary_traces':
+      return 'ai.config.publish';
     case 'export_account_usage_csv':
       return 'ai.usage.export';
     case 'set_account_quota':

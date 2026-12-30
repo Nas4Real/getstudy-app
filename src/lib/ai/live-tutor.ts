@@ -543,6 +543,16 @@ export interface LiveTutorServerTelemetry {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly attemptCount: number;
+  /** In-memory diagnostic fields for CANARY-gated DB traces ONLY (NEVER logged to stdout/Sentry or returned to students). */
+  readonly modelRevision?: string | null;
+  readonly providerName?: string | null;
+  readonly schemaVersion?: string | null;
+  readonly cachedInputTokens?: number;
+  readonly reasoningOutputTokens?: number;
+  readonly rawModelOutput?: string | null;
+  readonly systemPromptMeta?: Record<string, unknown>;
+  readonly adaptiveDecision?: Record<string, unknown> | null;
+  readonly attemptsDetail?: readonly Record<string, unknown>[];
 }
 
 /**
@@ -1056,6 +1066,50 @@ export async function runLiveRoutedTutorForAsk(input: {
           : 'endpointId' in routed && routed.endpointId
             ? routed.endpointId
             : lastAttempt?.endpointId ?? null;
+      let cachedInputTokens = 0;
+      let reasoningOutputTokens = 0;
+      let lastRawModelOutput: string | null = null;
+      const attemptsDetail = routed.attempts.map((a) => {
+        if (typeof a.cachedInputTokens === 'number' && a.cachedInputTokens > 0) {
+          cachedInputTokens += a.cachedInputTokens;
+        }
+        if (typeof a.reasoningOutputTokens === 'number' && a.reasoningOutputTokens > 0) {
+          reasoningOutputTokens += a.reasoningOutputTokens;
+        }
+        if (typeof a.rawModelOutput === 'string' && a.rawModelOutput.length > 0) {
+          lastRawModelOutput = a.rawModelOutput;
+        }
+        return {
+          role: a.role,
+          endpointId: a.endpointId,
+          provider: a.servedProvider ?? a.provider,
+          modelRevision: a.servedModelRevision ?? a.modelRevision,
+          status: a.status,
+          httpStatus: a.httpStatus,
+          finishReason: a.finishReason ?? null,
+          generationId: a.generationId,
+          inputTokens: a.settledInputTokens,
+          outputTokens: a.settledOutputTokens,
+          cachedInputTokens: a.cachedInputTokens ?? 0,
+          reasoningOutputTokens: a.reasoningOutputTokens ?? 0,
+          settledMicroUsd:
+            a.settledMicroUsd !== undefined && a.settledMicroUsd !== null
+              ? Number(a.settledMicroUsd)
+              : a.reportedMicroUsd !== null
+                ? Number(a.reportedMicroUsd)
+                : 0,
+          reason: a.reason,
+          timings: a.timings ?? null,
+        };
+      });
+      const resolvedModelRevision =
+        routed.mode === 'generated'
+          ? routed.modelRevision
+          : lastAttempt?.servedModelRevision ?? lastAttempt?.modelRevision ?? selectedPrimaryEndpoint?.modelRevision ?? null;
+      const resolvedProviderName =
+        routed.mode === 'generated'
+          ? routed.provider
+          : lastAttempt?.servedProvider ?? lastAttempt?.provider ?? selectedPrimaryEndpoint?.provider ?? null;
       input.onServerTelemetry({
         profileId: activeProfileId,
         routeTier: resolvedTier,
@@ -1090,6 +1144,32 @@ export async function runLiveRoutedTutorForAsk(input: {
         inputTokens,
         outputTokens,
         attemptCount: routed.attempts.length,
+        modelRevision: resolvedModelRevision,
+        providerName: resolvedProviderName,
+        schemaVersion: input.schemaVersion ?? 'v1',
+        cachedInputTokens,
+        reasoningOutputTokens,
+        rawModelOutput: lastRawModelOutput,
+        systemPromptMeta: {
+          desiredMaxOutputTokens,
+          timeoutMs,
+          effectiveHardSeconds,
+          groundingMode,
+          canonicalSpanCount: canonicalSpans.length,
+          recentTurnsCount: input.recentTurns?.length ?? 0,
+          scopedMemoryNotesCount: deciders.memoryExtractUseAdminAllowed ? (input.scopedMemoryNotes?.length ?? 0) : 0,
+          turnIntentCue: input.turnIntentCue ?? null,
+          preferences: effectivePreferences,
+        },
+        adaptiveDecision: adaptiveDecision
+          ? {
+              tier: adaptiveDecision.tier,
+              score: adaptiveDecision.score,
+              reason: adaptiveDecision.reason,
+              signals: adaptiveDecision.signals,
+            }
+          : null,
+        attemptsDetail,
       });
     } catch {
       // Telemetry callbacks must never alter generation behavior.
