@@ -21,67 +21,58 @@ select ok(
   'upsert_assistant_conversation_working_set_v2 execute privilege restricted strictly to authenticated'
 );
 
--- Setup synthetic owner, session, subject, chapter, document, and storage object
-insert into auth.users (id, aud, role, email, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+-- Seed synthetic owner, session, documents, and storage objects (matching canonical pgTAP pattern)
+insert into auth.users (id, email, created_at, is_anonymous, raw_user_meta_data)
 values (
   'b6000000-0000-4000-8000-000000000001',
-  'authenticated',
-  'authenticated',
   'v6.pr1.owner@example.test',
-  '{"provider":"email","providers":["email"]}'::jsonb,
-  '{}'::jsonb,
   now(),
-  now()
+  false,
+  '{}'
 )
 on conflict (id) do nothing;
 
-insert into auth.sessions (id, user_id, created_at, updated_at, aal)
+insert into auth.sessions (id, user_id, not_after)
 values (
   'b6100000-0000-4000-8000-000000000001',
   'b6000000-0000-4000-8000-000000000001',
-  now(),
-  now(),
-  'aal1'
+  now() + interval '1 hour'
 )
 on conflict (id) do nothing;
 
-insert into storage.buckets (id, name, public)
-values ('study-documents', 'study-documents', false)
-on conflict (id) do nothing;
+insert into public.documents (id, owner_id, title, file_name, category) values
+  ('b6300000-0000-4000-8000-000000000001', 'b6000000-0000-4000-8000-000000000001', 'Chapitre 6 Les chaines de caracteres', 'chap6-strings.pdf', 'course_notes'),
+  ('b6300000-0000-4000-8000-000000000002', 'b6000000-0000-4000-8000-000000000001', 'Chapitre 5 Les pointeurs', 'chap5-pointers.pdf', 'course_notes');
 
-insert into storage.objects (id, bucket_id, name, owner, version)
+set local role service_role;
+insert into storage.objects (id, bucket_id, name, version, metadata)
+  select
+    case when d.id = 'b6300000-0000-4000-8000-000000000001'
+         then 'b6200000-0000-4000-8000-000000000001'::uuid
+         else 'b6200000-0000-4000-8000-000000000002'::uuid end,
+    'study-documents',
+    d.storage_path,
+    case when d.id = 'b6300000-0000-4000-8000-000000000001' then 'v1-strings' else 'v1-pointers' end,
+    '{"mimetype":"application/pdf","size":4096}'::jsonb
+  from public.documents d
+  where d.id in ('b6300000-0000-4000-8000-000000000001', 'b6300000-0000-4000-8000-000000000002');
+
+insert into document_internal.page_evidence (
+  document_id, owner_id, storage_object_id, storage_version, source_sha256, pages
+)
 values (
-  'b6200000-0000-4000-8000-000000000001',
-  'study-documents',
-  'b6000000-0000-4000-8000-000000000001/chap6-strings.pdf',
+  'b6300000-0000-4000-8000-000000000002',
   'b6000000-0000-4000-8000-000000000001',
-  'v1-strings'
-)
-on conflict (id) do nothing;
-
-insert into public.documents (id, owner_id, title, storage_path, mime_type, size_bytes)
-values (
-  'b6300000-0000-4000-8000-000000000001',
-  'b6000000-0000-4000-8000-000000000001',
-  'Chapitre 6 Les chaines de caracteres',
-  'b6000000-0000-4000-8000-000000000001/chap6-strings.pdf',
-  'application/pdf',
-  4096
-)
-on conflict (id) do nothing;
+  'b6200000-0000-4000-8000-000000000002',
+  'v1-pointers',
+  repeat('1', 64),
+  '[{"pageNumber":1,"text":"Chapitre 5 page 1"}]'::jsonb
+);
+reset role;
 
 -- Switch to authenticated owner
 set local role authenticated;
-select set_config(
-  'request.jwt.claims',
-  json_build_object(
-    'sub', 'b6000000-0000-4000-8000-000000000001',
-    'role', 'authenticated',
-    'session_id', 'b6100000-0000-4000-8000-000000000001',
-    'aal', 'aal1'
-  )::text,
-  true
-);
+set local request.jwt.claims = '{"sub":"b6000000-0000-4000-8000-000000000001","session_id":"b6100000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}';
 
 -- 2. Attach document with course focus via v2
 select is(
@@ -220,16 +211,7 @@ select ok(
 -- 8. verify_assistant_conversation_history excludes local turn and returns transitive allowedSourceDocuments
 reset role;
 set local role authenticated;
-select set_config(
-  'request.jwt.claims',
-  json_build_object(
-    'sub', 'b6000000-0000-4000-8000-000000000001',
-    'role', 'authenticated',
-    'session_id', 'b6100000-0000-4000-8000-000000000001',
-    'aal', 'aal1'
-  )::text,
-  true
-);
+set local request.jwt.claims = '{"sub":"b6000000-0000-4000-8000-000000000001","session_id":"b6100000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}';
 
 select ok(
   (
@@ -290,16 +272,7 @@ reset role;
 delete from public.documents where id = 'b6300000-0000-4000-8000-000000000001';
 
 set local role authenticated;
-select set_config(
-  'request.jwt.claims',
-  json_build_object(
-    'sub', 'b6000000-0000-4000-8000-000000000001',
-    'role', 'authenticated',
-    'session_id', 'b6100000-0000-4000-8000-000000000001',
-    'aal', 'aal1'
-  )::text,
-  true
-);
+set local request.jwt.claims = '{"sub":"b6000000-0000-4000-8000-000000000001","session_id":"b6100000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}';
 
 -- 11. After document deletion, course focus, pending clarification, and topic ref are atomically cleared
 select ok(
@@ -315,55 +288,7 @@ select ok(
   'deleting active document atomically clears course focus, pending clarification, and active_topic_ref'
 );
 
--- 12. p_preserve_scope = true detects replaced source_sha256, sets invalidated=true, clears scope & active_topic_ref
-reset role;
-insert into storage.objects (id, bucket_id, name, owner, version)
-values (
-  'b6200000-0000-4000-8000-000000000002',
-  'study-documents',
-  'b6000000-0000-4000-8000-000000000001/chap5-pointers.pdf',
-  'b6000000-0000-4000-8000-000000000001',
-  'v1-pointers'
-)
-on conflict (id) do nothing;
-
-insert into public.documents (id, owner_id, title, storage_path, mime_type, size_bytes)
-values (
-  'b6300000-0000-4000-8000-000000000002',
-  'b6000000-0000-4000-8000-000000000001',
-  'Chapitre 5 Les pointeurs',
-  'b6000000-0000-4000-8000-000000000001/chap5-pointers.pdf',
-  'application/pdf',
-  4096
-)
-on conflict (id) do nothing;
-
-insert into document_internal.page_evidence (
-  owner_id, document_id, storage_object_id, storage_version, source_sha256, page_number, page_text
-)
-values (
-  'b6000000-0000-4000-8000-000000000001',
-  'b6300000-0000-4000-8000-000000000002',
-  'b6200000-0000-4000-8000-000000000002',
-  'v1-pointers',
-  repeat('1', 64),
-  1,
-  'Chapitre 5 page 1'
-)
-on conflict do nothing;
-
-set local role authenticated;
-select set_config(
-  'request.jwt.claims',
-  json_build_object(
-    'sub', 'b6000000-0000-4000-8000-000000000001',
-    'role', 'authenticated',
-    'session_id', 'b6100000-0000-4000-8000-000000000001',
-    'aal', 'aal1'
-  )::text,
-  true
-);
-
+-- 12. Attach document with pinned source_sha256
 select ok(
   (public.upsert_assistant_conversation_working_set_v2(
     'b6600000-0000-4000-8000-000000000002',
@@ -387,17 +312,9 @@ update document_internal.page_evidence
  where document_id = 'b6300000-0000-4000-8000-000000000002';
 
 set local role authenticated;
-select set_config(
-  'request.jwt.claims',
-  json_build_object(
-    'sub', 'b6000000-0000-4000-8000-000000000001',
-    'role', 'authenticated',
-    'session_id', 'b6100000-0000-4000-8000-000000000001',
-    'aal', 'aal1'
-  )::text,
-  true
-);
+set local request.jwt.claims = '{"sub":"b6000000-0000-4000-8000-000000000001","session_id":"b6100000-0000-4000-8000-000000000001","role":"authenticated","aal":"aal1"}';
 
+-- 13. p_preserve_scope=true detects mutated source_sha256, sets invalidated=true, clears scope & active_topic_ref
 select ok(
   (
     select (r->>'ok')::boolean
