@@ -16,6 +16,7 @@
  */
 
 import {
+  detectMixedWorkspaceAndTutorPrompt,
   detectTurnCompositionCues,
   routeStudentChatIntent,
   type ChatWorkflowKind,
@@ -85,6 +86,8 @@ export interface TurnPlan {
   readonly legacyRouteIntent: StudentChatIntent;
   readonly language: ResolvedTutorLanguage;
   readonly workspaceReadKind?: WorkspaceReadKind;
+  readonly workspaceQuery?: string;
+  readonly tutorSubQuestion?: string;
   readonly workflowKind?: ChatWorkflowKind;
   readonly suggestedSkill?: PedagogicalSkillId;
   readonly teaching?: TurnTeachingPlan;
@@ -92,6 +95,7 @@ export interface TurnPlan {
   readonly clarification?: ClarificationKind;
   readonly clarificationReply?: string;
   readonly contextResolution: ResolvedConversationContext;
+  readonly plannerSource?: 'deterministic' | 'semantic_classifier';
   readonly reason: string;
 }
 
@@ -220,15 +224,23 @@ export function resolveTurnPlan(input: ResolveTurnPlanInput): TurnPlan {
     fallbackLanguage: input.fallbackLanguage,
   });
 
+  // v6 PR 2: Detect compound mixed intents ("Quand est mon prochain cours et explique-moi la loi d'Ohm ?")
+  // before falling into a single-intent local workspace_read or pure course_tutor path!
+  const mixedSplit =
+    route.intent === 'workspace_read' || route.intent === 'course_tutor'
+      ? detectMixedWorkspaceAndTutorPrompt(input.question)
+      : null;
+
   const isLocalIntent =
-    route.intent === 'greeting' ||
-    route.intent === 'profile_self_query' ||
-    route.intent === 'workspace_read' ||
-    route.intent === 'workspace_action' ||
-    route.intent === 'workspace_workflow';
+    !mixedSplit &&
+    (route.intent === 'greeting' ||
+      route.intent === 'profile_self_query' ||
+      route.intent === 'workspace_read' ||
+      route.intent === 'workspace_action' ||
+      route.intent === 'workspace_workflow');
 
   const contextResolution = resolveStructuredConversationContext({
-    question: input.question,
+    question: mixedSplit ? mixedSplit.tutorSubQuestion : input.question,
     explicitDocumentId: input.explicitDocumentId,
     explicitDocumentTitle: input.explicitDocumentTitle,
     explicitChapterId: input.explicitChapterId,
@@ -236,6 +248,44 @@ export function resolveTurnPlan(input: ResolveTurnPlanInput): TurnPlan {
     workingSet: input.workingSet,
     isLocalProfileOrWorkspaceIntent: isLocalIntent,
   });
+
+  if (mixedSplit) {
+    const cues = detectTurnCompositionCues(mixedSplit.tutorSubQuestion);
+    const goal = inferTeachingGoal(mixedSplit.tutorSubQuestion, route.suggestedSkill, contextResolution);
+    const evidence: TurnEvidencePolicy =
+      contextResolution.forceGeneralDetach || input.allowGeneralFallback === true
+        ? 'none'
+        : contextResolution.effectiveDocumentId ||
+            contextResolution.effectiveChapterId ||
+            (contextResolution.effectiveMultiDocumentIds?.length ?? 0) > 0
+          ? 'required'
+          : 'related';
+    const ops: AllowedOperation[] = [
+      { kind: 'workspace_read', readKind: mixedSplit.workspaceReadKind },
+      ...(evidence === 'none'
+        ? ([{ kind: 'tutor_generate' }] as const)
+        : ([{ kind: 'course_retrieval' }, { kind: 'tutor_generate' }] as const)),
+    ];
+    return {
+      intent: 'mixed',
+      legacyRouteIntent: 'course_tutor',
+      language: route.language,
+      workspaceReadKind: mixedSplit.workspaceReadKind,
+      workspaceQuery: mixedSplit.workspaceQuery,
+      tutorSubQuestion: mixedSplit.tutorSubQuestion,
+      suggestedSkill: route.suggestedSkill,
+      teaching: {
+        goal,
+        evidence,
+        reference: contextResolution.pattern === 'topic_shift' ? 'new_scope' : 'unspecified',
+        depth: cues.depthOverride ?? 'auto',
+      },
+      operations: ops,
+      contextResolution,
+      plannerSource: 'deterministic',
+      reason: `mixed_${mixedSplit.workspaceReadKind}_and_tutor`,
+    };
+  }
 
   if (route.intent === 'greeting') {
     return {

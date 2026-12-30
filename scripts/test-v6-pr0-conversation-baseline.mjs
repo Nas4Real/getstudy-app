@@ -135,9 +135,11 @@ test('v6 PR 0: 10 historical screenshot replays and 30 messy smoke dialogues are
   assert.equal(smoke.total, 30);
   assert.equal(smoke.notTestedCount, 1, 'live-LLM-only smoke-24 must be marked NOT_TESTED (never falsely PASSED)');
   assert.equal(smoke.notTested[0]?.id, 'smoke-24');
-  assert.equal(smoke.results.find((r) => r.id === 'smoke-22')?.passed, true, 'PR 1 fixes smoke-22 sticky profile query');
-  assert.ok(smoke.passedCount >= 22, `expected >= 22 offline smoke passes after PR 1, got ${smoke.passedCount}`);
-  assert.ok(smoke.failedCount >= 5, `expected remaining PR 2/3/4 smoke failures, got ${smoke.failedCount}`);
+  for (const fixedSmokeId of ['smoke-02', 'smoke-03', 'smoke-05', 'smoke-06', 'smoke-22']) {
+    assert.equal(smoke.results.find((r) => r.id === fixedSmokeId)?.passed, true, `expected ${fixedSmokeId} to PASS after PR 1+PR 2`);
+  }
+  assert.ok(smoke.passedCount >= 26, `expected >= 26 offline smoke passes after PR 2, got ${smoke.passedCount}`);
+  assert.ok(smoke.failedCount >= 3, `expected remaining PR 3/4 smoke failures (smoke-10, 28, 29), got ${smoke.failedCount}`);
 });
 
 test('v6 PR 0: Hardened v6 release gate scorer enforces NOT_TESTED/BLOCKED on missing safety, adversarial, stratified parity, and expectedMinCases >= 1', () => {

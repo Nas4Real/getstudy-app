@@ -38,6 +38,10 @@ export interface OpenRouterRequestInput {
   readonly reasoning?: OpenRouterReasoningControl;
   readonly useStrictSchema?: boolean;
   readonly schemaVersion?: TutorSchemaVersion;
+  readonly customJsonSchema?: {
+    readonly name: string;
+    readonly schema: Readonly<Record<string, unknown>>;
+  };
   readonly now: Date;
 }
 

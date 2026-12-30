@@ -134,6 +134,12 @@ export type AskResult =
       pageRangeTooWide?: { readonly requestedCount: number; readonly maxAllowed: number };
       invalidPageReference?: boolean;
       workingSet?: ClientWorkingSetSummary;
+      workspaceSnapshot?: {
+        readonly kind: 'schedule' | 'tasks' | 'mixed';
+        readonly title: string;
+        readonly summary: string;
+        readonly items: WorkspaceSnapshotItem[];
+      };
     }
   | {
       status: 'chat';
@@ -153,12 +159,24 @@ export type AskResult =
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
       workingSet?: ClientWorkingSetSummary;
+      workspaceSnapshot?: {
+        readonly kind: 'schedule' | 'tasks' | 'mixed';
+        readonly title: string;
+        readonly summary: string;
+        readonly items: WorkspaceSnapshotItem[];
+      };
     }
   | {
       status: 'choose_document';
       documents: DocumentChoice[];
       detectedLanguage?: 'fr' | 'en' | 'ar';
       workingSet?: ClientWorkingSetSummary;
+      workspaceSnapshot?: {
+        readonly kind: 'schedule' | 'tasks' | 'mixed';
+        readonly title: string;
+        readonly summary: string;
+        readonly items: WorkspaceSnapshotItem[];
+      };
     }
   | {
       status: 'workspace_snapshot';
@@ -217,6 +235,12 @@ export type AskResult =
       suggestedMemory?: SuggestedMemoryChip | null;
       autoSavedMemory?: SuggestedMemoryChip | null;
       workingSet?: ClientWorkingSetSummary;
+      workspaceSnapshot?: {
+        readonly kind: 'schedule' | 'tasks' | 'mixed';
+        readonly title: string;
+        readonly summary: string;
+        readonly items: WorkspaceSnapshotItem[];
+      };
     };
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;

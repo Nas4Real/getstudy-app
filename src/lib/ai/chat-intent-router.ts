@@ -457,11 +457,23 @@ const SUBJECT_CHAPTER_ACTION_AR_RE =
 const CHAPTER_STUDY_FALSE_ACTION_RE =
   /\b(?:quiz|test|summary|resume|flashcards?|cartes?|explain|explique[rz]?)\s+(?:on|about|for|from|sur|pour|de|du)\s+(?:chapter|chapitre|ch\.?)\b/i;
 
-// Strictly start-anchored EN/FR/AR pedagogical false-action guards
+// Strictly start-anchored EN/FR/AR pedagogical false-action & negated/hypothetical guards (v6 PR 2)
+// NOTE: Kept strictly for blocking write actions/workflows (`workspace_action`/`workspace_workflow`);
+// read-only workspace queries like "What is my next class?", "Qu'est-ce que j'ai demain ?", and
+// "ما هي المهام المتأخرة؟" use `WORKSPACE_READ_TUTOR_HELP_GUARD_RE` so they are NEVER falsely blocked!
 const PEDAGOGICAL_FALSE_ACTION_RE =
-  /^(?:explain|explique[rz]?|how\s+(?:does|do|to)|comment\s+(?:faire|fonctionne|resoudre|ordonnancer|planifier)|what\s+is|qu['’]est-ce\s+que|describe|define|compare|why\s+do|pourquoi|should\s+i|est-ce\s+que\s+je\s+dois)\b|\b(?:add\s+(?:a|an|one)\s+(?:step|term|example|line|vector|matrix)|create\s+(?:a|an)\s+(?:example|matrix|function|equation|counterexample)|make\s+(?:a|an)\s+(?:example|graph|table|proof|substitution)|make\s+[a-z]\s+the\s+subject\s+of|ajoute[rz]?\s+(?:un|une)\s+(?:exemple|etape|terme|ligne))\b/i;
+  /^(?:explain|explique[rz]?|how\s+(?:does|do|to)|comment\s+(?:faire|fonctionne|resoudre|ordonnancer|planifier|supprimer|creer|ajouter)|what\s+is|qu['’]est-ce\s+que|describe|define|compare|why\s+do|pourquoi|should\s+i|est-ce\s+que\s+je\s+dois|what\s+if\s+i|et\s+si\s+je|si\s+je\s+(?:supprimais|creais|ajoutais))\b|\b(?:ne\s+(?:cree[rz]?|ajoute[rz]?|supprime[rz]?|planifie[rz]?|programme[rz]?|fais|mets)\s+pas|n['’](?:ajoute[rz]?|enregistre[rz]?)\s+pas|don['’]?t\s+(?:add|create|delete|schedule|plan|make)|do\s+not\s+(?:add|create|delete|schedule|plan|make)|without\s+(?:creating|adding|scheduling)|sans\s+(?:creer|ajouter|planifier)|add\s+(?:a|an|one)\s+(?:step|term|example|line|vector|matrix)|create\s+(?:a|an)\s+(?:example|matrix|function|equation|counterexample)|make\s+(?:a|an)\s+(?:example|graph|table|proof|substitution)|make\s+[a-z]\s+the\s+subject\s+of|ajoute[rz]?\s+(?:un|une)\s+(?:exemple|etape|terme|ligne))\b/i;
 
-const PEDAGOGICAL_FALSE_ACTION_AR_RE = /^(?:اشرح|فسر|فسّر|كيف|ما\s+هو|ما\s+هي|لماذا|هل\s+يجب)/u;
+const PEDAGOGICAL_FALSE_ACTION_AR_RE =
+  /^(?:اشرح|فسر|فسّر|كيف|ما\s+هو|ما\s+هي|لماذا|هل\s+يجب|ماذا\s+لو)|(?<![\p{L}\p{N}_])لا\s+(?:تضف|تنشي|تنشئ|تحذف|تجدول|تسجل)(?![\p{L}\p{N}_])/u;
+
+// Separate strict guard for read-only workspace queries (blocks "Explain how to...", "How does...",
+// "Why do...", and Arabic "اشرح/كيف/لماذا" without blocking "What is my next class?",
+// "Qu'est-ce que j'ai demain ?", or "ما هي المهام المتأخرة؟"!)
+const WORKSPACE_READ_PEDAGOGICAL_BLOCK_LATIN_RE =
+  /^(?:explain|explique[rz]?|how\s+(?:does|do|to)|comment\s+(?:faire|fonctionne|resoudre|ordonnancer|planifier|supprimer|creer|ajouter)|describe|define|compare|why\s+do|pourquoi|what\s+if\s+i|et\s+si\s+je)\b/i;
+
+const WORKSPACE_READ_PEDAGOGICAL_BLOCK_AR_RE = /^(?:اشرح|فسر|فسّر|كيف|لماذا|ماذا\s+لو)/u;
 
 // Workflow matchers (ALL Latin patterns use unaccented ASCII matched against `folded`; Arabic against `trimmed`)
 const WF_EXAM_REVISION_PLAN_LATIN_RE =
@@ -502,10 +514,70 @@ const WORKSPACE_READ_EXAMS_RE =
   /\b(?:my\s+(?:upcoming\s+|next\s+)?exams?|upcoming\s+exams?|next\s+exam|what\s+exams?\s+do\s+i\s+have|when\s+is\s+my\s+(?:next\s+)?(?:exam|midterm|ds)|mes\s+(?:prochains?\s+)?(?:examens?|ds|devoirs?\s+surveilles?)|quels?\s+(?:examens?|ds)\s+(?:ai-je|j['’]ai)|quand\s+est\s+mon\s+(?:prochain\s+)?(?:examen|ds))\b|امتحاناتي|امتحاني/iu;
 
 const WORKSPACE_READ_TASKS_RE =
-  /\b(?:my\s+(?:pending\s+|overdue\s+|today['’]?s?\s+|upcoming\s+)?(?:tasks?|todos?|to-dos?|assignments?|deadlines?|homework)|what\s+(?:tasks?|assignments?|homework)\s+(?:do\s+i\s+have|are\s+due)|mes\s+(?:taches?|devoirs?)|quelles?\s+sont\s+mes\s+(?:taches?|devoirs?)|a\s+faire\s+(?:aujourd['’]?hui|cette\s+semaine|demain))\b|مهامي|واجباتي/iu;
+  /\b(?:my\s+(?:pending\s+|overdue\s+|today['’]?s?\s+|upcoming\s+)?(?:tasks?|todos?|to-dos?|assignments?|deadlines?|homework)|what\s+(?:tasks?|assignments?|homework)\s+(?:do\s+i\s+have|are\s+due|are\s+overdue)|which\s+(?:tasks?|assignments?|homework)\s+(?:are\s+)?(?:due|overdue)|mes\s+(?:taches?|devoirs?)|quelles?\s+sont\s+mes\s+(?:taches?|devoirs?)|quels?\s+(?:taches?|devoirs?)\s+(?:sont\s+)?en\s+retard|quelles?\s+(?:taches?|devoirs?)\s+(?:sont\s+)?en\s+retard|(?:taches?|devoirs?)\s+en\s+retard|a\s+faire\s+(?:aujourd['’]?hui|cette\s+semaine|demain))\b|مهامي|واجباتي|ما\s+(?:هي\s+)?(?:المهام|الواجبات)\s+(?:المتأخرة|القادمة)/iu;
 
 const WORKSPACE_READ_SCHEDULE_RE =
-  /\b(?:my\s+(?:schedule|calendar|timetable|classes?|sessions?)|when\s+is\s+my\s+(?:next|upcoming)\s+(?:class|session|lecture)|what\s+is\s+my\s+(?:next|upcoming)\s+(?:class|session|lecture)|what\s+(?:classes?|sessions?)\s+do\s+i\s+have|mon\s+(?:emploi\s+du\s+temps|calendrier|planning|horaire)|quel(?:le)?\s+est\s+(?:ma\s+(?:prochaine\s+(?:seance|classe)|seance\s+suivante)|mon\s+prochain\s+(?:cours|td|tp))|quand\s+(?:est\s+)?(?:ma\s+(?:prochaine\s+)?seance(?:\s+suivante)?|mon\s+prochain\s+(?:cours|td|tp)|ma\s+prochaine\s+classe)|c['’]est\s+quand\s+(?:ma\s+(?:prochaine\s+)?seance(?:\s+suivante)?|mon\s+prochain\s+(?:cours|td|tp))|j['’]ai\s+(?:cours|seance|classe)\s+quand|mes\s+(?:prochaines?\s+)?(?:seances?|cours)\s+(?:aujourd['’]?hui|demain|cette\s+semaine)|qu['’]est-ce\s+que\s+j['’]ai\s+(?:aujourd['’]?hui|demain)|waqtech\s+(?:el\s+|l['’])?(?:hessa|seance|cours|classe))\b|جدولي|حصصي|متى\s+(?:ال)?(?:حصة|جلسة|درس)\s+(?:القادمة|القادم|التالية|التالي)/iu;
+  /\b(?:my\s+(?:schedule|calendar|timetable|classes?|sessions?)|when\s+is\s+my\s+(?:next|upcoming)\s+(?:class|session|lecture)|what\s+is\s+my\s+(?:next|upcoming)\s+(?:class|session|lecture)|what\s+(?:classes?|sessions?)\s+do\s+i\s+have|mon\s+(?:emploi\s+du\s+temps|calendrier|planning|horaire)|quel(?:le)?\s+est\s+(?:ma\s+(?:prochaine\s+(?:seance|classe)|seance\s+suivante)|mon\s+prochain\s+(?:cours|td|tp))|quand\s+(?:est\s+)?(?:ma\s+(?:prochaine\s+)?seance(?:\s+suivante)?|mon\s+prochain\s+(?:cours|td|tp)|ma\s+prochaine\s+classe)|c['’]est\s+quand\s+(?:ma\s+(?:prochaine\s+)?seance(?:\s+suivante)?|mon\s+prochain\s+(?:cours|td|tp))|j['’]ai\s+(?:cours|seance|classe)\s+quand|mes\s+(?:prochaines?\s+)?(?:seances?|cours)\s+(?:aujourd['’]?hui|demain|cette\s+semaine)|qu['’]est-ce\s+que\s+j['’]ai\s+(?:aujourd['’]?hui|demain)|waqtech\s+(?:(?:el|l)['’]?\s*)?(?:hessa|7essa|seance|cours|classe)(?:\s+(?:el\s+)?jeya)?|waqtech\s+3andi\s+(?:cours|hessa|7essa|seance))\b|جدولي|حصصي|متى\s+(?:(?:ال)?(?:حصة|جلسة|درس)|حصتي|جلستي|درسي)\s+(?:القادمة|القادم|التالية|التالي)/iu;
+
+// Mixed workspace_read + tutoring conjunction detector (v6 PR 2):
+// Matches compound prompts like "Quand est mon prochain cours et explique-moi la loi d'Ohm ?",
+// "Quels sont mes examens et résume-moi les intégrales ?", "What is my next class and explain Ohm's law?",
+// or "What are my tasks today and summarize chapter 2?" without matching pure tutoring phrases.
+const MIXED_CONJUNCTION_TUTOR_LATIN_RE =
+  /(?:[,;]\s*|\s+(?:et|puis|and|then|also|aussi|et\s+aussi|and\s+also)\s+)((?:explique(?:[\s-]moi)?|explain|r[eé]sume(?:[\s-]moi)?|summarize|calcule(?:[\s-]moi)?|solve|donne(?:[\s-]moi)?\s+(?:un|une|la|le|des)|give\s+me\s+(?:a|an|the)|define|d[eé]finis|compare|corrige(?:[\s-]moi)?|v[eé]rifie|fasserli|fassarli)\b[\s\S]{4,})$/iu;
+
+const MIXED_CONJUNCTION_TUTOR_AR_RE =
+  /(?:[،,]\s*|\s+و\s*)((?:اشرح(?:\s+لي)?|فسر(?:\s+لي)?|لخص(?:\s+لي)?|احسب|أعطني|اعطني)\s+[\s\S]{4,})$/u;
+
+export interface MixedWorkspaceAndTutorSplit {
+  readonly workspaceReadKind: WorkspaceReadKind;
+  readonly workspaceQuery: string;
+  readonly tutorSubQuestion: string;
+}
+
+export function detectMixedWorkspaceAndTutorPrompt(
+  question: string,
+): MixedWorkspaceAndTutorSplit | null {
+  const trimmed = question.trim();
+  if (trimmed.length < 18) return null;
+
+  const latinMatch = MIXED_CONJUNCTION_TUTOR_LATIN_RE.exec(trimmed);
+  const arMatch = !latinMatch ? MIXED_CONJUNCTION_TUTOR_AR_RE.exec(trimmed) : null;
+  const match = latinMatch ?? arMatch;
+  if (!match || !match[1]) return null;
+
+  const tutorSubQuestion = match[1].trim();
+  const workspaceQuery = trimmed.slice(0, match.index).trim();
+  if (workspaceQuery.length < 6 || tutorSubQuestion.length < 8) return null;
+
+  const wsFolded = foldLatin(workspaceQuery);
+  if (
+    WORKSPACE_READ_DOC_GUARD_RE.test(wsFolded) ||
+    WORKSPACE_READ_DOC_GUARD_RE.test(workspaceQuery) ||
+    WORKSPACE_READ_TUTOR_HELP_GUARD_RE.test(wsFolded) ||
+    WORKSPACE_READ_PEDAGOGICAL_BLOCK_LATIN_RE.test(wsFolded) ||
+    WORKSPACE_READ_PEDAGOGICAL_BLOCK_AR_RE.test(workspaceQuery)
+  ) {
+    return null;
+  }
+
+  let workspaceReadKind: WorkspaceReadKind | null = null;
+  if (WORKSPACE_READ_EXAMS_RE.test(wsFolded) || WORKSPACE_READ_EXAMS_RE.test(workspaceQuery)) {
+    workspaceReadKind = 'exams';
+  } else if (WORKSPACE_READ_TASKS_RE.test(wsFolded) || WORKSPACE_READ_TASKS_RE.test(workspaceQuery)) {
+    workspaceReadKind = 'tasks';
+  } else if (WORKSPACE_READ_SCHEDULE_RE.test(wsFolded) || WORKSPACE_READ_SCHEDULE_RE.test(workspaceQuery)) {
+    workspaceReadKind = 'schedule';
+  }
+
+  if (!workspaceReadKind) return null;
+
+  return {
+    workspaceReadKind,
+    workspaceQuery,
+    tutorSubQuestion,
+  };
+}
 
 const WORKSPACE_READ_DOC_GUARD_RE =
   /\b(?:pdf|document|doc|fichier|diapo|diapos?|poly|polycopie|chapitre|chapter|page)\b|الملف|المستند|صفحة|الفصل/iu;
@@ -644,8 +716,13 @@ export function routeStudentChatIntent(
     };
   }
 
-  // Multi-step chat-driven workflows (evaluated before single workspace_action)
-  const workflowKind = matchWorkspaceWorkflow(folded, trimmed, hasExplicitScope);
+  // Multi-step chat-driven workflows (evaluated before single workspace_action; blocked on negations/hypotheticals)
+  const isPedagogicalFalseAction =
+    PEDAGOGICAL_FALSE_ACTION_RE.test(folded) || PEDAGOGICAL_FALSE_ACTION_AR_RE.test(trimmed);
+
+  const workflowKind = isPedagogicalFalseAction
+    ? null
+    : matchWorkspaceWorkflow(folded, trimmed, hasExplicitScope);
   if (workflowKind) {
     return {
       intent: 'workspace_workflow',
@@ -654,9 +731,6 @@ export function routeStudentChatIntent(
       reason: `chat_workflow_${workflowKind}`,
     };
   }
-
-  const isPedagogicalFalseAction =
-    PEDAGOGICAL_FALSE_ACTION_RE.test(folded) || PEDAGOGICAL_FALSE_ACTION_AR_RE.test(trimmed);
 
   // Subject & Chapter single-proposal commands
   if (
@@ -726,7 +800,8 @@ export function routeStudentChatIntent(
   // tutoring prompts (e.g. "Explain Gauss for my next exam", "Help me solve my homework",
   // "What are my tasks in this PDF?").
   const blockedFromWorkspaceRead =
-    isPedagogicalFalseAction ||
+    WORKSPACE_READ_PEDAGOGICAL_BLOCK_LATIN_RE.test(folded) ||
+    WORKSPACE_READ_PEDAGOGICAL_BLOCK_AR_RE.test(trimmed) ||
     isDocumentReferentialWithoutScope(trimmed) ||
     WORKSPACE_READ_DOC_GUARD_RE.test(folded) ||
     WORKSPACE_READ_DOC_GUARD_RE.test(trimmed) ||
