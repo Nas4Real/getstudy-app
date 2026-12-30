@@ -246,10 +246,10 @@ export interface CanonicalEvidenceBuildResult {
 }
 
 const SMALLTALK_HOW_ARE_YOU_RE =
-  /^(?:how\s+are\s+you(?:\s+doing)?|how['’]?s\s+it\s+going|[cç]a\s+va|comment\s+(?:[cç]a\s+va|vas[\s-]tu|allez[\s-]vous)|labes|kifek|كيف\s+حالك|لاباس)[\s!?.،؟]*$/iu;
+  /^(?:(?:(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhaba|marhba|ahlan|ahla|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا)(?:[\s,،]+(?:bro|man|mate|dude|friend|buddy|mon\s+ami|ami|sahbi|sa7bi|khoya|ya\s+khoya|getstudy|ai|assistant|bot|tutor|there|tuteur))?[\s,!،]+)?(?:how\s+are\s+you(?:\s+doing)?|how['’]?s\s+it\s+going|[cç]a\s+va|comment\s+(?:[cç]a\s+va|vas[\s-]tu|allez[\s-]vous)|labes|kifek|كيف\s+حالك|لاباس)(?:[\s,،]+(?:bro|man|mate|dude|friend|buddy|mon\s+ami|ami|sahbi|sa7bi|khoya|ya\s+khoya|getstudy|ai|assistant|tutor|tuteur))?)[\s!?.،؟]*$/iu;
 
 const GREETING_RE =
-  /^(?:(?:hello|hi|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhaba|marhba|ahlan|ahla|merci|thanks|thank\s+you|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا)(?:\s+(?:getstudy|ai|assistant|bot|tutor|there|ami|tuteur))?[!.?,\s،؟]*|(?:who\s+are\s+you|what\s+can\s+you\s+do|help|aide|tu\s+(?:es\s+qui|peux\s+faire\s+quoi)|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches?|[cç]a\s+marche)|ماذا\s+يمكنك\s+(?:ان|أن)\s+تفعل|كيف\s+تساعدني)[?!.\s،؟]*)$/iu;
+  /^(?:(?:hello|hi|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhaba|marhba|ahlan|ahla|merci|thanks|thank\s+you|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا)(?:[\s,،]+(?:getstudy|ai|assistant|bot|tutor|there|bro|man|mate|dude|friend|buddy|mon\s+ami|ami|sahbi|sa7bi|khoya|ya\s+khoya|tuteur))?[!.?,\s،؟]*|(?:who\s+are\s+you|what\s+can\s+you\s+do|help|aide|tu\s+(?:es\s+qui|peux\s+faire\s+quoi)|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches?|[cç]a\s+marche)|ماذا\s+يمكنك\s+(?:ان|أن)\s+تفعل|كيف\s+تساعدني)[?!.\s،؟]*)$/iu;
 
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
@@ -862,10 +862,11 @@ export async function runLiveRoutedTutorForAsk(input: {
     Boolean(selectedPrimaryEndpoint && defaultRoutineReasoningControl(selectedPrimaryEndpoint)) &&
     (!selectedBackupEndpoint || Boolean(defaultRoutineReasoningControl(selectedBackupEndpoint)));
 
-  const effectiveHardSeconds =
-    usePremiumReasoningHeadroom || adaptiveEscalating
-      ? PREMIUM_STANDARD_HARD_SECONDS
-      : STANDARD_ROUTE_HARD_SECONDS;
+  const useAdaptiveOrPremiumHardCeiling =
+    usePremiumReasoningHeadroom || adaptiveEscalating || activeProfileId === 'adaptive';
+  const effectiveHardSeconds = useAdaptiveOrPremiumHardCeiling
+    ? PREMIUM_STANDARD_HARD_SECONDS
+    : STANDARD_ROUTE_HARD_SECONDS;
   const settleReserveMs =
     typeof input.reserveSettlementBudgetMs === 'number' &&
     Number.isFinite(input.reserveSettlementBudgetMs) &&
@@ -893,7 +894,7 @@ export async function runLiveRoutedTutorForAsk(input: {
   const currentElapsedSec = elapsedEnvelopeSeconds(effectiveEnvelope);
   const endpointTimeoutOverride =
     selectedPrimaryEndpoint?.capabilityProfile?.providerTimeoutMs ??
-    (usePremiumReasoningHeadroom || adaptiveEscalating
+    (useAdaptiveOrPremiumHardCeiling
       ? settleReserveMs > 0
         ? 20_000
         : 22_000

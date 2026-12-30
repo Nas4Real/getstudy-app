@@ -13,6 +13,15 @@ import { classifyProactiveSituation } from '../src/lib/ai/proactive-study-coach.
 import { resolveStructuredConversationContext } from '../src/lib/ai/conversation-context-resolver.ts';
 import { routeStudentChatIntent } from '../src/lib/ai/chat-intent-router.ts';
 import { matchConversationalGreeting } from '../src/lib/ai/live-tutor.ts';
+import { buildDraftActionProposalFromPrompt } from '../src/lib/ai/account-proposals.ts';
+import { resolveTurnPlan, focusDomainForTurnPlan } from '../src/lib/ai/turn-orchestrator.ts';
+import {
+  EXECUTION_ENVELOPE_DEFAULTS,
+  createExecutionEnvelope,
+  remainingProviderBudgetMs,
+  resolveBoundedOutputTokens,
+} from '../src/lib/ai/execution-envelope.ts';
+import { executeRoutedTutorTurn } from '../src/lib/ai/model-router.ts';
 import { buildMicroSpanIndex } from '../src/lib/ai/micro-spans.ts';
 import { verifyAcademicAnswer } from '../src/lib/ai/academic-verifier.ts';
 import {
@@ -510,4 +519,371 @@ test('v6 live transcript bug regressions: strip raw [S1] tags, pause_and_resume 
     const cls = classifyProactiveSituation(studyPrompt);
     assert.equal(cls.matched, false, `study prompt must NOT trigger proactive coach: "${studyPrompt}"`);
   }
+});
+
+test('v6 live production transcript #2 regressions: adaptive output ceiling, task-mentioning-flashcards, library documents read, dangling untill, compound greetings', async () => {
+  // Bug 1: Adaptive routine profile gets full 26s hard ceiling (so gpt-6-luna is NOT choked to 884 tokens!)
+  // while keeping routine $0.003 financial reserve cap intact, and v2 prompt guides multi-part sectioning.
+  assert.match(buildV2CoursePromptContract(), /multi-part|2-5 concise sections/i);
+  const adaptiveEnv = createExecutionEnvelope({
+    requestStartedAtMs: 0,
+    hardCeilingMs: EXECUTION_ENVELOPE_DEFAULTS.adaptivePremiumHardCeilingMs,
+    settleAndFence2ReserveMs: EXECUTION_ENVELOPE_DEFAULTS.settleAndFence2ReserveMs,
+  });
+  const remProviderMs = remainingProviderBudgetMs(adaptiveEnv, 800);
+  const lunaBounded = resolveBoundedOutputTokens({
+    requestedMaxOutputTokens: 2000,
+    endpointMaxOutputTokens: 2000,
+    measuredTokensPerSec: 112,
+    remainingProviderMs: remProviderMs,
+  });
+  assert.ok(
+    lunaBounded >= 1800,
+    `gpt-6-luna under adaptive 26s envelope must allow >=1800 output tokens (got ${lunaBounded})`,
+  );
+
+  // Verify model-router allows >15s elapsed window on adaptive routine profile while preserving $0.003 reserve cap
+  const chap6Span = makeSpan(SYNTHETIC_DOC_IDS.chap6Strings, 1);
+  const nowDate = new Date('2026-12-30T16:00:00.000Z');
+  const adaptiveLunaEndpoint = {
+    endpointId: 'openrouter-gpt-6-luna-openai',
+    modelRevision: 'openai/gpt-6-luna',
+    provider: 'OpenAI',
+    exactEndpointSlug: 'openai',
+    modality: 'text',
+    capabilityClass: 'routine_tutor',
+    region: 'eu-west',
+    retentionPolicy: 'zero_data_retention',
+    zdrEnforced: true,
+    allowDataCollection: false,
+    privateDataApproved: true,
+    inputNanoUsdPerToken: 100,
+    outputNanoUsdPerToken: 500,
+    maxRpm: 120,
+    maxTpm: 200_000,
+    maxConcurrency: 8,
+    approvalStatus: 'approved',
+    expiresAt: '2027-01-28T00:00:00.000Z',
+    capabilityProfile: {
+      schemaVersion: 'endpoint-capability-v1',
+      maxOutputTokens: 2000,
+      maxInputContextTokens: 1_050_000,
+      providerTimeoutMs: 18_000,
+      measuredTokensPerSec: 112,
+      strictJsonSchemaSupported: true,
+      temperatureSupported: false,
+      reasoningMode: 'optional',
+      reasoningEffortSupported: true,
+      minReasoningBudgetTokens: 256,
+    },
+  };
+  const adaptiveEscalationEndpoint = {
+    ...adaptiveLunaEndpoint,
+    endpointId: 'openrouter-gpt-6-1-terra-openai',
+    modelRevision: 'openai/gpt-6.1-terra',
+    capabilityClass: 'deep_tutor',
+    inputNanoUsdPerToken: 2000,
+    outputNanoUsdPerToken: 10_000,
+  };
+  let capturedMaxTokens = null;
+  const mockLedger = {
+    async reserve(req) {
+      capturedMaxTokens = req.estOutputTokens;
+      return { attemptId: 'att-adaptive-luna-1', reservedMicroUsd: 1200n, existing: false };
+    },
+    async claim() {
+      return { attemptId: 'att-adaptive-luna-1', dispatchState: 'sending' };
+    },
+    async settle() {
+      return { attemptId: 'att-adaptive-luna-1', dispatchState: 'settled', settledMicroUsd: 400n };
+    },
+    async markUncertain() {
+      return { attemptId: 'att-adaptive-luna-1', dispatchState: 'uncertain' };
+    },
+    async failUnbilled() {
+      return { attemptId: 'att-adaptive-luna-1', dispatchState: 'failed_unbilled' };
+    },
+  };
+  const routingState = {
+    environment: 'local',
+    generation: 6,
+    activeRevisionId: '33333333-3333-4333-8333-333333333336',
+    configSha256: 'c'.repeat(64),
+    configJson: {
+      schemaVersion: 'ai-studio-config-v1',
+      routing: {
+        routineTutorEndpointId: adaptiveLunaEndpoint.endpointId,
+        routineTutorBackupEndpointId: null,
+        escalationTutorEndpointId: adaptiveEscalationEndpoint.endpointId,
+        escalationTutorBackupEndpointId: null,
+      },
+      retrieval: {
+        embeddingSpaceId: 'e5-small-v1',
+        denseFallbackEnabled: true,
+        rrfK: 60,
+        maxEvidenceSpans: 8,
+      },
+      prompts: { courseExplainerVersion: '1.2.0' },
+      skills: { enabledBuiltins: ['course_explainer_v1', 'general_tutor_v1'] },
+      cachePolicy: { privateResponseCacheEnabled: false, retrievalEpochCacheEnabled: true },
+      deferredCapabilities: {
+        accountWritesEnabled: false,
+        deepRouteEnabled: false,
+        visualRouteEnabled: false,
+        voiceEnabled: false,
+        memoryEnabled: false,
+      },
+      v83Policy: { activeProfile: 'adaptive' },
+    },
+    activeProfile: 'adaptive',
+    reviewCurrent: true,
+    configValid: true,
+    releasePosture: 'CANARY',
+    canaryEligible: true,
+    emergencyControls: {
+      globalAiDisabled: false,
+      externalInferenceDisabled: false,
+      ingestionDisabled: false,
+    },
+    budget: {
+      periodKey: '2026-12',
+      policyConfigured: true,
+      accountPaused: false,
+      remainingBudgetMicroUsd: 5_000_000n,
+    },
+    primaryEndpoint: adaptiveLunaEndpoint,
+    backupEndpoint: null,
+    escalationEndpoint: adaptiveEscalationEndpoint,
+    escalationBackupEndpoint: null,
+  };
+  const routerTestStart = performance.now();
+  const mockEnvelope = createExecutionEnvelope({
+    requestStartedAtMs: routerTestStart - 800,
+    hardCeilingMs: EXECUTION_ENVELOPE_DEFAULTS.adaptivePremiumHardCeilingMs,
+    settleAndFence2ReserveMs: EXECUTION_ENVELOPE_DEFAULTS.settleAndFence2ReserveMs,
+  });
+  const routedRes = await executeRoutedTutorTurn({
+    question: 'expliquer ce cours en des parties',
+    route: 'standard',
+    groundingMode: 'course_grounded',
+    routingState,
+    openRouterOrigin: 'http://127.0.0.1:1',
+    openRouterApiKey: 'sk-or-test-key-1234567890',
+    allowLoopbackMock: true,
+    ledger: mockLedger,
+    actor: {
+      userId: '00000000-0000-4000-8000-000000000001',
+      runId: '00000000-0000-4000-8000-000000000002',
+      periodKey: '2026-12',
+      baseIdempotencyKey: 'ask:live-transcript-2-adaptive-luna',
+    },
+    canonicalSpans: [chap6Span],
+    preferences: { language: 'fr', depth: 'standard', courseFirst: true },
+    schemaVersion: 'v2',
+    maxOutputTokens: 2000,
+    executionEnvelope: mockEnvelope,
+    requestedTier: 'affordable',
+    elapsedSecondsBeforeGeneration: 0.8,
+    now: () => nowDate,
+  });
+  assert.ok(
+    typeof capturedMaxTokens === 'number' && capturedMaxTokens >= 1800,
+    `adaptive routine turn must reserve >=1800 output tokens (got ${String(capturedMaxTokens)}, result=${routedRes.reason})`,
+  );
+
+  // Bug 2: Explicit task creation mentioning "flashcards" MUST route to workspace_action (create_task), NOT chapter_flashcards!
+  for (const taskPrompt of [
+    'create a task for the owner of this application to fix flashcards UI',
+    'add a task to review my flashcards for physics tomorrow',
+    'ajoute une tâche pour corriger l’interface des flashcards',
+    'أنشئ مهمة لمراجعة بطاقات الفيزياء غدا',
+  ]) {
+    const decision = routeStudentChatIntent(taskPrompt);
+    assert.equal(decision.intent, 'workspace_action', `"${taskPrompt}" must route to workspace_action, not ${decision.intent}/${decision.workflowKind}`);
+  }
+  const taskDraft = buildDraftActionProposalFromPrompt(
+    'create a task for the owner of this application to fix flashcards UI',
+    { subjects: [], todayDate: '2026-12-30', timeZone: 'Africa/Tunis' },
+  );
+  assert.ok(taskDraft, 'task prompt mentioning flashcards must produce a valid task proposal');
+  assert.equal(taskDraft.actionKind, 'create_task');
+  assert.match(taskDraft.payload.title, /fix flashcards UI/i);
+
+  // Legitimate flashcard batch workflows still route to chapter_flashcards
+  for (const fcPrompt of [
+    'Crée 3 flashcards sur les séries de Fourier',
+    'Create 5 flashcards on pointers in C',
+    'Generate flashcards for thermodynamics',
+    'Give me 4 study flashcards about optics',
+    'أنشئ بطاقات حول المصفوفات',
+  ]) {
+    const dec = routeStudentChatIntent(fcPrompt);
+    assert.equal(dec.intent, 'workspace_workflow', `"${fcPrompt}" must remain workspace_workflow`);
+    assert.equal(dec.workflowKind, 'chapter_flashcards');
+  }
+
+  // Bug 3: Library / available documents queries route to workspace_read ('documents') at $0, never hijacking content queries!
+  for (const libPrompt of [
+    'can you see my available documents ?',
+    'like from my library',
+    'what PDFs do I have?',
+    'list my documents',
+    'quels sont mes documents ?',
+    'dans ma bibliothèque',
+    'ملفاتي',
+  ]) {
+    const dec = routeStudentChatIntent(libPrompt);
+    assert.equal(dec.intent, 'workspace_read', `"${libPrompt}" must route to workspace_read`);
+    assert.equal(dec.workspaceReadKind, 'documents', `"${libPrompt}" must use workspaceReadKind='documents'`);
+    const plan = resolveTurnPlan({ question: libPrompt });
+    assert.equal(plan.intent, 'workspace');
+    assert.equal(plan.workspaceReadKind, 'documents');
+    assert.equal(focusDomainForTurnPlan(plan, 'local'), 'profile');
+  }
+  for (const contentPrompt of [
+    'explain my document on pointers',
+    'what does my PDF say about page 1?',
+    'résume ce document',
+    'explique la page 2 de mon fichier',
+  ]) {
+    const dec = routeStudentChatIntent(contentPrompt);
+    assert.notEqual(
+      dec.workspaceReadKind,
+      'documents',
+      `content prompt "${contentPrompt}" must NOT be hijacked into documents listing`,
+    );
+  }
+
+  // Bug 4: Dangling temporal prepositions ("untill", "until", "before", "jusqu'à") stripped cleanly from task titles
+  const mathHw = buildDraftActionProposalFromPrompt(
+    'i need to finish my homework of math subject untill tomorrow',
+    { subjects: [{ id: 'subj-math', name: 'Math' }], todayDate: '2026-12-30', timeZone: 'Africa/Tunis' },
+  );
+  assert.ok(mathHw);
+  assert.equal(mathHw.actionKind, 'create_task');
+  assert.equal(mathHw.payload.dueDate, '2026-12-31');
+  assert.equal(mathHw.payload.title, 'Finish my homework of math subject');
+
+  const frHw = buildDraftActionProposalFromPrompt(
+    "Je dois finir mon devoir d'algèbre jusqu'à demain",
+    { subjects: [], todayDate: '2026-12-30', timeZone: 'Africa/Tunis' },
+  );
+  assert.ok(frHw);
+  assert.equal(frHw.actionKind, 'create_task');
+  assert.equal(/jusqu|demain/i.test(frHw.payload.title), false, `dangling preposition leaked: "${frHw.payload.title}"`);
+
+  // Bug 5: Compound greetings ("HI, How Are you ?") & casual vocatives ("How are you bro", "Salut mon ami") answer locally at $0
+  for (const [prompt, expectedLang, expectedRe] of [
+    ['HI, How Are you ?', 'en', /doing great/i],
+    ['How are you bro', 'en', /doing great/i],
+    ['Salut, ça va mon ami ?', 'fr', /très bien/i],
+    ['Salam sahbi, labes ?', 'ar', /بخير/u],
+    ['Hi bro', 'en', /GetStudy AI/i],
+  ]) {
+    const dec = routeStudentChatIntent(prompt);
+    assert.equal(dec.intent, 'greeting', `"${prompt}" must route locally to greeting`);
+    assert.equal(dec.language, expectedLang);
+    assert.match(matchConversationalGreeting(prompt, 'auto') ?? '', expectedRe);
+  }
+  // Never hijack real questions starting with "Hi, ..." or "Salut bro, ..."
+  assert.equal(routeStudentChatIntent('Hi, explain pointers in C').intent, 'course_tutor');
+  assert.equal(routeStudentChatIntent('Salut bro, explique la page 1').intent, 'course_tutor');
+
+  // Review P1-1: EN/FR/AR document-content & passage-lookup prompts MUST NOT be hijacked into workspace_read('documents')
+  for (const contentPrompt of [
+    'Find Ohm law in my library',
+    'Where is Bayes theorem in my library?',
+    'Give me the definition of recursion from my library',
+    'Can you check my PDF for the formula of entropy?',
+    'Quel document parle de thermodynamique ?',
+    'Où est la loi de Gauss dans ma bibliothèque ?',
+    'أين يوجد قانون أوم في ملفاتي؟',
+    'ماذا تقول ملفاتي عن الفيزياء؟',
+    'ابحث عن التكامل في مكتبتي',
+    'حل التمرين من ملفاتي',
+    'ترجم النص من ملفاتي',
+  ]) {
+    const dec = routeStudentChatIntent(contentPrompt);
+    assert.notEqual(
+      dec.workspaceReadKind,
+      'documents',
+      `P1-1: content/lookup prompt "${contentPrompt}" must NOT route to workspace_read('documents')`,
+    );
+  }
+
+  // Review P1-2: 10+ & French -moi flashcard batches stay chapter_flashcards, while prefixed tasks/reminders stay workspace_action
+  for (const fcBatch of [
+    'Create 10 flashcards on pointers in C',
+    'Generate 15 flashcards about thermodynamics',
+    'Crée 12 flashcards sur les intégrales',
+    'Crée-moi 5 flashcards sur les séries de Fourier',
+  ]) {
+    const dec = routeStudentChatIntent(fcBatch);
+    assert.equal(dec.intent, 'workspace_workflow', `P1-2: "${fcBatch}" must stay workspace_workflow`);
+    assert.equal(dec.workflowKind, 'chapter_flashcards');
+  }
+  for (const prefixedTask of [
+    'I need to create a task to make flashcards for physics',
+    'Please create a task to generate flashcards for math',
+    'Remind me to create flashcards for physics',
+  ]) {
+    const dec = routeStudentChatIntent(prefixedTask);
+    assert.equal(dec.intent, 'workspace_action', `P1-2: "${prefixedTask}" must route to workspace_action`);
+  }
+  // P2-2: singular "flashcard" in task title drafts create_task (never null!)
+  const singularFcTask = buildDraftActionProposalFromPrompt('create a task to fix flashcard UI', {
+    subjects: [],
+    todayDate: '2026-12-30',
+    timeZone: 'Africa/Tunis',
+  });
+  assert.ok(singularFcTask);
+  assert.equal(singularFcTask.actionKind, 'create_task');
+  assert.equal(singularFcTask.payload.title, 'Fix flashcard UI');
+
+  // Review P1-3: Never strip legitimate trailing words when no date was matched, and strip weekdays / day-after-tomorrow / Arabic dates cleanly
+  const standBy = buildDraftActionProposalFromPrompt('Add a task: Read chapter on stand by', {
+    subjects: [],
+    todayDate: '2026-12-30',
+    timeZone: 'Africa/Tunis',
+  });
+  assert.equal(standBy?.payload.title, 'Read chapter on stand by');
+
+  const whatIsDue = buildDraftActionProposalFromPrompt('Add a task: check what is due', {
+    subjects: [],
+    todayDate: '2026-12-30',
+    timeZone: 'Africa/Tunis',
+  });
+  assert.equal(whatIsDue?.payload.title, 'Check what is due');
+
+  const byMonday = buildDraftActionProposalFromPrompt(
+    'i need to finish my homework of math subject by next monday',
+    { subjects: [], todayDate: '2026-12-30', timeZone: 'Africa/Tunis' },
+  );
+  assert.equal(byMonday?.payload.title, 'Finish my homework of math subject');
+
+  const untilFri = buildDraftActionProposalFromPrompt(
+    'i need to finish my homework of math subject until friday',
+    { subjects: [], todayDate: '2026-12-30', timeZone: 'Africa/Tunis' },
+  );
+  assert.equal(untilFri?.payload.title, 'Finish my homework of math subject');
+
+  const dayAfter = buildDraftActionProposalFromPrompt(
+    'i need to finish my homework until the day after tomorrow',
+    { subjects: [], todayDate: '2026-12-30', timeZone: 'Africa/Tunis' },
+  );
+  assert.equal(dayAfter?.payload.title, 'Finish my homework');
+
+  const arBeforeTomorrow = buildDraftActionProposalFromPrompt('أضف مهمة مراجعة الفيزياء قبل غداً', {
+    subjects: [],
+    todayDate: '2026-12-30',
+    timeZone: 'Africa/Tunis',
+  });
+  assert.equal(arBeforeTomorrow?.payload.title, 'مراجعة الفيزياء');
+
+  const arAfterDays = buildDraftActionProposalFromPrompt('أضف مهمة مراجعة الفيزياء بعد 3 أيام', {
+    subjects: [],
+    todayDate: '2026-12-30',
+    timeZone: 'Africa/Tunis',
+  });
+  assert.equal(arAfterDays?.payload.title, 'مراجعة الفيزياء');
 });

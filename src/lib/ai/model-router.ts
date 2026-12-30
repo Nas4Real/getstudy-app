@@ -478,10 +478,13 @@ async function executeRoutedTutorTurnInternal(
   const isPremiumStandard =
     mvpRoute === 'standard' &&
     (publishedConfig?.v83Policy?.activeProfile === 'premium' || usingEscalationTier);
+  const isAdaptiveOrPremiumStandard =
+    isPremiumStandard ||
+    (mvpRoute === 'standard' && publishedConfig?.v83Policy?.activeProfile === 'adaptive');
   const standardMaxReserveOverride = isPremiumStandard
     ? PREMIUM_STANDARD_MAX_RESERVED_MICRO_USD
     : undefined;
-  const standardHardSecondsOverride = isPremiumStandard
+  const standardHardSecondsOverride = isAdaptiveOrPremiumStandard
     ? PREMIUM_STANDARD_HARD_SECONDS
     : undefined;
   const primaryBudget = evaluatePrimaryBudgetAndEnvelope({

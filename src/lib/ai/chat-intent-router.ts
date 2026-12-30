@@ -11,7 +11,7 @@ export type StudentChatIntent =
   | 'passage_lookup'
   | 'course_tutor';
 
-export type WorkspaceReadKind = 'tasks' | 'schedule' | 'exams';
+export type WorkspaceReadKind = 'tasks' | 'schedule' | 'exams' | 'documents';
 
 export type ChatWorkflowKind =
   | 'exam_revision_plan'
@@ -280,7 +280,7 @@ export function detectTurnCompositionCues(question: string): TurnCompositionSign
 }
 
 const GREETING_RE =
-  /^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you(?:\s+doing)?|how['’]?s\s+it\s+going|bonjour|bonsoir|salut|coucou|ca\s+va|comment\s+(?:ca\s+va|vas[\s-]tu|allez[\s-]vous)|salam|aslema|marhba|ahla|labes|kifek|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا|كيف\s+حالك|لاباس|help|aide|what\s+can\s+you\s+do|who\s+are\s+you|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches|ca\s+marche|\u00e7a\s+marche)|ماذا\s+يمكنك\s+ان\s+تفعل|كيف\s+تساعدني)[\s!?.،؟]*$/iu;
+  /^(?:(?:(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhaba|marhba|ahlan|ahla|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا)(?:[\s,،]+(?:bro|man|mate|dude|friend|buddy|mon\s+ami|ami|sahbi|sa7bi|khoya|ya\s+khoya|getstudy|ai|assistant|bot|tutor|there|tuteur))?[\s,!،]+)?(?:how\s+are\s+you(?:\s+doing)?|how['’]?s\s+it\s+going|ca\s+va|comment\s+(?:ca\s+va|vas[\s-]tu|allez[\s-]vous)|labes|kifek|كيف\s+حالك|لاباس)(?:[\s,،]+(?:bro|man|mate|dude|friend|buddy|mon\s+ami|ami|sahbi|sa7bi|khoya|ya\s+khoya|getstudy|ai|assistant|tutor|tuteur))?|(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|coucou|salam|aslema|marhaba|marhba|ahlan|ahla|مرحبا|مرحباً|السلام\s+عليكم|اهلا|أهلا|هلا)(?:[\s,،]+(?:bro|man|mate|dude|friend|buddy|mon\s+ami|ami|sahbi|sa7bi|khoya|ya\s+khoya|getstudy|ai|assistant|bot|tutor|there|tuteur))?|help|aide|what\s+can\s+you\s+do|who\s+are\s+you|que\s+peux-tu\s+faire|comment\s+(?:tu\s+marches|ca\s+marche|\u00e7a\s+marche)|ماذا\s+يمكنك\s+ان\s+تفعل|كيف\s+تساعدني)[\s!?.،؟]*$/iu;
 
 const PROFILE_SELF_QUERY_LATIN_RE =
   /^(?:do\s+you\s+know\s+me|who\s+am\s+i|what\s+do\s+you\s+(?:know|remember)\s+about\s+me|tell\s+me\s+what\s+you\s+(?:know|remember)\s+about\s+me|tu\s+me\s+connais|est-ce\s+que\s+tu\s+me\s+connais|qui\s+suis-je|tu\s+sais\s+quoi\s+sur\s+moi|qu['’]est-ce\s+que\s+tu\s+(?:sais|connais|retiens)\s+sur\s+moi|ta3rafni|chkoun\s+ena|chnowa\s+ta3raf\s+3liya)[\s!?.،؟]*$/i;
@@ -491,12 +491,13 @@ const WF_DECOMPOSE_EXCLUDE_LATIN_RE =
   /^(?:add|create|make|ajoute[rz]?|cree[rz]?)\s+(?:(?:a|new|un|une)\s+)?(?:task|tache|devoir)\b/;
 const WF_DECOMPOSE_EXCLUDE_AR_RE = /^(?:أضف|اضف|أنشئ|انشئ)\s+(?:مهمة|واجب)/u;
 
-const WF_FLASHCARDS_VERB_LATIN_RE =
-  /\b(?:create|make|generate|draft|build|give|add|cree[rz]?|fais|genere[rz]?|ajoute[rz]?|donne)\b/;
-const WF_FLASHCARDS_VERB_AR_RE = /أنشئ|انشئ|اصنع|أضف|اضف|أعطني|اعطني/u;
-const WF_FLASHCARDS_PLURAL_LATIN_RE =
-  /\b(?:[2-9]\s+flashcards?|flashcards|des\s+(?:flashcards|cartes|fiches)|plusieurs\s+(?:flashcards|cartes))\b/;
-const WF_FLASHCARDS_PLURAL_AR_RE = /بطاقات/u;
+const WF_FLASHCARDS_CMD_LATIN_RE =
+  /\b(?:create|make|generate|draft|build|give(?:\s+me)?|add|cree[rz]?(?:-moi)?|fais(?:-moi)?|genere[rz]?(?:-moi)?|ajoute[rz]?|donne(?:-moi)?)\s+(?:me\s+)?(?:(?:some|a\s+few|several|des|quelques|plusieurs|[2-9]|[1-9]\d+)\s+)?(?:(?:study|revision)\s+)?(?:flashcards|cartes|fiches)\b/;
+const WF_FLASHCARDS_CMD_AR_RE = /(?:أنشئ|انشئ|اصنع|أضف|اضف|أعطني|اعطني)\s+(?:لي\s+)?(?:\d+\s+)?بطاقات/u;
+const WF_FLASHCARDS_NON_ENTITY_LATIN_RE =
+  /\b(?:(?:create|add|make|schedule|plan|ajoute[rz]?|cree[rz]?|planifie[rz]?|programme[rz]?)\s+(?:(?:a|an|new|my|the|un|une|mon|ma|le|la)\s+)?(?:task|tache|todo|to-do|devoir|assignment|homework|exam|examen|session|seance|event|subject|matiere|chapter|chapitre)|remind\s+me\s+to|rappelle(?:-moi)?\s+de)\b/;
+const WF_FLASHCARDS_NON_ENTITY_AR_RE =
+  /(?<![\p{L}\p{N}_])(?:(?:أضف|اضف|أنشئ|انشئ|جدول)\s+(?:ال)?(?:مهمة|واجب|امتحان|حصة|جلسة|مادة|فصل)|ذكرني|ذكّرني)(?![\p{L}\p{N}_])/u;
 const WF_FLASHCARDS_TOPIC_LATIN_RE = /\b(?:on|about|for|from|sur|pour)\b/;
 const WF_FLASHCARDS_TOPIC_AR_RE = /حول|عن/u;
 const SINGLE_CARD_SEP_RE = /(?:\||::|\/\/|->|=>)/;
@@ -519,6 +520,15 @@ const WORKSPACE_READ_TASKS_RE =
 
 const WORKSPACE_READ_SCHEDULE_RE =
   /\b(?:my\s+(?:schedule|calendar|timetable|classes?|sessions?)|when\s+is\s+my\s+(?:next|upcoming)\s+(?:class|session|lecture)|what\s+is\s+my\s+(?:next|upcoming)\s+(?:class|session|lecture)|what\s+(?:classes?|sessions?)\s+do\s+i\s+have|mon\s+(?:emploi\s+du\s+temps|calendrier|planning|horaire)|quel(?:le)?\s+est\s+(?:ma\s+(?:prochaine\s+(?:seance|classe)|seance\s+suivante)|mon\s+prochain\s+(?:cours|td|tp))|quand\s+(?:est\s+)?(?:ma\s+(?:prochaine\s+)?seance(?:\s+suivante)?|mon\s+prochain\s+(?:cours|td|tp)|ma\s+prochaine\s+classe)|c['’]est\s+quand\s+(?:ma\s+(?:prochaine\s+)?seance(?:\s+suivante)?|mon\s+prochain\s+(?:cours|td|tp))|j['’]ai\s+(?:cours|seance|classe)\s+quand|mes\s+(?:prochaines?\s+)?(?:seances?|cours)\s+(?:aujourd['’]?hui|demain|cette\s+semaine)|qu['’]est-ce\s+que\s+j['’]ai\s+(?:aujourd['’]?hui|demain)|waqtech\s+(?:(?:el|l)['’]?\s*)?(?:hessa|7essa|seance|cours|classe)(?:\s+(?:el\s+)?jeya)?|waqtech\s+3andi\s+(?:cours|hessa|7essa|seance))\b|جدولي|حصصي|متى\s+(?:(?:ال)?(?:حصة|جلسة|درس)|حصتي|جلستي|درسي)\s+(?:القادمة|القادم|التالية|التالي)/iu;
+
+const WORKSPACE_READ_DOCUMENTS_LATIN_RE =
+  /^(?:like\s+)?(?:from|in)\s+my\s+library[\s!?.]*$|^(?:dans|de)\s+ma\s+bibliotheque[\s!?.]*$|\b(?:(?:can|do|could)\s+you\s+(?:see|list|show|access|view)\s+(?:my\s+)?(?:available\s+|uploaded\s+|saved\s+|library\s+)?(?:documents?|docs?|pdfs?|files?|library)|(?:list|show|view)\s+(?:me\s+)?(?:my\s+)?(?:available\s+|uploaded\s+|saved\s+|library\s+)?(?:documents?|docs?|pdfs?|files?|library)|what\s+(?:(?:available\s+|uploaded\s+)?(?:documents?|docs?|pdfs?|files?)\s+(?:do\s+i\s+have|are\s+(?:in\s+my\s+library|available|uploaded))|is\s+in\s+my\s+library)|which\s+(?:documents?|docs?|pdfs?|files?)\s+(?:do\s+i\s+have|are\s+(?:in\s+my\s+library|available|uploaded))|my\s+(?:available|uploaded)\s+(?:documents?|docs?|pdfs?|files?)|(?:peux-tu|tu\s+peux|est-ce\s+que\s+tu\s+(?:peux|vois))\s+(?:voir|lister|afficher|acceder\s+a)\s+(?:mes\s+)?(?:documents?|fichiers?|pdfs?|cours\s+disponibles|ma\s+bibliotheque)|(?:liste[rz]?|montre(?:-moi)?|affiche[rz]?)\s+(?:mes\s+)?(?:documents?|fichiers?|pdfs?|ma\s+bibliotheque)|quels?\s+sont\s+mes\s+(?:documents?|fichiers?|pdfs?)\b|quels?\s+(?:documents?|fichiers?|pdfs?)\s+(?:ai-je|j['’]ai|sont\s+disponibles)\b|(?:mes\s+(?:documents?|fichiers?|pdfs?)\s+disponibles)|qu['’]est-ce\s+que\s+j['’]ai\s+dans\s+ma\s+bibliotheque|chno(?:wa|uwa)\s+3andi\s+f(?:i)?\s+(?:el\s+)?(?:bibliotheque|maktba|documents?|pdfs?))\b/i;
+
+const WORKSPACE_READ_DOCUMENTS_AR_RE =
+  /^(?:ملفاتي|مستنداتي|وثائقي|(?:في|من)\s+مكتبتي)[\s!?.،؟]*$|(?:(?:هل\s+يمكنك\s+رؤية|عرض|قائمة|ما\s+هي)\s+(?:الملفات|المستندات|الوثائق)(?:\s+المتاحة)?|شنوة\s+عندي\s+في\s+المكتبة)/u;
+
+const WORKSPACE_READ_DOCUMENTS_CONTENT_GUARD_RE =
+  /\b(?:(?:dans|in)\s+(?:ce|cet|cette|this|the)\s+(?:pdf|doc|document|fichier)|page\s*\d+|p\.?\s*\d+|chapter\s*\d+|chapitre\s*\d+|exercice\s*\d+|exercise\s*\d+|what\s+does\s+.*\bsay\b|que\s+dit\s+|where\s+(?:is|are)|find\s+|search\s+|quote|definition|formula|theorem|for\s+the\s+|about\s+|trouve[rz]?|ou\s+(?:est|se\s+trouve)|parle|contient|explain|explique[rz]?|summarize|resume[rz]?|solve|resous|resoudre|translate|traduis|traduire)\b|اشرح|لخص|صفحة\s*\d+|تمرين\s*\d+|أين|اين|ابحث|ماذا\s+تقول|ترجم|(?<![\p{L}\p{N}_])حل(?![\p{L}\p{N}_])|تعريف|قانون/iu;
 
 // Mixed workspace_read + tutoring conjunction detector (v6 PR 2):
 // Matches compound prompts like "Quand est mon prochain cours et explique-moi la loi d'Ohm ?",
@@ -647,11 +657,13 @@ function matchWorkspaceWorkflow(
     return 'decompose_task';
   }
 
-  // 4. Batch chapter flashcards (explicit creation verb + plural cue + topic cue, no single-card separator)
+  // 4. Batch chapter flashcards (verb must directly govern plural flashcards + topic cue;
+  //    NEVER hijack explicit task/reminder/exam/session/subject/chapter commands that merely mention "flashcards"!)
   if (
     !SINGLE_CARD_SEP_RE.test(trimmed) &&
-    (WF_FLASHCARDS_VERB_LATIN_RE.test(folded) || WF_FLASHCARDS_VERB_AR_RE.test(trimmed)) &&
-    (WF_FLASHCARDS_PLURAL_LATIN_RE.test(folded) || WF_FLASHCARDS_PLURAL_AR_RE.test(trimmed)) &&
+    !WF_FLASHCARDS_NON_ENTITY_LATIN_RE.test(folded) &&
+    !WF_FLASHCARDS_NON_ENTITY_AR_RE.test(trimmed) &&
+    (WF_FLASHCARDS_CMD_LATIN_RE.test(folded) || WF_FLASHCARDS_CMD_AR_RE.test(trimmed)) &&
     (WF_FLASHCARDS_TOPIC_LATIN_RE.test(folded) || WF_FLASHCARDS_TOPIC_AR_RE.test(trimmed))
   ) {
     return 'chapter_flashcards';
@@ -793,6 +805,26 @@ export function routeStudentChatIntent(
       reason: isDeclarativeScheduleStatement
         ? 'natural_language_declarative_schedule_proposal'
         : 'natural_language_workspace_proposal',
+    };
+  }
+
+  // Live read-only library documents inventory query ("can you see my available documents?", "like from my library")
+  const blockedFromDocumentsRead =
+    WORKSPACE_READ_PEDAGOGICAL_BLOCK_LATIN_RE.test(folded) ||
+    WORKSPACE_READ_PEDAGOGICAL_BLOCK_AR_RE.test(trimmed) ||
+    WORKSPACE_READ_TUTOR_HELP_GUARD_RE.test(folded) ||
+    WORKSPACE_READ_DOCUMENTS_CONTENT_GUARD_RE.test(folded) ||
+    WORKSPACE_READ_DOCUMENTS_CONTENT_GUARD_RE.test(trimmed);
+
+  if (
+    !blockedFromDocumentsRead &&
+    (WORKSPACE_READ_DOCUMENTS_LATIN_RE.test(folded) || WORKSPACE_READ_DOCUMENTS_AR_RE.test(trimmed))
+  ) {
+    return {
+      intent: 'workspace_read',
+      language,
+      workspaceReadKind: 'documents',
+      reason: 'live_workspace_documents_query',
     };
   }
 
