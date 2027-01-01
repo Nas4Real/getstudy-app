@@ -129,8 +129,8 @@ export async function POST(request: Request) {
       : randomUUID();
 
   const rawHistory = Array.isArray(body.history) ? body.history : [];
-  const history: WorkspaceChatHistoryTurn[] = rawHistory
-    .slice(-16)
+  const fullHistory: WorkspaceChatHistoryTurn[] = rawHistory
+    .slice(-60)
     .map((item): WorkspaceChatHistoryTurn | null => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
       const r = item as Record<string, unknown>;
@@ -139,6 +139,7 @@ export async function POST(request: Request) {
       return { role: r.role, text: r.text.trim().slice(0, 1000) };
     })
     .filter((h): h is WorkspaceChatHistoryTurn => h !== null);
+  const llmHistory = fullHistory.slice(-24);
 
   const stagedFiles: ParsedStagedFile[] = [];
   if (Array.isArray(body.stagedFiles)) {
@@ -178,7 +179,7 @@ export async function POST(request: Request) {
       userId: auth.user.id,
       conversationId,
       message: message || defaultPrompt,
-      history,
+      history: llmHistory,
       snapshot,
       stagedFiles,
       idempotencyKey,
@@ -200,7 +201,7 @@ export async function POST(request: Request) {
 
     const uiSnapshot = buildUiSnapshotCard(snapshot, result.turn.snapshotKind);
     const generatedFile = result.turn.exportSpec
-      ? buildWorkspaceExportFile(result.turn.exportSpec, snapshot, history, message || undefined)
+      ? buildWorkspaceExportFile(result.turn.exportSpec, snapshot, fullHistory, message || undefined)
       : null;
 
     // Never expose internal modelRevision / endpointId / provider / token counts to student clients

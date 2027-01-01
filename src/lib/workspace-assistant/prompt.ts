@@ -24,7 +24,7 @@ const SYSTEM_POLICY = [
   '- If a write request is genuinely ambiguous or missing critical info (e.g. "add an exam next week" with no subject/day/time), ask 1 concise clarifying question listing their existing subjects/options and emit `actions: []`.',
   'DOWNLOADABLE FILE GENERATION (`exportFile`):',
   '- When the student asks to generate or export a downloadable file of their workspace data (e.g. "generate a JSON file for my next 2 weeks with sessions and exams", "export my calendar as .ics", "give me a CSV of my tasks", "give me this conversation history in a JSON file", "generate a Markdown summary of my semester"), populate `exportFile` (`format`: "json"|"csv"|"ics"|"markdown", clean `fileName`, clear `title`, `include` sections, `daysAhead` e.g. 14 for 2 weeks or `null` for all, `includeCompletedTasks`, optional `subjectId`).',
-  '- The server builds the exact, complete downloadable file instantly with zero typos — so keep `reply` short (1–2 sentences summarizing what the generated file contains) and DO NOT dump massive workspace JSON/CSV text inside `reply`! Leave `exportFile: null` on normal turns.',
+  '- The server builds the exact, complete downloadable file instantly with zero typos — so keep `reply` short (1–2 sentences summarizing what the generated file contains) and DO NOT dump massive workspace JSON/CSV text inside `reply`! For `format: "ics"`, only calendar events/exams are included (set `include` to `["events"]` or `["events", "exams"]` — never claim tasks, documents, or chat messages are inside an `.ics` file). Leave `exportFile: null` on normal turns.',
   'CRITICAL SAFETY & WORKSPACE RULES:',
   '1. NEVER claim an action is already saved/applied. Every workspace mutation MUST be proposed in `actions` for explicit confirmation.',
   '2. NEVER invent UUIDs. Only use exact `id` values from WORKSPACE_SNAPSHOT inside `<untrusted_evidence>`. If a subject or folder does not exist yet, emit `create_subject` or `create_folder` with a short `refId` (e.g. "sub_signal", "fld_tds") and reference it via `subjectRef` / `folderRef` / `parentFolderRef`.',
@@ -258,20 +258,7 @@ export function compileWorkspaceAssistantPrompt(input: {
   readonly stagedFiles?: readonly StagedFilePromptContext[];
 }): CompiledTutorPrompt {
   const trimmedMsg = input.message.replace(/\u0000/g, '').trim().slice(0, 8000);
-  const recentHistory = input.history
-    .slice(-16)
-    .map(
-      (turn) =>
-        `${turn.role === 'user' ? 'USER' : 'ASSISTANT'}: ${escapeDelimitedText(turn.text.replace(/\u0000/g, '').trim().slice(0, 1000))}`,
-    )
-    .join('\n')
-    .slice(-12_000);
-
   const snapshotBlock = `WORKSPACE_SNAPSHOT:\n${serializeCompactSnapshot(input.snapshot)}`;
-  const historyBlock = recentHistory ? `RECENT_CONVERSATION:\n${recentHistory}` : '';
-  const evidenceParts: string[] = [snapshotBlock];
-  if (historyBlock) evidenceParts.push(historyBlock);
-
   const allStagedFiles: readonly StagedFilePromptContext[] =
     input.stagedFiles && input.stagedFiles.length > 0
       ? input.stagedFiles.slice(0, 5)
@@ -283,34 +270,75 @@ export function compileWorkspaceAssistantPrompt(input: {
   const skillLine = `SKILL: ${WORKSPACE_ASSISTANT_PROMPT_VERSION} (schema=${WORKSPACE_ASSISTANT_SCHEMA_NAME}; propose-only workspace organizer).`;
   const userIntentText = trimmedMsg || 'Inspect the staged file(s) and suggest how to organize them.';
 
-  if (allStagedFiles.length > 0) {
-    const preparedFiles = allStagedFiles.map((f, idx) => {
-      const header = escapeDelimitedText(
-        JSON.stringify({
-          index: idx + 1,
-          fileName: f.fileName,
-          structuredKind: f.structuredKind,
-          libraryCompatible: f.libraryCompatible,
-          summaryHint: f.summaryHint,
-          extractionWarning: f.extractionWarning,
-          duplicateFolderPath: f.duplicateFolderPath,
-        }),
-      );
-      const prefix = `STAGED_CHAT_FILE_${idx + 1}_META:\n${header}\nSTAGED_CHAT_FILE_${idx + 1}_CONTENT:\n`;
-      return { prefix, safeRaw: escapeDelimitedText(f.extractedText || '[No readable text extracted]') };
-    });
+  const preparedFiles = allStagedFiles.map((f, idx) => {
+    const header = escapeDelimitedText(
+      JSON.stringify({
+        index: idx + 1,
+        fileName: f.fileName,
+        structuredKind: f.structuredKind,
+        libraryCompatible: f.libraryCompatible,
+        summaryHint: f.summaryHint,
+        extractionWarning: f.extractionWarning,
+        duplicateFolderPath: f.duplicateFolderPath,
+      }),
+    );
+    const prefix = `STAGED_CHAT_FILE_${idx + 1}_META:\n${header}\nSTAGED_CHAT_FILE_${idx + 1}_CONTENT:\n`;
+    return { prefix, safeRaw: escapeDelimitedText(f.extractedText || '[No readable text extracted]') };
+  });
 
+  const fileWrappersLen = preparedFiles.reduce((sum, p) => sum + p.prefix.length + 22, 0);
+  const rawFilesLen = preparedFiles.reduce((sum, p) => sum + p.safeRaw.length, 0);
+  // Reserve a floor for current-turn attached files so older chat turns never starve them to empty strings
+  const stagedFloorChars =
+    preparedFiles.length > 0 ? fileWrappersLen + Math.min(rawFilesLen, 12_000) : 0;
+
+  const baseWithoutHistory =
+    SYSTEM_POLICY.length +
+    userIntentText.length +
+    preferencesLine.length +
+    skillLine.length +
+    '<untrusted_evidence>\n\n</untrusted_evidence>'.length +
+    snapshotBlock.length;
+
+  const historyHeaderOverhead = '\n\nRECENT_CONVERSATION:\n'.length;
+  const maxHistoryChars = Math.max(
+    0,
+    Math.min(14_000, PROMPT_BUDGET_CHARS - baseWithoutHistory - stagedFloorChars - historyHeaderOverhead),
+  );
+
+  // Build newest-first within maxHistoryChars (up to 24 turns), then restore chronological order
+  const formattedTurns = input.history
+    .slice(-24)
+    .map(
+      (turn) =>
+        `${turn.role === 'user' ? 'USER' : 'ASSISTANT'}: ${escapeDelimitedText(turn.text.replace(/\u0000/g, '').trim().slice(0, 1000))}`,
+    );
+  const keptTurnsReversed: string[] = [];
+  let usedHistoryChars = 0;
+  for (let i = formattedTurns.length - 1; i >= 0; i -= 1) {
+    const line = formattedTurns[i]!;
+    const added = line.length + (keptTurnsReversed.length > 0 ? 1 : 0);
+    if (usedHistoryChars + added > maxHistoryChars) break;
+    keptTurnsReversed.push(line);
+    usedHistoryChars += added;
+  }
+  const recentHistory = keptTurnsReversed.reverse().join('\n');
+
+  const historyBlock = recentHistory ? `RECENT_CONVERSATION:\n${recentHistory}` : '';
+  const evidenceParts: string[] = [snapshotBlock];
+  if (historyBlock) evidenceParts.push(historyBlock);
+
+  if (preparedFiles.length > 0) {
     const baseEvidenceLen =
       '<untrusted_evidence>\n\n</untrusted_evidence>'.length +
       evidenceParts.join('\n\n').length;
-    const wrappersLen = preparedFiles.reduce((sum, p) => sum + p.prefix.length + 22, 0);
     const fixedTotal =
       SYSTEM_POLICY.length +
       userIntentText.length +
       preferencesLine.length +
       skillLine.length +
       baseEvidenceLen +
-      wrappersLen;
+      fileWrappersLen;
     const remainingForContent = Math.max(
       0,
       Math.min(MAX_TOTAL_STAGED_TEXT_CHARS, PROMPT_BUDGET_CHARS - fixedTotal),

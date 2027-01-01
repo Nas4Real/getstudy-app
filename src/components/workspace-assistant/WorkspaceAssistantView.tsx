@@ -46,8 +46,11 @@ import { WorkspaceGeneratedFileCard, WorkspaceMessageContent } from './Workspace
 
 const CHAT_STORAGE_PREFIX = 'getstudy:wa:chats:v1:';
 const MAX_PERSISTED_CONVERSATIONS = 10;
-const MAX_PERSISTED_MESSAGES_PER_CONV = 30;
+const MAX_PERSISTED_MESSAGES_PER_CONV = 60;
+const MAX_CLIENT_HISTORY_BYTES = 36 * 1024;
+const MAX_CLIENT_WIRE_BODY_BYTES = 210 * 1024; // Leaves 10 KB margin under server MAX_BODY_BYTES (220 KB)
 const EXECUTE_CHUNK_SIZE = 40;
+const UTF8_ENCODER = new TextEncoder();
 
 interface UndoTarget {
   readonly actionId: string;
@@ -432,31 +435,48 @@ export function WorkspaceAssistantView() {
 
     try {
       const perFileBudget = Math.floor(MAX_CLIENT_TOTAL_STAGED_CHARS / Math.max(1, req.files.length));
+      const serializedStagedFiles = req.files.map((f) => ({
+        fileId: f.localId,
+        fileName: f.fileName,
+        structuredKind: f.structuredKind,
+        libraryCompatible: f.libraryCompatible,
+        extractedText:
+          f.extractedText.length > perFileBudget
+            ? `${f.extractedText.slice(0, perFileBudget)}\n[... truncated ...]`
+            : f.extractedText,
+        summaryHint: f.summaryHint,
+        extractionWarning: f.extractionWarning,
+        duplicateFolderPath: f.duplicateMatch?.folderPath ?? null,
+        duplicateDocumentId: f.duplicateMatch?.documentId ?? null,
+      }));
+      const timeZone = zone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      const boundedHistory = [...req.history];
+      let bodyStr = JSON.stringify({
+        conversationId: req.convId,
+        message: req.text,
+        timeZone,
+        idempotencyKey: req.idempotencyKey,
+        history: boundedHistory,
+        stagedFiles: serializedStagedFiles,
+      });
+      // Guarantee oldest history turns drop before a multi-byte UTF-8 request can hit 413
+      while (boundedHistory.length > 0 && UTF8_ENCODER.encode(bodyStr).byteLength > MAX_CLIENT_WIRE_BODY_BYTES) {
+        boundedHistory.shift();
+        bodyStr = JSON.stringify({
+          conversationId: req.convId,
+          message: req.text,
+          timeZone,
+          idempotencyKey: req.idempotencyKey,
+          history: boundedHistory,
+          stagedFiles: serializedStagedFiles,
+        });
+      }
+
       const res = await fetch('/api/workspace-assistant/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
-        body: JSON.stringify({
-          conversationId: req.convId,
-          message: req.text,
-          timeZone: zone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-          idempotencyKey: req.idempotencyKey,
-          history: req.history,
-          stagedFiles: req.files.map((f) => ({
-            fileId: f.localId,
-            fileName: f.fileName,
-            structuredKind: f.structuredKind,
-            libraryCompatible: f.libraryCompatible,
-            extractedText:
-              f.extractedText.length > perFileBudget
-                ? `${f.extractedText.slice(0, perFileBudget)}\n[... truncated ...]`
-                : f.extractedText,
-            summaryHint: f.summaryHint,
-            extractionWarning: f.extractionWarning,
-            duplicateFolderPath: f.duplicateMatch?.folderPath ?? null,
-            duplicateDocumentId: f.duplicateMatch?.documentId ?? null,
-          })),
-        }),
+        body: bodyStr,
       });
 
       const data = (await res.json()) as {
@@ -576,10 +596,20 @@ export function WorkspaceAssistantView() {
           : undefined,
     };
 
-    const prevHistory = (activeConv?.messages ?? [])
-      .filter((m) => !m.error)
-      .slice(-16)
-      .map((m) => ({ role: m.sender, text: m.text.slice(0, 1000) }));
+    // Keep up to 60 non-error messages newest-first within a true UTF-8 serialized byte ceiling
+    // (server sends last 24 to the LLM and uses all 60 for full conversation file exports).
+    const historyCandidates = (activeConv?.messages ?? []).filter((m) => !m.error).slice(-60);
+    const prevHistoryReversed: { role: 'user' | 'assistant'; text: string }[] = [];
+    let historyBudgetBytes = MAX_CLIENT_HISTORY_BYTES;
+    for (let i = historyCandidates.length - 1; i >= 0; i -= 1) {
+      const m = historyCandidates[i]!;
+      const entry = { role: m.sender, text: m.text.slice(0, 1000) };
+      const entryBytes = UTF8_ENCODER.encode(JSON.stringify(entry)).byteLength + 1;
+      if (entryBytes > historyBudgetBytes && prevHistoryReversed.length > 0) break;
+      prevHistoryReversed.push(entry);
+      historyBudgetBytes -= entryBytes;
+    }
+    const prevHistory = prevHistoryReversed.reverse();
 
     setConversations((prev) => {
       const exists = prev.some((c) => c.id === convId);
