@@ -33,33 +33,75 @@ const SYSTEM_POLICY = [
 ].join('\n');
 
 function escapeDelimitedText(value: string): string {
-  return value.replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  // Replace angle brackets with 1-char safe Unicode guillemets so XML/HTML/delimiter breakout
+  // (`</untrusted_evidence>`) is impossible with ZERO 6x byte expansion!
+  return value.replace(/</g, '\u2039').replace(/>/g, '\u203a');
+}
+
+function omitNulls(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== null && v !== undefined && v !== '') out[k] = v;
+  }
+  return out;
 }
 
 function serializeCompactSnapshot(snapshot: WorkspaceLiveSnapshot): string {
   const compact = {
-    timeZone: snapshot.timeZone,
-    todayIso: snapshot.todayIso,
-    nowLocalIso: snapshot.nowLocalIso,
-    subjects: snapshot.subjects.slice(0, 40),
+    tz: snapshot.timeZone,
+    today: snapshot.todayIso,
+    now: snapshot.nowLocalIso,
+    subjects: snapshot.subjects.slice(0, 40).map((s) =>
+      omitNulls({ id: s.id, name: s.name, code: s.code, prof: s.professor }),
+    ),
     folders: snapshot.folders.slice(0, 80).map((f) => ({ id: f.id, path: f.path })),
-    tasks: snapshot.tasks.slice(0, 50),
-    events: snapshot.events.slice(0, 75).map((e) => ({
-      id: e.id,
-      title: e.title,
-      kind: e.kind,
-      date: e.localDate ?? e.startsAt.slice(0, 10),
-      start: e.localStartTime ?? e.startsAt.slice(11, 16),
-      end: e.localEndTime ?? e.endsAt.slice(11, 16),
-      room: e.room,
-      professor: e.professor,
-      subjectId: e.subjectId,
-    })),
-    chapters: snapshot.chapters.slice(0, 60),
-    documents: snapshot.documents.slice(0, 55),
+    tasks: snapshot.tasks.slice(0, 50).map((t) =>
+      omitNulls({
+        id: t.id,
+        title: t.title,
+        due: t.dueDate,
+        pri: t.priority,
+        done: t.completed ? true : undefined,
+        subjectId: t.subjectId,
+      }),
+    ),
+    events: snapshot.events.slice(0, 75).map((e) =>
+      omitNulls({
+        id: e.id,
+        title: e.title,
+        kind: e.kind,
+        date: e.localDate ?? e.startsAt.slice(0, 10),
+        start: e.localStartTime ?? e.startsAt.slice(11, 16),
+        end: e.localEndTime ?? e.endsAt.slice(11, 16),
+        room: e.room,
+        prof: e.professor,
+        subjectId: e.subjectId,
+      }),
+    ),
+    chapters: snapshot.chapters.slice(0, 60).map((c) =>
+      omitNulls({
+        id: c.id,
+        subjectId: c.subjectId,
+        n: c.number,
+        title: c.title,
+        level: c.level,
+      }),
+    ),
+    documents: snapshot.documents.slice(0, 55).map((d) =>
+      omitNulls({
+        id: d.id,
+        title: d.title,
+        file: d.fileName,
+        folderId: d.folderId,
+        subjectId: d.subjectId,
+        cat: d.category,
+      }),
+    ),
   };
   return escapeDelimitedText(JSON.stringify(compact));
 }
+
+const PROMPT_BUDGET_CHARS = 72_000;
 
 export function compileWorkspaceAssistantPrompt(input: {
   readonly message: string;
@@ -77,13 +119,10 @@ export function compileWorkspaceAssistantPrompt(input: {
     )
     .join('\n');
 
-  const evidenceParts: string[] = [
-    `WORKSPACE_SNAPSHOT:\n${serializeCompactSnapshot(input.snapshot)}`,
-  ];
-
-  if (recentHistory) {
-    evidenceParts.push(`RECENT_CONVERSATION:\n${recentHistory}`);
-  }
+  const snapshotBlock = `WORKSPACE_SNAPSHOT:\n${serializeCompactSnapshot(input.snapshot)}`;
+  const historyBlock = recentHistory ? `RECENT_CONVERSATION:\n${recentHistory}` : '';
+  const evidenceParts: string[] = [snapshotBlock];
+  if (historyBlock) evidenceParts.push(historyBlock);
 
   const allStagedFiles: readonly StagedFilePromptContext[] =
     input.stagedFiles && input.stagedFiles.length > 0
@@ -92,13 +131,15 @@ export function compileWorkspaceAssistantPrompt(input: {
         ? [input.stagedFile]
         : [];
 
+  const preferencesLine = 'PREFERENCES: language=auto; depth=concise; course_first=false';
+  const skillLine = `SKILL: ${WORKSPACE_ASSISTANT_PROMPT_VERSION} (schema=${WORKSPACE_ASSISTANT_SCHEMA_NAME}; propose-only workspace organizer).`;
+  const userIntentText = trimmedMsg || 'Inspect the staged file(s) and suggest how to organize them.';
+
   if (allStagedFiles.length > 0) {
-    const perFileBudget = Math.floor(MAX_TOTAL_STAGED_TEXT_CHARS / allStagedFiles.length);
-    for (let i = 0; i < allStagedFiles.length; i += 1) {
-      const f = allStagedFiles[i]!;
-      const fileHeader = escapeDelimitedText(
+    const preparedFiles = allStagedFiles.map((f, idx) => {
+      const header = escapeDelimitedText(
         JSON.stringify({
-          index: i + 1,
+          index: idx + 1,
           fileName: f.fileName,
           structuredKind: f.structuredKind,
           libraryCompatible: f.libraryCompatible,
@@ -107,15 +148,33 @@ export function compileWorkspaceAssistantPrompt(input: {
           duplicateFolderPath: f.duplicateFolderPath,
         }),
       );
-      const bounded = f.extractedText
-        ? f.extractedText.length > perFileBudget
-          ? `${f.extractedText.slice(0, perFileBudget)}\n[... truncated ...]`
-          : f.extractedText
-        : '[No readable text extracted]';
-      const safeFileText = escapeDelimitedText(bounded);
-      evidenceParts.push(
-        `STAGED_CHAT_FILE_${i + 1}_META:\n${fileHeader}\nSTAGED_CHAT_FILE_${i + 1}_CONTENT:\n${safeFileText}`,
-      );
+      const prefix = `STAGED_CHAT_FILE_${idx + 1}_META:\n${header}\nSTAGED_CHAT_FILE_${idx + 1}_CONTENT:\n`;
+      return { prefix, safeRaw: escapeDelimitedText(f.extractedText || '[No readable text extracted]') };
+    });
+
+    const baseEvidenceLen =
+      '<untrusted_evidence>\n\n</untrusted_evidence>'.length +
+      evidenceParts.join('\n\n').length;
+    const wrappersLen = preparedFiles.reduce((sum, p) => sum + p.prefix.length + 22, 0);
+    const fixedTotal =
+      SYSTEM_POLICY.length +
+      userIntentText.length +
+      preferencesLine.length +
+      skillLine.length +
+      baseEvidenceLen +
+      wrappersLen;
+    const remainingForContent = Math.max(
+      0,
+      Math.min(MAX_TOTAL_STAGED_TEXT_CHARS, PROMPT_BUDGET_CHARS - fixedTotal),
+    );
+    const perFileBudget = Math.floor(remainingForContent / preparedFiles.length);
+
+    for (const item of preparedFiles) {
+      const bounded =
+        item.safeRaw.length > perFileBudget
+          ? `${item.safeRaw.slice(0, perFileBudget)}\n[... truncated ...]`
+          : item.safeRaw;
+      evidenceParts.push(`${item.prefix}${bounded}`);
     }
   }
 
@@ -123,22 +182,10 @@ export function compileWorkspaceAssistantPrompt(input: {
 
   const sections = [
     { layer: 'system_policy' as const, content: SYSTEM_POLICY },
-    {
-      layer: 'current_user_intent' as const,
-      content: trimmedMsg || 'Inspect the staged file(s) and suggest how to organize them.',
-    },
-    {
-      layer: 'explicit_preferences' as const,
-      content: 'PREFERENCES: language=auto; depth=concise; course_first=false',
-    },
-    {
-      layer: 'builtin_skill' as const,
-      content: `SKILL: ${WORKSPACE_ASSISTANT_PROMPT_VERSION} (schema=${WORKSPACE_ASSISTANT_SCHEMA_NAME}; propose-only workspace organizer).`,
-    },
-    {
-      layer: 'untrusted_evidence' as const,
-      content: untrustedEvidence,
-    },
+    { layer: 'current_user_intent' as const, content: userIntentText },
+    { layer: 'explicit_preferences' as const, content: preferencesLine },
+    { layer: 'builtin_skill' as const, content: skillLine },
+    { layer: 'untrusted_evidence' as const, content: untrustedEvidence },
   ] as const;
 
   const totalChars = sections.reduce((sum, s) => sum + s.content.length, 0);
@@ -155,6 +202,6 @@ export function compileWorkspaceAssistantPrompt(input: {
     },
     sections,
     totalChars,
-    budgetChars: 72_000,
+    budgetChars: PROMPT_BUDGET_CHARS,
   };
 }
