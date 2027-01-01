@@ -2,6 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { Temporal } from '@js-temporal/polyfill';
 import { localWallClockToUtcIso } from '../ai/account-proposals.ts';
 import type { DocumentCategory } from '../workspace/documents.ts';
+import {
+  ALLOWED_ACTION_KINDS,
+  MAX_ACTIONS_PER_TURN,
+  MAX_EXPANDED_OCCURRENCES_PER_BATCH,
+  MAX_REPEAT_WEEKS,
+  WORKSPACE_ASSISTANT_SCHEMA_NAME,
+  WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA,
+} from './schema.ts';
 import type {
   ValidatedWorkspaceAssistantTurn,
   WorkspaceActionKind,
@@ -10,28 +18,14 @@ import type {
   WorkspaceSnapshotDisplayKind,
 } from './types.ts';
 
-export const WORKSPACE_ASSISTANT_SCHEMA_NAME = 'getstudy_workspace_assistant_v2';
-export const MAX_ACTIONS_PER_TURN = 40;
-export const MAX_REPEAT_WEEKS = 16;
-export const MAX_EXPANDED_OCCURRENCES_PER_BATCH = 160;
-
-const ALLOWED_ACTION_KINDS: readonly WorkspaceActionKind[] = [
-  'create_subject',
-  'create_chapter',
-  'update_chapter',
-  'delete_chapter',
-  'create_task',
-  'update_task',
-  'complete_task',
-  'delete_task',
-  'create_session',
-  'create_exam',
-  'update_event',
-  'delete_event',
-  'create_folder',
-  'save_staged_document',
-  'move_document',
-];
+export {
+  ALLOWED_ACTION_KINDS,
+  MAX_ACTIONS_PER_TURN,
+  MAX_EXPANDED_OCCURRENCES_PER_BATCH,
+  MAX_REPEAT_WEEKS,
+  WORKSPACE_ASSISTANT_SCHEMA_NAME,
+  WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA,
+};
 
 const ACTION_KIND_SET = new Set<string>(ALLOWED_ACTION_KINDS);
 const ALLOWED_PRIORITIES = new Set<string>(['high', 'medium', 'low']);
@@ -56,110 +50,6 @@ const SUBJECT_PALETTE = [
   '#f97316',
   '#6366f1',
 ] as const;
-
-export const WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['reply', 'snapshotKind', 'actions'],
-  properties: {
-    reply: { type: 'string' },
-    snapshotKind: {
-      type: ['string', 'null'],
-      enum: ['schedule', 'tasks', 'documents', 'subjects', null],
-    },
-    actions: {
-      type: 'array',
-      maxItems: MAX_ACTIONS_PER_TURN,
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: [
-          'kind',
-          'refId',
-          'name',
-          'code',
-          'professor',
-          'coefficient',
-          'color',
-          'title',
-          'description',
-          'dueDate',
-          'priority',
-          'completed',
-          'subtasks',
-          'sessionKind',
-          'date',
-          'startTime',
-          'endTime',
-          'repeatWeeks',
-          'room',
-          'allowedMaterial',
-          'attended',
-          'chapterNumber',
-          'difficulty',
-          'estimatedHours',
-          'level',
-          'category',
-          'fileName',
-          'subjectId',
-          'subjectRef',
-          'folderId',
-          'folderRef',
-          'moveToRoot',
-          'parentFolderId',
-          'parentFolderRef',
-          'targetId',
-        ],
-        properties: {
-          kind: { type: 'string', enum: [...ALLOWED_ACTION_KINDS] },
-          refId: { type: ['string', 'null'] },
-          name: { type: ['string', 'null'] },
-          code: { type: ['string', 'null'] },
-          professor: { type: ['string', 'null'] },
-          coefficient: { type: ['number', 'null'] },
-          color: { type: ['string', 'null'] },
-          title: { type: ['string', 'null'] },
-          description: { type: ['string', 'null'] },
-          dueDate: { type: ['string', 'null'] },
-          priority: { type: ['string', 'null'], enum: ['high', 'medium', 'low', null] },
-          completed: { type: ['boolean', 'null'] },
-          subtasks: {
-            type: ['array', 'null'],
-            items: { type: 'string' },
-          },
-          sessionKind: { type: ['string', 'null'], enum: ['university', 'revision', 'exam', null] },
-          date: { type: ['string', 'null'] },
-          startTime: { type: ['string', 'null'] },
-          endTime: { type: ['string', 'null'] },
-          repeatWeeks: { type: ['integer', 'null'] },
-          room: { type: ['string', 'null'] },
-          allowedMaterial: { type: ['string', 'null'] },
-          attended: { type: ['boolean', 'null'] },
-          chapterNumber: { type: ['integer', 'null'] },
-          difficulty: { type: ['string', 'null'], enum: ['easy', 'medium', 'hard', null] },
-          estimatedHours: { type: ['number', 'null'] },
-          level: {
-            type: ['string', 'null'],
-            enum: ['not_started', 'beginner', 'intermediate', 'mastered', null],
-          },
-          category: {
-            type: ['string', 'null'],
-            enum: ['course_notes', 'problem_set', 'past_exam', 'summary', 'schedule', null],
-          },
-          fileName: { type: ['string', 'null'] },
-          subjectId: { type: ['string', 'null'] },
-          subjectRef: { type: ['string', 'null'] },
-          folderId: { type: ['string', 'null'] },
-          folderRef: { type: ['string', 'null'] },
-          moveToRoot: { type: ['boolean', 'null'] },
-          parentFolderId: { type: ['string', 'null'] },
-          parentFolderRef: { type: ['string', 'null'] },
-          targetId: { type: ['string', 'null'] },
-        },
-      },
-    },
-  },
-} as const;
 
 export interface StagedFileValidationInfo {
   readonly fileId?: string;
@@ -502,6 +392,7 @@ export function validateAndNormalizeAssistantTurn(
 
   // Track existing + newly scheduled time intervals for duplicate & overlap detection
   interface ScheduledInterval {
+    readonly id: string | null;
     readonly title: string;
     readonly subjectKey: string;
     readonly startMs: number;
@@ -512,6 +403,7 @@ export function validateAndNormalizeAssistantTurn(
 
   const intervals: ScheduledInterval[] = snapshot.events
     .map((e) => ({
+      id: e.id,
       title: e.title,
       subjectKey: e.subjectId,
       startMs: Date.parse(e.startsAt),
@@ -521,6 +413,16 @@ export function validateAndNormalizeAssistantTurn(
       isExisting: true,
     }))
     .filter((iv) => Number.isFinite(iv.startMs) && Number.isFinite(iv.endMs));
+
+  const formatOverlaps = (sMs: number, eMs: number, excludeEventId?: string): string | null => {
+    const hits = intervals.filter(
+      (iv) => iv.id !== excludeEventId && sMs < iv.endMs && eMs > iv.startMs,
+    );
+    if (hits.length === 0) return null;
+    const first = hits[0]!;
+    const suffix = hits.length > 1 ? ` + ${hits.length - 1} more` : '';
+    return `Overlaps "${first.title}" (${first.localClock}${first.isExisting ? ' on calendar' : ' in this batch'}${suffix})`;
+  };
 
   const actions: WorkspaceActionProposal[] = [];
   let paletteIdx = snapshot.subjects.length;
@@ -875,13 +777,11 @@ export function validateAndNormalizeAssistantTurn(
           continue;
         }
         if (!firstConflict) {
-          const overlap = intervals.find((iv) => sMs < iv.endMs && eMs > iv.startMs);
-          if (overlap) {
-            firstConflict = `Overlaps "${overlap.title}" (${overlap.localClock}${overlap.isExisting ? ' on calendar' : ' in this batch'})`;
-          }
+          firstConflict = formatOverlaps(sMs, eMs);
         }
         nonDuplicateSlots.push(slot);
         intervals.push({
+          id: null,
           title,
           subjectKey,
           startMs: sMs,
@@ -975,11 +875,33 @@ export function validateAndNormalizeAssistantTurn(
         warnings.push('Skipped update_event with no valid field changes.');
         continue;
       }
+      let updateConflict: string | null = null;
+      if (range) {
+        const sMs = Date.parse(range.startsAt);
+        const eMs = Date.parse(range.endsAt);
+        if (Number.isFinite(sMs) && Number.isFinite(eMs)) {
+          updateConflict = formatOverlaps(sMs, eMs, target.id);
+          // Update tracked interval for subsequent actions in the same batch
+          const idx = intervals.findIndex((iv) => iv.id === target.id);
+          const updatedIv: ScheduledInterval = {
+            id: target.id,
+            title: title ?? target.title,
+            subjectKey: target.subjectId,
+            startMs: sMs,
+            endMs: eMs,
+            localClock: `${range.startTime}–${range.endTime}`,
+            isExisting: false,
+          };
+          if (idx >= 0) intervals[idx] = updatedIv;
+          else intervals.push(updatedIv);
+        }
+      }
       actions.push({
         id,
         kind,
         summary: `Update event: ${title ?? target.title}`,
         destructive: false,
+        ...(updateConflict ? { conflictWarning: updateConflict } : {}),
         payload: {
           targetEventId: target.id,
           targetTitle: target.title,

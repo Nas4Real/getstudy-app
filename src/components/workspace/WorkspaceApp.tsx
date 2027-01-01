@@ -224,8 +224,12 @@ export function WorkspaceApp({
           if (key && key.startsWith(reminderPrefix)) keysToRemove.push(key);
         }
         for (const key of keysToRemove) window.localStorage.removeItem(key);
+        for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+          const sk = window.sessionStorage.key(i);
+          if (sk && sk.startsWith('getstudy:wa:chats:v1:')) window.sessionStorage.removeItem(sk);
+        }
       } catch {
-        // localStorage may be unavailable in strict privacy contexts
+        // localStorage/sessionStorage may be unavailable in strict privacy contexts
       }
       router.replace('/login');
       router.refresh();

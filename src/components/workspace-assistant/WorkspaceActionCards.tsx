@@ -1,8 +1,10 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   BookOpen,
   Calendar,
   Check,
@@ -14,6 +16,7 @@ import {
   Pencil,
   Repeat,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import type {
@@ -24,11 +27,16 @@ import type {
 import { documentCategories, type DocumentCategory } from '@/lib/workspace/documents';
 import { FOCUS_RING } from '../common/uiTokens';
 
-export type ActionCardStatus = 'pending' | 'applied' | 'cancelled' | 'failed';
+export type ActionCardStatus = 'pending' | 'applied' | 'cancelled' | 'failed' | 'undone';
 
 export interface ActionItemOutcome {
   readonly status: ActionCardStatus;
   readonly error?: string | null;
+}
+
+export interface ActionDeepLink {
+  readonly href: string;
+  readonly label: string;
 }
 
 export interface SaveDocOverride {
@@ -46,8 +54,11 @@ interface WorkspaceActionCardsProps {
   readonly reservedActionIds?: ReadonlySet<string>;
   readonly outcomes: Readonly<Record<string, ActionItemOutcome>>;
   readonly busy: boolean;
+  readonly undoableCount?: number;
+  readonly deepLinks?: readonly ActionDeepLink[];
   readonly onConfirmSelected: (actions: readonly WorkspaceActionProposal[]) => void;
   readonly onCancelAll: (actions: readonly WorkspaceActionProposal[]) => void;
+  readonly onUndoApplied?: () => void;
 }
 
 function kindMeta(kind: WorkspaceActionKind): {
@@ -128,6 +139,11 @@ function renderActionDetails(action: WorkspaceActionProposal): readonly string[]
     if (typeof p.subjectName === 'string' && p.subjectName) details.push(p.subjectName);
     if (typeof p.difficulty === 'string' && p.difficulty) details.push(p.difficulty);
     if (typeof p.estimatedHours === 'number') details.push(`${p.estimatedHours}h`);
+  } else if (action.kind === 'update_chapter') {
+    if (typeof p.title === 'string' && p.title) details.push(`Title: ${p.title}`);
+    if (typeof p.level === 'string' && p.level) details.push(`Level: ${p.level.replace('_', ' ')}`);
+    if (typeof p.difficulty === 'string' && p.difficulty) details.push(`Difficulty: ${p.difficulty}`);
+    if (typeof p.estimatedHours === 'number') details.push(`Est: ${p.estimatedHours}h`);
   } else if (action.kind === 'update_event') {
     if (typeof p.localDate === 'string' && typeof p.localStartTime === 'string' && typeof p.localEndTime === 'string') {
       details.push(`New time: ${p.localDate} ${p.localStartTime}–${p.localEndTime}`);
@@ -150,8 +166,11 @@ export function WorkspaceActionCards({
   reservedActionIds,
   outcomes,
   busy,
+  undoableCount = 0,
+  deepLinks = [],
   onConfirmSelected,
   onCancelAll,
+  onUndoApplied,
 }: WorkspaceActionCardsProps) {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set(actions.map((a) => a.id)),
@@ -167,6 +186,8 @@ export function WorkspaceActionCards({
   const hasDestructiveSelected = selectedPending.some((a) => a.destructive);
   const allApplied = actions.length > 0 && actions.every((a) => outcomes[a.id]?.status === 'applied');
   const allCancelled = actions.length > 0 && actions.every((a) => outcomes[a.id]?.status === 'cancelled');
+  const allUndone = actions.length > 0 && actions.every((a) => outcomes[a.id]?.status === 'undone');
+  const hasAnyApplied = actions.some((a) => outcomes[a.id]?.status === 'applied');
   const allPendingSelected = pendingActions.length > 0 && selectedPending.length === pendingActions.length;
 
   function toggleId(id: string) {
@@ -238,7 +259,7 @@ export function WorkspaceActionCards({
           <span className="text-[13px] font-bold uppercase tracking-[0.08em] text-zinc-300">
             Proposed Workspace {actions.length === 1 ? 'Action' : `Actions (${actions.length})`}
           </span>
-          {!allApplied && !allCancelled && (
+          {pendingActions.length > 0 && (
             <span className="text-[12.5px] font-medium text-amber-300/90">
               · Waiting for your confirmation
             </span>
@@ -263,6 +284,9 @@ export function WorkspaceActionCards({
           )}
           {allCancelled && (
             <span className="text-[13.5px] font-semibold text-zinc-500">Cancelled</span>
+          )}
+          {allUndone && (
+            <span className="text-[13.5px] font-semibold text-zinc-400">Undone</span>
           )}
         </div>
       </div>
@@ -488,6 +512,7 @@ export function WorkspaceActionCards({
               <div className="shrink-0 text-[12.5px] font-semibold">
                 {status === 'applied' && <span className="text-emerald-400">Applied</span>}
                 {status === 'cancelled' && <span className="text-zinc-500">Skipped</span>}
+                {status === 'undone' && <span className="text-zinc-400">Undone</span>}
                 {status === 'failed' && <span className="text-red-400">Failed</span>}
               </div>
             </div>
@@ -502,6 +527,34 @@ export function WorkspaceActionCards({
               • {w}
             </p>
           ))}
+        </div>
+      )}
+
+      {hasAnyApplied && (deepLinks.length > 0 || (undoableCount > 0 && onUndoApplied)) && (
+        <div className="px-5 py-3 bg-black/80 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {deepLinks.map((dl) => (
+              <Link
+                key={dl.href}
+                href={dl.href}
+                className={`inline-flex items-center gap-1 rounded-full border border-white/[0.16] bg-[#050507] hover:bg-white/[0.08] px-3 py-1 text-[12.5px] font-semibold text-zinc-200 hover:text-white transition-colors ${FOCUS_RING}`}
+              >
+                <span>{dl.label}</span>
+                <ArrowUpRight className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
+          {undoableCount > 0 && onUndoApplied && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onUndoApplied}
+              className={`inline-flex items-center gap-1.5 rounded-full border border-white/[0.16] bg-[#050507] hover:bg-white/[0.08] px-3 py-1 text-[12.5px] font-semibold text-zinc-300 hover:text-white transition-colors disabled:opacity-50 cursor-pointer ${FOCUS_RING}`}
+            >
+              <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Undo ({undoableCount})</span>
+            </button>
+          )}
         </div>
       )}
 

@@ -115,41 +115,58 @@ export async function loadWorkspaceLiveSnapshot(
   }
 
   const windowStartIso = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
-  const windowEndIso = new Date(now.getTime() + 120 * 24 * 60 * 60 * 1000).toISOString();
+  const nearWindowEndIso = new Date(now.getTime() + 21 * 24 * 60 * 60 * 1000).toISOString();
+  const examWindowEndIso = new Date(now.getTime() + 180 * 24 * 60 * 60 * 1000).toISOString();
 
-  const [subjectsRes, foldersRes, tasksRes, eventsRes, chaptersRes, docsRes] = await Promise.all([
-    client
-      .from('subjects')
-      .select('id,name,code,professor,color')
-      .order('name')
-      .limit(50),
-    readAllDocumentFolders(client).catch((): WorkspaceFolderSummary[] => [
-      { id: null, name: 'Documents', parentId: null, path: 'Documents' },
-    ]),
-    client
-      .from('tasks')
-      .select('id,title,due_date,priority,completed,subject_id')
-      .order('completed', { ascending: true })
-      .order('due_date', { ascending: true })
-      .limit(60),
-    client
-      .from('calendar_events')
-      .select('id,title,kind,starts_at,ends_at,room,professor,subject_id')
-      .gte('ends_at', windowStartIso)
-      .lte('starts_at', windowEndIso)
-      .order('starts_at', { ascending: true })
-      .limit(90),
-    client
-      .from('chapters')
-      .select('id,subject_id,number,title,level,difficulty,estimated_hours')
-      .order('number', { ascending: true })
-      .limit(80),
-    client
-      .from('library_documents')
-      .select('id,title,file_name,folder_id,subject_id,category')
-      .order('created_at', { ascending: false })
-      .limit(60),
-  ]);
+  const [subjectsRes, foldersRes, tasksRes, nearEventsRes, futureExamsRes, chaptersRes, docsRes] =
+    await Promise.all([
+      client
+        .from('subjects')
+        .select('id,name,code,professor,color')
+        .order('name')
+        .limit(50),
+      readAllDocumentFolders(client).catch((): WorkspaceFolderSummary[] => [
+        { id: null, name: 'Documents', parentId: null, path: 'Documents' },
+      ]),
+      client
+        .from('tasks')
+        .select('id,title,due_date,priority,completed,subject_id')
+        .order('completed', { ascending: true })
+        .order('due_date', { ascending: true })
+        .limit(60),
+      client
+        .from('calendar_events')
+        .select('id,title,kind,starts_at,ends_at,room,professor,subject_id')
+        .gte('ends_at', windowStartIso)
+        .lte('starts_at', nearWindowEndIso)
+        .order('starts_at', { ascending: true })
+        .limit(75),
+      client
+        .from('calendar_events')
+        .select('id,title,kind,starts_at,ends_at,room,professor,subject_id')
+        .eq('kind', 'exam')
+        .gte('ends_at', windowStartIso)
+        .lte('starts_at', examWindowEndIso)
+        .order('starts_at', { ascending: true })
+        .limit(30),
+      client
+        .from('chapters')
+        .select('id,subject_id,number,title,level,difficulty,estimated_hours')
+        .order('number', { ascending: true })
+        .limit(80),
+      client
+        .from('library_documents')
+        .select('id,title,file_name,folder_id,subject_id,category')
+        .order('created_at', { ascending: false })
+        .limit(60),
+    ]);
+
+  // Merge near-term events (next 21d) + all upcoming exams (up to 180d) without duplicates
+  // so a heavy recurring timetable can never crowd out future exams!
+  const eventById = new Map<string, NonNullable<typeof nearEventsRes.data>[number]>();
+  for (const e of nearEventsRes.data ?? []) eventById.set(e.id, e);
+  for (const e of futureExamsRes.data ?? []) eventById.set(e.id, e);
+  const mergedEvents = [...eventById.values()].sort((a, b) => a.starts_at.localeCompare(b.starts_at));
 
   const subjects: WorkspaceSubjectSummary[] = (subjectsRes.data ?? []).map((s) => ({
     id: s.id,
@@ -175,7 +192,7 @@ export async function loadWorkspaceLiveSnapshot(
     subjectId: t.subject_id ?? null,
   }));
 
-  const events: WorkspaceEventSummary[] = (eventsRes.data ?? []).map((e) => {
+  const events: WorkspaceEventSummary[] = mergedEvents.map((e) => {
     const startLocal = formatLocalEventParts(e.starts_at, safeTz);
     const endLocal = formatLocalEventParts(e.ends_at, safeTz);
     return {

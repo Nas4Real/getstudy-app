@@ -38,7 +38,62 @@ import type { WorkspaceUiSnapshotCard } from '@/lib/workspace-assistant/workspac
 import { FOCUS_RING } from '../common/uiTokens';
 import { NotificationBell } from '../notifications/NotificationBell';
 import { useWorkspace } from '../workspace/WorkspaceContext';
-import { WorkspaceActionCards, type ActionItemOutcome } from './WorkspaceActionCards';
+import { WorkspaceActionCards, type ActionDeepLink, type ActionItemOutcome } from './WorkspaceActionCards';
+
+const CHAT_STORAGE_PREFIX = 'getstudy:wa:chats:v1:';
+const MAX_PERSISTED_CONVERSATIONS = 10;
+const MAX_PERSISTED_MESSAGES_PER_CONV = 30;
+const EXECUTE_CHUNK_SIZE = 40;
+
+interface UndoTarget {
+  readonly actionId: string;
+  readonly deleteKind: 'delete_task' | 'delete_event' | 'delete_chapter';
+  readonly targetIds: readonly string[];
+}
+
+function deriveDeepLinks(
+  actions: readonly WorkspaceActionProposal[],
+  outcomes: Readonly<Record<string, ActionItemOutcome>>,
+): readonly ActionDeepLink[] {
+  const links = new Map<string, string>();
+  for (const a of actions) {
+    if (outcomes[a.id]?.status !== 'applied') continue;
+    if (a.kind === 'create_session' || a.kind === 'create_exam' || a.kind === 'update_event') {
+      links.set('/calendar', 'Open Calendar');
+    } else if (a.kind === 'create_task' || a.kind === 'update_task' || a.kind === 'complete_task') {
+      links.set('/tasks', 'Open Tasks');
+    } else if (a.kind === 'save_staged_document' || a.kind === 'move_document' || a.kind === 'create_folder') {
+      links.set('/documents', 'Open Documents');
+    } else if (a.kind === 'create_subject' || a.kind === 'create_chapter' || a.kind === 'update_chapter') {
+      links.set('/subjects', 'Open Subjects');
+    }
+  }
+  return [...links.entries()].map(([href, label]) => ({ href, label }));
+}
+
+function sanitizeConversationsForStorage(
+  conversations: readonly AssistantConversation[],
+): readonly AssistantConversation[] {
+  return conversations.slice(0, MAX_PERSISTED_CONVERSATIONS).map((c) => ({
+    id: c.id,
+    title: c.title,
+    timestamp: c.timestamp,
+    messages: c.messages.slice(-MAX_PERSISTED_MESSAGES_PER_CONV).map((m) => ({
+      id: m.id,
+      sender: m.sender,
+      text: m.text,
+      timestamp: m.timestamp,
+      attachedFiles: m.attachedFiles,
+      snapshot: m.snapshot,
+      actions: m.actions,
+      warnings: m.warnings,
+      folders: m.folders,
+      modelLabel: m.modelLabel,
+      error: m.error,
+      // Omit raw File blobs & retry snapshots from sessionStorage
+    })),
+  }));
+}
 
 const ACCEPTED_FILE_EXTENSIONS =
   '.json,.csv,.tsv,.ics,.docx,.xlsx,.pptx,.pdf,.txt,.md,.markdown,.tex,.doc,.png,.jpg,.jpeg,.webp';
@@ -133,8 +188,39 @@ function FileKindIcon({ kind }: { readonly kind: StagedStructuredKind }) {
   return <FileText className="w-4 h-4 text-zinc-300 shrink-0" aria-hidden="true" />;
 }
 
+interface PersistedWorkspaceSession {
+  readonly conversations: AssistantConversation[];
+  readonly activeConvId: string;
+  readonly outcomesByActionId: Readonly<Record<string, ActionItemOutcome>>;
+}
+
+function readPersistedSession(storageKey: string): PersistedWorkspaceSession {
+  const empty: PersistedWorkspaceSession = {
+    conversations: [],
+    activeConvId: '',
+    outcomesByActionId: {},
+  };
+  if (typeof window === 'undefined') return empty;
+  try {
+    const raw = window.sessionStorage.getItem(storageKey);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceSession>;
+    return {
+      conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+      activeConvId: typeof parsed.activeConvId === 'string' ? parsed.activeConvId : '',
+      outcomesByActionId:
+        parsed.outcomesByActionId && typeof parsed.outcomesByActionId === 'object'
+          ? parsed.outcomesByActionId
+          : {},
+    };
+  } catch {
+    return empty;
+  }
+}
+
 export function WorkspaceAssistantView() {
-  const { notify, zone, invalidateCache, refreshReminders, refreshSubjects } = useWorkspace();
+  const { user, notify, zone, invalidateCache, refreshReminders, refreshSubjects } = useWorkspace();
+  const storageKey = `${CHAT_STORAGE_PREFIX}${user.id}`;
 
   const [conversations, setConversations] = useState<AssistantConversation[]>([]);
   const [activeConvId, setActiveConvId] = useState('');
@@ -150,8 +236,52 @@ export function WorkspaceAssistantView() {
   const [sendingConvId, setSendingConvId] = useState<string | null>(null);
 
   const [outcomesByActionId, setOutcomesByActionId] = useState<Readonly<Record<string, ActionItemOutcome>>>({});
+  const [undoByMsgId, setUndoByMsgId] = useState<Readonly<Record<string, readonly UndoTarget[]>>>({});
   const [reservedActionIds, setReservedActionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null);
+  const hydratedKeyRef = useRef<string | null>(null);
+
+  // SSR-safe, account-scoped sessionStorage hydration (zero hydration mismatch on reload & clean account switch)
+  useEffect(() => {
+    let cancelled = false;
+    try {
+      for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+        const k = window.sessionStorage.key(i);
+        if (k && k.startsWith(CHAT_STORAGE_PREFIX) && k !== storageKey) {
+          window.sessionStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    const persisted = readPersistedSession(storageKey);
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      hydratedKeyRef.current = storageKey;
+      setConversations(persisted.conversations);
+      setActiveConvId(persisted.activeConvId);
+      setOutcomesByActionId(persisted.outcomesByActionId);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [storageKey]);
+
+  useEffect(() => {
+    if (hydratedKeyRef.current !== storageKey) return;
+    try {
+      window.sessionStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          conversations: sanitizeConversationsForStorage(conversations),
+          activeConvId,
+          outcomesByActionId,
+        }),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [storageKey, conversations, activeConvId, outcomesByActionId]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
@@ -491,14 +621,33 @@ export function WorkspaceAssistantView() {
                 subjectRefs: resolvedSubjectRefs,
                 folderRefs: resolvedFolderRefs,
               });
+              const newUndoTargets: UndoTarget[] = [];
               for (const r of data.execution.results) {
                 if (r.ok) {
                   nextOutcomes[r.actionId] = { status: 'applied' };
                   appliedCount += 1;
+                  // Only undo rows genuinely created in this turn (never pre-existing reused IDs!)
+                  const ids = Array.isArray(r.createdIds) ? r.createdIds : [];
+                  if (ids.length > 0) {
+                    // Only offer Undo on tables where authenticated role holds DELETE (never subjects/folders!)
+                    if (r.kind === 'create_task') {
+                      newUndoTargets.push({ actionId: r.actionId, deleteKind: 'delete_task', targetIds: ids });
+                    } else if (r.kind === 'create_session' || r.kind === 'create_exam') {
+                      newUndoTargets.push({ actionId: r.actionId, deleteKind: 'delete_event', targetIds: ids });
+                    } else if (r.kind === 'create_chapter') {
+                      newUndoTargets.push({ actionId: r.actionId, deleteKind: 'delete_chapter', targetIds: ids });
+                    }
+                  }
                 } else {
                   nextOutcomes[r.actionId] = { status: 'failed', error: r.error || 'Action failed.' };
                   failedCount += 1;
                 }
+              }
+              if (newUndoTargets.length > 0) {
+                setUndoByMsgId((prev) => ({
+                  ...prev,
+                  [msg.id]: [...(prev[msg.id] ?? []), ...newUndoTargets],
+                }));
               }
             }
           } catch {
@@ -626,6 +775,113 @@ export function WorkspaceAssistantView() {
       }
     },
     [busyMessageId, invalidateCache, notify, refreshReminders, refreshSubjects],
+  );
+
+  const handleUndoApplied = useCallback(
+    async (msgId: string) => {
+      const targets = undoByMsgId[msgId] ?? [];
+      if (targets.length === 0 || confirmingRef.current || busyMessageId) return;
+      confirmingRef.current = true;
+      setBusyMessageId(msgId);
+
+      const deleteActions: WorkspaceActionProposal[] = [];
+      const metaByDeleteActionId = new Map<string, { readonly actionId: string; readonly targetId: string }>();
+      for (const t of targets) {
+        for (const tid of t.targetIds) {
+          const delId = crypto.randomUUID();
+          metaByDeleteActionId.set(delId, { actionId: t.actionId, targetId: tid });
+          deleteActions.push({
+            id: delId,
+            kind: t.deleteKind,
+            summary: `Undo ${t.deleteKind}`,
+            destructive: true,
+            payload:
+              t.deleteKind === 'delete_task'
+                ? { targetTaskId: tid, targetTitle: 'Undo' }
+                : t.deleteKind === 'delete_event'
+                  ? { targetEventId: tid, targetTitle: 'Undo' }
+                  : { targetChapterId: tid, targetTitle: 'Undo' },
+          });
+        }
+      }
+
+      const succeededTargetIds = new Set<string>();
+      let revertedCount = 0;
+      let failedCount = 0;
+      try {
+        for (let i = 0; i < deleteActions.length; i += EXECUTE_CHUNK_SIZE) {
+          const chunk = deleteActions.slice(i, i + EXECUTE_CHUNK_SIZE);
+          try {
+            const res = await fetch('/api/workspace-assistant/execute', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify({ actions: chunk }),
+            });
+            const data = (await res.json().catch(() => ({}))) as { execution?: WorkspaceBatchExecutionResult };
+            if (!res.ok || !data.execution) {
+              failedCount += chunk.length;
+            } else {
+              for (const r of data.execution.results) {
+                if (r.ok) {
+                  revertedCount += 1;
+                  const meta = metaByDeleteActionId.get(r.actionId);
+                  if (meta) succeededTargetIds.add(`${meta.actionId}::${meta.targetId}`);
+                } else {
+                  failedCount += 1;
+                }
+              }
+            }
+          } catch {
+            failedCount += chunk.length;
+          }
+        }
+
+        if (revertedCount > 0) {
+          const remainingTargets: UndoTarget[] = [];
+          const fullyUndoneActionIds: string[] = [];
+          for (const t of targets) {
+            const leftover = t.targetIds.filter((tid) => !succeededTargetIds.has(`${t.actionId}::${tid}`));
+            if (leftover.length === 0) {
+              fullyUndoneActionIds.push(t.actionId);
+            } else {
+              remainingTargets.push({ ...t, targetIds: leftover });
+            }
+          }
+
+          if (fullyUndoneActionIds.length > 0) {
+            setOutcomesByActionId((prev) => {
+              const next = { ...prev };
+              for (const aid of fullyUndoneActionIds) next[aid] = { status: 'undone' };
+              return next;
+            });
+          }
+          setUndoByMsgId((prev) => {
+            const next = { ...prev };
+            if (remainingTargets.length === 0) delete next[msgId];
+            else next[msgId] = remainingTargets;
+            return next;
+          });
+          invalidateCache(['tasks:', 'calendar:', 'subjects:', 'dashboard:']);
+          void refreshSubjects();
+          refreshReminders();
+          notify(
+            failedCount === 0
+              ? `Undid ${revertedCount} item${revertedCount === 1 ? '' : 's'}.`
+              : `Undid ${revertedCount} item${revertedCount === 1 ? '' : 's'} (${failedCount} failed — click Undo to retry).`,
+            failedCount === 0 ? 'success' : 'error',
+          );
+        } else {
+          notify('Could not undo the applied items.', 'error');
+        }
+      } catch {
+        notify('Network error while undoing changes.', 'error');
+      } finally {
+        confirmingRef.current = false;
+        setBusyMessageId(null);
+      }
+    },
+    [busyMessageId, invalidateCache, notify, refreshReminders, refreshSubjects, undoByMsgId],
   );
 
   const handleCancelActions = useCallback((pending: readonly WorkspaceActionProposal[]) => {
@@ -758,10 +1014,10 @@ export function WorkspaceAssistantView() {
                 <div className="py-12 sm:py-16 space-y-8">
                   <div className="space-y-2.5">
                     <h2 className="text-[28px] sm:text-[32px] font-extrabold tracking-tight text-white">
-                      Your personal workspace assistant
+                      Your personal academic assistant
                     </h2>
                     <p className="text-[16px] text-zinc-400 max-w-2xl leading-relaxed">
-                      Manage tasks, exams, calendar sessions, subjects, and folders in natural language — or drop up to 5{' '}
+                      Ask any question, prioritize your week, draft emails, or organize tasks, exams, calendar sessions, and folders — or drop up to 5{' '}
                       <span className="text-zinc-200 font-medium">
                         JSON timetables, ICS calendars, DOCX, XLSX, CSV, or PDFs
                       </span>{' '}
@@ -927,8 +1183,14 @@ export function WorkspaceAssistantView() {
                               reservedActionIds={reservedActionIds}
                               outcomes={outcomesByActionId}
                               busy={busyMessageId !== null}
+                              undoableCount={(undoByMsgId[msg.id] ?? []).reduce(
+                                (sum, t) => sum + t.targetIds.length,
+                                0,
+                              )}
+                              deepLinks={deriveDeepLinks(msg.actions, outcomesByActionId)}
                               onConfirmSelected={(selected) => void handleConfirmActions(msg, selected)}
                               onCancelAll={handleCancelActions}
+                              onUndoApplied={() => void handleUndoApplied(msg.id)}
                             />
                           ) : (
                             msg.warnings &&
@@ -1025,7 +1287,7 @@ export function WorkspaceAssistantView() {
                         </span>
                       ) : file.extractionWarning === 'image_no_ocr' ? (
                         <span className="text-[12px] font-medium text-amber-300/90">
-                          · Image (can file to Docs)
+                          · Image (can file to Docs; photo OCR not enabled yet)
                         </span>
                       ) : (
                         <span className="text-[12px] font-medium text-amber-300/90">
@@ -1063,7 +1325,7 @@ export function WorkspaceAssistantView() {
                 placeholder={
                   composerFiles.length > 0
                     ? `Tell me what to do with ${composerFiles.length === 1 ? `"${composerFiles[0]!.fileName}"` : `these ${composerFiles.length} files`}, or press Enter to analyze…`
-                    : 'Add a task, paste or upload a timetable, organize folders, or ask about your week…'
+                    : 'Ask anything, plan your week, add tasks, upload timetables or PDFs…'
                 }
                 className="min-h-[54px] w-full resize-none bg-transparent px-1.5 py-1 text-[16.5px] leading-relaxed text-white placeholder:text-zinc-500 focus:outline-none caret-white"
               />

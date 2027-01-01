@@ -585,7 +585,326 @@ test('STRESS 4B: 25 concurrent independent batch executions have zero cross-batc
   }
 });
 
-test('STRESS 5: Strict JSON schema serialized size stays compact (< 4.5 KB) and valid for OpenAI/OpenRouter strict mode', () => {
+test('STRESS 5: 5-branch Resource-Family anyOf strict JSON schema covers all 15 action kinds cleanly and stays compact', () => {
   const schemaJson = JSON.stringify(WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA);
-  assert.ok(schemaJson.length < 4500, `Schema grew to ${schemaJson.length} bytes`);
+  assert.ok(schemaJson.length < 6500, `Schema grew to ${schemaJson.length} bytes`);
+  const branches = WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA.properties.actions.items.anyOf;
+  assert.equal(branches.length, 5);
+  const coveredKinds = new Set();
+  for (const branch of branches) {
+    assert.equal(branch.additionalProperties, false);
+    const propKeys = Object.keys(branch.properties).sort();
+    const reqKeys = [...branch.required].sort();
+    assert.deepEqual(reqKeys, propKeys, 'OpenAI strict mode requires every property in required[]');
+    for (const k of branch.properties.kind.enum) {
+      assert.equal(coveredKinds.has(k), false, `Duplicate kind ${k} across anyOf branches`);
+      coveredKinds.add(k);
+    }
+  }
+  assert.equal(coveredKinds.size, 15);
+});
+
+test('STRESS 6: update_event flags overlaps (excluding self) and formats +N more on multi-collision', () => {
+  const snapshot = buildMaxSnapshot('Africa/Tunis');
+  snapshot.events = [
+    {
+      id: '30000000-0000-4000-8000-000000000001',
+      title: 'Cours Pointeurs',
+      kind: 'university',
+      startsAt: '2027-01-04T07:30:00Z',
+      endsAt: '2027-01-04T09:00:00Z',
+      localDate: '2027-01-04',
+      localStartTime: '08:30',
+      localEndTime: '10:00',
+      room: 'Amphi A',
+      professor: 'Dr. Ben Ali',
+      subjectId: snapshot.subjects[0].id,
+    },
+    {
+      id: '30000000-0000-4000-8000-000000000002',
+      title: 'TP Pointeurs',
+      kind: 'university',
+      startsAt: '2027-01-04T08:00:00Z',
+      endsAt: '2027-01-04T09:30:00Z',
+      localDate: '2027-01-04',
+      localStartTime: '09:00',
+      localEndTime: '10:30',
+      room: 'Labo 2',
+      professor: 'Dr. Ben Ali',
+      subjectId: snapshot.subjects[0].id,
+    },
+    {
+      id: '30000000-0000-4000-8000-000000000003',
+      title: 'TD Analyse 2',
+      kind: 'university',
+      startsAt: '2027-01-05T09:15:00Z',
+      endsAt: '2027-01-05T10:45:00Z',
+      localDate: '2027-01-05',
+      localStartTime: '10:15',
+      localEndTime: '11:45',
+      room: 'Salle B12',
+      professor: 'Pr. Trabelsi',
+      subjectId: snapshot.subjects[1].id,
+    },
+  ];
+
+  // Moving TD Analyse 2 onto Monday 08:45-10:15 overlaps BOTH Cours Pointeurs & TP Pointeurs!
+  // Shifting TD Analyse 2 slightly on Tuesday 10:30-12:00 must NOT self-collide!
+  const validated = validateAndNormalizeAssistantTurn(
+    JSON.stringify({
+      reply: 'Rescheduling events',
+      snapshotKind: null,
+      actions: [
+        blankAction({
+          kind: 'update_event',
+          targetId: '30000000-0000-4000-8000-000000000003',
+          date: '2027-01-04',
+          startTime: '08:45',
+          endTime: '10:15',
+        }),
+      ],
+    }),
+    { snapshot },
+  );
+  assert.equal(validated.actions.length, 1);
+  assert.match(validated.actions[0].conflictWarning, /Cours Pointeurs.*\+ 1 more/);
+
+  const selfShift = validateAndNormalizeAssistantTurn(
+    JSON.stringify({
+      reply: 'Shifting slightly',
+      snapshotKind: null,
+      actions: [
+        blankAction({
+          kind: 'update_event',
+          targetId: '30000000-0000-4000-8000-000000000003',
+          date: '2027-01-05',
+          startTime: '10:30',
+          endTime: '12:00',
+        }),
+      ],
+    }),
+    { snapshot },
+  );
+  assert.equal(selfShift.actions[0].conflictWarning, undefined);
+});
+
+test('STRESS 7: executor create_task & create_chapter retry idempotency + bulk createdIds[] return', async () => {
+  const existingTasks = [
+    { id: 'task-existing-1', title: 'Terminer TD 2', due_date: '2027-01-14', subject_id: '10000000-0000-4000-8000-000000000001' },
+  ];
+  const existingChapters = [
+    { id: 'chap-existing-6', number: 6, subject_id: '10000000-0000-4000-8000-000000000001' },
+  ];
+  const existingEvents = [
+    { id: 'evt-existing-1', title: 'Cours Déjà Là', starts_at: '2027-01-06T08:00:00Z', ends_at: '2027-01-06T09:00:00Z' },
+  ];
+  let rpcCalled = 0;
+  let chInsertCalled = 0;
+
+  const client = {
+    async rpc() {
+      rpcCalled += 1;
+      return { data: { id: 'should-not-happen' }, error: null };
+    },
+    from(table) {
+      return {
+        select() {
+          const chain = {
+            eq() { return chain; },
+            is() { return chain; },
+            gte() { return chain; },
+            lte() { return chain; },
+            async limit() {
+              if (table === 'tasks') return { data: existingTasks, error: null };
+              if (table === 'chapters') return { data: existingChapters, error: null };
+              if (table === 'calendar_events') return { data: existingEvents, error: null };
+              return { data: [], error: null };
+            },
+          };
+          return chain;
+        },
+        insert(rows) {
+          if (table === 'chapters') {
+            chInsertCalled += 1;
+            return { select: () => ({ single: async () => ({ data: { id: 'bad-dup' }, error: null }) }) };
+          }
+          const arr = Array.isArray(rows) ? rows : [rows];
+          const inserted = arr.map((_, i) => ({ id: `evt-bulk-${i + 1}` }));
+          return {
+            select: () => ({
+              single: async () => ({ data: inserted[0], error: null }),
+              then: (resolve) => resolve({ data: inserted, error: null }),
+            }),
+          };
+        },
+        update() { throw new Error('unused'); },
+        delete() { throw new Error('unused'); },
+      };
+    },
+  };
+
+  const res = await executeWorkspaceActionBatch(client, [
+    {
+      id: 'a-task',
+      kind: 'create_task',
+      summary: 'Retry task',
+      destructive: false,
+      payload: {
+        title: '  terminer td 2 ',
+        dueDate: '2027-01-14',
+        priority: 'high',
+        subjectId: '10000000-0000-4000-8000-000000000001',
+        subjectRef: null,
+        subtasks: ['Ex 1'],
+      },
+    },
+    {
+      id: 'a-ch',
+      kind: 'create_chapter',
+      summary: 'Retry chapter',
+      destructive: false,
+      payload: {
+        subjectId: '10000000-0000-4000-8000-000000000001',
+        subjectRef: null,
+        number: 6,
+        title: 'Les chaines',
+        level: 'not_started',
+      },
+    },
+    {
+      id: 'a-bulk',
+      kind: 'create_session',
+      summary: 'Bulk 3 weeks',
+      destructive: false,
+      payload: {
+        title: 'Cours Signal',
+        kind: 'university',
+        subjectId: '10000000-0000-4000-8000-000000000001',
+        subjectRef: null,
+        timeZone: 'Africa/Tunis',
+        occurrences: [
+          { startsAt: '2027-01-05T07:30:00Z', endsAt: '2027-01-05T09:00:00Z' },
+          { startsAt: '2027-01-12T07:30:00Z', endsAt: '2027-01-12T09:00:00Z' },
+          { startsAt: '2027-01-19T07:30:00Z', endsAt: '2027-01-19T09:00:00Z' },
+        ],
+      },
+    },
+    {
+      id: 'a-dup-sess',
+      kind: 'create_session',
+      summary: 'All duplicate session',
+      destructive: false,
+      payload: {
+        title: 'Cours Déjà Là',
+        kind: 'university',
+        subjectId: '10000000-0000-4000-8000-000000000001',
+        subjectRef: null,
+        timeZone: 'UTC',
+        occurrences: [{ startsAt: '2027-01-06T08:00:00Z', endsAt: '2027-01-06T09:00:00Z' }],
+      },
+    },
+  ]);
+
+  assert.equal(res.ok, true);
+  assert.equal(rpcCalled, 0, 'Duplicate task retry must reuse existing task without calling save_task again');
+  assert.equal(chInsertCalled, 0, 'Duplicate chapter retry must reuse existing chapter without re-inserting');
+  assert.equal(res.results.find((r) => r.actionId === 'a-task').createdId, 'task-existing-1');
+  assert.deepEqual(res.results.find((r) => r.actionId === 'a-task').createdIds, []);
+  assert.equal(res.results.find((r) => r.actionId === 'a-ch').createdId, 'chap-existing-6');
+  assert.deepEqual(res.results.find((r) => r.actionId === 'a-ch').createdIds, []);
+  assert.equal(res.results.find((r) => r.actionId === 'a-dup-sess').createdId, 'evt-existing-1');
+  assert.deepEqual(res.results.find((r) => r.actionId === 'a-dup-sess').createdIds, []);
+  assert.deepEqual(res.results.find((r) => r.actionId === 'a-bulk').createdIds, ['evt-bulk-1', 'evt-bulk-2', 'evt-bulk-3']);
+});
+
+test('STRESS 8: prompt snapshot preserves distant exams even when >= 60 near-term events saturate the 55-event cap', () => {
+  const snapshot = buildMaxSnapshot('Africa/Tunis');
+  snapshot.todayIso = '2027-01-01';
+  snapshot.events = [
+    // 10 past-7d non-exam events (must be dropped when upcoming + exams already fill 55 slots — catches slice(-0) bug!)
+    ...Array.from({ length: 10 }, (_, i) => {
+      const dt = new Date(Date.UTC(2026, 11, 26 + (i % 5), 8, 0, 0));
+      const end = new Date(Date.UTC(2026, 11, 26 + (i % 5), 9, 0, 0));
+      return {
+        id: `42000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+        title: `Past Class ${i + 1}`,
+        kind: 'university',
+        startsAt: dt.toISOString(),
+        endsAt: end.toISOString(),
+        localDate: dt.toISOString().slice(0, 10),
+        localStartTime: '09:00',
+        localEndTime: '10:00',
+        room: 'Amphi A',
+        professor: null,
+        subjectId: snapshot.subjects[0].id,
+      };
+    }),
+    // 60 near-term non-exam events within 14d (exceeding 55 cap!)
+    ...Array.from({ length: 60 }, (_, i) => {
+      const day = 1 + (i % 14);
+      const hr = 8 + (i % 8);
+      const dt = new Date(Date.UTC(2027, 0, day, hr, 0, 0));
+      const end = new Date(Date.UTC(2027, 0, day, hr + 1, 0, 0));
+      return {
+        id: `41000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+        title: `Near Class ${i + 1}`,
+        kind: 'university',
+        startsAt: dt.toISOString(),
+        endsAt: end.toISOString(),
+        localDate: dt.toISOString().slice(0, 10),
+        localStartTime: `${String(hr + 1).padStart(2, '0')}:00`,
+        localEndTime: `${String(hr + 2).padStart(2, '0')}:00`,
+        room: 'Amphi A',
+        professor: null,
+        subjectId: snapshot.subjects[0].id,
+      };
+    }),
+    // 8 weekly lectures beyond 14d (must collapse into laterRecurringEvents!)
+    ...Array.from({ length: 8 }, (_, w) => {
+      const dt = new Date(Date.UTC(2027, 0, 18 + w * 7, 7, 30, 0));
+      const end = new Date(Date.UTC(2027, 0, 18 + w * 7, 9, 0, 0));
+      return {
+        id: `40000000-0000-4000-8000-${String(w + 1).padStart(12, '0')}`,
+        title: 'Cours Signal',
+        kind: 'university',
+        startsAt: dt.toISOString(),
+        endsAt: end.toISOString(),
+        localDate: dt.toISOString().slice(0, 10),
+        localStartTime: '08:30',
+        localEndTime: '10:00',
+        room: 'Amphi C',
+        professor: 'Pr. Mansour',
+        subjectId: snapshot.subjects[0].id,
+      };
+    }),
+    // Distant exam 60 days out -> MUST stay verbatim with full ID despite 60 near-term events!
+    {
+      id: '49999999-0000-4000-8000-000000000001',
+      title: 'Examen Final Signal',
+      kind: 'exam',
+      startsAt: '2027-03-05T08:00:00Z',
+      endsAt: '2027-03-05T10:00:00Z',
+      localDate: '2027-03-05',
+      localStartTime: '09:00',
+      localEndTime: '11:00',
+      room: 'Amphi A',
+      professor: 'Pr. Mansour',
+      subjectId: snapshot.subjects[0].id,
+    },
+  ];
+
+  const compiled = compileWorkspaceAssistantPrompt({
+    message: 'When is my final exam?',
+    history: [],
+    snapshot,
+  });
+  const evidence = compiled.sections.find((s) => s.layer === 'untrusted_evidence').content;
+  const snapMatch = evidence.match(/WORKSPACE_SNAPSHOT:\n([^\n]+)/);
+  assert.ok(snapMatch);
+  const parsedSnap = JSON.parse(snapMatch[1]);
+  assert.ok(parsedSnap.events.length <= 55, `Expected <= 55 events, got ${parsedSnap.events.length}`);
+  assert.match(evidence, /49999999-0000-4000-8000-000000000001/);
+  assert.match(evidence, /Examen Final Signal/);
+  assert.match(evidence, /laterRecurringEvents/);
+  assert.match(evidence, /"count":8/);
 });

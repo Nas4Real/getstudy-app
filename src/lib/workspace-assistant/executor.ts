@@ -27,6 +27,9 @@ interface SelectRow {
   readonly id?: string;
   readonly name?: string;
   readonly title?: string;
+  readonly number?: number;
+  readonly due_date?: string;
+  readonly subject_id?: string | null;
   readonly starts_at?: string;
   readonly ends_at?: string;
 }
@@ -211,7 +214,7 @@ export async function executeWorkspaceActionBatch(
             : undefined;
           if (hit?.id) {
             if (action.refId) subjectRefs[action.refId] = hit.id;
-            results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: hit.id });
+            results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: hit.id, createdIds: [] });
             continue;
           }
         }
@@ -227,7 +230,13 @@ export async function executeWorkspaceActionBatch(
         const res = await table.insert(row).select('id').single();
         if (res.error || !res.data?.id) throw new Error(res.error?.message || 'Failed to create subject.');
         if (action.refId) subjectRefs[action.refId] = res.data.id;
-        results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: res.data.id });
+        results.push({
+          actionId: action.id,
+          kind: action.kind,
+          ok: true,
+          createdId: res.data.id,
+          createdIds: [res.data.id],
+        });
         continue;
       }
 
@@ -255,7 +264,7 @@ export async function executeWorkspaceActionBatch(
             : undefined;
           if (hit?.id) {
             if (action.refId) folderRefs[action.refId] = hit.id;
-            results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: hit.id });
+            results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: hit.id, createdIds: [] });
             continue;
           }
         }
@@ -263,7 +272,13 @@ export async function executeWorkspaceActionBatch(
         const res = await table.insert({ name, parent_id: parentId }).select('id').single();
         if (res.error || !res.data?.id) throw new Error(res.error?.message || 'Failed to create folder.');
         if (action.refId) folderRefs[action.refId] = res.data.id;
-        results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: res.data.id });
+        results.push({
+          actionId: action.id,
+          kind: action.kind,
+          ok: true,
+          createdId: res.data.id,
+          createdIds: [res.data.id],
+        });
         continue;
       }
 
@@ -274,11 +289,24 @@ export async function executeWorkspaceActionBatch(
         if (!subjectId || !title || number === null) {
           throw new Error('Chapter requires a valid subject, number, and title.');
         }
+
+        // Idempotency guard: exact (subject_id, number) match prevents duplicate chapters on network retry
+        const chTable = client.from('chapters');
+        if (typeof chTable.select === 'function') {
+          const existing = await chTable.select('id,number').eq('subject_id', subjectId).limit(200);
+          const hit = !existing.error
+            ? (existing.data ?? []).find((row) => row.number === number)
+            : undefined;
+          if (hit?.id) {
+            results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: hit.id, createdIds: [] });
+            continue;
+          }
+        }
+
         const difficulty =
           typeof p.difficulty === 'string' && ALLOWED_DIFFICULTIES.has(p.difficulty) ? p.difficulty : null;
         const level = typeof p.level === 'string' && ALLOWED_LEVELS.has(p.level) ? p.level : 'not_started';
-        const res = await client
-          .from('chapters')
+        const res = await chTable
           .insert({
             subject_id: subjectId,
             number,
@@ -291,7 +319,13 @@ export async function executeWorkspaceActionBatch(
           .select('id')
           .single();
         if (res.error || !res.data?.id) throw new Error(res.error?.message || 'Failed to create chapter.');
-        results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: res.data.id });
+        results.push({
+          actionId: action.id,
+          kind: action.kind,
+          ok: true,
+          createdId: res.data.id,
+          createdIds: [res.data.id],
+        });
         continue;
       }
 
@@ -336,6 +370,20 @@ export async function executeWorkspaceActionBatch(
               .slice(0, 12)
           : [];
 
+        // Idempotency guard: exact normalized (title, due_date, subject_id) match prevents duplicate tasks on retry
+        const taskTable = client.from('tasks');
+        if (typeof taskTable.select === 'function') {
+          const baseQ = taskTable.select('id,title,due_date,subject_id').eq('due_date', dueDate);
+          const existing = await (subjectId ? baseQ.eq('subject_id', subjectId) : baseQ.is('subject_id', null)).limit(100);
+          const hit = !existing.error
+            ? (existing.data ?? []).find((row) => normEq(row.title, title))
+            : undefined;
+          if (hit?.id) {
+            results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: hit.id, createdIds: [] });
+            continue;
+          }
+        }
+
         // Prefer atomic Postgres `save_task` RPC (returns full JSONB task row `{ id, ... }`)
         if (typeof client.rpc === 'function') {
           const rpcRes = await client.rpc('save_task', {
@@ -350,12 +398,11 @@ export async function executeWorkspaceActionBatch(
           if (rpcRes.error || !createdId) {
             throw new Error(rpcRes.error?.message || 'Failed to create task.');
           }
-          results.push({ actionId: action.id, kind: action.kind, ok: true, createdId });
+          results.push({ actionId: action.id, kind: action.kind, ok: true, createdId, createdIds: [createdId] });
           continue;
         }
 
-        const res = await client
-          .from('tasks')
+        const res = await taskTable
           .insert({
             title,
             due_date: dueDate,
@@ -379,7 +426,7 @@ export async function executeWorkspaceActionBatch(
             throw new Error(subRes.error.message || 'Task created, but subtasks failed to save.');
           }
         }
-        results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: taskId });
+        results.push({ actionId: action.id, kind: action.kind, ok: true, createdId: taskId, createdIds: [taskId] });
         continue;
       }
 
@@ -495,19 +542,30 @@ export async function executeWorkspaceActionBatch(
         }
 
         let createdId: string | null = firstExistingId;
+        const createdIds: string[] = [];
         if (rowsToInsert.length === 1) {
           const res = await table.insert(rowsToInsert[0]!).select('id').single();
           if (res.error || !res.data?.id) throw new Error(res.error?.message || 'Failed to schedule event.');
           createdId = res.data.id;
+          createdIds.push(res.data.id);
         } else if (rowsToInsert.length > 1) {
           const res = await table.insert(rowsToInsert).select('id');
           if (res.error || !res.data || res.data.length === 0) {
             throw new Error(res.error?.message || 'Failed to schedule recurring events.');
           }
-          createdId = res.data[0]?.id ?? createdId;
+          for (const row of res.data) {
+            if (row.id) createdIds.push(row.id);
+          }
+          createdId = createdIds[0] ?? createdId;
         }
 
-        results.push({ actionId: action.id, kind: action.kind, ok: true, createdId });
+        results.push({
+          actionId: action.id,
+          kind: action.kind,
+          ok: true,
+          createdId,
+          createdIds,
+        });
         continue;
       }
 

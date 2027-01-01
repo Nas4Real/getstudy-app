@@ -251,6 +251,7 @@ export interface WorkspaceActionExecutionItemResult {
   readonly kind: WorkspaceActionKind;
   readonly ok: boolean;
   readonly createdId?: string | null;
+  readonly createdIds?: readonly string[];
   readonly error?: string | null;
 }
 

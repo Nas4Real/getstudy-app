@@ -102,11 +102,12 @@ function pickPreferredEndpoints(routing: {
     candidates.push(ep);
   };
 
-  // Prefer high-accuracy paid model (gpt-6.1-terra = escalationEndpoint in current prod config),
-  // then backup paid/fast models (gpt-6.2-sol / deepseek-v4.1-flash / primaryEndpoint).
+  // Prefer high-accuracy paid model (gpt-6.1-terra = escalationEndpoint in prod config),
+  // then paid flagship backup (gpt-6.2-sol = escalationBackupEndpoint),
+  // then fast affordable backups (deepseek-v4.1-flash / gpt-6-luna).
   add(routing.escalationEndpoint);
-  add(routing.backupEndpoint);
   add(routing.escalationBackupEndpoint);
+  add(routing.backupEndpoint);
   add(routing.primaryEndpoint);
   return candidates;
 }
@@ -410,6 +411,13 @@ export async function runWorkspaceAssistantTurn(input: {
 
       const choices = (interpreted.parsed as { choices?: unknown }).choices;
       const firstChoice = Array.isArray(choices) && choices.length > 0 ? choices[0] : null;
+      const finishReason =
+        firstChoice &&
+        typeof firstChoice === 'object' &&
+        'finish_reason' in firstChoice &&
+        typeof (firstChoice as { finish_reason?: unknown }).finish_reason === 'string'
+          ? (firstChoice as { finish_reason: string }).finish_reason
+          : null;
       const rawContent =
         firstChoice &&
         typeof firstChoice === 'object' &&
@@ -420,6 +428,34 @@ export async function runWorkspaceAssistantTurn(input: {
 
       const durationMs = Math.max(0, Math.round(performance.now() - startedMs));
       const settledMicroUsd = Number(settled.settledMicroUsd ?? 0n);
+
+      if (finishReason === 'length') {
+        scheduleTrace({
+          correlationId,
+          ownerId: input.userId,
+          conversationId: input.conversationId,
+          routeEvent: 'workspace_assistant_chat',
+          outcome: 'fallback',
+          failureCode: 'output_truncated',
+          endpointId: endpoint.endpointId,
+          modelRevision: endpoint.modelRevision,
+          providerName: endpoint.provider,
+          inputTokens: interpreted.receipt.inputTokens,
+          outputTokens: interpreted.receipt.outputTokens,
+          settledMicroUsd,
+          totalMs: durationMs,
+          promptText: input.message,
+          rawModelOutput: rawContent,
+        });
+        return {
+          ok: false,
+          errorCode: 'output_truncated',
+          message:
+            'That request generated too many items for a single turn. Try splitting it into smaller batches or fewer files.',
+          retryable: false,
+          correlationId,
+        };
+      }
 
       try {
         const turn = validateAndNormalizeAssistantTurn(rawContent, {
