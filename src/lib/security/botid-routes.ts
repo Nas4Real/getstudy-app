@@ -18,6 +18,9 @@ export const BOTID_PROTECTED_ROUTES: readonly BotIdProtectedRoute[] = [
   { path: '/api/assistant/preferences', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
   { path: '/api/assistant/preferences', method: 'PUT', advancedOptions: { checkLevel: 'basic' } },
   { path: '/api/documents/index-wake', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
+  { path: '/api/workspace-assistant/extract', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
+  { path: '/api/workspace-assistant/chat', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
+  { path: '/api/workspace-assistant/execute', method: 'POST', advancedOptions: { checkLevel: 'basic' } },
 ];
 
 export interface BotIdRuntimeEnv {

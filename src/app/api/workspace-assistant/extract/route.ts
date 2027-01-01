@@ -1,0 +1,108 @@
+import { serverSupabase } from '@/lib/supabase/server';
+import { requireVerifiedSession } from '@/lib/auth/session-assurance';
+import { verifySameOriginMutation } from '@/lib/ai/assistant-tools-http';
+import { verifyBotIdIfHosted } from '@/lib/security/botid-server';
+import { findOwnerDocumentBySha256, readAllDocumentFolders } from '@/lib/workspace/documents';
+import {
+  extractStagedFileContent,
+  MAX_STAGED_FILE_BYTES,
+  StagedFileExtractionError,
+} from '@/lib/workspace-assistant/file-extractor';
+
+export const maxDuration = 20;
+
+const NO_STORE = { 'Cache-Control': 'private, no-store' };
+
+export async function POST(request: Request) {
+  if (!verifySameOriginMutation(request)) {
+    return Response.json({ error: { code: 'csrf_origin_mismatch' } }, { status: 403, headers: NO_STORE });
+  }
+  const botDenied = await verifyBotIdIfHosted('workspace_assistant.extract');
+  if (botDenied) return botDenied;
+
+  const client = await serverSupabase();
+  const session = await requireVerifiedSession(client);
+  if (!session.ok) {
+    return Response.json(
+      { error: { code: session.reason } },
+      { status: session.status, headers: NO_STORE },
+    );
+  }
+
+  let formData: FormData;
+  try {
+    formData = await request.formData();
+  } catch {
+    return Response.json({ error: { code: 'invalid_multipart' } }, { status: 400, headers: NO_STORE });
+  }
+
+  const entry = formData.get('file');
+  if (!(entry instanceof File)) {
+    return Response.json({ error: { code: 'missing_file' } }, { status: 400, headers: NO_STORE });
+  }
+  if (entry.size <= 0 || entry.size > MAX_STAGED_FILE_BYTES) {
+    return Response.json(
+      { error: { code: entry.size <= 0 ? 'empty_file' : 'file_too_large', message: 'Choose a non-empty file up to 15 MB.' } },
+      { status: 413, headers: NO_STORE },
+    );
+  }
+
+  try {
+    const bytes = new Uint8Array(await entry.arrayBuffer());
+    const extracted = extractStagedFileContent({
+      fileName: entry.name,
+      mimeType: entry.type || 'application/octet-stream',
+      bytes,
+    });
+
+    // Check if an identical file already exists in the owner's Documents library (read-only!)
+    let duplicateMatch: {
+      readonly documentId: string;
+      readonly title: string;
+      readonly folderPath: string;
+    } | null = null;
+
+    if (extracted.libraryCompatible) {
+      const match = await findOwnerDocumentBySha256(client, extracted.sha256).catch(() => null);
+      if (match) {
+        let folderPath = 'Documents';
+        const docRow = await client
+          .from('documents')
+          .select('folder_id')
+          .eq('id', match.documentId)
+          .maybeSingle();
+        if (docRow.data?.folder_id) {
+          const folders = await readAllDocumentFolders(client).catch(() => []);
+          const found = folders.find((f) => f.id === docRow.data!.folder_id);
+          if (found) folderPath = found.path;
+        }
+        duplicateMatch = {
+          documentId: match.documentId,
+          title: match.title,
+          folderPath,
+        };
+      }
+    }
+
+    return Response.json(
+      {
+        stagedFile: {
+          ...extracted,
+          duplicateMatch,
+        },
+      },
+      { headers: NO_STORE },
+    );
+  } catch (err) {
+    if (err instanceof StagedFileExtractionError) {
+      return Response.json(
+        { error: { code: err.code, message: err.message } },
+        { status: 400, headers: NO_STORE },
+      );
+    }
+    return Response.json(
+      { error: { code: 'extraction_failed', message: 'Could not read that file.' } },
+      { status: 500, headers: NO_STORE },
+    );
+  }
+}
