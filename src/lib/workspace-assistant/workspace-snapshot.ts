@@ -104,6 +104,7 @@ export async function loadWorkspaceLiveSnapshot(
   client: Client,
   timeZone: string,
   now = new Date(),
+  studentName?: string | null,
 ): Promise<WorkspaceLiveSnapshot> {
   let safeTz = timeZone.trim() || 'UTC';
   let todayIso: string;
@@ -115,7 +116,7 @@ export async function loadWorkspaceLiveSnapshot(
   }
 
   const windowStartIso = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
-  const nearWindowEndIso = new Date(now.getTime() + 21 * 24 * 60 * 60 * 1000).toISOString();
+  const nearWindowEndIso = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000).toISOString();
   const examWindowEndIso = new Date(now.getTime() + 180 * 24 * 60 * 60 * 1000).toISOString();
 
   const [subjectsRes, foldersRes, tasksRes, nearEventsRes, futureExamsRes, chaptersRes, docsRes] =
@@ -140,7 +141,7 @@ export async function loadWorkspaceLiveSnapshot(
         .gte('ends_at', windowStartIso)
         .lte('starts_at', nearWindowEndIso)
         .order('starts_at', { ascending: true })
-        .limit(75),
+        .limit(110),
       client
         .from('calendar_events')
         .select('id,title,kind,starts_at,ends_at,room,professor,subject_id')
@@ -231,7 +232,13 @@ export async function loadWorkspaceLiveSnapshot(
       category: d.category ?? 'course_notes',
     }));
 
+  const cleanStudentName =
+    typeof studentName === 'string' && studentName.trim().length > 0
+      ? studentName.trim().slice(0, 80)
+      : null;
+
   return {
+    studentName: cleanStudentName,
     timeZone: safeTz,
     todayIso,
     nowLocalIso: formatNowLocalIso(now, safeTz),

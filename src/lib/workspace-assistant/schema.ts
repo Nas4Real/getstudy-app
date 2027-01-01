@@ -1,6 +1,6 @@
 import type { WorkspaceActionKind } from './types.ts';
 
-export const WORKSPACE_ASSISTANT_SCHEMA_NAME = 'getstudy_workspace_assistant_v3';
+export const WORKSPACE_ASSISTANT_SCHEMA_NAME = 'getstudy_workspace_assistant_v4';
 export const MAX_ACTIONS_PER_TURN = 40;
 export const MAX_REPEAT_WEEKS = 16;
 export const MAX_EXPANDED_OCCURRENCES_PER_BATCH = 160;
@@ -32,12 +32,37 @@ export const ALLOWED_ACTION_KINDS: readonly WorkspaceActionKind[] = [
 export const WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['reply', 'snapshotKind', 'actions'],
+  required: ['reply', 'snapshotKind', 'exportFile', 'actions'],
   properties: {
     reply: { type: 'string' },
     snapshotKind: {
       type: ['string', 'null'],
       enum: ['schedule', 'tasks', 'documents', 'subjects', null],
+    },
+    exportFile: {
+      anyOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['format', 'fileName', 'title', 'include', 'daysAhead', 'includeCompletedTasks', 'subjectId'],
+          properties: {
+            format: { type: 'string', enum: ['json', 'csv', 'ics', 'markdown'] },
+            fileName: { type: 'string' },
+            title: { type: 'string' },
+            include: {
+              type: 'array',
+              items: {
+                type: 'string',
+                enum: ['events', 'exams', 'tasks', 'subjects', 'chapters', 'documents', 'folders', 'conversation'],
+              },
+            },
+            daysAhead: { type: ['integer', 'null'] },
+            includeCompletedTasks: { type: ['boolean', 'null'] },
+            subjectId: { type: ['string', 'null'] },
+          },
+        },
+        { type: 'null' },
+      ],
     },
     actions: {
       type: 'array',

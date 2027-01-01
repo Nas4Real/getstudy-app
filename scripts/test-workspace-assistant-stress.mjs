@@ -14,6 +14,7 @@ import {
   WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA,
 } from '../src/lib/workspace-assistant/validator.ts';
 import { compileWorkspaceAssistantPrompt } from '../src/lib/workspace-assistant/prompt.ts';
+import { buildWorkspaceExportFile } from '../src/lib/workspace-assistant/file-exporter.ts';
 import { executeWorkspaceActionBatch } from '../src/lib/workspace-assistant/executor.ts';
 
 function buildZip(entries) {
@@ -409,9 +410,9 @@ test('STRESS 3: Worst-case 5 Arabic/French staged files + 8k pasted timetable + 
     message: pastedMessage,
     timeZone: 'Africa/Tunis',
     idempotencyKey: 'stress-key-1234567890',
-    history: Array.from({ length: 8 }, (_, i) => ({
+    history: Array.from({ length: 16 }, (_, i) => ({
       role: i % 2 === 0 ? 'user' : 'assistant',
-      text: 'مراجعة الدروس و تنظيم الوقت '.repeat(25).slice(0, 800),
+      text: 'مراجعة الدروس و تنظيم الوقت '.repeat(40).slice(0, 1000),
     })),
     stagedFiles,
   });
@@ -585,9 +586,12 @@ test('STRESS 4B: 25 concurrent independent batch executions have zero cross-batc
   }
 });
 
-test('STRESS 5: 5-branch Resource-Family anyOf strict JSON schema covers all 15 action kinds cleanly and stays compact', () => {
+test('STRESS 5: 5-branch Resource-Family anyOf strict JSON schema + exportFile covers all 15 action kinds cleanly and stays compact', () => {
   const schemaJson = JSON.stringify(WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA);
-  assert.ok(schemaJson.length < 6500, `Schema grew to ${schemaJson.length} bytes`);
+  assert.ok(schemaJson.length < 7500, `Schema grew to ${schemaJson.length} bytes`);
+  const exportBranch = WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA.properties.exportFile.anyOf[0];
+  assert.equal(exportBranch.additionalProperties, false);
+  assert.deepEqual([...exportBranch.required].sort(), Object.keys(exportBranch.properties).sort());
   const branches = WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA.properties.actions.items.anyOf;
   assert.equal(branches.length, 5);
   const coveredKinds = new Set();
@@ -907,4 +911,179 @@ test('STRESS 8: prompt snapshot preserves distant exams even when >= 60 near-ter
   assert.match(evidence, /Examen Final Signal/);
   assert.match(evidence, /laterRecurringEvents/);
   assert.match(evidence, /"count":8/);
+});
+
+test('STRESS 9: deterministic file-exporter builds UUID-free JSON, formula-safe CSV, RFC 5545 ICS, and Markdown reports', () => {
+  const snapshot = buildMaxSnapshot('Africa/Tunis');
+  snapshot.todayIso = '2027-01-01';
+  snapshot.nowLocalIso = '2027-01-01T22:00';
+  snapshot.events = [
+    {
+      id: '50000000-0000-4000-8000-000000000001',
+      title: 'Cours Pointeurs',
+      kind: 'university',
+      startsAt: '2027-01-04T07:30:00Z',
+      endsAt: '2027-01-04T09:00:00Z',
+      localDate: '2027-01-04',
+      localStartTime: '08:30',
+      localEndTime: '10:00',
+      room: 'Amphi A',
+      professor: 'Dr. Ben Ali',
+      subjectId: snapshot.subjects[0].id,
+    },
+    {
+      id: '50000000-0000-4000-8000-000000000002',
+      title: 'DS Electronique',
+      kind: 'exam',
+      startsAt: '2027-01-08T08:00:00Z',
+      endsAt: '2027-01-08T10:00:00Z',
+      localDate: '2027-01-08',
+      localStartTime: '09:00',
+      localEndTime: '11:00',
+      room: 'Amphi B',
+      professor: 'Dr. Gharbi',
+      subjectId: snapshot.subjects[1].id,
+    },
+    {
+      id: '50000000-0000-4000-8000-000000000003',
+      title: 'Outside 2 Weeks',
+      kind: 'university',
+      startsAt: '2027-01-25T08:00:00Z',
+      endsAt: '2027-01-25T09:30:00Z',
+      localDate: '2027-01-25',
+      localStartTime: '09:00',
+      localEndTime: '10:30',
+      room: 'Amphi C',
+      professor: null,
+      subjectId: snapshot.subjects[0].id,
+    },
+  ];
+  snapshot.tasks = [
+    {
+      id: '60000000-0000-4000-8000-000000000001',
+      title: '  =HYPERLINK("http://evil","Click")',
+      dueDate: '2027-01-05',
+      priority: 'high',
+      completed: false,
+      subjectId: snapshot.subjects[0].id,
+    },
+    {
+      id: '60000000-0000-4000-8000-000000000002',
+      title: 'Old completed task outside window',
+      dueDate: '2026-12-10',
+      priority: 'low',
+      completed: true,
+      subjectId: snapshot.subjects[0].id,
+    },
+  ];
+  snapshot.events[0].title = 'Cours Pointeurs | C & Réseaux 🚀 éàü — Séance Très Longue Pour Tester Le Repliage RFC 5545';
+
+  // 1. Validate exportFile through validator + build JSON (next 14 days, ZERO raw UUIDs!)
+  const validated = validateAndNormalizeAssistantTurn(
+    JSON.stringify({
+      reply: 'Here is your 2-week export.',
+      snapshotKind: null,
+      exportFile: {
+        format: 'json',
+        fileName: '../../../My 2 Weeks!.exe',
+        title: 'Next 2 Weeks',
+        include: ['events', 'exams', 'tasks'],
+        daysAhead: 14,
+        includeCompletedTasks: null,
+        subjectId: null,
+      },
+      actions: [],
+    }),
+    { snapshot },
+  );
+  assert.ok(validated.exportSpec);
+  const jsonFile = buildWorkspaceExportFile(validated.exportSpec, snapshot);
+  assert.equal(jsonFile.fileName, 'My_2_Weeks.json');
+  assert.doesNotMatch(jsonFile.content, /50000000-0000-4000-8000-000000000001/);
+  assert.doesNotMatch(jsonFile.content, /Outside 2 Weeks/);
+  assert.doesNotMatch(jsonFile.content, /Old completed task/);
+  const parsedJson = JSON.parse(jsonFile.content);
+  assert.equal(parsedJson.sessions.length, 1);
+  assert.equal(parsedJson.exams.length, 1);
+  assert.equal(parsedJson.tasks.length, 1);
+
+  // 1b. Structural JSON clamping always produces valid JSON (never mid-object corruption!)
+  const tinyClamped = buildWorkspaceExportFile(validated.exportSpec, snapshot, [], undefined, 260);
+  assert.ok(tinyClamped.sizeBytes <= 260);
+  assert.doesNotThrow(() => JSON.parse(tinyClamped.content));
+
+  // 1c. daysAhead = 0 ("today only") is preserved cleanly
+  const todayOnly = validateAndNormalizeAssistantTurn(
+    JSON.stringify({
+      reply: 'Today only.',
+      snapshotKind: null,
+      exportFile: {
+        format: 'json',
+        fileName: 'today.json',
+        title: 'Today',
+        include: ['events'],
+        daysAhead: 0,
+        includeCompletedTasks: false,
+        subjectId: null,
+      },
+      actions: [],
+    }),
+    { snapshot },
+  );
+  assert.equal(todayOnly.exportSpec.daysAhead, 0);
+
+  // 2. CSV formula injection neutralization (including leading whitespace!) + folders included
+  const csvFile = buildWorkspaceExportFile(
+    {
+      format: 'csv',
+      fileName: 'tasks_and_folders.csv',
+      title: 'Tasks & Folders',
+      include: ['tasks', 'folders'],
+      daysAhead: 14,
+      includeCompletedTasks: true,
+      subjectId: null,
+    },
+    snapshot,
+  );
+  assert.match(csvFile.content, /"'  =HYPERLINK/);
+  assert.match(csvFile.content, /^Folder,/m);
+
+  // 3. RFC 5545 ICS calendar export (<=75 UTF-8 octets per physical line, itemCount === VEVENTs only)
+  const icsFile = buildWorkspaceExportFile(
+    {
+      format: 'ics',
+      fileName: 'calendar.ics',
+      title: '2 Weeks Calendar',
+      include: ['events', 'exams', 'tasks'],
+      daysAhead: 14,
+      includeCompletedTasks: true,
+      subjectId: null,
+    },
+    snapshot,
+  );
+  assert.match(icsFile.content, /^BEGIN:VCALENDAR\r\n/);
+  assert.match(icsFile.content, /END:VCALENDAR\r\n$/);
+  assert.match(icsFile.content, /DTSTART:20270104T073000Z/);
+  assert.match(icsFile.content, /SUMMARY:DS Electronique/);
+  assert.doesNotMatch(icsFile.content, /Outside 2 Weeks/);
+  assert.equal(icsFile.itemCount, 2);
+  for (const physLine of icsFile.content.split('\r\n')) {
+    assert.ok(Buffer.byteLength(physLine, 'utf8') <= 75, `ICS line exceeded 75 octets: ${physLine}`);
+  }
+
+  // 4. Markdown table pipe escaping & folders section
+  const mdFile = buildWorkspaceExportFile(
+    {
+      format: 'markdown',
+      fileName: 'report.md',
+      title: 'Study Report',
+      include: ['events', 'folders'],
+      daysAhead: 14,
+      includeCompletedTasks: false,
+      subjectId: null,
+    },
+    snapshot,
+  );
+  assert.match(mdFile.content, /Cours Pointeurs \\\| C/);
+  assert.match(mdFile.content, /## Document Folders/);
 });

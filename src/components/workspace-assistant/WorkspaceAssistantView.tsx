@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Calendar,
+  Check,
   CheckSquare,
+  Copy,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -29,6 +31,7 @@ import type {
   WorkspaceActionProposal,
   WorkspaceBatchExecutionResult,
   WorkspaceFolderSummary,
+  WorkspaceGeneratedFile,
 } from '@/lib/workspace-assistant/types';
 import type {
   StagedExtractionWarning,
@@ -39,6 +42,7 @@ import { FOCUS_RING } from '../common/uiTokens';
 import { NotificationBell } from '../notifications/NotificationBell';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { WorkspaceActionCards, type ActionDeepLink, type ActionItemOutcome } from './WorkspaceActionCards';
+import { WorkspaceGeneratedFileCard, WorkspaceMessageContent } from './WorkspaceMessageContent';
 
 const CHAT_STORAGE_PREFIX = 'getstudy:wa:chats:v1:';
 const MAX_PERSISTED_CONVERSATIONS = 10;
@@ -71,28 +75,44 @@ function deriveDeepLinks(
   return [...links.entries()].map(([href, label]) => ({ href, label }));
 }
 
+const MAX_PERSISTED_FILE_BYTES = 32 * 1024;
+const MAX_PERSISTED_FILES_TOTAL_BYTES = 128 * 1024;
+
 function sanitizeConversationsForStorage(
   conversations: readonly AssistantConversation[],
+  includeGeneratedFiles = true,
 ): readonly AssistantConversation[] {
-  return conversations.slice(0, MAX_PERSISTED_CONVERSATIONS).map((c) => ({
-    id: c.id,
-    title: c.title,
-    timestamp: c.timestamp,
-    messages: c.messages.slice(-MAX_PERSISTED_MESSAGES_PER_CONV).map((m) => ({
-      id: m.id,
-      sender: m.sender,
-      text: m.text,
-      timestamp: m.timestamp,
-      attachedFiles: m.attachedFiles,
-      snapshot: m.snapshot,
-      actions: m.actions,
-      warnings: m.warnings,
-      folders: m.folders,
-      modelLabel: m.modelLabel,
-      error: m.error,
-      // Omit raw File blobs & retry snapshots from sessionStorage
-    })),
-  }));
+  let remainingFileBudget = includeGeneratedFiles ? MAX_PERSISTED_FILES_TOTAL_BYTES : 0;
+  return conversations.slice(0, MAX_PERSISTED_CONVERSATIONS).map((c) => {
+    const sliced = c.messages.slice(-MAX_PERSISTED_MESSAGES_PER_CONV);
+    // Walk newest-first to retain most recent small generated files within strict budget
+    const keepFileIds = new Set<string>();
+    for (let i = sliced.length - 1; i >= 0; i -= 1) {
+      const gf = sliced[i]!.generatedFile;
+      if (gf && gf.sizeBytes <= MAX_PERSISTED_FILE_BYTES && gf.sizeBytes <= remainingFileBudget) {
+        keepFileIds.add(sliced[i]!.id);
+        remainingFileBudget -= gf.sizeBytes;
+      }
+    }
+    return {
+      id: c.id,
+      title: c.title,
+      timestamp: c.timestamp,
+      messages: sliced.map((m) => ({
+        id: m.id,
+        sender: m.sender,
+        text: m.text,
+        timestamp: m.timestamp,
+        attachedFiles: m.attachedFiles,
+        snapshot: m.snapshot,
+        generatedFile: keepFileIds.has(m.id) ? m.generatedFile : undefined,
+        actions: m.actions,
+        warnings: m.warnings,
+        error: m.error,
+        // Omit raw File blobs, folders lists, & retry snapshots from sessionStorage
+      })),
+    };
+  });
 }
 
 const ACCEPTED_FILE_EXTENSIONS =
@@ -146,10 +166,10 @@ interface AssistantMessage {
   readonly timestamp: string;
   readonly attachedFiles?: readonly { readonly fileName: string; readonly kindLabel: string }[];
   readonly snapshot?: WorkspaceUiSnapshotCard | null;
+  readonly generatedFile?: WorkspaceGeneratedFile | null;
   readonly actions?: readonly WorkspaceActionProposal[];
   readonly warnings?: readonly string[];
   readonly folders?: readonly WorkspaceFolderSummary[];
-  readonly modelLabel?: string | null;
   readonly error?: boolean;
   readonly retryable?: boolean;
   readonly retrySnapshot?: RetryRequestSnapshot | null;
@@ -239,6 +259,7 @@ export function WorkspaceAssistantView() {
   const [undoByMsgId, setUndoByMsgId] = useState<Readonly<Record<string, readonly UndoTarget[]>>>({});
   const [reservedActionIds, setReservedActionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const hydratedKeyRef = useRef<string | null>(null);
 
   // SSR-safe, account-scoped sessionStorage hydration (zero hydration mismatch on reload & clean account switch)
@@ -273,13 +294,25 @@ export function WorkspaceAssistantView() {
       window.sessionStorage.setItem(
         storageKey,
         JSON.stringify({
-          conversations: sanitizeConversationsForStorage(conversations),
+          conversations: sanitizeConversationsForStorage(conversations, true),
           activeConvId,
           outcomesByActionId,
         }),
       );
     } catch {
-      // Ignore storage quota errors
+      // Retry once without generatedFile blobs if storage quota is tight so chat history & outcomes still persist
+      try {
+        window.sessionStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            conversations: sanitizeConversationsForStorage(conversations, false),
+            activeConvId,
+            outcomesByActionId,
+          }),
+        );
+      } catch {
+        // Ignore unrecoverable storage errors
+      }
     }
   }, [storageKey, conversations, activeConvId, outcomesByActionId]);
 
@@ -429,10 +462,10 @@ export function WorkspaceAssistantView() {
       const data = (await res.json()) as {
         reply?: string;
         snapshot?: WorkspaceUiSnapshotCard | null;
+        generatedFile?: WorkspaceGeneratedFile | null;
         actions?: WorkspaceActionProposal[];
         warnings?: string[];
         folders?: WorkspaceFolderSummary[];
-        modelMeta?: { modelRevision?: string };
         error?: { message?: string; retryable?: boolean; code?: string };
       };
 
@@ -457,10 +490,10 @@ export function WorkspaceAssistantView() {
               text: data.reply,
               timestamp: nowClock(),
               snapshot: data.snapshot ?? null,
+              generatedFile: data.generatedFile ?? null,
               actions: data.actions ?? [],
               warnings: data.warnings ?? [],
               folders: data.folders ?? [],
-              modelLabel: data.modelMeta?.modelRevision ?? null,
               stagedFilesRef: req.files,
             }
           : {
@@ -544,8 +577,9 @@ export function WorkspaceAssistantView() {
     };
 
     const prevHistory = (activeConv?.messages ?? [])
-      .slice(-8)
-      .map((m) => ({ role: m.sender, text: m.text }));
+      .filter((m) => !m.error)
+      .slice(-16)
+      .map((m) => ({ role: m.sender, text: m.text.slice(0, 1000) }));
 
     setConversations((prev) => {
       const exists = prev.some((c) => c.id === convId);
@@ -1118,12 +1152,18 @@ export function WorkspaceAssistantView() {
                               : 'border-white/[0.14] bg-[#060609]'
                           }`}
                         >
-                          <p
-                            dir="auto"
-                            className="text-[16px] leading-[1.7] text-zinc-100 whitespace-pre-wrap break-words"
-                          >
-                            {msg.text}
-                          </p>
+                          {msg.error ? (
+                            <p
+                              dir="auto"
+                              className="text-[16px] leading-[1.7] text-zinc-100 whitespace-pre-wrap break-words"
+                            >
+                              {msg.text}
+                            </p>
+                          ) : (
+                            <WorkspaceMessageContent text={msg.text} />
+                          )}
+
+                          {msg.generatedFile && <WorkspaceGeneratedFileCard file={msg.generatedFile} />}
 
                           {msg.error && msg.retryable && msg.retrySnapshot && (
                             <div className="mt-3">
@@ -1206,9 +1246,35 @@ export function WorkspaceAssistantView() {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-2 pl-1 text-[12px] text-zinc-500">
+                        <div className="flex items-center gap-3 pl-1 text-[12px] text-zinc-500">
                           <span>{msg.timestamp}</span>
-                          {msg.modelLabel && <span>· {msg.modelLabel}</span>}
+                          {!msg.error && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await navigator.clipboard.writeText(msg.text);
+                                  setCopiedMsgId(msg.id);
+                                  setTimeout(() => setCopiedMsgId((cur) => (cur === msg.id ? null : cur)), 1800);
+                                } catch {
+                                  // Clipboard unavailable
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer rounded ${FOCUS_RING}`}
+                            >
+                              {copiedMsgId === msg.id ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          )}
                         </div>
                       </div>
                     ),

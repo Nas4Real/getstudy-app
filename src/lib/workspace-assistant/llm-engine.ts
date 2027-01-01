@@ -52,9 +52,9 @@ import type {
 } from './types.ts';
 
 const MAX_RESPONSE_BYTES = 512 * 1024;
-const ROUTE_DEADLINE_MS = 38_000; // Leaves 7s safety margin under maxDuration = 45s
-const ATTEMPT_TIMEOUT_MS = 26_000;
-const MIN_BACKUP_REMAINING_MS = 8_000;
+const ROUTE_DEADLINE_MS = 52_000; // Leaves 8s safety margin under maxDuration = 60s
+const ATTEMPT_TIMEOUT_MS = 42_000;
+const MIN_BACKUP_REMAINING_MS = 10_000;
 const SETTLE_RESERVE_MS = 5_000;
 const WORKSPACE_ASSISTANT_MAX_OUTPUT_TOKENS = 2400;
 const FALLBACK_STANDARD_MAX_OUTPUT_TOKENS = 1200;

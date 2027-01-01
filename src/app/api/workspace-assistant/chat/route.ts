@@ -12,12 +12,13 @@ import {
   buildUiSnapshotCard,
   loadWorkspaceLiveSnapshot,
 } from '@/lib/workspace-assistant/workspace-snapshot';
+import { buildWorkspaceExportFile } from '@/lib/workspace-assistant/file-exporter';
 import { runWorkspaceAssistantTurn } from '@/lib/workspace-assistant/llm-engine';
 import type { WorkspaceChatHistoryTurn } from '@/lib/workspace-assistant/prompt';
 import type { StagedExtractionWarning, StagedStructuredKind } from '@/lib/workspace-assistant/file-extractor';
 import { MAX_EXTRACTED_TEXT_CHARS } from '@/lib/workspace-assistant/file-extractor';
 
-export const maxDuration = 45;
+export const maxDuration = 60;
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
 const MAX_BODY_BYTES = 220 * 1024;
@@ -129,13 +130,13 @@ export async function POST(request: Request) {
 
   const rawHistory = Array.isArray(body.history) ? body.history : [];
   const history: WorkspaceChatHistoryTurn[] = rawHistory
-    .slice(-8)
+    .slice(-16)
     .map((item): WorkspaceChatHistoryTurn | null => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
       const r = item as Record<string, unknown>;
       if (r.role !== 'user' && r.role !== 'assistant') return null;
       if (typeof r.text !== 'string' || !r.text.trim()) return null;
-      return { role: r.role, text: r.text.trim().slice(0, 800) };
+      return { role: r.role, text: r.text.trim().slice(0, 1000) };
     })
     .filter((h): h is WorkspaceChatHistoryTurn => h !== null);
 
@@ -158,7 +159,16 @@ export async function POST(request: Request) {
   }
 
   try {
-    const snapshot = await loadWorkspaceLiveSnapshot(auth.client, timeZone);
+    const fullName =
+      typeof auth.user.user_metadata?.full_name === 'string' && auth.user.user_metadata.full_name.trim()
+        ? auth.user.user_metadata.full_name.trim()
+        : null;
+    const metaName =
+      typeof auth.user.user_metadata?.name === 'string' && auth.user.user_metadata.name.trim()
+        ? auth.user.user_metadata.name.trim()
+        : null;
+    const studentName = (fullName ?? metaName)?.slice(0, 80) ?? null;
+    const snapshot = await loadWorkspaceLiveSnapshot(auth.client, timeZone, new Date(), studentName);
     const defaultPrompt =
       stagedFiles.length === 1
         ? `I uploaded "${stagedFiles[0]!.fileName}". Understand it and suggest the best actions or folder to organize it.`
@@ -189,15 +199,20 @@ export async function POST(request: Request) {
     }
 
     const uiSnapshot = buildUiSnapshotCard(snapshot, result.turn.snapshotKind);
+    const generatedFile = result.turn.exportSpec
+      ? buildWorkspaceExportFile(result.turn.exportSpec, snapshot, history, message || undefined)
+      : null;
 
+    // Never expose internal modelRevision / endpointId / provider / token counts to student clients
+    // (full telemetry is already persisted server-side in course_ai.canary_debug_traces).
     return Response.json(
       {
         reply: result.turn.reply,
         snapshot: uiSnapshot,
+        generatedFile,
         actions: result.turn.actions,
         warnings: result.turn.warnings,
         folders: snapshot.folders,
-        modelMeta: result.modelMeta,
         correlationId: result.correlationId,
       },
       { headers: NO_STORE },

@@ -14,6 +14,9 @@ import type {
   ValidatedWorkspaceAssistantTurn,
   WorkspaceActionKind,
   WorkspaceActionProposal,
+  WorkspaceExportFormat,
+  WorkspaceExportInclude,
+  WorkspaceExportSpec,
   WorkspaceLiveSnapshot,
   WorkspaceSnapshotDisplayKind,
 } from './types.ts';
@@ -34,6 +37,17 @@ const ALLOWED_DIFFICULTIES = new Set<string>(['easy', 'medium', 'hard']);
 const ALLOWED_LEVELS = new Set<string>(['not_started', 'beginner', 'intermediate', 'mastered']);
 const ALLOWED_CATEGORIES = new Set<string>(['course_notes', 'problem_set', 'past_exam', 'summary', 'schedule']);
 const ALLOWED_SNAPSHOT_KINDS = new Set<string>(['schedule', 'tasks', 'documents', 'subjects']);
+const ALLOWED_EXPORT_FORMATS = new Set<string>(['json', 'csv', 'ics', 'markdown']);
+const ALLOWED_EXPORT_INCLUDES = new Set<string>([
+  'events',
+  'exams',
+  'tasks',
+  'subjects',
+  'chapters',
+  'documents',
+  'folders',
+  'conversation',
+]);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -213,6 +227,56 @@ export function validateAndNormalizeAssistantTurn(
         : [];
 
   const subjectById = new Map(snapshot.subjects.map((s) => [s.id, s]));
+
+  let exportSpec: WorkspaceExportSpec | null = null;
+  if (obj.exportFile && typeof obj.exportFile === 'object' && !Array.isArray(obj.exportFile)) {
+    const ef = obj.exportFile as Record<string, unknown>;
+    const format =
+      typeof ef.format === 'string' && ALLOWED_EXPORT_FORMATS.has(ef.format)
+        ? (ef.format as WorkspaceExportFormat)
+        : null;
+    const include = Array.isArray(ef.include)
+      ? Array.from(
+          new Set(
+            ef.include.filter(
+              (item): item is WorkspaceExportInclude =>
+                typeof item === 'string' && ALLOWED_EXPORT_INCLUDES.has(item),
+            ),
+          ),
+        )
+      : [];
+    const fileName = cleanText(ef.fileName, 120);
+    const title = cleanText(ef.title, 160);
+    if (format && include.length > 0 && fileName && title) {
+      const daysAhead =
+        typeof ef.daysAhead === 'number' && Number.isInteger(ef.daysAhead) && ef.daysAhead >= 0
+          ? Math.min(365, ef.daysAhead)
+          : null;
+      const rawSubjectId = typeof ef.subjectId === 'string' && ef.subjectId.trim() ? ef.subjectId.trim() : null;
+      let subjectId: string | null = null;
+      if (rawSubjectId) {
+        if (subjectById.has(rawSubjectId)) {
+          subjectId = rawSubjectId;
+        } else {
+          warnings.push('Ignored unrecognized subject filter on file export; exported across all subjects instead.');
+        }
+      }
+      exportSpec = {
+        format,
+        fileName,
+        title,
+        include,
+        daysAhead,
+        includeCompletedTasks:
+          typeof ef.includeCompletedTasks === 'boolean'
+            ? ef.includeCompletedTasks
+            : daysAhead === null,
+        subjectId,
+      };
+    } else {
+      warnings.push('Could not prepare the requested downloadable file due to incomplete export parameters.');
+    }
+  }
   const existingSubjectByNormName = new Map(snapshot.subjects.map((s) => [normalizeMatchKey(s.name), s]));
   const folderById = new Map(snapshot.folders.filter((f) => f.id !== null).map((f) => [f.id!, f]));
   const existingFolderByParentAndName = new Map(
@@ -1062,5 +1126,5 @@ export function validateAndNormalizeAssistantTurn(
     warnings.push('No valid actions could be prepared for confirmation. Check the notes above and retry.');
   }
 
-  return { reply, snapshotKind, actions, warnings };
+  return { reply, snapshotKind, exportSpec, actions, warnings };
 }

@@ -76,6 +76,7 @@ export interface WorkspaceDocumentSummary {
 }
 
 export interface WorkspaceLiveSnapshot {
+  readonly studentName?: string | null;
   readonly timeZone: string;
   readonly todayIso: string;
   readonly nowLocalIso: string;
@@ -85,6 +86,37 @@ export interface WorkspaceLiveSnapshot {
   readonly events: readonly WorkspaceEventSummary[];
   readonly chapters: readonly WorkspaceChapterSummary[];
   readonly documents: readonly WorkspaceDocumentSummary[];
+}
+
+export type WorkspaceExportFormat = 'json' | 'csv' | 'ics' | 'markdown';
+export type WorkspaceExportInclude =
+  | 'events'
+  | 'exams'
+  | 'tasks'
+  | 'subjects'
+  | 'chapters'
+  | 'documents'
+  | 'folders'
+  | 'conversation';
+
+export interface WorkspaceExportSpec {
+  readonly format: WorkspaceExportFormat;
+  readonly fileName: string;
+  readonly title: string;
+  readonly include: readonly WorkspaceExportInclude[];
+  readonly daysAhead: number | null;
+  readonly includeCompletedTasks: boolean;
+  readonly subjectId: string | null;
+}
+
+export interface WorkspaceGeneratedFile {
+  readonly fileName: string;
+  readonly title: string;
+  readonly format: WorkspaceExportFormat;
+  readonly mimeType: string;
+  readonly content: string;
+  readonly sizeBytes: number;
+  readonly itemCount: number;
 }
 
 export interface StagedFilePromptContext {
@@ -242,6 +274,7 @@ export type WorkspaceSnapshotDisplayKind = 'schedule' | 'tasks' | 'documents' | 
 export interface ValidatedWorkspaceAssistantTurn {
   readonly reply: string;
   readonly snapshotKind: WorkspaceSnapshotDisplayKind;
+  readonly exportSpec?: WorkspaceExportSpec | null;
   readonly actions: readonly WorkspaceActionProposal[];
   readonly warnings: readonly string[];
 }
