@@ -75,6 +75,31 @@ function formatEventMeta(startsAt: string, endsAt: string, timeZone: string): st
   }
 }
 
+function formatLocalEventParts(
+  iso: string,
+  timeZone: string,
+): { readonly date: string; readonly time: string } {
+  try {
+    const dt = new Date(iso);
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(dt);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+    return {
+      date: `${get('year')}-${get('month')}-${get('day')}`,
+      time: `${get('hour')}:${get('minute')}`,
+    };
+  } catch {
+    return { date: iso.slice(0, 10), time: iso.slice(11, 16) };
+  }
+}
+
 export async function loadWorkspaceLiveSnapshot(
   client: Client,
   timeZone: string,
@@ -89,8 +114,8 @@ export async function loadWorkspaceLiveSnapshot(
     todayIso = todayDateInTimeZone('UTC', now);
   }
 
-  const windowStartIso = new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000).toISOString();
-  const windowEndIso = new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000).toISOString();
+  const windowStartIso = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const windowEndIso = new Date(now.getTime() + 120 * 24 * 60 * 60 * 1000).toISOString();
 
   const [subjectsRes, foldersRes, tasksRes, eventsRes, chaptersRes, docsRes] = await Promise.all([
     client
@@ -106,14 +131,14 @@ export async function loadWorkspaceLiveSnapshot(
       .select('id,title,due_date,priority,completed,subject_id')
       .order('completed', { ascending: true })
       .order('due_date', { ascending: true })
-      .limit(50),
+      .limit(60),
     client
       .from('calendar_events')
       .select('id,title,kind,starts_at,ends_at,room,professor,subject_id')
       .gte('ends_at', windowStartIso)
       .lte('starts_at', windowEndIso)
       .order('starts_at', { ascending: true })
-      .limit(60),
+      .limit(90),
     client
       .from('chapters')
       .select('id,subject_id,number,title,level,difficulty,estimated_hours')
@@ -150,16 +175,23 @@ export async function loadWorkspaceLiveSnapshot(
     subjectId: t.subject_id ?? null,
   }));
 
-  const events: WorkspaceEventSummary[] = (eventsRes.data ?? []).map((e) => ({
-    id: e.id,
-    title: e.title,
-    kind: e.kind === 'exam' || e.kind === 'revision' ? e.kind : 'university',
-    startsAt: e.starts_at,
-    endsAt: e.ends_at,
-    room: e.room ?? null,
-    professor: e.professor ?? null,
-    subjectId: e.subject_id,
-  }));
+  const events: WorkspaceEventSummary[] = (eventsRes.data ?? []).map((e) => {
+    const startLocal = formatLocalEventParts(e.starts_at, safeTz);
+    const endLocal = formatLocalEventParts(e.ends_at, safeTz);
+    return {
+      id: e.id,
+      title: e.title,
+      kind: e.kind === 'exam' || e.kind === 'revision' ? e.kind : 'university',
+      startsAt: e.starts_at,
+      endsAt: e.ends_at,
+      localDate: startLocal.date,
+      localStartTime: startLocal.time,
+      localEndTime: endLocal.time,
+      room: e.room ?? null,
+      professor: e.professor ?? null,
+      subjectId: e.subject_id,
+    };
+  });
 
   const chapters: WorkspaceChapterSummary[] = (chaptersRes.data ?? []).map((c) => ({
     id: c.id,

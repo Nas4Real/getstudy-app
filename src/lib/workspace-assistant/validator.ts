@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Temporal } from '@js-temporal/polyfill';
 import { localWallClockToUtcIso } from '../ai/account-proposals.ts';
 import type { DocumentCategory } from '../workspace/documents.ts';
 import type {
@@ -9,8 +10,10 @@ import type {
   WorkspaceSnapshotDisplayKind,
 } from './types.ts';
 
-export const WORKSPACE_ASSISTANT_SCHEMA_NAME = 'getstudy_workspace_assistant_v1';
+export const WORKSPACE_ASSISTANT_SCHEMA_NAME = 'getstudy_workspace_assistant_v2';
 export const MAX_ACTIONS_PER_TURN = 40;
+export const MAX_REPEAT_WEEKS = 16;
+export const MAX_EXPANDED_OCCURRENCES_PER_BATCH = 160;
 
 const ALLOWED_ACTION_KINDS: readonly WorkspaceActionKind[] = [
   'create_subject',
@@ -54,11 +57,6 @@ const SUBJECT_PALETTE = [
   '#6366f1',
 ] as const;
 
-/**
- * OpenAI/OpenRouter strict-mode JSON schema (`additionalProperties: false`,
- * every property listed in `required`, flat nullable fields for maximum
- * compliance across gpt-6.1-terra, gpt-6.2-sol, and deepseek-v4.1-flash).
- */
 export const WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -93,6 +91,7 @@ export const WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA = {
           'date',
           'startTime',
           'endTime',
+          'repeatWeeks',
           'room',
           'allowedMaterial',
           'attended',
@@ -101,6 +100,7 @@ export const WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA = {
           'estimatedHours',
           'level',
           'category',
+          'fileName',
           'subjectId',
           'subjectRef',
           'folderId',
@@ -131,6 +131,7 @@ export const WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA = {
           date: { type: ['string', 'null'] },
           startTime: { type: ['string', 'null'] },
           endTime: { type: ['string', 'null'] },
+          repeatWeeks: { type: ['integer', 'null'] },
           room: { type: ['string', 'null'] },
           allowedMaterial: { type: ['string', 'null'] },
           attended: { type: ['boolean', 'null'] },
@@ -145,6 +146,7 @@ export const WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA = {
             type: ['string', 'null'],
             enum: ['course_notes', 'problem_set', 'past_exam', 'summary', 'schedule', null],
           },
+          fileName: { type: ['string', 'null'] },
           subjectId: { type: ['string', 'null'] },
           subjectRef: { type: ['string', 'null'] },
           folderId: { type: ['string', 'null'] },
@@ -158,6 +160,28 @@ export const WORKSPACE_ASSISTANT_STRICT_JSON_SCHEMA = {
     },
   },
 } as const;
+
+export interface StagedFileValidationInfo {
+  readonly fileId?: string;
+  readonly fileName: string;
+  readonly libraryCompatible: boolean;
+  readonly duplicateDocumentId: string | null;
+}
+
+export interface ValidateTurnOptions {
+  readonly snapshot: WorkspaceLiveSnapshot;
+  readonly stagedFile?: StagedFileValidationInfo | null;
+  readonly stagedFiles?: readonly StagedFileValidationInfo[];
+}
+
+function normalizeMatchKey(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 function stripJsonFences(raw: string): string {
   const trimmed = raw.trim();
@@ -213,12 +237,20 @@ function cleanDate(value: unknown): string | null {
   return trimmed;
 }
 
+interface ResolvedTimeSlot {
+  readonly startsAt: string;
+  readonly endsAt: string;
+  readonly date: string;
+  readonly startTime: string;
+  readonly endTime: string;
+}
+
 function resolveWallClockRange(
   dateVal: unknown,
   startVal: unknown,
   endVal: unknown,
   timeZone: string,
-): { readonly startsAt: string; readonly endsAt: string; readonly date: string; readonly startTime: string; readonly endTime: string } | null {
+): ResolvedTimeSlot | null {
   const date = cleanDate(dateVal);
   const startTime = typeof startVal === 'string' && TIME_RE.test(startVal.trim()) ? startVal.trim() : null;
   const endTime = typeof endVal === 'string' && TIME_RE.test(endVal.trim()) ? endVal.trim() : null;
@@ -236,13 +268,22 @@ function resolveWallClockRange(
   }
 }
 
-export interface ValidateTurnOptions {
-  readonly snapshot: WorkspaceLiveSnapshot;
-  readonly stagedFile: {
-    readonly fileName: string;
-    readonly libraryCompatible: boolean;
-    readonly duplicateDocumentId: string | null;
-  } | null;
+function expandWeeklyOccurrences(
+  base: ResolvedTimeSlot,
+  repeatWeeks: number,
+  timeZone: string,
+): { readonly slots: ResolvedTimeSlot[]; readonly skippedDstDates: readonly string[] } {
+  const slots: ResolvedTimeSlot[] = [base];
+  const skippedDstDates: string[] = [];
+  if (repeatWeeks <= 1) return { slots, skippedDstDates };
+  const startPlain = Temporal.PlainDate.from(base.date);
+  for (let w = 1; w < repeatWeeks; w += 1) {
+    const nextDate = startPlain.add({ days: 7 * w }).toString();
+    const resolved = resolveWallClockRange(nextDate, base.startTime, base.endTime, timeZone);
+    if (resolved) slots.push(resolved);
+    else skippedDstDates.push(nextDate);
+  }
+  return { slots, skippedDstDates };
 }
 
 export function validateAndNormalizeAssistantTurn(
@@ -273,17 +314,44 @@ export function validateAndNormalizeAssistantTurn(
   const rawActions = Array.isArray(obj.actions) ? obj.actions.slice(0, MAX_ACTIONS_PER_TURN) : [];
   const warnings: string[] = [];
 
-  const { snapshot, stagedFile } = options;
+  const { snapshot } = options;
+  const stagedFiles: readonly StagedFileValidationInfo[] =
+    options.stagedFiles && options.stagedFiles.length > 0
+      ? options.stagedFiles
+      : options.stagedFile
+        ? [options.stagedFile]
+        : [];
+
   const subjectById = new Map(snapshot.subjects.map((s) => [s.id, s]));
+  const existingSubjectByNormName = new Map(snapshot.subjects.map((s) => [normalizeMatchKey(s.name), s]));
   const folderById = new Map(snapshot.folders.filter((f) => f.id !== null).map((f) => [f.id!, f]));
+  const existingFolderByParentAndName = new Map(
+    snapshot.folders
+      .filter((f) => f.id !== null)
+      .map((f) => [`${f.parentId ?? 'ROOT'}::${normalizeMatchKey(f.name)}`, f]),
+  );
   const taskById = new Map(snapshot.tasks.map((t) => [t.id, t]));
   const eventById = new Map(snapshot.events.map((e) => [e.id, e]));
   const chapterById = new Map(snapshot.chapters.map((c) => [c.id, c]));
   const docById = new Map(snapshot.documents.map((d) => [d.id, d]));
 
-  // First pass: collect valid refIds declared by create_subject / create_folder in this turn
-  const declaredSubjectRefs = new Map<string, string>(); // refId -> name
-  const declaredFolderRefs = new Map<string, { readonly name: string; readonly parentFolderId: string | null; readonly parentFolderRef: string | null }>();
+  // First pass: collect valid refIds declared by create_subject / create_folder,
+  // resolving nested folder chains via fixed-point iteration so existing nested folders
+  // alias cleanly before Pass 2 runs (zero dangling folderRefs!).
+  const declaredSubjectRefs = new Map<string, string>(); // refId -> new subject name
+  const aliasedSubjectRefs = new Map<string, { readonly id: string; readonly name: string }>();
+  const declaredFolderRefs = new Map<
+    string,
+    { readonly name: string; readonly parentFolderId: string | null; readonly parentFolderRef: string | null }
+  >();
+  const aliasedFolderRefs = new Map<string, { readonly id: string; readonly path: string }>();
+  const pendingFolders: {
+    readonly refId: string;
+    readonly name: string;
+    readonly parentFolderId: string | null;
+    readonly parentFolderRef: string | null;
+  }[] = [];
+
   for (const raw of rawActions) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const a = raw as Record<string, unknown>;
@@ -291,32 +359,94 @@ export function validateAndNormalizeAssistantTurn(
     if (!refId) continue;
     if (a.kind === 'create_subject') {
       const name = cleanText(a.name, 120) ?? cleanText(a.title, 120);
-      if (name) declaredSubjectRefs.set(refId, name);
+      if (!name) continue;
+      const existing = existingSubjectByNormName.get(normalizeMatchKey(name));
+      if (existing) {
+        aliasedSubjectRefs.set(refId, { id: existing.id, name: existing.name });
+      } else {
+        declaredSubjectRefs.set(refId, name);
+      }
     } else if (a.kind === 'create_folder') {
       const name = cleanFolderName(a.name) ?? cleanFolderName(a.title);
-      if (name) {
-        const parentFolderId = typeof a.parentFolderId === 'string' && folderById.has(a.parentFolderId) ? a.parentFolderId : null;
-        const parentFolderRef = cleanRef(a.parentFolderRef);
-        declaredFolderRefs.set(refId, { name, parentFolderId, parentFolderRef });
+      if (!name) continue;
+      const parentFolderId =
+        typeof a.parentFolderId === 'string' && folderById.has(a.parentFolderId) ? a.parentFolderId : null;
+      const rawParentRef = cleanRef(a.parentFolderRef);
+      const parentFolderRef = !parentFolderId && rawParentRef && rawParentRef !== refId ? rawParentRef : null;
+      pendingFolders.push({ refId, name, parentFolderId, parentFolderRef });
+    }
+  }
+
+  const allPendingFolderRefIds = new Set(pendingFolders.map((f) => f.refId));
+  // Fixed-point pass (up to depth 8) to alias existing nested folders bottom-up from parents
+  for (let pass = 0; pass < 8; pass += 1) {
+    let changed = false;
+    for (const f of pendingFolders) {
+      if (aliasedFolderRefs.has(f.refId) || declaredFolderRefs.has(f.refId)) continue;
+      const validParentRef =
+        f.parentFolderRef && allPendingFolderRefIds.has(f.parentFolderRef) ? f.parentFolderRef : null;
+      const resolvedParentId =
+        f.parentFolderId ?? (validParentRef ? aliasedFolderRefs.get(validParentRef)?.id ?? null : null);
+      const waitingOnParent =
+        validParentRef !== null &&
+        !aliasedFolderRefs.has(validParentRef) &&
+        !declaredFolderRefs.has(validParentRef);
+      if (waitingOnParent) continue;
+
+      if (!validParentRef || aliasedFolderRefs.has(validParentRef)) {
+        const existing = existingFolderByParentAndName.get(
+          `${resolvedParentId ?? 'ROOT'}::${normalizeMatchKey(f.name)}`,
+        );
+        if (existing && existing.id) {
+          aliasedFolderRefs.set(f.refId, { id: existing.id, path: existing.path });
+          changed = true;
+          continue;
+        }
       }
+      declaredFolderRefs.set(f.refId, {
+        name: f.name,
+        parentFolderId: resolvedParentId,
+        parentFolderRef: validParentRef && declaredFolderRefs.has(validParentRef) ? validParentRef : null,
+      });
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  // Any cyclic/unresolved folder refs left in pendingFolders are treated as root new folders (or existing root alias)
+  for (const f of pendingFolders) {
+    if (aliasedFolderRefs.has(f.refId) || declaredFolderRefs.has(f.refId)) continue;
+    const existing = existingFolderByParentAndName.get(`ROOT::${normalizeMatchKey(f.name)}`);
+    if (existing && existing.id) {
+      aliasedFolderRefs.set(f.refId, { id: existing.id, path: existing.path });
+    } else {
+      declaredFolderRefs.set(f.refId, { name: f.name, parentFolderId: null, parentFolderRef: null });
     }
   }
 
   const resolveDeclaredFolderPath = (refId: string, depth = 0): string => {
     if (depth > 8) return 'Documents';
+    const aliased = aliasedFolderRefs.get(refId);
+    if (aliased) return aliased.path;
     const info = declaredFolderRefs.get(refId);
     if (!info) return 'Documents';
     if (info.parentFolderId) {
       const parent = folderById.get(info.parentFolderId);
       return parent ? `${parent.path} / ${info.name}` : `Documents / ${info.name}`;
     }
-    if (info.parentFolderRef && declaredFolderRefs.has(info.parentFolderRef) && info.parentFolderRef !== refId) {
-      return `${resolveDeclaredFolderPath(info.parentFolderRef, depth + 1)} / ${info.name}`;
+    if (info.parentFolderRef && info.parentFolderRef !== refId) {
+      if (aliasedFolderRefs.has(info.parentFolderRef)) {
+        return `${aliasedFolderRefs.get(info.parentFolderRef)!.path} / ${info.name}`;
+      }
+      if (declaredFolderRefs.has(info.parentFolderRef)) {
+        return `${resolveDeclaredFolderPath(info.parentFolderRef, depth + 1)} / ${info.name}`;
+      }
     }
     return `Documents / ${info.name}`;
   };
 
-  const resolveSubjectBinding = (a: Record<string, unknown>): {
+  const resolveSubjectBinding = (
+    a: Record<string, unknown>,
+  ): {
     readonly subjectId: string | null;
     readonly subjectRef: string | null;
     readonly subjectName: string | null;
@@ -326,13 +456,21 @@ export function validateAndNormalizeAssistantTurn(
       return { subjectId: s.id, subjectRef: null, subjectName: s.name };
     }
     const ref = cleanRef(a.subjectRef);
-    if (ref && declaredSubjectRefs.has(ref)) {
-      return { subjectId: null, subjectRef: ref, subjectName: declaredSubjectRefs.get(ref)! };
+    if (ref) {
+      const aliased = aliasedSubjectRefs.get(ref);
+      if (aliased) {
+        return { subjectId: aliased.id, subjectRef: null, subjectName: aliased.name };
+      }
+      if (declaredSubjectRefs.has(ref)) {
+        return { subjectId: null, subjectRef: ref, subjectName: declaredSubjectRefs.get(ref)! };
+      }
     }
     return { subjectId: null, subjectRef: null, subjectName: null };
   };
 
-  const resolveFolderBinding = (a: Record<string, unknown>): {
+  const resolveFolderBinding = (
+    a: Record<string, unknown>,
+  ): {
     readonly folderId: string | null;
     readonly folderRef: string | null;
     readonly folderPath: string;
@@ -348,16 +486,45 @@ export function validateAndNormalizeAssistantTurn(
     }
     if (typeof a.folderRef === 'string' && a.folderRef.trim().length > 0) {
       const ref = cleanRef(a.folderRef);
-      if (ref && declaredFolderRefs.has(ref)) {
-        return { folderId: null, folderRef: ref, folderPath: resolveDeclaredFolderPath(ref), explicitInvalid: false };
+      if (ref) {
+        const aliased = aliasedFolderRefs.get(ref);
+        if (aliased) {
+          return { folderId: aliased.id, folderRef: null, folderPath: aliased.path, explicitInvalid: false };
+        }
+        if (declaredFolderRefs.has(ref)) {
+          return { folderId: null, folderRef: ref, folderPath: resolveDeclaredFolderPath(ref), explicitInvalid: false };
+        }
       }
       return { folderId: null, folderRef: null, folderPath: 'Documents', explicitInvalid: true };
     }
     return { folderId: null, folderRef: null, folderPath: 'Documents', explicitInvalid: false };
   };
 
+  // Track existing + newly scheduled time intervals for duplicate & overlap detection
+  interface ScheduledInterval {
+    readonly title: string;
+    readonly subjectKey: string;
+    readonly startMs: number;
+    readonly endMs: number;
+    readonly localClock: string;
+    readonly isExisting: boolean;
+  }
+
+  const intervals: ScheduledInterval[] = snapshot.events
+    .map((e) => ({
+      title: e.title,
+      subjectKey: e.subjectId,
+      startMs: Date.parse(e.startsAt),
+      endMs: Date.parse(e.endsAt),
+      localClock:
+        e.localStartTime && e.localEndTime ? `${e.localStartTime}–${e.localEndTime}` : e.startsAt.slice(11, 16),
+      isExisting: true,
+    }))
+    .filter((iv) => Number.isFinite(iv.startMs) && Number.isFinite(iv.endMs));
+
   const actions: WorkspaceActionProposal[] = [];
   let paletteIdx = snapshot.subjects.length;
+  let totalExpandedOccurrences = 0;
 
   for (const raw of rawActions) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
@@ -373,6 +540,11 @@ export function validateAndNormalizeAssistantTurn(
       const name = cleanText(a.name, 120) ?? cleanText(a.title, 120);
       if (!name) {
         warnings.push('Skipped create_subject without a valid name.');
+        continue;
+      }
+      const existing = existingSubjectByNormName.get(normalizeMatchKey(name));
+      if (existing) {
+        warnings.push(`Reused existing subject "${existing.name}" instead of creating a duplicate.`);
         continue;
       }
       const refId = cleanRef(a.refId);
@@ -404,13 +576,23 @@ export function validateAndNormalizeAssistantTurn(
         continue;
       }
       const refId = cleanRef(a.refId);
-      const parentFolderId =
-        typeof a.parentFolderId === 'string' && folderById.has(a.parentFolderId) ? a.parentFolderId : null;
       const rawParentRef = cleanRef(a.parentFolderRef);
+      const aliasedParent = rawParentRef ? aliasedFolderRefs.get(rawParentRef) : undefined;
+      const parentFolderId =
+        (typeof a.parentFolderId === 'string' && folderById.has(a.parentFolderId) ? a.parentFolderId : null) ??
+        aliasedParent?.id ??
+        null;
       const parentFolderRef =
         !parentFolderId && rawParentRef && declaredFolderRefs.has(rawParentRef) && rawParentRef !== refId
           ? rawParentRef
           : null;
+      if (!parentFolderRef) {
+        const existing = existingFolderByParentAndName.get(`${parentFolderId ?? 'ROOT'}::${normalizeMatchKey(name)}`);
+        if (existing) {
+          warnings.push(`Reused existing folder "${existing.path}" instead of creating a duplicate.`);
+          continue;
+        }
+      }
       const parentPath = parentFolderId
         ? folderById.get(parentFolderId)!.path
         : parentFolderRef
@@ -436,7 +618,10 @@ export function validateAndNormalizeAssistantTurn(
       const subj = resolveSubjectBinding(a);
       const title = cleanText(a.title, 200) ?? cleanText(a.name, 200);
       const number =
-        typeof a.chapterNumber === 'number' && Number.isInteger(a.chapterNumber) && a.chapterNumber >= 1 && a.chapterNumber <= 200
+        typeof a.chapterNumber === 'number' &&
+        Number.isInteger(a.chapterNumber) &&
+        a.chapterNumber >= 1 &&
+        a.chapterNumber <= 200
           ? a.chapterNumber
           : null;
       if ((!subj.subjectId && !subj.subjectRef) || !title || number === null) {
@@ -445,8 +630,7 @@ export function validateAndNormalizeAssistantTurn(
       }
       const difficulty =
         typeof a.difficulty === 'string' && ALLOWED_DIFFICULTIES.has(a.difficulty) ? a.difficulty : null;
-      const level =
-        typeof a.level === 'string' && ALLOWED_LEVELS.has(a.level) ? a.level : 'not_started';
+      const level = typeof a.level === 'string' && ALLOWED_LEVELS.has(a.level) ? a.level : 'not_started';
       actions.push({
         id,
         kind,
@@ -634,33 +818,126 @@ export function validateAndNormalizeAssistantTurn(
     if (kind === 'create_session' || kind === 'create_exam') {
       const title = cleanText(a.title, 240);
       const subj = resolveSubjectBinding(a);
-      const range = resolveWallClockRange(a.date, a.startTime, a.endTime, snapshot.timeZone);
-      if (!title || (!subj.subjectId && !subj.subjectRef) || !range) {
+      const baseSlot = resolveWallClockRange(a.date, a.startTime, a.endTime, snapshot.timeZone);
+      if (!title || (!subj.subjectId && !subj.subjectRef) || !baseSlot) {
         warnings.push(`Skipped ${kind} with missing title, subject, or valid date/time range.`);
         continue;
       }
+
+      const requestedWeeks =
+        kind === 'create_session' &&
+        typeof a.repeatWeeks === 'number' &&
+        Number.isInteger(a.repeatWeeks) &&
+        a.repeatWeeks >= 1
+          ? Math.min(MAX_REPEAT_WEEKS, a.repeatWeeks)
+          : 1;
+      const remainingOccurrenceBudget = Math.max(0, MAX_EXPANDED_OCCURRENCES_PER_BATCH - totalExpandedOccurrences);
+      if (remainingOccurrenceBudget === 0) {
+        warnings.push(`Reached the ${MAX_EXPANDED_OCCURRENCES_PER_BATCH}-session batch cap; split remaining weeks into another turn.`);
+        continue;
+      }
+      const effectiveWeeks = Math.min(requestedWeeks, remainingOccurrenceBudget);
+      if (effectiveWeeks < requestedWeeks) {
+        warnings.push(
+          `Clipped "${title}" from ${requestedWeeks} weeks to ${effectiveWeeks} weeks to stay within the ${MAX_EXPANDED_OCCURRENCES_PER_BATCH}-event batch limit.`,
+        );
+      }
+      const { slots: expandedSlots, skippedDstDates } = expandWeeklyOccurrences(
+        baseSlot,
+        effectiveWeeks,
+        snapshot.timeZone,
+      );
+      if (skippedDstDates.length > 0) {
+        warnings.push(
+          `Skipped ${skippedDstDates.length} DST transition date(s) for "${title}" (${skippedDstDates.join(', ')}).`,
+        );
+      }
+      const normTitle = normalizeMatchKey(title);
+      const subjectKey = subj.subjectId ?? subj.subjectRef ?? '';
+
+      // Filter out exact duplicates (require BOTH subject AND title match so an exam in a lecture slot isn't dropped!)
+      const nonDuplicateSlots: ResolvedTimeSlot[] = [];
+      let skippedDuplicates = 0;
+      let firstConflict: string | null = null;
+
+      for (const slot of expandedSlots) {
+        const sMs = Date.parse(slot.startsAt);
+        const eMs = Date.parse(slot.endsAt);
+        const exactDup = intervals.find(
+          (iv) =>
+            iv.startMs === sMs &&
+            iv.endMs === eMs &&
+            normalizeMatchKey(iv.title) === normTitle &&
+            iv.subjectKey === subjectKey,
+        );
+        if (exactDup) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        if (!firstConflict) {
+          const overlap = intervals.find((iv) => sMs < iv.endMs && eMs > iv.startMs);
+          if (overlap) {
+            firstConflict = `Overlaps "${overlap.title}" (${overlap.localClock}${overlap.isExisting ? ' on calendar' : ' in this batch'})`;
+          }
+        }
+        nonDuplicateSlots.push(slot);
+        intervals.push({
+          title,
+          subjectKey,
+          startMs: sMs,
+          endMs: eMs,
+          localClock: `${slot.startTime}–${slot.endTime}`,
+          isExisting: false,
+        });
+      }
+
+      if (nonDuplicateSlots.length === 0) {
+        warnings.push(`Skipped duplicate ${kind === 'create_exam' ? 'exam' : 'session'} "${title}" (already on your calendar).`);
+        continue;
+      }
+      if (skippedDuplicates > 0) {
+        warnings.push(`Skipped ${skippedDuplicates} duplicate occurrence(s) of "${title}" already on your calendar.`);
+      }
+
+      totalExpandedOccurrences += nonDuplicateSlots.length;
+      const firstSlot = nonDuplicateSlots[0]!;
+      const lastSlot = nonDuplicateSlots[nonDuplicateSlots.length - 1]!;
       const sessionKind =
         kind === 'create_exam'
           ? 'exam'
           : typeof a.sessionKind === 'string' && ALLOWED_SESSION_KINDS.has(a.sessionKind)
             ? a.sessionKind
             : 'university';
+      const recurrenceLabel =
+        nonDuplicateSlots.length > 1
+          ? ` · ×${nonDuplicateSlots.length} weeks (${firstSlot.date} → ${lastSlot.date})`
+          : '';
+
       actions.push({
         id,
         kind,
-        summary: `${kind === 'create_exam' ? 'Schedule exam' : 'Schedule session'}: ${title} (${range.date} ${range.startTime}–${range.endTime})`,
+        summary: `${kind === 'create_exam' ? 'Schedule exam' : 'Schedule session'}: ${title} (${firstSlot.date} ${firstSlot.startTime}–${firstSlot.endTime}${recurrenceLabel})`,
         destructive: false,
+        ...(firstConflict ? { conflictWarning: firstConflict } : {}),
         payload: {
           title,
           kind: sessionKind,
           subjectId: subj.subjectId,
           subjectRef: subj.subjectRef,
           subjectName: subj.subjectName,
-          startsAt: range.startsAt,
-          endsAt: range.endsAt,
-          localDate: range.date,
-          localStartTime: range.startTime,
-          localEndTime: range.endTime,
+          startsAt: firstSlot.startsAt,
+          endsAt: firstSlot.endsAt,
+          localDate: firstSlot.date,
+          localStartTime: firstSlot.startTime,
+          localEndTime: firstSlot.endTime,
+          repeatWeeks: nonDuplicateSlots.length,
+          occurrences: nonDuplicateSlots.map((sl) => ({
+            startsAt: sl.startsAt,
+            endsAt: sl.endsAt,
+            localDate: sl.date,
+            localStartTime: sl.startTime,
+            localEndTime: sl.endTime,
+          })),
           timeZone: snapshot.timeZone,
           room: cleanText(a.room, 160),
           professor: cleanText(a.professor, 120),
@@ -742,23 +1019,33 @@ export function validateAndNormalizeAssistantTurn(
     }
 
     if (kind === 'save_staged_document') {
-      if (!stagedFile) {
+      if (stagedFiles.length === 0) {
         warnings.push('Skipped save_staged_document because no file is currently staged in chat.');
         continue;
       }
-      if (!stagedFile.libraryCompatible) {
+      const requestedFileName = cleanText(a.fileName, 240);
+      const matchedFile = requestedFileName
+        ? stagedFiles.find((f) => normalizeMatchKey(f.fileName) === normalizeMatchKey(requestedFileName))
+        : stagedFiles.length === 1
+          ? stagedFiles[0]
+          : undefined;
+      if (!matchedFile) {
+        warnings.push('Skipped save_staged_document because the referenced staged file could not be matched.');
+        continue;
+      }
+      if (!matchedFile.libraryCompatible) {
         warnings.push(
-          `Skipped save_staged_document because "${stagedFile.fileName}" is a structured data file and cannot be uploaded directly to the Documents library.`,
+          `Skipped save_staged_document because "${matchedFile.fileName}" is a structured data file and cannot be uploaded directly to the Documents library.`,
         );
         continue;
       }
-      if (stagedFile.duplicateDocumentId) {
-        warnings.push('Skipped save_staged_document because this exact file already exists in Documents.');
+      if (matchedFile.duplicateDocumentId) {
+        warnings.push(`Skipped save_staged_document because "${matchedFile.fileName}" already exists in Documents.`);
         continue;
       }
       const title =
         cleanText(a.title, 200) ??
-        stagedFile.fileName.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+        matchedFile.fileName.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
       const category: DocumentCategory =
         typeof a.category === 'string' && ALLOWED_CATEGORIES.has(a.category)
           ? (a.category as DocumentCategory)
@@ -775,7 +1062,8 @@ export function validateAndNormalizeAssistantTurn(
         summary: `Save "${title}" to ${folder.folderPath}`,
         destructive: false,
         payload: {
-          fileName: stagedFile.fileName,
+          fileId: matchedFile.fileId ?? null,
+          fileName: matchedFile.fileName,
           title,
           category,
           folderId: folder.folderId,
@@ -846,6 +1134,10 @@ export function validateAndNormalizeAssistantTurn(
         },
       });
     }
+  }
+
+  if (rawActions.length > 0 && actions.length === 0 && warnings.length > 0) {
+    warnings.push('No valid actions could be prepared for confirmation. Check the notes above and retry.');
   }
 
   return { reply, snapshotKind, actions, warnings };

@@ -1,5 +1,7 @@
-import { serverSupabase } from '@/lib/supabase/server';
-import { requireVerifiedSession } from '@/lib/auth/session-assurance';
+import {
+  enforceAssistantRateLimitAndGate,
+  requireAuthenticatedStudent,
+} from '@/lib/ai/assistant-tools-auth';
 import { verifySameOriginMutation } from '@/lib/ai/assistant-tools-http';
 import { verifyBotIdIfHosted } from '@/lib/security/botid-server';
 import { findOwnerDocumentBySha256, readAllDocumentFolders } from '@/lib/workspace/documents';
@@ -12,6 +14,7 @@ import {
 export const maxDuration = 20;
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
+const MAX_MULTIPART_OVERHEAD_BYTES = 65_536;
 
 export async function POST(request: Request) {
   if (!verifySameOriginMutation(request)) {
@@ -20,14 +23,23 @@ export async function POST(request: Request) {
   const botDenied = await verifyBotIdIfHosted('workspace_assistant.extract');
   if (botDenied) return botDenied;
 
-  const client = await serverSupabase();
-  const session = await requireVerifiedSession(client);
-  if (!session.ok) {
+  // Reject obviously oversized multipart uploads BEFORE buffering formData into memory
+  const contentLen = Number(request.headers.get('content-length') ?? 0);
+  if (Number.isFinite(contentLen) && contentLen > MAX_STAGED_FILE_BYTES + MAX_MULTIPART_OVERHEAD_BYTES) {
     return Response.json(
-      { error: { code: session.reason } },
-      { status: session.status, headers: NO_STORE },
+      { error: { code: 'file_too_large', message: 'Choose a non-empty file up to 15 MB.' } },
+      { status: 413, headers: NO_STORE },
     );
   }
+
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
+  const auth = await requireAuthenticatedStudent(signal);
+  if ('response' in auth) return auth.response;
+
+  const gateErr = await enforceAssistantRateLimitAndGate(auth.client, signal, {
+    routeTemplate: '/api/workspace-assistant/extract',
+  });
+  if (gateErr) return gateErr;
 
   let formData: FormData;
   try {
@@ -40,9 +52,15 @@ export async function POST(request: Request) {
   if (!(entry instanceof File)) {
     return Response.json({ error: { code: 'missing_file' } }, { status: 400, headers: NO_STORE });
   }
-  if (entry.size <= 0 || entry.size > MAX_STAGED_FILE_BYTES) {
+  if (entry.size <= 0) {
     return Response.json(
-      { error: { code: entry.size <= 0 ? 'empty_file' : 'file_too_large', message: 'Choose a non-empty file up to 15 MB.' } },
+      { error: { code: 'empty_file', message: 'The uploaded file is empty.' } },
+      { status: 400, headers: NO_STORE },
+    );
+  }
+  if (entry.size > MAX_STAGED_FILE_BYTES) {
+    return Response.json(
+      { error: { code: 'file_too_large', message: 'Choose a non-empty file up to 15 MB.' } },
       { status: 413, headers: NO_STORE },
     );
   }
@@ -63,16 +81,16 @@ export async function POST(request: Request) {
     } | null = null;
 
     if (extracted.libraryCompatible) {
-      const match = await findOwnerDocumentBySha256(client, extracted.sha256).catch(() => null);
+      const match = await findOwnerDocumentBySha256(auth.client, extracted.sha256).catch(() => null);
       if (match) {
         let folderPath = 'Documents';
-        const docRow = await client
-          .from('documents')
+        const docRow = await auth.client
+          .from('library_documents')
           .select('folder_id')
           .eq('id', match.documentId)
           .maybeSingle();
         if (docRow.data?.folder_id) {
-          const folders = await readAllDocumentFolders(client).catch(() => []);
+          const folders = await readAllDocumentFolders(auth.client).catch(() => []);
           const found = folders.find((f) => f.id === docRow.data!.folder_id);
           if (found) folderPath = found.path;
         }

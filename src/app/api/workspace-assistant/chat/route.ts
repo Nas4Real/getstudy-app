@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { serverSupabase } from '@/lib/supabase/server';
-import { requireVerifiedSession } from '@/lib/auth/session-assurance';
+import {
+  enforceAssistantRateLimitAndGate,
+  requireAuthenticatedStudent,
+} from '@/lib/ai/assistant-tools-auth';
 import {
   readBoundedJsonBody,
   verifySameOriginMutation,
@@ -18,7 +20,8 @@ import { MAX_EXTRACTED_TEXT_CHARS } from '@/lib/workspace-assistant/file-extract
 export const maxDuration = 45;
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
-const MAX_BODY_BYTES = 120 * 1024;
+const MAX_BODY_BYTES = 220 * 1024;
+const MAX_STAGED_FILES_PER_TURN = 5;
 const ALLOWED_STRUCTURED_KINDS = new Set<string>([
   'json',
   'csv',
@@ -31,6 +34,48 @@ const ALLOWED_STRUCTURED_KINDS = new Set<string>([
   'image',
 ]);
 
+interface ParsedStagedFile {
+  readonly fileId?: string;
+  readonly fileName: string;
+  readonly structuredKind: StagedStructuredKind;
+  readonly libraryCompatible: boolean;
+  readonly extractedText: string;
+  readonly summaryHint: string;
+  readonly extractionWarning: StagedExtractionWarning;
+  readonly duplicateFolderPath: string | null;
+  readonly duplicateDocumentId: string | null;
+}
+
+function parseStagedFileInput(raw: unknown): ParsedStagedFile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const sf = raw as Record<string, unknown>;
+  const fileName = typeof sf.fileName === 'string' ? sf.fileName.trim().slice(0, 240) : '';
+  if (!fileName) return null;
+  const structuredKind =
+    typeof sf.structuredKind === 'string' && ALLOWED_STRUCTURED_KINDS.has(sf.structuredKind)
+      ? (sf.structuredKind as StagedStructuredKind)
+      : 'text';
+  return {
+    fileId: typeof sf.fileId === 'string' && sf.fileId.trim() ? sf.fileId.trim().slice(0, 64) : undefined,
+    fileName,
+    structuredKind,
+    libraryCompatible: sf.libraryCompatible === true,
+    extractedText:
+      typeof sf.extractedText === 'string' ? sf.extractedText.slice(0, MAX_EXTRACTED_TEXT_CHARS + 64) : '',
+    summaryHint: typeof sf.summaryHint === 'string' ? sf.summaryHint.slice(0, 200) : '',
+    extractionWarning:
+      typeof sf.extractionWarning === 'string' ? (sf.extractionWarning as StagedExtractionWarning) : null,
+    duplicateFolderPath:
+      typeof sf.duplicateFolderPath === 'string' && sf.duplicateFolderPath.trim()
+        ? sf.duplicateFolderPath.trim().slice(0, 240)
+        : null,
+    duplicateDocumentId:
+      typeof sf.duplicateDocumentId === 'string' && sf.duplicateDocumentId.trim()
+        ? sf.duplicateDocumentId.trim().slice(0, 64)
+        : null,
+  };
+}
+
 export async function POST(request: Request) {
   if (!verifySameOriginMutation(request)) {
     return Response.json({ error: { code: 'csrf_origin_mismatch' } }, { status: 403, headers: NO_STORE });
@@ -38,38 +83,47 @@ export async function POST(request: Request) {
   const botDenied = await verifyBotIdIfHosted('workspace_assistant.chat');
   if (botDenied) return botDenied;
 
-  const client = await serverSupabase();
-  const session = await requireVerifiedSession(client);
-  if (!session.ok) {
-    return Response.json(
-      { error: { code: session.reason } },
-      { status: session.status, headers: NO_STORE },
-    );
-  }
-  if (!session.user.id) {
-    return Response.json({ error: { code: 'sign_in_required' } }, { status: 401, headers: NO_STORE });
-  }
-  const userId = session.user.id;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
+  const auth = await requireAuthenticatedStudent(signal);
+  if ('response' in auth) return auth.response;
 
-  const bodySignal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
-  const parsedBody = await readBoundedJsonBody(request, bodySignal, MAX_BODY_BYTES);
-  if (bodySignal.aborted) {
+  const gateErr = await enforceAssistantRateLimitAndGate(auth.client, signal, {
+    routeTemplate: '/api/workspace-assistant/chat',
+  });
+  if (gateErr) return gateErr;
+
+  const parsedBody = await readBoundedJsonBody(request, signal, MAX_BODY_BYTES);
+  if (signal.aborted) {
     return Response.json({ error: { code: 'request_timeout' } }, { status: 504, headers: NO_STORE });
   }
   if ('tooLarge' in parsedBody) {
-    return Response.json({ error: { code: 'body_too_large' } }, { status: 413, headers: NO_STORE });
+    return Response.json(
+      {
+        error: {
+          code: 'body_too_large',
+          message: 'Your message and attached files are too large for one request. Detach a file or shorten the message.',
+          retryable: false,
+        },
+      },
+      { status: 413, headers: NO_STORE },
+    );
   }
-  if ('invalid' in parsedBody || !parsedBody.value || typeof parsedBody.value !== 'object' || Array.isArray(parsedBody.value)) {
+  if (
+    'invalid' in parsedBody ||
+    !parsedBody.value ||
+    typeof parsedBody.value !== 'object' ||
+    Array.isArray(parsedBody.value)
+  ) {
     return Response.json({ error: { code: 'invalid_json' } }, { status: 400, headers: NO_STORE });
   }
   const body = parsedBody.value as Record<string, unknown>;
 
-  const message = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+  const message = typeof body.message === 'string' ? body.message.trim().slice(0, 8000) : '';
   const timeZone = typeof body.timeZone === 'string' && body.timeZone.trim() ? body.timeZone.trim().slice(0, 80) : 'UTC';
   const conversationId =
     typeof body.conversationId === 'string' && body.conversationId.trim() ? body.conversationId.trim().slice(0, 80) : null;
   const idempotencyKey =
-    typeof body.idempotencyKey === 'string' && /^[A-Za-z0-9._:-]{8,128}$/.test(body.idempotencyKey.trim())
+    typeof body.idempotencyKey === 'string' && /^[A-Za-z0-9._:-]{8,116}$/.test(body.idempotencyKey.trim())
       ? body.idempotencyKey.trim()
       : randomUUID();
 
@@ -85,47 +139,18 @@ export async function POST(request: Request) {
     })
     .filter((h): h is WorkspaceChatHistoryTurn => h !== null);
 
-  let stagedFile: {
-    readonly fileName: string;
-    readonly structuredKind: StagedStructuredKind;
-    readonly libraryCompatible: boolean;
-    readonly extractedText: string;
-    readonly summaryHint: string;
-    readonly extractionWarning: StagedExtractionWarning;
-    readonly duplicateFolderPath: string | null;
-    readonly duplicateDocumentId: string | null;
-  } | null = null;
-
-  if (body.stagedFile && typeof body.stagedFile === 'object' && !Array.isArray(body.stagedFile)) {
-    const sf = body.stagedFile as Record<string, unknown>;
-    const fileName = typeof sf.fileName === 'string' ? sf.fileName.trim().slice(0, 240) : '';
-    const structuredKind =
-      typeof sf.structuredKind === 'string' && ALLOWED_STRUCTURED_KINDS.has(sf.structuredKind)
-        ? (sf.structuredKind as StagedStructuredKind)
-        : 'text';
-    if (fileName) {
-      stagedFile = {
-        fileName,
-        structuredKind,
-        libraryCompatible: sf.libraryCompatible === true,
-        extractedText:
-          typeof sf.extractedText === 'string' ? sf.extractedText.slice(0, MAX_EXTRACTED_TEXT_CHARS + 64) : '',
-        summaryHint: typeof sf.summaryHint === 'string' ? sf.summaryHint.slice(0, 200) : '',
-        extractionWarning:
-          typeof sf.extractionWarning === 'string' ? (sf.extractionWarning as StagedExtractionWarning) : null,
-        duplicateFolderPath:
-          typeof sf.duplicateFolderPath === 'string' && sf.duplicateFolderPath.trim()
-            ? sf.duplicateFolderPath.trim().slice(0, 240)
-            : null,
-        duplicateDocumentId:
-          typeof sf.duplicateDocumentId === 'string' && sf.duplicateDocumentId.trim()
-            ? sf.duplicateDocumentId.trim().slice(0, 64)
-            : null,
-      };
+  const stagedFiles: ParsedStagedFile[] = [];
+  if (Array.isArray(body.stagedFiles)) {
+    for (const rawItem of body.stagedFiles.slice(0, MAX_STAGED_FILES_PER_TURN)) {
+      const parsed = parseStagedFileInput(rawItem);
+      if (parsed) stagedFiles.push(parsed);
     }
+  } else if (body.stagedFile) {
+    const single = parseStagedFileInput(body.stagedFile);
+    if (single) stagedFiles.push(single);
   }
 
-  if (!message && !stagedFile) {
+  if (!message && stagedFiles.length === 0) {
     return Response.json(
       { error: { code: 'empty_message', message: 'Type a message or attach a file.' } },
       { status: 400, headers: NO_STORE },
@@ -133,14 +158,19 @@ export async function POST(request: Request) {
   }
 
   try {
-    const snapshot = await loadWorkspaceLiveSnapshot(client, timeZone);
+    const snapshot = await loadWorkspaceLiveSnapshot(auth.client, timeZone);
+    const defaultPrompt =
+      stagedFiles.length === 1
+        ? `I uploaded "${stagedFiles[0]!.fileName}". Understand it and suggest the best actions or folder to organize it.`
+        : `I uploaded ${stagedFiles.length} files (${stagedFiles.map((f) => `"${f.fileName}"`).join(', ')}). Understand them and suggest the best actions or folders to organize them.`;
+
     const result = await runWorkspaceAssistantTurn({
-      userId,
+      userId: auth.user.id,
       conversationId,
-      message: message || `I uploaded "${stagedFile!.fileName}". Understand it and suggest the best actions or folder to organize it.`,
+      message: message || defaultPrompt,
       history,
       snapshot,
-      stagedFile,
+      stagedFiles,
       idempotencyKey,
     });
 
@@ -166,6 +196,7 @@ export async function POST(request: Request) {
         snapshot: uiSnapshot,
         actions: result.turn.actions,
         warnings: result.turn.warnings,
+        folders: snapshot.folders,
         modelMeta: result.modelMeta,
         correlationId: result.correlationId,
       },

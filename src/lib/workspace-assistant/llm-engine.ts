@@ -121,7 +121,8 @@ export async function runWorkspaceAssistantTurn(input: {
   readonly message: string;
   readonly history: readonly WorkspaceChatHistoryTurn[];
   readonly snapshot: WorkspaceLiveSnapshot;
-  readonly stagedFile: (StagedFilePromptContext & { readonly duplicateDocumentId: string | null }) | null;
+  readonly stagedFile?: (StagedFilePromptContext & { readonly duplicateDocumentId: string | null }) | null;
+  readonly stagedFiles?: readonly (StagedFilePromptContext & { readonly duplicateDocumentId: string | null })[];
   readonly idempotencyKey: string;
 }): Promise<RunWorkspaceAssistantResult> {
   const startedMs = performance.now();
@@ -231,11 +232,18 @@ export async function runWorkspaceAssistantTurn(input: {
     };
   }
 
+  const allStagedFiles =
+    input.stagedFiles && input.stagedFiles.length > 0
+      ? input.stagedFiles
+      : input.stagedFile
+        ? [input.stagedFile]
+        : [];
+
   const compiledPrompt = compileWorkspaceAssistantPrompt({
     message: input.message,
     history: input.history,
     snapshot: input.snapshot,
-    stagedFile: input.stagedFile,
+    stagedFiles: allStagedFiles,
   });
 
   const ledger = createCourseAiLedgerPort(serviceRpc);
@@ -327,11 +335,14 @@ export async function runWorkspaceAssistantTurn(input: {
 
     const claimed = await ledger.claim(reserved.attemptId, input.userId);
     if ('error' in claimed) {
-      attemptsLog.push({ endpointId: endpoint.endpointId, stage: 'claim', error: claimed.error });
+      attemptsLog.push({ endpointId: endpoint.endpointId, stage: 'claim', error: claimed.error, state: claimed.state });
+      const inFlight = claimed.state === 'sending';
       return {
         ok: false,
-        errorCode: 'request_in_flight',
-        message: 'This request is already being processed. Please wait a moment.',
+        errorCode: inFlight ? 'request_in_flight' : 'attempt_already_terminal',
+        message: inFlight
+          ? 'This request is already being processed. Please wait a moment.'
+          : 'This attempt already finished. Click Retry to start a fresh attempt.',
         retryable: true,
         correlationId,
       };
@@ -413,13 +424,12 @@ export async function runWorkspaceAssistantTurn(input: {
       try {
         const turn = validateAndNormalizeAssistantTurn(rawContent, {
           snapshot: input.snapshot,
-          stagedFile: input.stagedFile
-            ? {
-                fileName: input.stagedFile.fileName,
-                libraryCompatible: input.stagedFile.libraryCompatible,
-                duplicateDocumentId: input.stagedFile.duplicateDocumentId,
-              }
-            : null,
+          stagedFiles: allStagedFiles.map((f) => ({
+            fileId: f.fileId,
+            fileName: f.fileName,
+            libraryCompatible: f.libraryCompatible,
+            duplicateDocumentId: f.duplicateDocumentId,
+          })),
         });
 
         scheduleTrace({
@@ -427,7 +437,10 @@ export async function runWorkspaceAssistantTurn(input: {
           ownerId: input.userId,
           conversationId: input.conversationId,
           routeEvent: 'workspace_assistant_chat',
-          routeIntent: input.stagedFile ? `file_${input.stagedFile.structuredKind}` : 'workspace_organize',
+          routeIntent:
+            allStagedFiles.length > 0
+              ? `file_${allStagedFiles[0]!.structuredKind}`
+              : 'workspace_organize',
           outcome: 'ok',
           routeTier: 'premium',
           activeProfile: 'workspace_assistant',
@@ -444,9 +457,8 @@ export async function runWorkspaceAssistantTurn(input: {
           totalMs: durationMs,
           promptText: input.message,
           inputContext: {
-            hasStagedFile: Boolean(input.stagedFile),
-            stagedFileName: input.stagedFile?.fileName ?? null,
-            stagedKind: input.stagedFile?.structuredKind ?? null,
+            stagedFilesCount: allStagedFiles.length,
+            stagedFileNames: allStagedFiles.map((f) => f.fileName),
             subjectsCount: input.snapshot.subjects.length,
             foldersCount: input.snapshot.folders.length,
             tasksCount: input.snapshot.tasks.length,

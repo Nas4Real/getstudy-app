@@ -13,9 +13,9 @@ function blankAction(overrides) {
     kind: 'create_task',
     refId: null, name: null, code: null, professor: null, coefficient: null, color: null,
     title: null, description: null, dueDate: null, priority: null, completed: null, subtasks: null,
-    sessionKind: null, date: null, startTime: null, endTime: null, room: null, allowedMaterial: null,
+    sessionKind: null, date: null, startTime: null, endTime: null, repeatWeeks: null, room: null, allowedMaterial: null,
     attended: null, chapterNumber: null, difficulty: null, estimatedHours: null, level: null,
-    category: null, subjectId: null, subjectRef: null, folderId: null, folderRef: null,
+    category: null, fileName: null, subjectId: null, subjectRef: null, folderId: null, folderRef: null,
     moveToRoot: null, parentFolderId: null, parentFolderRef: null, targetId: null,
     ...overrides,
   };
@@ -541,4 +541,270 @@ test('executor fails closed on unresolved folderRef, parentFolderRef, and subjec
   assert.match(result.results[0].error, /parent folder/i);
   assert.match(result.results[1].error, /folder/i);
   assert.match(result.results[2].error, /subject/i);
+});
+
+test('expands repeatWeeks DST-safely, collapses duplicate subjects, skips duplicate events, and flags time overlaps', () => {
+  const parisSnapshot = {
+    ...MOCK_SNAPSHOT,
+    timeZone: 'Europe/Paris',
+    todayIso: '2027-03-22',
+    events: [
+      {
+        id: '66666666-6666-4666-8666-666666666666',
+        title: 'Cours Pointeurs',
+        kind: 'university',
+        startsAt: '2027-03-22T07:30:00Z', // 08:30 CET (UTC+1)
+        endsAt: '2027-03-22T09:00:00Z',   // 10:00 CET (UTC+1)
+        localDate: '2027-03-22',
+        localStartTime: '08:30',
+        localEndTime: '10:00',
+        room: 'Amphi A',
+        professor: 'Dr. Ali',
+        subjectId: '11111111-1111-4111-8111-111111111111',
+      },
+    ],
+  };
+
+  const raw = JSON.stringify({
+    reply: 'Imported recurring sessions across DST transition',
+    snapshotKind: null,
+    actions: [
+      // Duplicate subject with different casing — must auto-alias to existing Programmation C!
+      blankAction({ kind: 'create_subject', refId: 'dup_c', name: 'programmation c' }),
+      // 3-week recurring session starting 2027-03-22 (crosses EU DST on Mar 28: Mar 29 & Apr 5 are UTC+2!)
+      // Week 1 (Mar 22 08:30-10:00) is an exact duplicate of existing event -> must be skipped, keeping Mar 29 & Apr 5!
+      blankAction({
+        kind: 'create_session',
+        title: 'Cours Pointeurs',
+        sessionKind: 'university',
+        subjectRef: 'dup_c',
+        date: '2027-03-22',
+        startTime: '08:30',
+        endTime: '10:00',
+        repeatWeeks: 3,
+      }),
+      // Overlapping session on Mar 22 09:00-10:30 -> must carry conflictWarning!
+      blankAction({
+        kind: 'create_session',
+        title: 'TD Analyse',
+        sessionKind: 'university',
+        subjectId: '22222222-2222-4222-8222-222222222222',
+        date: '2027-03-22',
+        startTime: '09:00',
+        endTime: '10:30',
+        repeatWeeks: 1,
+      }),
+    ],
+  });
+
+  const validated = validateAndNormalizeAssistantTurn(raw, { snapshot: parisSnapshot });
+  // Duplicate create_subject dropped, leaving 2 create_session actions
+  assert.equal(validated.actions.length, 2);
+  const recurring = validated.actions[0];
+  assert.equal(recurring.payload.subjectId, '11111111-1111-4111-8111-111111111111');
+  assert.equal(recurring.payload.subjectRef, null);
+  assert.equal(recurring.payload.occurrences.length, 2);
+  // Mar 29 08:30 Europe/Paris (CEST = UTC+2) -> 06:30:00Z!
+  assert.equal(recurring.payload.occurrences[0].startsAt, '2027-03-29T06:30:00Z');
+  assert.equal(recurring.payload.occurrences[1].startsAt, '2027-04-05T06:30:00Z');
+
+  const overlapping = validated.actions[1];
+  assert.match(overlapping.conflictWarning ?? '', /Overlaps "Cours Pointeurs"/);
+});
+
+test('multi-file staging matches each save_staged_document to its exact fileName and blocks non-library JSON', () => {
+  const raw = JSON.stringify({
+    reply: 'Ready to file both PDFs',
+    snapshotKind: null,
+    actions: [
+      blankAction({
+        kind: 'save_staged_document',
+        fileName: 'TD2.pdf',
+        title: 'TD 2 Pointeurs',
+        category: 'problem_set',
+        folderId: '44444444-4444-4444-8444-444444444444',
+      }),
+      blankAction({
+        kind: 'save_staged_document',
+        fileName: 'timetable.json',
+        title: 'Timetable',
+        category: 'schedule',
+        folderId: '33333333-3333-4333-8333-333333333333',
+      }),
+    ],
+  });
+
+  const validated = validateAndNormalizeAssistantTurn(raw, {
+    snapshot: MOCK_SNAPSHOT,
+    stagedFiles: [
+      { fileId: 'f1', fileName: 'TD2.pdf', libraryCompatible: true, duplicateDocumentId: null },
+      { fileId: 'f2', fileName: 'timetable.json', libraryCompatible: false, duplicateDocumentId: null },
+    ],
+  });
+
+  assert.equal(validated.actions.length, 1);
+  assert.equal(validated.actions[0].payload.fileId, 'f1');
+  assert.equal(validated.actions[0].payload.fileName, 'TD2.pdf');
+  assert.ok(validated.warnings.some((w) => w.includes('timetable.json')));
+});
+
+test('executor uses atomic save_task RPC (JSONB object), bulk-inserts recurring sessions idempotently, and avoids * wildcard aliasing', async () => {
+  const insertedEvents = [];
+  const insertedSubjects = [{ id: '11111111-1111-4111-8111-111111111111', name: 'Analyse 2' }];
+  const rpcCalls = [];
+
+  const smartClient = {
+    async rpc(fn, args) {
+      rpcCalls.push({ fn, args });
+      // Real Postgres `public.save_task` returns full JSONB task row `{ id, subtasks, ... }`!
+      return { data: { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', subtasks: [] }, error: null };
+    },
+    from(table) {
+      return {
+        select() {
+          const filters = {};
+          const chain = {
+            eq(col, val) { filters[col] = val; return chain; },
+            is(col, val) { filters[col] = val; return chain; },
+            gte(col, val) { filters[`gte:${col}`] = val; return chain; },
+            lte(col, val) { filters[`lte:${col}`] = val; return chain; },
+            async limit() {
+              if (table === 'subjects') return { data: insertedSubjects, error: null };
+              if (table === 'calendar_events') {
+                const hits = insertedEvents.filter(
+                  (e) => e.subject_id === filters.subject_id,
+                );
+                return { data: hits, error: null };
+              }
+              return { data: [], error: null };
+            },
+          };
+          return chain;
+        },
+        insert(rowOrRows) {
+          const rows = Array.isArray(rowOrRows) ? rowOrRows : [rowOrRows];
+          const created = rows.map((row) => {
+            const id = `${table}-${(table === 'calendar_events' ? insertedEvents.length : insertedSubjects.length) + 1}`;
+            if (table === 'calendar_events') insertedEvents.push({ id, ...row });
+            if (table === 'subjects') insertedSubjects.push({ id, ...row });
+            return { id };
+          });
+          return {
+            select() {
+              return {
+                single: async () => ({ data: created[0], error: null }),
+                then: (resolve) => resolve({ data: created, error: null }),
+              };
+            },
+          };
+        },
+        update() { throw new Error('unused'); },
+        delete() { throw new Error('unused'); },
+      };
+    },
+  };
+
+  const actions = [
+    {
+      id: 'sub-star',
+      kind: 'create_subject',
+      refId: 'sub_astar',
+      summary: 'Create subject A* Search',
+      destructive: false,
+      payload: { name: 'A* Search', code: null, professor: null, coefficient: null, color: '#38bdf8' },
+    },
+    {
+      id: 't1',
+      kind: 'create_task',
+      summary: 'Finish TD2',
+      destructive: false,
+      payload: {
+        title: 'Finish TD2',
+        dueDate: '2027-01-12',
+        priority: 'high',
+        subjectId: '11111111-1111-4111-8111-111111111111',
+        subjectRef: null,
+        description: 'Exercises 1 to 3',
+        subtasks: ['Ex 1', 'Ex 2'],
+      },
+    },
+    {
+      id: 's1',
+      kind: 'create_session',
+      summary: 'Weekly Cours C',
+      destructive: false,
+      payload: {
+        title: 'Cours C',
+        kind: 'university',
+        subjectId: '11111111-1111-4111-8111-111111111111',
+        subjectRef: null,
+        startsAt: '2027-01-05T07:30:00Z',
+        endsAt: '2027-01-05T09:00:00Z',
+        occurrences: [
+          { startsAt: '2027-01-05T07:30:00Z', endsAt: '2027-01-05T09:00:00Z' },
+          { startsAt: '2027-01-12T07:30:00Z', endsAt: '2027-01-12T09:00:00Z' },
+        ],
+        timeZone: 'Africa/Tunis',
+        room: 'Amphi A',
+        professor: null,
+        description: null,
+      },
+    },
+  ];
+
+  const first = await executeWorkspaceActionBatch(smartClient, actions);
+  const second = await executeWorkspaceActionBatch(smartClient, [actions[2]]);
+
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  // A* Search must NOT falsely alias to Analyse 2!
+  assert.notEqual(first.resolvedSubjectRefs.sub_astar, '11111111-1111-4111-8111-111111111111');
+  // save_task JSONB object must yield real UUID string (not "[object Object]")!
+  const taskResult = first.results.find((r) => r.actionId === 't1');
+  assert.equal(taskResult.createdId, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+  assert.equal(rpcCalls[0].fn, 'save_task');
+  assert.equal(rpcCalls[0].args.p_subtasks.length, 2);
+  // Bulk-inserted 2 weekly sessions once, and retry must NOT duplicate!
+  assert.equal(insertedEvents.length, 2);
+});
+
+test('nested create_folder auto-aliases existing child folder without dangling folderRef, and exam in lecture slot gets conflictWarning', () => {
+  const raw = JSON.stringify({
+    reply: 'Filing TD and scheduling exam',
+    snapshotKind: null,
+    actions: [
+      // Both Programmation C and its child TDs already exist in MOCK_SNAPSHOT!
+      blankAction({ kind: 'create_folder', refId: 'fld_c', name: 'Programmation C' }),
+      blankAction({ kind: 'create_folder', refId: 'fld_tds', name: 'TDs', parentFolderRef: 'fld_c' }),
+      blankAction({
+        kind: 'save_staged_document',
+        fileName: 'TD3.pdf',
+        title: 'TD 3',
+        category: 'problem_set',
+        folderRef: 'fld_tds',
+      }),
+      // Exam scheduled at exact same time & subject as existing lecture "Cours Pointeurs" -> must NOT be dropped as duplicate!
+      blankAction({
+        kind: 'create_exam',
+        title: 'DS Pointeurs',
+        subjectId: '11111111-1111-4111-8111-111111111111',
+        date: '2027-01-05',
+        startTime: '08:30',
+        endTime: '10:00',
+      }),
+    ],
+  });
+
+  const validated = validateAndNormalizeAssistantTurn(raw, {
+    snapshot: MOCK_SNAPSHOT,
+    stagedFiles: [{ fileId: 'f3', fileName: 'TD3.pdf', libraryCompatible: true, duplicateDocumentId: null }],
+  });
+
+  // Both duplicate create_folder actions dropped; save_staged_document wired directly to existing TDs folder UUID!
+  assert.equal(validated.actions.length, 2);
+  assert.equal(validated.actions[0].kind, 'save_staged_document');
+  assert.equal(validated.actions[0].payload.folderId, '44444444-4444-4444-8444-444444444444');
+  assert.equal(validated.actions[0].payload.folderRef, null);
+  assert.equal(validated.actions[1].kind, 'create_exam');
+  assert.match(validated.actions[1].conflictWarning ?? '', /Overlaps "Cours Pointeurs"/);
 });

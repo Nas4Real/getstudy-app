@@ -1,5 +1,7 @@
-import { serverSupabase } from '@/lib/supabase/server';
-import { requireVerifiedSession } from '@/lib/auth/session-assurance';
+import {
+  enforceAssistantRateLimitAndGate,
+  requireAuthenticatedStudent,
+} from '@/lib/ai/assistant-tools-auth';
 import {
   readBoundedJsonBody,
   verifySameOriginMutation,
@@ -15,7 +17,19 @@ import type { WorkspaceActionProposal } from '@/lib/workspace-assistant/types';
 export const maxDuration = 25;
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' };
-const MAX_BODY_BYTES = 128 * 1024;
+const MAX_BODY_BYTES = 192 * 1024;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeRefMap(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' && UUID_RE.test(v.trim()) && /^[a-zA-Z0-9_-]{2,48}$/.test(k)) {
+      clean[k] = v.trim();
+    }
+  }
+  return clean;
+}
 
 export async function POST(request: Request) {
   if (!verifySameOriginMutation(request)) {
@@ -24,24 +38,28 @@ export async function POST(request: Request) {
   const botDenied = await verifyBotIdIfHosted('workspace_assistant.execute');
   if (botDenied) return botDenied;
 
-  const client = await serverSupabase();
-  const session = await requireVerifiedSession(client);
-  if (!session.ok) {
-    return Response.json(
-      { error: { code: session.reason } },
-      { status: session.status, headers: NO_STORE },
-    );
-  }
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(22_000)]);
+  const auth = await requireAuthenticatedStudent(signal);
+  if ('response' in auth) return auth.response;
 
-  const bodySignal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
-  const parsedBody = await readBoundedJsonBody(request, bodySignal, MAX_BODY_BYTES);
-  if (bodySignal.aborted) {
+  const gateErr = await enforceAssistantRateLimitAndGate(auth.client, signal, {
+    routeTemplate: '/api/workspace-assistant/execute',
+  });
+  if (gateErr) return gateErr;
+
+  const parsedBody = await readBoundedJsonBody(request, signal, MAX_BODY_BYTES);
+  if (signal.aborted) {
     return Response.json({ error: { code: 'request_timeout' } }, { status: 504, headers: NO_STORE });
   }
   if ('tooLarge' in parsedBody) {
     return Response.json({ error: { code: 'body_too_large' } }, { status: 413, headers: NO_STORE });
   }
-  if ('invalid' in parsedBody || !parsedBody.value || typeof parsedBody.value !== 'object' || Array.isArray(parsedBody.value)) {
+  if (
+    'invalid' in parsedBody ||
+    !parsedBody.value ||
+    typeof parsedBody.value !== 'object' ||
+    Array.isArray(parsedBody.value)
+  ) {
     return Response.json({ error: { code: 'invalid_json' } }, { status: 400, headers: NO_STORE });
   }
   const body = parsedBody.value as Record<string, unknown>;
@@ -80,27 +98,13 @@ export async function POST(request: Request) {
     });
   }
 
-  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  const sanitizeRefMap = (raw: unknown): Record<string, string> | undefined => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-    const clean: Record<string, string> = {};
-    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof v === 'string' && UUID_RE.test(v.trim()) && /^[a-zA-Z0-9_-]{2,48}$/.test(k)) {
-        clean[k] = v.trim();
-      }
-    }
-    return clean;
-  };
-  const preResolvedSubjectRefs = sanitizeRefMap(body.resolvedSubjectRefs);
-  const preResolvedFolderRefs = sanitizeRefMap(body.resolvedFolderRefs);
-
   try {
     const execution = await executeWorkspaceActionBatch(
-      client as unknown as WorkspaceMutationClient,
+      auth.client as unknown as WorkspaceMutationClient,
       actions,
       {
-        subjectRefs: preResolvedSubjectRefs,
-        folderRefs: preResolvedFolderRefs,
+        subjectRefs: sanitizeRefMap(body.resolvedSubjectRefs),
+        folderRefs: sanitizeRefMap(body.resolvedFolderRefs),
       },
     );
     return Response.json({ execution }, { headers: NO_STORE });

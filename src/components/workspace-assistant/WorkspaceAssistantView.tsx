@@ -13,6 +13,7 @@ import {
   Loader2,
   Paperclip,
   Plus,
+  RotateCw,
   Sparkles,
   Upload,
   X,
@@ -27,6 +28,7 @@ import {
 import type {
   WorkspaceActionProposal,
   WorkspaceBatchExecutionResult,
+  WorkspaceFolderSummary,
 } from '@/lib/workspace-assistant/types';
 import type {
   StagedExtractionWarning,
@@ -40,6 +42,20 @@ import { WorkspaceActionCards, type ActionItemOutcome } from './WorkspaceActionC
 
 const ACCEPTED_FILE_EXTENSIONS =
   '.json,.csv,.tsv,.ics,.docx,.xlsx,.pptx,.pdf,.txt,.md,.markdown,.tex,.doc,.png,.jpg,.jpeg,.webp';
+const MAX_STAGED_FILES = 5;
+const MAX_CLIENT_TOTAL_STAGED_CHARS = 28_000;
+const FRESH_KEY_RETRY_CODES = new Set<string>([
+  'provider_unavailable',
+  'ai_unavailable',
+  'invalid_model_json',
+  'invalid_model_envelope',
+  'empty_assistant_reply',
+  'provider_policy_blocked',
+  'settlement_error',
+  'idempotency_conflict',
+  'attempt_already_terminal',
+  'internal_error',
+]);
 
 interface StagedChatFile {
   readonly localId: string;
@@ -60,19 +76,29 @@ interface StagedChatFile {
   } | null;
 }
 
+interface RetryRequestSnapshot {
+  readonly convId: string;
+  readonly text: string;
+  readonly idempotencyKey: string;
+  readonly history: readonly { readonly role: 'user' | 'assistant'; readonly text: string }[];
+  readonly files: readonly StagedChatFile[];
+}
+
 interface AssistantMessage {
   readonly id: string;
   readonly sender: 'user' | 'assistant';
   readonly text: string;
   readonly timestamp: string;
-  readonly attachedFileName?: string | null;
-  readonly attachedFileKind?: string | null;
+  readonly attachedFiles?: readonly { readonly fileName: string; readonly kindLabel: string }[];
   readonly snapshot?: WorkspaceUiSnapshotCard | null;
   readonly actions?: readonly WorkspaceActionProposal[];
   readonly warnings?: readonly string[];
+  readonly folders?: readonly WorkspaceFolderSummary[];
   readonly modelLabel?: string | null;
   readonly error?: boolean;
-  readonly stagedFileRef?: StagedChatFile | null;
+  readonly retryable?: boolean;
+  readonly retrySnapshot?: RetryRequestSnapshot | null;
+  readonly stagedFilesRef?: readonly StagedChatFile[];
 }
 
 interface AssistantConversation {
@@ -115,12 +141,16 @@ export function WorkspaceAssistantView() {
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const [inputText, setInputText] = useState('');
-  const [stagedFile, setStagedFile] = useState<StagedChatFile | null>(null);
+  // Newly attached files for the current composer turn
+  const [composerFiles, setComposerFiles] = useState<readonly StagedChatFile[]>([]);
+  // Active files pinned in this conversation so multi-turn follow-ups ("yes, save it there") keep working!
+  const [convFilesByConvId, setConvFilesByConvId] = useState<Readonly<Record<string, readonly StagedChatFile[]>>>({});
   const [extractingFile, setExtractingFile] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const [sendingConvId, setSendingConvId] = useState<string | null>(null);
 
   const [outcomesByActionId, setOutcomesByActionId] = useState<Readonly<Record<string, ActionItemOutcome>>>({});
+  const [reservedActionIds, setReservedActionIds] = useState<ReadonlySet<string>>(() => new Set());
   const [busyMessageId, setBusyMessageId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -137,47 +167,62 @@ export function WorkspaceAssistantView() {
 
   const activeConv = conversations.find((c) => c.id === activeConvId) ?? null;
   const messages = activeConv?.messages ?? [];
+  const activeConvPinnedFiles = activeConvId ? convFilesByConvId[activeConvId] ?? [] : [];
   const isSendingInActive = sendingConvId !== null && sendingConvId === activeConvId;
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, isSendingInActive]);
 
-  const stageSelectedFile = useCallback(
-    async (file: File) => {
+  const stageSelectedFiles = useCallback(
+    async (fileList: readonly File[]) => {
+      if (fileList.length === 0) return;
       extractAbortRef.current?.abort();
       const controller = new AbortController();
       extractAbortRef.current = controller;
       const seq = ++extractSeqRef.current;
       setExtractingFile(true);
+
+      const extractedBatch: StagedChatFile[] = [];
       try {
-        const form = new FormData();
-        form.append('file', file);
-        const res = await fetch('/api/workspace-assistant/extract', {
-          method: 'POST',
-          body: form,
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        if (seq !== extractSeqRef.current) return;
-        const data = (await res.json()) as {
-          stagedFile?: Omit<StagedChatFile, 'localId' | 'rawFile'>;
-          error?: { message?: string; code?: string };
-        };
-        if (seq !== extractSeqRef.current) return;
-        if (!res.ok || !data.stagedFile) {
-          notify(data.error?.message || 'Could not inspect that file.', 'error');
-          return;
+        for (const file of fileList.slice(0, MAX_STAGED_FILES)) {
+          if (seq !== extractSeqRef.current) return;
+          const form = new FormData();
+          form.append('file', file);
+          const res = await fetch('/api/workspace-assistant/extract', {
+            method: 'POST',
+            body: form,
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          if (seq !== extractSeqRef.current) return;
+          const data = (await res.json()) as {
+            stagedFile?: Omit<StagedChatFile, 'localId' | 'rawFile'>;
+            error?: { message?: string; code?: string };
+          };
+          if (seq !== extractSeqRef.current) return;
+          if (!res.ok || !data.stagedFile) {
+            notify(data.error?.message || `Could not inspect "${file.name}".`, 'error');
+            continue;
+          }
+          extractedBatch.push({
+            ...data.stagedFile,
+            localId: crypto.randomUUID(),
+            rawFile: file,
+          });
         }
-        setStagedFile({
-          ...data.stagedFile,
-          localId: crypto.randomUUID(),
-          rawFile: file,
-        });
+
+        if (extractedBatch.length > 0 && seq === extractSeqRef.current) {
+          setComposerFiles((prev) => {
+            const bySha = new Map(prev.map((f) => [f.sha256, f]));
+            for (const item of extractedBatch) bySha.set(item.sha256, item);
+            return [...bySha.values()].slice(0, MAX_STAGED_FILES);
+          });
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (seq === extractSeqRef.current) {
-          notify('Network error while reading that file.', 'error');
+          notify('Network error while reading file(s).', 'error');
         }
       } finally {
         if (seq === extractSeqRef.current) {
@@ -190,21 +235,21 @@ export function WorkspaceAssistantView() {
 
   const handleFileInputChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
+      const files = Array.from(e.target.files ?? []);
       e.target.value = '';
-      if (file) void stageSelectedFile(file);
+      if (files.length > 0) void stageSelectedFiles(files);
     },
-    [stageSelectedFile],
+    [stageSelectedFiles],
   );
 
   const handleDrop = useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
       setDraggingOver(false);
-      const file = e.dataTransfer.files?.[0];
-      if (file) void stageSelectedFile(file);
+      const files = Array.from(e.dataTransfer.files ?? []);
+      if (files.length > 0) void stageSelectedFiles(files);
     },
-    [stageSelectedFile],
+    [stageSelectedFiles],
   );
 
   const startNewChat = useCallback(() => {
@@ -212,29 +257,160 @@ export function WorkspaceAssistantView() {
     extractSeqRef.current += 1;
     setExtractingFile(false);
     setActiveConvId('');
-    setStagedFile(null);
+    setComposerFiles([]);
     setInputText('');
     setHistoryOpen(false);
     textareaRef.current?.focus();
   }, []);
 
+  async function dispatchChatRequest(req: RetryRequestSnapshot, replaceErrorMsgId?: string) {
+    sendingRef.current = true;
+    setSendingConvId(req.convId);
+
+    try {
+      const perFileBudget = Math.floor(MAX_CLIENT_TOTAL_STAGED_CHARS / Math.max(1, req.files.length));
+      const res = await fetch('/api/workspace-assistant/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          conversationId: req.convId,
+          message: req.text,
+          timeZone: zone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          idempotencyKey: req.idempotencyKey,
+          history: req.history,
+          stagedFiles: req.files.map((f) => ({
+            fileId: f.localId,
+            fileName: f.fileName,
+            structuredKind: f.structuredKind,
+            libraryCompatible: f.libraryCompatible,
+            extractedText:
+              f.extractedText.length > perFileBudget
+                ? `${f.extractedText.slice(0, perFileBudget)}\n[... truncated ...]`
+                : f.extractedText,
+            summaryHint: f.summaryHint,
+            extractionWarning: f.extractionWarning,
+            duplicateFolderPath: f.duplicateMatch?.folderPath ?? null,
+            duplicateDocumentId: f.duplicateMatch?.documentId ?? null,
+          })),
+        }),
+      });
+
+      const data = (await res.json()) as {
+        reply?: string;
+        snapshot?: WorkspaceUiSnapshotCard | null;
+        actions?: WorkspaceActionProposal[];
+        warnings?: string[];
+        folders?: WorkspaceFolderSummary[];
+        modelMeta?: { modelRevision?: string };
+        error?: { message?: string; retryable?: boolean; code?: string };
+      };
+
+      const errCode = data.error?.code ?? '';
+      const needsFreshKey = res.status === 429 || FRESH_KEY_RETRY_CODES.has(errCode);
+      const nextRetrySnapshot: RetryRequestSnapshot = needsFreshKey
+        ? { ...req, idempotencyKey: crypto.randomUUID() }
+        : req;
+      const isRetryableError =
+        errCode === 'idempotency_conflict' ||
+        errCode === 'attempt_already_terminal' ||
+        (res.status !== 402 &&
+          res.status !== 400 &&
+          res.status !== 413 &&
+          data.error?.retryable !== false);
+
+      const assistantMsg: AssistantMessage =
+        res.ok && data.reply
+          ? {
+              id: crypto.randomUUID(),
+              sender: 'assistant',
+              text: data.reply,
+              timestamp: nowClock(),
+              snapshot: data.snapshot ?? null,
+              actions: data.actions ?? [],
+              warnings: data.warnings ?? [],
+              folders: data.folders ?? [],
+              modelLabel: data.modelMeta?.modelRevision ?? null,
+              stagedFilesRef: req.files,
+            }
+          : {
+              id: crypto.randomUUID(),
+              sender: 'assistant',
+              text: data.error?.message || 'Could not reach the workspace assistant. Please try again.',
+              timestamp: nowClock(),
+              error: true,
+              retryable: isRetryableError,
+              retrySnapshot: nextRetrySnapshot,
+            };
+
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== req.convId) return c;
+          const base = replaceErrorMsgId
+            ? c.messages.filter((m) => m.id !== replaceErrorMsgId)
+            : c.messages;
+          return { ...c, messages: [...base, assistantMsg] };
+        }),
+      );
+    } catch {
+      const errMsg: AssistantMessage = {
+        id: crypto.randomUUID(),
+        sender: 'assistant',
+        text: 'Network error while contacting the workspace assistant.',
+        timestamp: nowClock(),
+        error: true,
+        retryable: true,
+        retrySnapshot: req,
+      };
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.id !== req.convId) return c;
+          const base = replaceErrorMsgId
+            ? c.messages.filter((m) => m.id !== replaceErrorMsgId)
+            : c.messages;
+          return { ...c, messages: [...base, errMsg] };
+        }),
+      );
+    } finally {
+      sendingRef.current = false;
+      setSendingConvId(null);
+    }
+  }
+
   async function sendMessage(overrideText?: string) {
     const text = (overrideText ?? inputText).trim();
-    if ((!text && !stagedFile) || sendingRef.current || sendingConvId !== null || extractingFile) return;
+    if ((!text && composerFiles.length === 0) || sendingRef.current || sendingConvId !== null || extractingFile) {
+      return;
+    }
 
-    sendingRef.current = true;
-    const currentFile = stagedFile;
-    const userDisplayText =
-      text || `Analyze "${currentFile!.fileName}" and suggest what to add or where to file it.`;
-
+    const newlyUploaded = composerFiles;
     const convId = activeConvId || crypto.randomUUID();
+
+    // Merge newly uploaded files with conversation's pinned active files (deduped by sha256, max 5)
+    const existingPinned = convFilesByConvId[convId] ?? [];
+    const mergedMap = new Map<string, StagedChatFile>();
+    for (const f of existingPinned) mergedMap.set(f.sha256, f);
+    for (const f of newlyUploaded) mergedMap.set(f.sha256, f);
+    const mergedFiles = [...mergedMap.values()].slice(-MAX_STAGED_FILES);
+
+    const userDisplayText =
+      text ||
+      (newlyUploaded.length === 1
+        ? `Analyze "${newlyUploaded[0]!.fileName}" and suggest what to add or where to file it.`
+        : `Analyze these ${newlyUploaded.length} files and suggest what to add or where to file them.`);
+
     const userMsg: AssistantMessage = {
       id: crypto.randomUUID(),
       sender: 'user',
       text: userDisplayText,
       timestamp: nowClock(),
-      attachedFileName: currentFile?.fileName ?? null,
-      attachedFileKind: currentFile ? formatKindBadge(currentFile.structuredKind, currentFile.extension) : null,
+      attachedFiles:
+        newlyUploaded.length > 0
+          ? newlyUploaded.map((f) => ({
+              fileName: f.fileName,
+              kindLabel: formatKindBadge(f.structuredKind, f.extension),
+            }))
+          : undefined,
     };
 
     const prevHistory = (activeConv?.messages ?? [])
@@ -251,85 +427,20 @@ export function WorkspaceAssistantView() {
         c.id === convId ? { ...c, timestamp: nowClock(), messages: [...c.messages, userMsg] } : c,
       );
     });
+    if (mergedFiles.length > 0) {
+      setConvFilesByConvId((prev) => ({ ...prev, [convId]: mergedFiles }));
+    }
     setActiveConvId(convId);
     setInputText('');
-    setStagedFile(null);
-    setSendingConvId(convId);
+    setComposerFiles([]);
 
-    try {
-      const res = await fetch('/api/workspace-assistant/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        cache: 'no-store',
-        body: JSON.stringify({
-          conversationId: convId,
-          message: text,
-          timeZone: zone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-          idempotencyKey: crypto.randomUUID(),
-          history: prevHistory,
-          stagedFile: currentFile
-            ? {
-                fileName: currentFile.fileName,
-                structuredKind: currentFile.structuredKind,
-                libraryCompatible: currentFile.libraryCompatible,
-                extractedText: currentFile.extractedText,
-                summaryHint: currentFile.summaryHint,
-                extractionWarning: currentFile.extractionWarning,
-                duplicateFolderPath: currentFile.duplicateMatch?.folderPath ?? null,
-                duplicateDocumentId: currentFile.duplicateMatch?.documentId ?? null,
-              }
-            : null,
-        }),
-      });
-
-      const data = (await res.json()) as {
-        reply?: string;
-        snapshot?: WorkspaceUiSnapshotCard | null;
-        actions?: WorkspaceActionProposal[];
-        warnings?: string[];
-        modelMeta?: { modelRevision?: string };
-        error?: { message?: string };
-      };
-
-      const assistantMsg: AssistantMessage =
-        res.ok && data.reply
-          ? {
-              id: crypto.randomUUID(),
-              sender: 'assistant',
-              text: data.reply,
-              timestamp: nowClock(),
-              snapshot: data.snapshot ?? null,
-              actions: data.actions ?? [],
-              warnings: data.warnings ?? [],
-              modelLabel: data.modelMeta?.modelRevision ?? null,
-              stagedFileRef: currentFile,
-            }
-          : {
-              id: crypto.randomUUID(),
-              sender: 'assistant',
-              text: data.error?.message || 'Could not reach the workspace assistant. Please try again.',
-              timestamp: nowClock(),
-              error: true,
-            };
-
-      setConversations((prev) =>
-        prev.map((c) => (c.id === convId ? { ...c, messages: [...c.messages, assistantMsg] } : c)),
-      );
-    } catch {
-      const errMsg: AssistantMessage = {
-        id: crypto.randomUUID(),
-        sender: 'assistant',
-        text: 'Network error while contacting the workspace assistant.',
-        timestamp: nowClock(),
-        error: true,
-      };
-      setConversations((prev) =>
-        prev.map((c) => (c.id === convId ? { ...c, messages: [...c.messages, errMsg] } : c)),
-      );
-    } finally {
-      sendingRef.current = false;
-      setSendingConvId(null);
-    }
+    await dispatchChatRequest({
+      convId,
+      text,
+      idempotencyKey: crypto.randomUUID(),
+      history: prevHistory,
+      files: mergedFiles,
+    });
   }
 
   const handleConfirmActions = useCallback(
@@ -349,52 +460,68 @@ export function WorkspaceAssistantView() {
       let failedCount = 0;
 
       try {
-        // 1. Execute server-side owner-RLS actions first (creating subjects/folders before filing docs!)
         if (serverActions.length > 0) {
-          const res = await fetch('/api/workspace-assistant/execute', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            cache: 'no-store',
-            body: JSON.stringify({
-              actions: serverActions,
-              resolvedSubjectRefs,
-              resolvedFolderRefs,
-            }),
-          });
-          const data = (await res.json()) as {
-            execution?: WorkspaceBatchExecutionResult;
-            error?: { message?: string };
-          };
-          if (!res.ok || !data.execution) {
+          try {
+            const res = await fetch('/api/workspace-assistant/execute', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              cache: 'no-store',
+              body: JSON.stringify({
+                actions: serverActions,
+                resolvedSubjectRefs,
+                resolvedFolderRefs,
+              }),
+            });
+            const data = (await res.json().catch(() => ({}))) as {
+              execution?: WorkspaceBatchExecutionResult;
+              error?: { message?: string };
+            };
+            if (!res.ok || !data.execution) {
+              for (const a of serverActions) {
+                nextOutcomes[a.id] = {
+                  status: 'failed',
+                  error: data.error?.message || 'Failed to execute action.',
+                };
+                failedCount += 1;
+              }
+            } else {
+              resolvedSubjectRefs = { ...resolvedSubjectRefs, ...data.execution.resolvedSubjectRefs };
+              resolvedFolderRefs = { ...resolvedFolderRefs, ...data.execution.resolvedFolderRefs };
+              resolvedRefsByMsgRef.current.set(msg.id, {
+                subjectRefs: resolvedSubjectRefs,
+                folderRefs: resolvedFolderRefs,
+              });
+              for (const r of data.execution.results) {
+                if (r.ok) {
+                  nextOutcomes[r.actionId] = { status: 'applied' };
+                  appliedCount += 1;
+                } else {
+                  nextOutcomes[r.actionId] = { status: 'failed', error: r.error || 'Action failed.' };
+                  failedCount += 1;
+                }
+              }
+            }
+          } catch {
             for (const a of serverActions) {
               nextOutcomes[a.id] = {
                 status: 'failed',
-                error: data.error?.message || 'Failed to execute action.',
+                error: 'Network error while applying changes. Click Confirm to retry safely.',
               };
               failedCount += 1;
-            }
-          } else {
-            resolvedSubjectRefs = { ...resolvedSubjectRefs, ...data.execution.resolvedSubjectRefs };
-            resolvedFolderRefs = { ...resolvedFolderRefs, ...data.execution.resolvedFolderRefs };
-            resolvedRefsByMsgRef.current.set(msg.id, {
-              subjectRefs: resolvedSubjectRefs,
-              folderRefs: resolvedFolderRefs,
-            });
-            for (const r of data.execution.results) {
-              if (r.ok) {
-                nextOutcomes[r.actionId] = { status: 'applied' };
-                appliedCount += 1;
-              } else {
-                nextOutcomes[r.actionId] = { status: 'failed', error: r.error || 'Action failed.' };
-                failedCount += 1;
-              }
             }
           }
         }
 
-        // 2. Execute client-side staged file upload to Documents ONLY on explicit confirmation
+        const availableFiles = msg.stagedFilesRef ?? [];
         for (const saveAction of saveDocActions) {
-          const fileRef = msg.stagedFileRef;
+          const p = saveAction.payload;
+          const targetFileId = typeof p.fileId === 'string' ? p.fileId : null;
+          const targetFileName = typeof p.fileName === 'string' ? p.fileName.toLowerCase() : null;
+          const fileRef =
+            (targetFileId ? availableFiles.find((f) => f.localId === targetFileId) : undefined) ??
+            (targetFileName ? availableFiles.find((f) => f.fileName.toLowerCase() === targetFileName) : undefined) ??
+            (availableFiles.length === 1 ? availableFiles[0] : undefined);
+
           if (!fileRef) {
             nextOutcomes[saveAction.id] = {
               status: 'failed',
@@ -403,7 +530,7 @@ export function WorkspaceAssistantView() {
             failedCount += 1;
             continue;
           }
-          const p = saveAction.payload;
+
           const folderRef = typeof p.folderRef === 'string' && p.folderRef.trim() ? p.folderRef.trim() : null;
           let targetFolderId: string | null = typeof p.folderId === 'string' ? p.folderId : null;
           if (!targetFolderId && folderRef) {
@@ -417,6 +544,7 @@ export function WorkspaceAssistantView() {
             }
             targetFolderId = resolvedFolderRefs[folderRef]!;
           }
+
           const subjectRef = typeof p.subjectRef === 'string' && p.subjectRef.trim() ? p.subjectRef.trim() : null;
           let targetSubjectId: string | null = typeof p.subjectId === 'string' ? p.subjectId : null;
           if (!targetSubjectId && subjectRef) {
@@ -430,6 +558,7 @@ export function WorkspaceAssistantView() {
             }
             targetSubjectId = resolvedSubjectRefs[subjectRef]!;
           }
+
           const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : fileRef.fileName;
           const category = (typeof p.category === 'string' ? p.category : 'course_notes') as DocumentCategory;
 
@@ -448,12 +577,25 @@ export function WorkspaceAssistantView() {
               existingReservation,
               (r) => {
                 docReservationsRef.current.set(saveAction.id, r);
+                setReservedActionIds((prev) => new Set(prev).add(saveAction.id));
               },
             );
             docReservationsRef.current.delete(saveAction.id);
+            setReservedActionIds((prev) => {
+              const next = new Set(prev);
+              next.delete(saveAction.id);
+              return next;
+            });
             nextOutcomes[saveAction.id] = { status: 'applied' };
             appliedCount += 1;
-            setStagedFile((cur) => (cur?.localId === fileRef.localId ? null : cur));
+            // Remove saved file from active conversation bar so it isn't re-suggested!
+            setConvFilesByConvId((prev) => {
+              const updated: Record<string, readonly StagedChatFile[]> = {};
+              for (const [cid, list] of Object.entries(prev)) {
+                updated[cid] = list.filter((f) => f.localId !== fileRef.localId);
+              }
+              return updated;
+            });
           } catch (err) {
             nextOutcomes[saveAction.id] = {
               status: 'failed',
@@ -494,7 +636,10 @@ export function WorkspaceAssistantView() {
     });
   }, []);
 
-  const canSend = (inputText.trim().length > 0 || stagedFile !== null) && sendingConvId === null && !extractingFile;
+  const canSend =
+    (inputText.trim().length > 0 || composerFiles.length > 0) &&
+    sendingConvId === null &&
+    !extractingFile;
 
   return (
     <div
@@ -508,28 +653,26 @@ export function WorkspaceAssistantView() {
       }}
       onDrop={handleDrop}
     >
-      {/* Drag-and-drop full-pane overlay */}
       {draggingOver && (
         <div className="absolute inset-0 z-40 bg-black/85 backdrop-blur-sm border-2 border-dashed border-white/40 flex flex-col items-center justify-center gap-3 pointer-events-none">
           <Upload className="w-10 h-10 text-white" aria-hidden="true" />
-          <p className="text-[18px] font-bold text-white">Drop file to inspect in chat</p>
+          <p className="text-[18px] font-bold text-white">Drop up to 5 files to inspect in chat</p>
           <p className="text-[14px] text-zinc-400">
             JSON, ICS, CSV, DOCX, XLSX, PPTX, PDF, TXT — never added to Documents until you confirm
           </p>
         </div>
       )}
 
-      {/* Hidden file input */}
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept={ACCEPTED_FILE_EXTENSIONS}
         onChange={handleFileInputChange}
         className="hidden"
         aria-hidden="true"
       />
 
-      {/* Top header */}
       <header className="shrink-0 h-16 px-4 sm:px-6 border-b border-white/[0.08] flex items-center justify-between gap-3 bg-black/90">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
@@ -565,7 +708,6 @@ export function WorkspaceAssistantView() {
         </div>
       </header>
 
-      {/* Main layout with optional slide-over history */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
         {historyOpen && (
           <aside className="w-72 shrink-0 border-r border-white/[0.08] bg-[#050507] flex flex-col z-20">
@@ -609,7 +751,6 @@ export function WorkspaceAssistantView() {
           </aside>
         )}
 
-        {/* Thread + Composer */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-8">
             <div className="w-full max-w-[820px] mx-auto">
@@ -620,11 +761,11 @@ export function WorkspaceAssistantView() {
                       Your personal workspace assistant
                     </h2>
                     <p className="text-[16px] text-zinc-400 max-w-2xl leading-relaxed">
-                      Manage tasks, exams, calendar sessions, subjects, and folders in natural language — or drop a{' '}
+                      Manage tasks, exams, calendar sessions, subjects, and folders in natural language — or drop up to 5{' '}
                       <span className="text-zinc-200 font-medium">
-                        JSON timetable, ICS calendar, DOCX, XLSX, CSV, or PDF
+                        JSON timetables, ICS calendars, DOCX, XLSX, CSV, or PDFs
                       </span>{' '}
-                      to import schedules and file documents into the right folder.
+                      to import weekly schedules and file documents into the right folder.
                     </p>
                   </div>
 
@@ -636,10 +777,10 @@ export function WorkspaceAssistantView() {
                     >
                       <div className="inline-flex items-center gap-2 text-sky-400 text-[13.5px] font-bold">
                         <Upload className="w-4 h-4" aria-hidden="true" />
-                        <span>Upload timetable or document</span>
+                        <span>Upload timetable or documents</span>
                       </div>
                       <p className="text-[14px] text-zinc-400">
-                        Import a JSON/ICS/DOCX/XLSX timetable or let me suggest the best Documents folder.
+                        Import a JSON/ICS/DOCX/XLSX timetable (even recurring weeks) or sort PDFs into folders.
                       </p>
                     </button>
 
@@ -692,13 +833,18 @@ export function WorkspaceAssistantView() {
                     msg.sender === 'user' ? (
                       <div key={msg.id} className="flex flex-col items-end space-y-1.5">
                         <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-white/[0.09] px-5 py-3.5 space-y-2">
-                          {msg.attachedFileName && (
-                            <div className="inline-flex items-center gap-2 rounded-lg border border-white/[0.16] bg-black/60 px-2.5 py-1 text-[12.5px] text-zinc-200">
-                              <Paperclip className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
-                              <span className="font-semibold truncate max-w-[220px]">{msg.attachedFileName}</span>
-                              {msg.attachedFileKind && (
-                                <span className="text-zinc-400">· {msg.attachedFileKind}</span>
-                              )}
+                          {msg.attachedFiles && msg.attachedFiles.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {msg.attachedFiles.map((af, idx) => (
+                                <div
+                                  key={idx}
+                                  className="inline-flex items-center gap-2 rounded-lg border border-white/[0.16] bg-black/60 px-2.5 py-1 text-[12.5px] text-zinc-200"
+                                >
+                                  <Paperclip className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                                  <span className="font-semibold truncate max-w-[200px]">{af.fileName}</span>
+                                  <span className="text-zinc-400">· {af.kindLabel}</span>
+                                </div>
+                              ))}
                             </div>
                           )}
                           <p dir="auto" className="text-[16.5px] leading-[1.6] font-medium text-white whitespace-pre-wrap break-words">
@@ -722,6 +868,20 @@ export function WorkspaceAssistantView() {
                           >
                             {msg.text}
                           </p>
+
+                          {msg.error && msg.retryable && msg.retrySnapshot && (
+                            <div className="mt-3">
+                              <button
+                                type="button"
+                                disabled={sendingConvId !== null}
+                                onClick={() => void dispatchChatRequest(msg.retrySnapshot!, msg.id)}
+                                className={`inline-flex items-center gap-1.5 h-9 px-4 rounded-full border border-white/[0.2] bg-black hover:bg-white/[0.08] text-[13.5px] font-semibold text-white cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+                              >
+                                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Retry</span>
+                              </button>
+                            </div>
+                          )}
 
                           {msg.snapshot && msg.snapshot.items.length > 0 && (
                             <div className="mt-4 rounded-xl border border-white/[0.12] bg-black/70 overflow-hidden">
@@ -758,16 +918,29 @@ export function WorkspaceAssistantView() {
                             </div>
                           )}
 
-                          {msg.actions && msg.actions.length > 0 && (
+                          {msg.actions && msg.actions.length > 0 ? (
                             <WorkspaceActionCards
                               messageId={msg.id}
                               actions={msg.actions}
                               warnings={msg.warnings}
+                              folders={msg.folders}
+                              reservedActionIds={reservedActionIds}
                               outcomes={outcomesByActionId}
                               busy={busyMessageId !== null}
                               onConfirmSelected={(selected) => void handleConfirmActions(msg, selected)}
                               onCancelAll={handleCancelActions}
                             />
+                          ) : (
+                            msg.warnings &&
+                            msg.warnings.length > 0 && (
+                              <div className="mt-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.07] px-4 py-2.5 space-y-1">
+                                {msg.warnings.map((w, i) => (
+                                  <p key={i} className="text-[13px] text-amber-200/90">
+                                    • {w}
+                                  </p>
+                                ))}
+                              </div>
+                            )
                           )}
                         </div>
 
@@ -792,53 +965,93 @@ export function WorkspaceAssistantView() {
             </div>
           </div>
 
-          {/* Composer */}
           <div className="shrink-0 px-4 sm:px-8 pb-5 pt-2 bg-gradient-to-t from-black via-black to-transparent">
+            {/* Subtle pinned active files bar for multi-turn follow-ups */}
+            {activeConvPinnedFiles.length > 0 && (
+              <div className="w-full max-w-[820px] mx-auto mb-2 px-3 py-2 rounded-xl border border-white/[0.10] bg-[#050507]/90 flex flex-wrap items-center gap-2">
+                <span className="text-[11.5px] font-bold uppercase tracking-[0.06em] text-zinc-500">
+                  Active in chat:
+                </span>
+                {activeConvPinnedFiles.map((f) => (
+                  <span
+                    key={f.localId}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-black px-2.5 py-0.5 text-[12.5px] text-zinc-200"
+                  >
+                    <FileKindIcon kind={f.structuredKind} />
+                    <span className="max-w-[160px] truncate font-medium">{f.fileName}</span>
+                    {f.libraryCompatible && !f.duplicateMatch && (
+                      <span className="text-[11px] text-amber-300/80">· not in Docs</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConvFilesByConvId((prev) => ({
+                          ...prev,
+                          [activeConvId]: (prev[activeConvId] ?? []).filter((x) => x.localId !== f.localId),
+                        }))
+                      }
+                      aria-label={`Detach ${f.fileName} from conversation`}
+                      className={`text-zinc-500 hover:text-red-400 cursor-pointer rounded ${FOCUS_RING}`}
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
             <div className="w-full max-w-[820px] mx-auto rounded-[24px] border border-white/[0.15] bg-[#050507] p-4 transition-colors focus-within:border-white/40">
-              {(stagedFile || extractingFile) && (
+              {(composerFiles.length > 0 || extractingFile) && (
                 <div className="pb-3 px-1 flex flex-wrap gap-2">
-                  {extractingFile ? (
+                  {extractingFile && (
                     <div className="inline-flex items-center gap-2 rounded-xl border border-white/[0.14] bg-black px-3 py-1.5 text-[13.5px] text-zinc-300">
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" aria-hidden="true" />
-                      <span>Reading file…</span>
+                      <span>Reading file(s)…</span>
                     </div>
-                  ) : (
-                    stagedFile && (
-                      <div className="inline-flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.18] bg-black px-3 py-1.5 text-[13.5px] text-white">
-                        <FileKindIcon kind={stagedFile.structuredKind} />
-                        <span className="max-w-[220px] truncate font-semibold">{stagedFile.fileName}</span>
-                        <span className="text-[12px] text-zinc-400">
-                          {formatKindBadge(stagedFile.structuredKind, stagedFile.extension)} ·{' '}
-                          {fileSizeLabel(stagedFile.sizeBytes)}
-                        </span>
-                        {stagedFile.duplicateMatch ? (
-                          <span className="text-[12px] font-semibold text-emerald-400">
-                            · Already in {stagedFile.duplicateMatch.folderPath}
-                          </span>
-                        ) : (
-                          <span className="text-[12px] font-medium text-amber-300/90">
-                            · Staged (not in Documents)
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setStagedFile(null)}
-                          aria-label="Remove staged file"
-                          className={`ml-0.5 text-zinc-400 hover:text-red-400 cursor-pointer rounded ${FOCUS_RING}`}
-                        >
-                          <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    )
                   )}
+                  {composerFiles.map((file) => (
+                    <div
+                      key={file.localId}
+                      className="inline-flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.18] bg-black px-3 py-1.5 text-[13.5px] text-white"
+                    >
+                      <FileKindIcon kind={file.structuredKind} />
+                      <span className="max-w-[200px] truncate font-semibold">{file.fileName}</span>
+                      <span className="text-[12px] text-zinc-400">
+                        {formatKindBadge(file.structuredKind, file.extension)} · {fileSizeLabel(file.sizeBytes)}
+                      </span>
+                      {file.duplicateMatch ? (
+                        <span className="text-[12px] font-semibold text-emerald-400">
+                          · Already in {file.duplicateMatch.folderPath}
+                        </span>
+                      ) : file.extractionWarning === 'image_no_ocr' ? (
+                        <span className="text-[12px] font-medium text-amber-300/90">
+                          · Image (can file to Docs)
+                        </span>
+                      ) : (
+                        <span className="text-[12px] font-medium text-amber-300/90">
+                          · Staged (not in Docs)
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setComposerFiles((prev) => prev.filter((item) => item.localId !== file.localId))
+                        }
+                        aria-label={`Remove ${file.fileName}`}
+                        className={`ml-0.5 text-zinc-400 hover:text-red-400 cursor-pointer rounded ${FOCUS_RING}`}
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
 
               <textarea
                 ref={textareaRef}
                 aria-label="Message your workspace assistant"
-                maxLength={2000}
-                rows={inputText.length > 140 ? 3 : 2}
+                maxLength={8000}
+                rows={inputText.length > 240 ? 4 : inputText.length > 120 ? 3 : 2}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => {
@@ -848,9 +1061,9 @@ export function WorkspaceAssistantView() {
                   }
                 }}
                 placeholder={
-                  stagedFile
-                    ? `Tell me what to do with "${stagedFile.fileName}", or press Enter to analyze it…`
-                    : 'Add a task, import a timetable file, organize folders, or ask about your week…'
+                  composerFiles.length > 0
+                    ? `Tell me what to do with ${composerFiles.length === 1 ? `"${composerFiles[0]!.fileName}"` : `these ${composerFiles.length} files`}, or press Enter to analyze…`
+                    : 'Add a task, paste or upload a timetable, organize folders, or ask about your week…'
                 }
                 className="min-h-[54px] w-full resize-none bg-transparent px-1.5 py-1 text-[16.5px] leading-relaxed text-white placeholder:text-zinc-500 focus:outline-none caret-white"
               />
@@ -861,10 +1074,10 @@ export function WorkspaceAssistantView() {
                   disabled={extractingFile || sendingConvId !== null}
                   onClick={() => fileInputRef.current?.click()}
                   className={`inline-flex h-10 items-center gap-2 rounded-xl border border-white/[0.16] bg-black px-4 text-[14px] font-semibold text-white hover:border-white/30 hover:bg-white/[0.06] transition-colors disabled:opacity-50 cursor-pointer ${FOCUS_RING}`}
-                  title="Attach JSON, ICS, CSV, DOCX, XLSX, PPTX, PDF, or TXT (not uploaded to Documents until you confirm)"
+                  title="Upload up to 5 files (JSON, ICS, CSV, DOCX, XLSX, PPTX, PDF, TXT) — never uploaded to Documents until you confirm"
                 >
                   <Paperclip className="w-4 h-4 text-zinc-300" aria-hidden="true" />
-                  <span>Upload file</span>
+                  <span>Upload files</span>
                 </button>
 
                 <button

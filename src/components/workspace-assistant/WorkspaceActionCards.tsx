@@ -11,10 +11,16 @@ import {
   FolderInput,
   FolderPlus,
   Loader2,
+  Pencil,
+  Repeat,
   Trash2,
   X,
 } from 'lucide-react';
-import type { WorkspaceActionKind, WorkspaceActionProposal } from '@/lib/workspace-assistant/types';
+import type {
+  WorkspaceActionKind,
+  WorkspaceActionProposal,
+  WorkspaceFolderSummary,
+} from '@/lib/workspace-assistant/types';
 import { documentCategories, type DocumentCategory } from '@/lib/workspace/documents';
 import { FOCUS_RING } from '../common/uiTokens';
 
@@ -25,10 +31,19 @@ export interface ActionItemOutcome {
   readonly error?: string | null;
 }
 
+export interface SaveDocOverride {
+  readonly title?: string;
+  readonly folderId?: string | null;
+  readonly useFolderRef?: boolean;
+  readonly category?: DocumentCategory;
+}
+
 interface WorkspaceActionCardsProps {
   readonly messageId: string;
   readonly actions: readonly WorkspaceActionProposal[];
   readonly warnings?: readonly string[];
+  readonly folders?: readonly WorkspaceFolderSummary[];
+  readonly reservedActionIds?: ReadonlySet<string>;
   readonly outcomes: Readonly<Record<string, ActionItemOutcome>>;
   readonly busy: boolean;
   readonly onConfirmSelected: (actions: readonly WorkspaceActionProposal[]) => void;
@@ -131,6 +146,8 @@ export function WorkspaceActionCards({
   messageId,
   actions,
   warnings,
+  folders = [],
+  reservedActionIds,
   outcomes,
   busy,
   onConfirmSelected,
@@ -139,6 +156,8 @@ export function WorkspaceActionCards({
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set(actions.map((a) => a.id)),
   );
+  const [editingActionId, setEditingActionId] = useState<string | null>(null);
+  const [docOverrides, setDocOverrides] = useState<Readonly<Record<string, SaveDocOverride>>>({});
 
   const pendingActions = actions.filter((a) => {
     const st = outcomes[a.id]?.status;
@@ -148,6 +167,7 @@ export function WorkspaceActionCards({
   const hasDestructiveSelected = selectedPending.some((a) => a.destructive);
   const allApplied = actions.length > 0 && actions.every((a) => outcomes[a.id]?.status === 'applied');
   const allCancelled = actions.length > 0 && actions.every((a) => outcomes[a.id]?.status === 'cancelled');
+  const allPendingSelected = pendingActions.length > 0 && selectedPending.length === pendingActions.length;
 
   function toggleId(id: string) {
     setSelectedIds((prev) => {
@@ -156,6 +176,46 @@ export function WorkspaceActionCards({
       else next.add(id);
       return next;
     });
+  }
+
+  function toggleAllPending() {
+    if (allPendingSelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const a of pendingActions) next.delete(a.id);
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const a of pendingActions) next.add(a.id);
+        return next;
+      });
+    }
+  }
+
+  function applyOverrideToAction(action: WorkspaceActionProposal): WorkspaceActionProposal {
+    if (action.kind !== 'save_staged_document') return action;
+    const ov = docOverrides[action.id];
+    if (!ov) return action;
+    const nextPayload: Record<string, unknown> = { ...action.payload };
+    if (typeof ov.title === 'string' && ov.title.trim()) {
+      nextPayload.title = ov.title.trim();
+    }
+    if (ov.category) {
+      nextPayload.category = ov.category;
+    }
+    if (ov.useFolderRef === false) {
+      nextPayload.folderId = ov.folderId ?? null;
+      nextPayload.folderRef = null;
+      const found = folders.find((f) => f.id === (ov.folderId ?? null));
+      nextPayload.folderPath = found?.path ?? 'Documents';
+    }
+    return {
+      ...action,
+      summary: `Save "${String(nextPayload.title ?? action.payload.fileName ?? 'Document')}" to ${String(nextPayload.folderPath ?? 'Documents')}`,
+      payload: nextPayload,
+    };
   }
 
   const singleSaveDoc =
@@ -184,29 +244,54 @@ export function WorkspaceActionCards({
             </span>
           )}
         </div>
-        {allApplied && (
-          <span className="inline-flex items-center gap-1.5 text-[13.5px] font-bold text-emerald-400">
-            <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
-            All applied
-          </span>
-        )}
-        {allCancelled && (
-          <span className="text-[13.5px] font-semibold text-zinc-500">Cancelled</span>
-        )}
+        <div className="flex items-center gap-3">
+          {pendingActions.length > 1 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={toggleAllPending}
+              className={`text-[12.5px] font-semibold text-zinc-400 hover:text-white cursor-pointer disabled:opacity-50 ${FOCUS_RING}`}
+            >
+              {allPendingSelected ? 'Deselect all' : 'Select all'}
+            </button>
+          )}
+          {allApplied && (
+            <span className="inline-flex items-center gap-1.5 text-[13.5px] font-bold text-emerald-400">
+              <Check className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
+              All applied
+            </span>
+          )}
+          {allCancelled && (
+            <span className="text-[13.5px] font-semibold text-zinc-500">Cancelled</span>
+          )}
+        </div>
       </div>
 
-      <div className="divide-y divide-white/[0.07] max-h-[420px] overflow-y-auto">
-        {actions.map((action) => {
+      <div className="divide-y divide-white/[0.07] max-h-[460px] overflow-y-auto">
+        {actions.map((rawAction) => {
+          const action = applyOverrideToAction(rawAction);
           const outcome = outcomes[action.id];
           const status = outcome?.status ?? 'pending';
           const isPendingOrFailed = status === 'pending' || status === 'failed';
           const checked = selectedIds.has(action.id);
           const { label, colorClass, Icon } = kindMeta(action.kind);
           const details = renderActionDetails(action);
+          const repeatWeeks =
+            action.kind === 'create_session' && typeof action.payload.repeatWeeks === 'number' && action.payload.repeatWeeks > 1
+              ? action.payload.repeatWeeks
+              : null;
           const subtasks =
             action.kind === 'create_task' && Array.isArray(action.payload.subtasks)
               ? (action.payload.subtasks as string[])
               : [];
+          const isReservedDoc = reservedActionIds?.has(action.id) === true;
+          const isEditing =
+            editingActionId === action.id &&
+            action.kind === 'save_staged_document' &&
+            isPendingOrFailed &&
+            !isReservedDoc;
+          const ov = docOverrides[action.id];
+          const hasProposedNewFolderRef = typeof rawAction.payload.folderRef === 'string' && rawAction.payload.folderRef.length > 0;
 
           return (
             <div
@@ -240,11 +325,28 @@ export function WorkspaceActionCards({
                     <Icon className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{label}</span>
                   </span>
+                  {repeatWeeks && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[11px] font-bold text-sky-300">
+                      <Repeat className="w-3 h-3" aria-hidden="true" />
+                      ×{repeatWeeks} weeks
+                    </span>
+                  )}
                   {action.destructive && (
                     <span className="inline-flex items-center gap-1 rounded-md bg-red-500/15 px-1.5 py-0.5 text-[11px] font-bold uppercase text-red-300">
                       <AlertTriangle className="w-3 h-3" aria-hidden="true" />
                       Destructive
                     </span>
+                  )}
+                  {action.kind === 'save_staged_document' && isPendingOrFailed && !isReservedDoc && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setEditingActionId(isEditing ? null : action.id)}
+                      className={`inline-flex items-center gap-1 rounded-md border border-white/[0.14] px-2 py-0.5 text-[11.5px] font-semibold text-zinc-300 hover:text-white hover:bg-white/[0.06] cursor-pointer ${FOCUS_RING}`}
+                    >
+                      <Pencil className="w-3 h-3" aria-hidden="true" />
+                      <span>{isEditing ? 'Done' : 'Edit folder / title'}</span>
+                    </button>
                   )}
                 </div>
 
@@ -256,6 +358,108 @@ export function WorkspaceActionCards({
                   <p className="text-[13px] text-zinc-400 leading-snug">
                     {details.join(' · ')}
                   </p>
+                )}
+
+                {action.conflictWarning && isPendingOrFailed && (
+                  <p className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1 mt-1">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{action.conflictWarning}</span>
+                  </p>
+                )}
+
+                {isEditing && (
+                  <div className="mt-2.5 p-3 rounded-xl border border-white/[0.14] bg-black space-y-2.5">
+                    <div className="space-y-1">
+                      <label className="block text-[11.5px] font-semibold uppercase tracking-wide text-zinc-400">
+                        Document Title
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={200}
+                        value={ov?.title ?? String(action.payload.title ?? '')}
+                        onChange={(e) =>
+                          setDocOverrides((prev) => ({
+                            ...prev,
+                            [action.id]: { ...prev[action.id], title: e.target.value },
+                          }))
+                        }
+                        className="w-full h-9 rounded-lg border border-white/[0.16] bg-[#050507] px-3 text-[13.5px] text-white focus:outline-none focus:border-white/40"
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="block text-[11.5px] font-semibold uppercase tracking-wide text-zinc-400">
+                          Destination Folder
+                        </label>
+                        <select
+                          value={
+                            ov?.useFolderRef === false
+                              ? ov.folderId ?? '__ROOT__'
+                              : hasProposedNewFolderRef
+                                ? '__PROPOSED_NEW__'
+                                : String(rawAction.payload.folderId ?? '__ROOT__')
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === '__PROPOSED_NEW__') {
+                              setDocOverrides((prev) => ({
+                                ...prev,
+                                [action.id]: { ...prev[action.id], useFolderRef: true },
+                              }));
+                            } else {
+                              setDocOverrides((prev) => ({
+                                ...prev,
+                                [action.id]: {
+                                  ...prev[action.id],
+                                  useFolderRef: false,
+                                  folderId: val === '__ROOT__' ? null : val,
+                                },
+                              }));
+                            }
+                          }}
+                          className="w-full h-9 rounded-lg border border-white/[0.16] bg-[#050507] px-2.5 text-[13.5px] text-white focus:outline-none focus:border-white/40"
+                        >
+                          {hasProposedNewFolderRef && (
+                            <option value="__PROPOSED_NEW__">
+                              New: {String(rawAction.payload.folderPath ?? 'Proposed folder')}
+                            </option>
+                          )}
+                          <option value="__ROOT__">Documents (Root)</option>
+                          {folders
+                            .filter((f) => f.id !== null)
+                            .map((f) => (
+                              <option key={f.id!} value={f.id!}>
+                                {f.path}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11.5px] font-semibold uppercase tracking-wide text-zinc-400">
+                          Category
+                        </label>
+                        <select
+                          value={ov?.category ?? String(action.payload.category ?? 'course_notes')}
+                          onChange={(e) =>
+                            setDocOverrides((prev) => ({
+                              ...prev,
+                              [action.id]: {
+                                ...prev[action.id],
+                                category: e.target.value as DocumentCategory,
+                              },
+                            }))
+                          }
+                          className="w-full h-9 rounded-lg border border-white/[0.16] bg-[#050507] px-2.5 text-[13.5px] text-white focus:outline-none focus:border-white/40"
+                        >
+                          {Object.entries(documentCategories).map(([key, lbl]) => (
+                            <option key={key} value={key}>
+                              {lbl}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {subtasks.length > 0 && (
@@ -315,7 +519,7 @@ export function WorkspaceActionCards({
           <button
             type="button"
             disabled={busy || selectedPending.length === 0}
-            onClick={() => onConfirmSelected(selectedPending)}
+            onClick={() => onConfirmSelected(selectedPending.map(applyOverrideToAction))}
             className={`h-10 px-5 rounded-full font-bold text-[14px] inline-flex items-center gap-2 transition-colors disabled:opacity-50 cursor-pointer ${FOCUS_RING} ${
               hasDestructiveSelected
                 ? 'bg-red-500 hover:bg-red-400 text-white'

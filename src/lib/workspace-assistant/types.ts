@@ -48,6 +48,9 @@ export interface WorkspaceEventSummary {
   readonly kind: 'university' | 'exam' | 'revision';
   readonly startsAt: string;
   readonly endsAt: string;
+  readonly localDate?: string;
+  readonly localStartTime?: string;
+  readonly localEndTime?: string;
   readonly room: string | null;
   readonly professor: string | null;
   readonly subjectId: string;
@@ -85,6 +88,7 @@ export interface WorkspaceLiveSnapshot {
 }
 
 export interface StagedFilePromptContext {
+  readonly fileId?: string;
   readonly fileName: string;
   readonly structuredKind: StagedStructuredKind;
   readonly libraryCompatible: boolean;
@@ -92,6 +96,7 @@ export interface StagedFilePromptContext {
   readonly summaryHint: string;
   readonly extractionWarning: StagedExtractionWarning;
   readonly duplicateFolderPath: string | null;
+  readonly duplicateDocumentId?: string | null;
 }
 
 export type WorkspaceActionPayload =
@@ -228,6 +233,7 @@ export interface WorkspaceActionProposal {
   readonly refId?: string | null;
   readonly summary: string;
   readonly destructive: boolean;
+  readonly conflictWarning?: string | null;
   readonly payload: Record<string, unknown>;
 }
 
