@@ -34,7 +34,10 @@ import {
   createPublicServiceRoleRpcAdapter,
   resolveLiveTutorRuntimeConfig,
 } from '../ai/live-tutor.ts';
-import { validateEndpointApproval, type EndpointApprovalRecord } from '../ai/gateway-policy.ts';
+import {
+  pickWorkspaceAssistantEndpoints,
+  selectWorkspaceRoutingTier,
+} from './routing.ts';
 import {
   compileWorkspaceAssistantPrompt,
   WORKSPACE_ASSISTANT_PROMPT_VERSION,
@@ -85,32 +88,6 @@ export type RunWorkspaceAssistantResult =
       readonly retryable: boolean;
       readonly correlationId: string;
     };
-
-function pickPreferredEndpoints(routing: {
-  readonly primaryEndpoint: EndpointApprovalRecord | null;
-  readonly backupEndpoint: EndpointApprovalRecord | null;
-  readonly escalationEndpoint?: EndpointApprovalRecord | null;
-  readonly escalationBackupEndpoint?: EndpointApprovalRecord | null;
-}): readonly EndpointApprovalRecord[] {
-  const candidates: EndpointApprovalRecord[] = [];
-  const seen = new Set<string>();
-  const add = (ep: EndpointApprovalRecord | null | undefined) => {
-    if (!ep || seen.has(ep.endpointId)) return;
-    const check = validateEndpointApproval(ep, new Date());
-    if (!check.ok || ep.modality !== 'text') return;
-    seen.add(ep.endpointId);
-    candidates.push(ep);
-  };
-
-  // Prefer high-accuracy paid model (gpt-6.1-terra = escalationEndpoint in prod config),
-  // then paid flagship backup (gpt-6.2-sol = escalationBackupEndpoint),
-  // then fast affordable backups (deepseek-v4.1-flash / gpt-6-luna).
-  add(routing.escalationEndpoint);
-  add(routing.escalationBackupEndpoint);
-  add(routing.backupEndpoint);
-  add(routing.primaryEndpoint);
-  return candidates;
-}
 
 function estimateInputTokens(totalChars: number): number {
   return Math.max(200, Math.min(80_000, Math.ceil(totalChars / 3.4) + STRICT_SCHEMA_OVERHEAD_TOKENS));
@@ -222,7 +199,18 @@ export async function runWorkspaceAssistantTurn(input: {
     };
   }
 
-  const endpoints = pickPreferredEndpoints(routing);
+  const allStagedFiles =
+    input.stagedFiles && input.stagedFiles.length > 0
+      ? input.stagedFiles
+      : input.stagedFile
+        ? [input.stagedFile]
+        : [];
+
+  const routingDecision = selectWorkspaceRoutingTier({
+    message: input.message,
+    stagedFiles: allStagedFiles,
+  });
+  const endpoints = pickWorkspaceAssistantEndpoints(routing, routingDecision.tier);
   if (endpoints.length === 0) {
     return {
       ok: false,
@@ -232,13 +220,6 @@ export async function runWorkspaceAssistantTurn(input: {
       correlationId,
     };
   }
-
-  const allStagedFiles =
-    input.stagedFiles && input.stagedFiles.length > 0
-      ? input.stagedFiles
-      : input.stagedFile
-        ? [input.stagedFile]
-        : [];
 
   const compiledPrompt = compileWorkspaceAssistantPrompt({
     message: input.message,
@@ -250,10 +231,11 @@ export async function runWorkspaceAssistantTurn(input: {
   const ledger = createCourseAiLedgerPort(serviceRpc);
   const estInputTokens = estimateInputTokens(compiledPrompt.totalChars);
   const attemptsLog: Record<string, unknown>[] = [];
+  let providerCallsAttempted = 0;
 
-  for (let idx = 0; idx < Math.min(endpoints.length, 2); idx += 1) {
+  for (let idx = 0; idx < endpoints.length && providerCallsAttempted < 2; idx += 1) {
     const remainingRouteMs = ROUTE_DEADLINE_MS - (performance.now() - startedMs);
-    if (idx > 0 && remainingRouteMs < MIN_BACKUP_REMAINING_MS) {
+    if (providerCallsAttempted > 0 && remainingRouteMs < MIN_BACKUP_REMAINING_MS) {
       break;
     }
     const attemptTimeoutMs = Math.max(
@@ -287,7 +269,12 @@ export async function runWorkspaceAssistantTurn(input: {
       continue;
     }
 
-    const leafKey = idx === 0 ? `wa:${input.idempotencyKey}:primary` : `wa:${input.idempotencyKey}:backup`;
+    // Key purely on dispatch slot (:primary / :backup, <= 127 chars for 116-char keys) so a skipped
+    // quarantined endpoint shifting indices on retry still hits the existing primary ledger row.
+    const leafKey =
+      providerCallsAttempted === 0
+        ? `wa:${input.idempotencyKey}:primary`
+        : `wa:${input.idempotencyKey}:backup`;
     const reserved = await ledger.reserve({
       userId: input.userId,
       runId: null,
@@ -349,6 +336,7 @@ export async function runWorkspaceAssistantTurn(input: {
       };
     }
 
+    providerCallsAttempted += 1;
     let transportOutcome;
     try {
       transportOutcome = await fetchOpenRouterTransport.sendChatCompletion({
@@ -429,6 +417,9 @@ export async function runWorkspaceAssistantTurn(input: {
       const durationMs = Math.max(0, Math.round(performance.now() - startedMs));
       const settledMicroUsd = Number(settled.settledMicroUsd ?? 0n);
 
+      const traceRouteTier = routingDecision.tier === 'heavy_import' ? 'premium' : 'affordable';
+      const traceActiveProfile = `wa:${routingDecision.reason}`;
+
       if (finishReason === 'length') {
         scheduleTrace({
           correlationId,
@@ -437,6 +428,8 @@ export async function runWorkspaceAssistantTurn(input: {
           routeEvent: 'workspace_assistant_chat',
           outcome: 'fallback',
           failureCode: 'output_truncated',
+          routeTier: traceRouteTier,
+          activeProfile: traceActiveProfile,
           endpointId: endpoint.endpointId,
           modelRevision: endpoint.modelRevision,
           providerName: endpoint.provider,
@@ -478,8 +471,8 @@ export async function runWorkspaceAssistantTurn(input: {
               ? `file_${allStagedFiles[0]!.structuredKind}`
               : 'workspace_organize',
           outcome: 'ok',
-          routeTier: 'premium',
-          activeProfile: 'workspace_assistant',
+          routeTier: traceRouteTier,
+          activeProfile: traceActiveProfile,
           endpointId: endpoint.endpointId,
           modelRevision: endpoint.modelRevision,
           providerName: endpoint.provider,
@@ -533,6 +526,8 @@ export async function runWorkspaceAssistantTurn(input: {
           routeEvent: 'workspace_assistant_chat',
           outcome: 'fallback',
           failureCode: failCode,
+          routeTier: traceRouteTier,
+          activeProfile: traceActiveProfile,
           endpointId: endpoint.endpointId,
           modelRevision: endpoint.modelRevision,
           providerName: endpoint.provider,

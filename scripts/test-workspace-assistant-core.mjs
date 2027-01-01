@@ -7,6 +7,10 @@ import {
 import { compileWorkspaceAssistantPrompt } from '../src/lib/workspace-assistant/prompt.ts';
 import { executeWorkspaceActionBatch } from '../src/lib/workspace-assistant/executor.ts';
 import { BOTID_PROTECTED_ROUTES } from '../src/lib/security/botid-routes.ts';
+import {
+  pickWorkspaceAssistantEndpoints,
+  selectWorkspaceRoutingTier,
+} from '../src/lib/workspace-assistant/routing.ts';
 
 function blankAction(overrides) {
   return {
@@ -807,4 +811,109 @@ test('nested create_folder auto-aliases existing child folder without dangling f
   assert.equal(validated.actions[0].payload.folderRef, null);
   assert.equal(validated.actions[1].kind, 'create_exam');
   assert.match(validated.actions[1].conflictWarning ?? '', /Overlaps "Cours Pointeurs"/);
+});
+
+test('2-tier workspace router picks economical primary for routine turns and high-headroom escalation for heavy imports', () => {
+  const mkEp = (endpointId, provider, modelRevision, maxOutputTokens, approvalStatus = 'approved') => ({
+    endpointId,
+    provider,
+    exactEndpointSlug: provider.toLowerCase(),
+    modelRevision,
+    modality: 'text',
+    capabilityClass: 'routine_tutor',
+    region: 'global',
+    retentionPolicy: 'zero_data_retention',
+    zdrEnforced: true,
+    allowDataCollection: false,
+    privateDataApproved: true,
+    inputNanoUsdPerToken: 100,
+    outputNanoUsdPerToken: 500,
+    maxRpm: 60,
+    maxTpm: 150000,
+    maxConcurrency: 10,
+    approvalStatus,
+    expiresAt: '2027-12-31T00:00:00Z',
+    capabilityProfile: { maxOutputTokens, strictJsonSchemaSupported: true },
+  });
+
+  const routing = {
+    primaryEndpoint: mkEp('ep-luna', 'OpenAI', 'openai/gpt-6-luna', 2000),
+    backupEndpoint: mkEp('ep-deepseek', 'Cloudflare', 'deepseek/deepseek-v4.1-flash-1214', 2000),
+    escalationEndpoint: mkEp('ep-terra', 'OpenAI', 'openai/gpt-6.1-terra', 2400),
+    escalationBackupEndpoint: mkEp('ep-sol', 'Azure', 'openai/gpt-6.2-sol', 2800),
+  };
+
+  // Routine chat, small single PDF, and small CSV stay on routine tier (Luna -> DeepSeek -> Terra -> Sol)
+  assert.deepEqual(selectWorkspaceRoutingTier({ message: 'what exams do I have?', stagedFiles: [] }), {
+    tier: 'routine',
+    reason: 'standard_turn',
+  });
+  assert.deepEqual(
+    selectWorkspaceRoutingTier({
+      message: 'summarize this',
+      stagedFiles: [{ structuredKind: 'pdf', extractedText: 'short notes'.repeat(50) }],
+    }),
+    { tier: 'routine', reason: 'standard_turn' },
+  );
+  const routineOrder = pickWorkspaceAssistantEndpoints(routing, 'routine', new Date('2027-01-02T00:00:00Z'));
+  assert.deepEqual(
+    routineOrder.map((e) => e.endpointId),
+    ['ep-luna', 'ep-deepseek', 'ep-terra', 'ep-sol'],
+  );
+
+  // Heavy structured JSON timetable, multi-file batch, large PDF, or huge pasted message escalate to Terra -> Sol
+  assert.deepEqual(
+    selectWorkspaceRoutingTier({
+      message: 'import my timetable',
+      stagedFiles: [{ structuredKind: 'json', extractedText: 'x'.repeat(1500) }],
+    }),
+    { tier: 'heavy_import', reason: 'structured_schedule_file' },
+  );
+  assert.deepEqual(
+    selectWorkspaceRoutingTier({
+      message: 'file both',
+      stagedFiles: [
+        { structuredKind: 'pdf', extractedText: 'a' },
+        { structuredKind: 'docx', extractedText: 'b' },
+      ],
+    }),
+    { tier: 'heavy_import', reason: 'multi_file_batch' },
+  );
+  assert.deepEqual(
+    selectWorkspaceRoutingTier({
+      message: 'analyze this syllabus',
+      stagedFiles: [{ structuredKind: 'pdf', extractedText: 'c'.repeat(5500) }],
+    }),
+    { tier: 'heavy_import', reason: 'large_document_payload' },
+  );
+  assert.deepEqual(
+    selectWorkspaceRoutingTier({ message: 'Lundi 08:30 Cours C\n'.repeat(100), stagedFiles: [] }),
+    { tier: 'heavy_import', reason: 'large_pasted_input' },
+  );
+  const heavyOrder = pickWorkspaceAssistantEndpoints(routing, 'heavy_import', new Date('2027-01-02T00:00:00Z'));
+  assert.deepEqual(
+    heavyOrder.map((e) => e.endpointId),
+    ['ep-terra', 'ep-sol', 'ep-luna', 'ep-deepseek'],
+  );
+
+  // Unapproved / quarantined primary skips cleanly to healthy backup
+  const degraded = {
+    ...routing,
+    primaryEndpoint: mkEp('ep-luna', 'OpenAI', 'openai/gpt-6-luna', 2000, 'quarantined'),
+  };
+  assert.deepEqual(
+    pickWorkspaceAssistantEndpoints(degraded, 'routine', new Date('2027-01-02T00:00:00Z')).map((e) => e.endpointId),
+    ['ep-deepseek', 'ep-terra', 'ep-sol'],
+  );
+
+  // Every activeProfile tag `wa:<reason>` fits inside canary_debug_traces.active_profile (<= 40 chars)
+  for (const decision of [
+    selectWorkspaceRoutingTier({ message: 'hi', stagedFiles: [] }),
+    selectWorkspaceRoutingTier({ message: 'hi', stagedFiles: [{ structuredKind: 'pdf', extractedText: 'a' }, { structuredKind: 'docx', extractedText: 'b' }] }),
+    selectWorkspaceRoutingTier({ message: 'hi', stagedFiles: [{ structuredKind: 'json', extractedText: 'x'.repeat(1500) }] }),
+    selectWorkspaceRoutingTier({ message: 'hi', stagedFiles: [{ structuredKind: 'pdf', extractedText: 'x'.repeat(5500) }] }),
+    selectWorkspaceRoutingTier({ message: 'x'.repeat(1600), stagedFiles: [] }),
+  ]) {
+    assert.ok(`wa:${decision.reason}`.length <= 40, `Trace tag wa:${decision.reason} exceeded 40 chars`);
+  }
 });
