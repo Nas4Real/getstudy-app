@@ -13,7 +13,6 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
-  MapPin,
   Maximize2,
   Minimize2,
   Table2,
@@ -143,7 +142,6 @@ function useCopyFeedback(): { readonly copied: boolean; readonly copyText: (text
 }
 
 function renderInlineMarkdown(text: string): ReactNode[] {
-  // Safe React-only inline formatter: `code`, **bold**, *italic* (no dangerouslySetInnerHTML)
   const nodes: ReactNode[] = [];
   const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
   let lastIndex = 0;
@@ -159,20 +157,20 @@ function renderInlineMarkdown(text: string): ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="rounded-md border border-white/[0.10] bg-white/[0.06] px-1.5 py-0.5 font-mono text-[13px] text-sky-200"
+          className="rounded-md border border-white/[0.12] bg-white/[0.07] px-1.5 py-0.5 font-mono text-[14.5px] text-sky-200"
         >
           {token.slice(1, -1)}
         </code>,
       );
     } else if (token.startsWith('**') && token.endsWith('**')) {
       nodes.push(
-        <strong key={key++} className="font-semibold text-white">
+        <strong key={key++} className="font-bold text-white">
           {token.slice(2, -2)}
         </strong>,
       );
     } else if (token.startsWith('*') && token.endsWith('*')) {
       nodes.push(
-        <em key={key++} className="italic text-zinc-200">
+        <em key={key++} className="italic text-zinc-100">
           {token.slice(1, -1)}
         </em>,
       );
@@ -189,7 +187,6 @@ function renderInlineMarkdown(text: string): ReactNode[] {
 function highlightJsonLine(line: string): ReactNode {
   if (line.length > MAX_HIGHLIGHT_LINE_CHARS) return line;
   const parts: ReactNode[] = [];
-  // Allowing (?:"|$) guarantees linear-time scanning even on unclosed escaped quotes
   const re = /("(?:\\.|[^"\\])*(?:"|$))(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
   let last = 0;
   let m: RegExpExecArray | null;
@@ -227,7 +224,6 @@ function highlightCodeLine(line: string, family: LangMeta['family']): ReactNode 
   const kwSet = KEYWORDS_BY_FAMILY[family];
   const isSql = family === 'sql';
 
-  // Guaranteed linear-time tokenizer: unclosed quotes/comments terminate at EOL
   const tokenRe =
     family === 'python' || family === 'shell'
       ? /(#.*$)|("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$))|\b(\d+(?:\.\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b/g
@@ -279,7 +275,7 @@ const CodeLinesView = memo(function CodeLinesView({
   readonly maxHeightClass: string;
   readonly truncationNote?: string | null;
 }) {
-  const gutterWidthClass = lines.length >= 100 ? 'w-11' : 'w-9';
+  const gutterWidthClass = lines.length >= 100 ? 'w-12' : 'w-10';
   const highlightedLines = useMemo(
     () => lines.map((line) => (line.length === 0 ? '\u00A0' : highlightCodeLine(line, family))),
     [lines, family],
@@ -287,16 +283,16 @@ const CodeLinesView = memo(function CodeLinesView({
 
   return (
     <div className={`overflow-auto ${maxHeightClass} bg-[#040406]`}>
-      <div className="py-3 font-mono text-[13px] leading-[1.65] text-zinc-100 min-w-full w-fit">
+      <div className="py-4 font-mono text-[14.5px] leading-[1.7] text-white min-w-full w-fit">
         {highlightedLines.map((rendered, idx) => (
           <div
             key={idx}
-            className="flex items-start px-3.5 hover:bg-white/[0.025] transition-colors"
+            className="flex items-start px-4 hover:bg-white/[0.03] transition-colors"
           >
             <span
               aria-hidden="true"
               style={NUMERAL_STYLE}
-              className={`${gutterWidthClass} shrink-0 select-none pr-3 text-right text-[12px] text-zinc-500 tabular-nums`}
+              className={`${gutterWidthClass} shrink-0 select-none pr-3.5 text-right text-[13px] text-zinc-500 tabular-nums`}
             >
               {idx + 1}
             </span>
@@ -315,7 +311,7 @@ const CodeLinesView = memo(function CodeLinesView({
       {truncationNote && (
         <p
           style={NUMERAL_STYLE}
-          className="px-4 py-2.5 text-[12px] text-zinc-400 border-t border-white/[0.07] bg-black/60 tabular-nums"
+          className="px-4 py-3 text-[13.5px] text-zinc-300 border-t border-white/[0.08] bg-black/70 tabular-nums"
         >
           {truncationNote}
         </p>
@@ -346,37 +342,27 @@ const CodeBlockCard = memo(function CodeBlockCard({ lang, code }: { readonly lan
   }
 
   return (
-    <div className="my-3.5 rounded-2xl border border-white/[0.14] bg-[#050507] overflow-hidden">
-      <div className="px-4 py-2.5 border-b border-white/[0.08] bg-black flex flex-wrap items-center justify-between gap-2">
+    <div className="my-4 rounded-2xl border border-white/[0.16] bg-[#050507] overflow-hidden">
+      <div className="px-4 py-3 border-b border-white/[0.10] bg-black flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="h-7 w-7 rounded-lg border border-white/[0.10] bg-white/[0.03] flex items-center justify-center shrink-0">
-            <LangIcon className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-          </span>
-          <div className="flex items-baseline gap-2 min-w-0">
-            <span className="text-[13px] font-semibold text-white truncate">{meta.label}</span>
-            <span
-              style={NUMERAL_STYLE}
-              className="text-[12px] text-zinc-400 tabular-nums shrink-0"
-            >
-              {lines.length} {lines.length === 1 ? 'line' : 'lines'}
-            </span>
-          </div>
+          <LangIcon className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+          <span className="text-[14.5px] font-bold text-white truncate">{meta.label}</span>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setWrap((v) => !v)}
             aria-pressed={wrap}
             aria-label={wrap ? 'Disable line wrap' : 'Wrap long lines'}
             title={wrap ? 'Disable line wrap' : 'Wrap long lines'}
-            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+            className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
               wrap
-                ? 'border-white/30 bg-white/[0.10] text-white'
-                : 'border-white/[0.10] bg-[#050507] hover:bg-white/[0.06] text-zinc-300 hover:text-white'
+                ? 'border-white/35 bg-white/[0.12] text-white'
+                : 'border-white/[0.12] bg-[#050507] hover:bg-white/[0.08] text-zinc-200 hover:text-white'
             }`}
           >
-            <WrapText className="w-3.5 h-3.5" aria-hidden="true" />
+            <WrapText className="w-4 h-4" aria-hidden="true" />
             <span className="hidden sm:inline">Wrap</span>
           </button>
 
@@ -387,12 +373,12 @@ const CodeBlockCard = memo(function CodeBlockCard({ lang, code }: { readonly lan
               aria-expanded={expanded}
               aria-label={expanded ? 'Collapse code view' : 'Expand code view'}
               title={expanded ? 'Collapse code view' : 'Expand code view'}
-              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-white/[0.10] bg-[#050507] hover:bg-white/[0.06] text-[12px] font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+              className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-white/[0.12] bg-[#050507] hover:bg-white/[0.08] text-[13.5px] font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
             >
               {expanded ? (
-                <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <Minimize2 className="w-4 h-4" aria-hidden="true" />
               ) : (
-                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <Maximize2 className="w-4 h-4" aria-hidden="true" />
               )}
               <span className="hidden sm:inline">{expanded ? 'Compact' : 'Expand'}</span>
             </button>
@@ -403,30 +389,30 @@ const CodeBlockCard = memo(function CodeBlockCard({ lang, code }: { readonly lan
             onClick={handleDownload}
             aria-label={`Download ${meta.label} snippet as .${meta.ext}`}
             title={`Download as .${meta.ext}`}
-            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-white/[0.10] bg-[#050507] hover:bg-white/[0.06] text-[12px] font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
+            className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-white/[0.12] bg-[#050507] hover:bg-white/[0.08] text-[13.5px] font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer ${FOCUS_RING}`}
           >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="font-mono text-[11.5px]">.{meta.ext}</span>
+            <Download className="w-4 h-4" aria-hidden="true" />
+            <span className="font-mono text-[13px]">.{meta.ext}</span>
           </button>
 
           <button
             type="button"
             onClick={() => void copyText(code)}
             aria-label={copied ? 'Code copied' : `Copy ${meta.label} code`}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-[12px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+            className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border text-[13.5px] font-bold transition-colors cursor-pointer ${FOCUS_RING} ${
               copied
-                ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
-                : 'border-white/[0.16] bg-white/[0.06] hover:bg-white/[0.12] text-white'
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-white/[0.20] bg-white/[0.08] hover:bg-white/[0.15] text-white'
             }`}
           >
             {copied ? (
               <>
-                <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                <Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
                 <span>Copied</span>
               </>
             ) : (
               <>
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                <Copy className="w-4 h-4" aria-hidden="true" />
                 <span>Copy</span>
               </>
             )}
@@ -438,7 +424,7 @@ const CodeBlockCard = memo(function CodeBlockCard({ lang, code }: { readonly lan
         lines={lines}
         family={meta.family}
         wrap={wrap}
-        maxHeightClass={expanded ? 'max-h-[720px]' : 'max-h-[380px]'}
+        maxHeightClass={expanded ? 'max-h-[760px]' : 'max-h-[420px]'}
       />
     </div>
   );
@@ -495,22 +481,22 @@ function renderProseBlocks(blockText: string, keyPrefix: string): ReactNode[] {
         i += 1;
       }
       out.push(
-        <div key={`${keyPrefix}-tbl-${k++}`} className="my-3 overflow-x-auto rounded-xl border border-white/[0.12] bg-[#040406]">
-          <table className="w-full text-left border-collapse text-[14px]">
+        <div key={`${keyPrefix}-tbl-${k++}`} className="my-3.5 overflow-x-auto rounded-xl border border-white/[0.14] bg-[#040406]">
+          <table className="w-full text-left border-collapse text-[15px]">
             <thead>
               <tr className="bg-black border-b border-white/[0.10]">
                 {headers.map((h, hi) => (
-                  <th key={hi} className="px-3.5 py-2.5 font-semibold text-zinc-200 whitespace-nowrap">
+                  <th key={hi} className="px-4 py-3 font-bold text-white whitespace-nowrap">
                     {renderInlineMarkdown(h)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/[0.06]">
+            <tbody className="divide-y divide-white/[0.07]">
               {rows.map((r, ri) => (
                 <tr key={ri} className="hover:bg-white/[0.025] transition-colors">
                   {headers.map((_, ci) => (
-                    <td key={ci} className="px-3.5 py-2.5 text-zinc-200 align-top">
+                    <td key={ci} className="px-4 py-3 text-zinc-100 align-top">
                       {renderInlineMarkdown(r[ci] ?? '')}
                     </td>
                   ))}
@@ -529,10 +515,10 @@ function renderProseBlocks(blockText: string, keyPrefix: string): ReactNode[] {
       const level = headingMatch[1]!.length;
       const cls =
         level === 1
-          ? 'text-[18.5px] font-bold tracking-[-0.02em] text-white mt-4 mb-1.5'
+          ? 'text-[20px] font-bold tracking-[-0.02em] text-white mt-4 mb-1.5'
           : level === 2
-            ? 'text-[16.5px] font-bold tracking-[-0.015em] text-white mt-3.5 mb-1'
-            : 'text-[15px] font-semibold text-zinc-100 mt-3 mb-1';
+            ? 'text-[18px] font-bold tracking-[-0.015em] text-white mt-3.5 mb-1'
+            : 'text-[16.5px] font-bold text-white mt-3 mb-1';
       out.push(
         <p key={`${keyPrefix}-h-${k++}`} dir="auto" className={cls}>
           {renderInlineMarkdown(headingMatch[2]!)}
@@ -542,7 +528,7 @@ function renderProseBlocks(blockText: string, keyPrefix: string): ReactNode[] {
       continue;
     }
 
-    // Blockquote — full bordered subtle obsidian note (no one-sided border bar)
+    // Blockquote
     if (trimmed.startsWith('> ')) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i]!.trim().startsWith('> ')) {
@@ -553,10 +539,10 @@ function renderProseBlocks(blockText: string, keyPrefix: string): ReactNode[] {
         <blockquote
           key={`${keyPrefix}-q-${k++}`}
           dir="auto"
-          className="my-2.5 rounded-xl border border-white/[0.10] bg-white/[0.03] px-4 py-2.5 text-zinc-300 space-y-1"
+          className="my-3 rounded-xl border border-white/[0.12] bg-white/[0.04] px-4 py-3 text-[15.5px] text-zinc-200 space-y-1"
         >
           {quoteLines.map((ql, qi) => (
-            <p key={qi} className="leading-[1.6]">{renderInlineMarkdown(ql)}</p>
+            <p key={qi} className="leading-[1.65]">{renderInlineMarkdown(ql)}</p>
           ))}
         </blockquote>,
       );
@@ -571,9 +557,9 @@ function renderProseBlocks(blockText: string, keyPrefix: string): ReactNode[] {
         i += 1;
       }
       out.push(
-        <ul key={`${keyPrefix}-ul-${k++}`} dir="auto" className="my-2 space-y-1.5 pl-5 list-disc marker:text-zinc-400">
+        <ul key={`${keyPrefix}-ul-${k++}`} dir="auto" className="my-2.5 space-y-1.5 pl-5 list-disc marker:text-zinc-400">
           {items.map((item, idx) => (
-            <li key={idx} className="leading-[1.65] text-zinc-100">
+            <li key={idx} className="leading-[1.7] text-zinc-100">
               {renderInlineMarkdown(item)}
             </li>
           ))}
@@ -590,9 +576,9 @@ function renderProseBlocks(blockText: string, keyPrefix: string): ReactNode[] {
         i += 1;
       }
       out.push(
-        <ol key={`${keyPrefix}-ol-${k++}`} dir="auto" className="my-2 space-y-1.5 pl-5 list-decimal marker:text-zinc-400">
+        <ol key={`${keyPrefix}-ol-${k++}`} dir="auto" className="my-2.5 space-y-1.5 pl-5 list-decimal marker:text-zinc-400">
           {items.map((item, idx) => (
-            <li key={idx} className="leading-[1.65] text-zinc-100">
+            <li key={idx} className="leading-[1.7] text-zinc-100">
               {renderInlineMarkdown(item)}
             </li>
           ))}
@@ -692,7 +678,7 @@ export const WorkspaceMessageContent = memo(function WorkspaceMessageContent({ t
     );
   }, [text]);
 
-  return <div className="space-y-2 text-[15.5px] sm:text-[16px]">{rendered}</div>;
+  return <div className="space-y-2.5 text-[16.5px] sm:text-[17px]">{rendered}</div>;
 });
 
 // ============================================================================
@@ -745,7 +731,6 @@ interface ParsedIcsPreviewEvent {
   readonly dtStart: string;
   readonly dtEnd: string;
   readonly location: string | null;
-  readonly description: string | null;
 }
 
 interface ParsedIcsPreview {
@@ -762,7 +747,7 @@ function parseIcsPreviewEvents(ics: string): ParsedIcsPreview {
   const lines = unfolded.split(/\r?\n/);
   const events: ParsedIcsPreviewEvent[] = [];
   let timeZone: string | null = null;
-  let cur: { summary?: string; dtStart?: string; dtEnd?: string; location?: string; description?: string } | null = null;
+  let cur: { summary?: string; dtStart?: string; dtEnd?: string; location?: string } | null = null;
 
   for (const line of lines) {
     if (line === 'BEGIN:VEVENT') {
@@ -774,7 +759,6 @@ function parseIcsPreviewEvents(ics: string): ParsedIcsPreview {
           dtStart: cur.dtStart,
           dtEnd: cur.dtEnd ?? '',
           location: cur.location ?? null,
-          description: cur.description ?? null,
         });
       }
       cur = null;
@@ -790,7 +774,6 @@ function parseIcsPreviewEvents(ics: string): ParsedIcsPreview {
       else if (key === 'DTSTART') cur.dtStart = val;
       else if (key === 'DTEND') cur.dtEnd = val;
       else if (key === 'LOCATION') cur.location = val;
-      else if (key === 'DESCRIPTION') cur.description = val;
     }
   }
   return { timeZone, events };
@@ -843,22 +826,6 @@ function formatIcsStampReadable(stamp: string, timeZone: string | null): { reado
   };
 }
 
-function summarizeJsonSections(content: string): readonly { readonly label: string; readonly count: number }[] {
-  try {
-    const parsed = JSON.parse(content) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
-    const out: { label: string; count: number }[] = [];
-    for (const [key, val] of Object.entries(parsed)) {
-      if (Array.isArray(val) && val.length > 0) {
-        out.push({ label: key, count: val.length });
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
 export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCard({
   file,
 }: {
@@ -872,18 +839,14 @@ export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCa
 
   const formatMeta =
     file.format === 'json'
-      ? { Icon: FileCode2, label: 'JSON', tileClass: 'border-sky-500/25 bg-sky-500/10 text-sky-400', chipClass: 'text-sky-300 border-sky-500/25 bg-sky-500/10' }
+      ? { Icon: FileCode2, tileClass: 'border-sky-500/30 bg-sky-500/[0.12] text-sky-400' }
       : file.format === 'csv'
-        ? { Icon: FileSpreadsheet, label: 'CSV', tileClass: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400', chipClass: 'text-emerald-300 border-emerald-500/25 bg-emerald-500/10' }
+        ? { Icon: FileSpreadsheet, tileClass: 'border-emerald-500/30 bg-emerald-500/[0.12] text-emerald-400' }
         : file.format === 'ics'
-          ? { Icon: Calendar, label: 'ICS Calendar', tileClass: 'border-violet-500/25 bg-violet-500/10 text-violet-400', chipClass: 'text-violet-300 border-violet-500/25 bg-violet-500/10' }
-          : { Icon: FileText, label: 'Markdown', tileClass: 'border-amber-500/25 bg-amber-500/10 text-amber-300', chipClass: 'text-amber-300 border-amber-500/25 bg-amber-500/10' };
+          ? { Icon: Calendar, tileClass: 'border-violet-500/30 bg-violet-500/[0.12] text-violet-400' }
+          : { Icon: FileText, tileClass: 'border-amber-500/30 bg-amber-500/[0.12] text-amber-300' };
 
   const { Icon } = formatMeta;
-  const jsonSections = useMemo(
-    () => (file.format === 'json' ? summarizeJsonSections(file.content) : []),
-    [file.content, file.format],
-  );
   const csvPreview = useMemo(
     () => (previewOpen && file.format === 'csv' ? parseCsvRows(file.content) : null),
     [file.content, file.format, previewOpen],
@@ -919,37 +882,30 @@ export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCa
   );
 
   return (
-    <div className="mt-4 rounded-2xl border border-white/[0.14] bg-[#050507] overflow-hidden">
-      <div className="px-4 sm:px-5 py-4 bg-black flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-        <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+    <div className="mt-4 rounded-2xl border border-white/[0.16] bg-[#050507] overflow-hidden">
+      <div className="px-5 py-4 bg-black flex flex-col gap-3.5">
+        <div className="flex items-center gap-3.5 min-w-0">
           <div
             className={`h-11 w-11 rounded-xl border flex items-center justify-center shrink-0 ${formatMeta.tileClass}`}
           >
             <Icon className="w-5 h-5" aria-hidden="true" />
           </div>
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-[15px] font-bold text-white leading-snug truncate max-w-full">
-                {file.title}
-              </p>
-              <span
-                className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${formatMeta.chipClass}`}
-              >
-                {formatMeta.label}
-              </span>
-            </div>
-            <div
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-[16.5px] font-bold text-white leading-snug break-words">
+              {file.title}
+            </p>
+            <p
               style={NUMERAL_STYLE}
-              className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] text-zinc-400 tabular-nums"
+              className="text-[14px] text-zinc-300 break-words tabular-nums"
             >
-              <span className="font-mono text-zinc-300 truncate max-w-[240px]">{file.fileName}</span>
-              <span aria-hidden="true" className="text-zinc-500">·</span>
+              <span className="font-mono text-zinc-200">{file.fileName}</span>
+              <span aria-hidden="true" className="text-zinc-500"> · </span>
               <span>{formatBytes(file.sizeBytes)}</span>
-              <span aria-hidden="true" className="text-zinc-500">·</span>
+              <span aria-hidden="true" className="text-zinc-500"> · </span>
               <span>
                 {file.itemCount} {file.itemCount === 1 ? 'item' : 'items'}
               </span>
-            </div>
+            </p>
           </div>
         </div>
 
@@ -958,14 +914,14 @@ export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCa
             type="button"
             onClick={() => setPreviewOpen((v) => !v)}
             aria-expanded={previewOpen}
-            className={`${SECONDARY_PILL} h-9 px-3.5 text-[13px]`}
+            className={`${SECONDARY_PILL} h-10 px-4 text-[14px]`}
           >
-            <Eye className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+            <Eye className="w-4 h-4 text-zinc-300" aria-hidden="true" />
             <span>{previewOpen ? 'Hide' : 'Inspect'}</span>
             {previewOpen ? (
-              <ChevronUp className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+              <ChevronUp className="w-4 h-4 text-zinc-300" aria-hidden="true" />
             ) : (
-              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+              <ChevronDown className="w-4 h-4 text-zinc-300" aria-hidden="true" />
             )}
           </button>
 
@@ -974,18 +930,18 @@ export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCa
             onClick={() => void copyText(file.content)}
             className={
               copied
-                ? `inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-full border border-emerald-500/35 bg-emerald-500/15 text-emerald-300 text-[13px] font-semibold transition-colors cursor-pointer ${FOCUS_RING}`
-                : `${SECONDARY_PILL} h-9 px-3.5 text-[13px]`
+                ? `inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[14px] font-bold transition-colors cursor-pointer ${FOCUS_RING}`
+                : `${SECONDARY_PILL} h-10 px-4 text-[14px]`
             }
           >
             {copied ? (
               <>
-                <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                <Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
                 <span>Copied</span>
               </>
             ) : (
               <>
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                <Copy className="w-4 h-4" aria-hidden="true" />
                 <span>Copy</span>
               </>
             )}
@@ -994,86 +950,68 @@ export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCa
           <button
             type="button"
             onClick={() => triggerBlobDownload(file.fileName, file.content, file.mimeType)}
-            className={`${PRIMARY_PILL} h-9 px-4 text-[13px]`}
+            className={`${PRIMARY_PILL} h-10 px-5 text-[14px]`}
           >
-            <Download className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
+            <Download className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
             <span>Download</span>
           </button>
         </div>
       </div>
 
-      {jsonSections.length > 0 && (
-        <div className="px-4 sm:px-5 py-2 border-t border-white/[0.07] bg-[#060609] flex flex-wrap items-center gap-2">
-          <span className="text-[12px] text-zinc-400">Contains</span>
-          {jsonSections.map((sec) => (
-            <span
-              key={sec.label}
-              style={NUMERAL_STYLE}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.09] bg-white/[0.03] px-2 py-0.5 text-[12px] text-zinc-300 tabular-nums"
-            >
-              <span className="font-semibold text-white">{sec.count}</span>
-              <span className="text-zinc-400">{sec.label}</span>
-            </span>
-          ))}
-        </div>
-      )}
-
       {previewOpen && (
-        <div className="border-t border-white/[0.08] bg-[#040406]">
+        <div className="border-t border-white/[0.10] bg-[#040406]">
           {hasFormattedView && (
-            <div className="px-4 py-2 border-b border-white/[0.07] bg-black/60 flex items-center justify-between gap-2">
-              <div className="inline-flex items-center rounded-lg border border-white/[0.10] bg-[#050507] p-0.5">
+            <div className="px-4 py-2.5 border-b border-white/[0.08] bg-black/70 flex items-center justify-between gap-2">
+              <div className="inline-flex items-center rounded-lg border border-white/[0.12] bg-[#050507] p-0.5">
                 <button
                   type="button"
                   aria-pressed={previewMode === 'formatted'}
                   onClick={() => setPreviewMode('formatted')}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-[12px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                  className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
                     previewMode === 'formatted'
-                      ? 'bg-white/[0.12] text-white'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-white/[0.14] text-white'
+                      : 'text-zinc-300 hover:text-white'
                   }`}
                 >
-                  <Table2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Table2 className="w-4 h-4" aria-hidden="true" />
                   <span>Formatted</span>
                 </button>
                 <button
                   type="button"
                   aria-pressed={previewMode === 'raw'}
                   onClick={() => setPreviewMode('raw')}
-                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-[12px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
+                  className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-md text-[13.5px] font-semibold transition-colors cursor-pointer ${FOCUS_RING} ${
                     previewMode === 'raw'
-                      ? 'bg-white/[0.12] text-white'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-white/[0.14] text-white'
+                      : 'text-zinc-300 hover:text-white'
                   }`}
                 >
-                  <Code2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Code2 className="w-4 h-4" aria-hidden="true" />
                   <span>Raw</span>
                 </button>
               </div>
-              <span style={NUMERAL_STYLE} className="text-[12px] text-zinc-400 tabular-nums truncate">
-                {file.fileName}
-              </span>
+              <span className="font-mono text-[13px] text-zinc-300 truncate">{file.fileName}</span>
             </div>
           )}
 
           {previewMode === 'formatted' && file.format === 'csv' && csvPreview ? (
             csvPreview.headers.length > 0 ? (
-              <div className="overflow-auto max-h-[360px]">
-                <table className="w-full text-left border-collapse text-[13px]">
+              <div className="overflow-auto max-h-[400px]">
+                <table className="w-full text-left border-collapse text-[14.5px]">
                   <thead className="sticky top-0 bg-black border-b border-white/[0.10]">
                     <tr>
                       {csvPreview.headers.map((h, i) => (
-                        <th key={i} className="px-3.5 py-2.5 font-semibold text-zinc-200 whitespace-nowrap">
+                        <th key={i} className="px-4 py-3 font-bold text-white whitespace-nowrap">
                           {h}
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/[0.06]">
+                  <tbody className="divide-y divide-white/[0.07]">
                     {csvPreview.rows.map((r, ri) => (
                       <tr key={ri} className="hover:bg-white/[0.025]">
                         {csvPreview.headers.map((_, ci) => (
-                          <td key={ci} className="px-3.5 py-2 text-zinc-300 whitespace-nowrap">
+                          <td key={ci} className="px-4 py-2.5 text-zinc-100 whitespace-nowrap">
                             {r[ci] || '—'}
                           </td>
                         ))}
@@ -1082,40 +1020,34 @@ export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCa
                   </tbody>
                 </table>
                 {csvPreview.totalRows > csvPreview.rows.length && (
-                  <p style={NUMERAL_STYLE} className="px-4 py-2.5 text-[12px] text-zinc-400 border-t border-white/[0.06] tabular-nums">
-                    Showing {csvPreview.rows.length} of {csvPreview.totalRows} rows — click Download for the complete CSV.
+                  <p style={NUMERAL_STYLE} className="px-4 py-3 text-[13.5px] text-zinc-300 border-t border-white/[0.08] tabular-nums">
+                    Showing {csvPreview.rows.length} of {csvPreview.totalRows} rows — click Download for the full CSV.
                   </p>
                 )}
               </div>
             ) : (
-              <p className="px-4 py-6 text-[13px] text-zinc-400 text-center">
-                No rows in this CSV export. Switch to Raw to inspect the file header.
+              <p className="px-4 py-6 text-[14.5px] text-zinc-300 text-center">
+                No rows in this CSV export. Switch to Raw to inspect the file.
               </p>
             )
           ) : previewMode === 'formatted' && file.format === 'ics' && icsPreview ? (
             icsPreview.events.length > 0 ? (
-              <div className="divide-y divide-white/[0.06] max-h-[360px] overflow-y-auto">
+              <div className="divide-y divide-white/[0.08] max-h-[400px] overflow-y-auto">
                 {icsPreview.events.slice(0, 30).map((ev, idx) => {
                   const start = formatIcsStampReadable(ev.dtStart, icsPreview.timeZone);
                   const end = ev.dtEnd ? formatIcsStampReadable(ev.dtEnd, icsPreview.timeZone) : null;
                   return (
-                    <div key={idx} className="px-4 py-3 flex items-start justify-between gap-3 hover:bg-white/[0.02]">
+                    <div key={idx} className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-white/[0.02]">
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-[14px] font-semibold text-white truncate">{ev.summary}</p>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12.5px] text-zinc-400">
-                          {ev.location && (
-                            <span className="inline-flex items-center gap-1">
-                              <MapPin className="w-3 h-3 text-zinc-400" aria-hidden="true" />
-                              <span>{ev.location}</span>
-                            </span>
-                          )}
-                          {ev.description && <span className="truncate max-w-[320px]">{ev.description}</span>}
-                        </div>
+                        <p className="text-[15.5px] font-semibold text-white truncate">{ev.summary}</p>
+                        {ev.location && (
+                          <p className="text-[14px] text-zinc-300 truncate">{ev.location}</p>
+                        )}
                       </div>
                       <div style={NUMERAL_STYLE} className="text-right shrink-0 tabular-nums">
-                        <p className="text-[12.5px] font-semibold text-zinc-200">{start.date}</p>
+                        <p className="text-[14.5px] font-bold text-white">{start.date}</p>
                         {start.time && (
-                          <p className="text-[12px] text-zinc-400">
+                          <p className="text-[14px] text-zinc-300">
                             {start.time}
                             {end?.time ? `–${end.time}` : ''}
                           </p>
@@ -1125,23 +1057,23 @@ export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCa
                   );
                 })}
                 {icsPreview.events.length > 30 && (
-                  <p style={NUMERAL_STYLE} className="px-4 py-2.5 text-[12px] text-zinc-400 tabular-nums">
-                    Showing 30 of {icsPreview.events.length} events — click Download for the complete .ics file.
+                  <p style={NUMERAL_STYLE} className="px-5 py-3 text-[13.5px] text-zinc-300 tabular-nums">
+                    Showing 30 of {icsPreview.events.length} events — click Download for the full .ics file.
                   </p>
                 )}
               </div>
             ) : (
-              <p className="px-4 py-6 text-[13px] text-zinc-400 text-center">
+              <p className="px-4 py-6 text-[14.5px] text-zinc-300 text-center">
                 No calendar events in this window. Switch to Raw to inspect the .ics headers.
               </p>
             )
           ) : previewMode === 'formatted' && file.format === 'markdown' ? (
-            <div className="p-4 sm:p-5 max-h-[380px] overflow-y-auto">
+            <div className="p-5 max-h-[420px] overflow-y-auto">
               <WorkspaceMessageContent text={mdPreviewText} />
               {mdTruncated && (
                 <p
                   style={NUMERAL_STYLE}
-                  className="mt-3 pt-2.5 border-t border-white/[0.08] text-[12px] text-zinc-400 tabular-nums"
+                  className="mt-3 pt-3 border-t border-white/[0.08] text-[13.5px] text-zinc-300 tabular-nums"
                 >
                   Preview truncated at 24 KB — click Download for the full {formatBytes(file.sizeBytes)} report.
                 </p>
@@ -1152,7 +1084,7 @@ export const WorkspaceGeneratedFileCard = memo(function WorkspaceGeneratedFileCa
               lines={rawPreview.lines}
               family={file.format === 'json' ? 'json' : 'plain'}
               wrap={false}
-              maxHeightClass="max-h-[380px]"
+              maxHeightClass="max-h-[420px]"
               truncationNote={rawPreview.truncationNote}
             />
           )}

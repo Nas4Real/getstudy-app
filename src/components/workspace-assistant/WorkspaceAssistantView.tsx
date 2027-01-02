@@ -1210,45 +1210,45 @@ export function WorkspaceAssistantView() {
                           )}
 
                           {msg.snapshot && msg.snapshot.items.length > 0 && (
-                            <div className="mt-4 rounded-2xl border border-white/[0.14] bg-[#050507] overflow-hidden">
-                              <div className="px-4 sm:px-5 py-3 bg-black border-b border-white/[0.08] flex items-center justify-between gap-2">
-                                <span className="text-[14px] font-bold text-white">
+                            <div className="mt-4 rounded-2xl border border-white/[0.16] bg-[#050507] overflow-hidden">
+                              <div className="px-5 py-3.5 bg-black border-b border-white/[0.10] flex items-center justify-between gap-2">
+                                <span className="text-[16px] font-bold text-white">
                                   {msg.snapshot.title}
                                 </span>
                                 <span
                                   style={NUMERAL_STYLE}
-                                  className="text-[12px] text-zinc-400 tabular-nums"
+                                  className="text-[13.5px] font-semibold text-zinc-300 tabular-nums"
                                 >
-                                  {msg.snapshot.items.length} {msg.snapshot.items.length === 1 ? 'item' : 'items'}
+                                  {msg.snapshot.items.length}
                                 </span>
                               </div>
-                              <div className="divide-y divide-white/[0.07]">
+                              <div className="divide-y divide-white/[0.08]">
                                 {msg.snapshot.items.map((item) => (
                                   <div
                                     key={item.id}
-                                    className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-white/[0.02] transition-colors"
+                                    className="px-5 py-4 flex items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
                                   >
                                     <div className="min-w-0 space-y-0.5">
-                                      <p className="text-[14.5px] font-semibold text-white truncate">
+                                      <p className="text-[16.5px] font-bold text-white truncate">
                                         {item.title}
                                       </p>
                                       {item.subtitle && (
-                                        <p className="text-[13px] text-zinc-400 truncate">
+                                        <p className="text-[14.5px] text-zinc-300 truncate">
                                           {item.subtitle}
                                         </p>
                                       )}
                                     </div>
-                                    <div className="text-right shrink-0 space-y-0.5">
+                                    <div className="text-right shrink-0 space-y-1">
                                       {item.meta && (
                                         <p
                                           style={NUMERAL_STYLE}
-                                          className="text-[12.5px] font-semibold text-zinc-200 tabular-nums"
+                                          className="text-[14.5px] font-semibold text-white tabular-nums"
                                         >
                                           {item.meta}
                                         </p>
                                       )}
                                       {item.badge && (
-                                        <span className="inline-flex items-center rounded-md border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                                        <span className="inline-flex items-center rounded-md border border-sky-500/30 bg-sky-500/[0.12] px-2 py-0.5 text-[12.5px] font-bold text-sky-300">
                                           {item.badge}
                                         </span>
                                       )}
