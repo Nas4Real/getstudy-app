@@ -38,7 +38,7 @@ import type {
   StagedStructuredKind,
 } from '@/lib/workspace-assistant/file-extractor';
 import type { WorkspaceUiSnapshotCard } from '@/lib/workspace-assistant/workspace-snapshot';
-import { FOCUS_RING } from '../common/uiTokens';
+import { FOCUS_RING, NUMERAL_STYLE } from '../common/uiTokens';
 import { NotificationBell } from '../notifications/NotificationBell';
 import { useWorkspace } from '../workspace/WorkspaceContext';
 import { WorkspaceActionCards, type ActionDeepLink, type ActionItemOutcome } from './WorkspaceActionCards';
@@ -1210,30 +1210,45 @@ export function WorkspaceAssistantView() {
                           )}
 
                           {msg.snapshot && msg.snapshot.items.length > 0 && (
-                            <div className="mt-4 rounded-xl border border-white/[0.12] bg-black/70 overflow-hidden">
-                              <div className="px-4 py-2.5 border-b border-white/[0.08] flex items-center justify-between">
-                                <span className="text-[12.5px] font-bold uppercase tracking-[0.08em] text-zinc-400">
+                            <div className="mt-4 rounded-2xl border border-white/[0.14] bg-[#050507] overflow-hidden">
+                              <div className="px-4 sm:px-5 py-3 bg-black border-b border-white/[0.08] flex items-center justify-between gap-2">
+                                <span className="text-[14px] font-bold text-white">
                                   {msg.snapshot.title}
                                 </span>
-                                <span className="text-[12px] text-zinc-500">
-                                  {msg.snapshot.items.length} item{msg.snapshot.items.length === 1 ? '' : 's'}
+                                <span
+                                  style={NUMERAL_STYLE}
+                                  className="text-[12px] text-zinc-400 tabular-nums"
+                                >
+                                  {msg.snapshot.items.length} {msg.snapshot.items.length === 1 ? 'item' : 'items'}
                                 </span>
                               </div>
-                              <div className="divide-y divide-white/[0.06]">
+                              <div className="divide-y divide-white/[0.07]">
                                 {msg.snapshot.items.map((item) => (
-                                  <div key={item.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                                    <div className="min-w-0">
-                                      <p className="text-[14.5px] font-semibold text-white truncate">{item.title}</p>
+                                  <div
+                                    key={item.id}
+                                    className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-white/[0.02] transition-colors"
+                                  >
+                                    <div className="min-w-0 space-y-0.5">
+                                      <p className="text-[14.5px] font-semibold text-white truncate">
+                                        {item.title}
+                                      </p>
                                       {item.subtitle && (
-                                        <p className="text-[13px] text-zinc-400 truncate">{item.subtitle}</p>
+                                        <p className="text-[13px] text-zinc-400 truncate">
+                                          {item.subtitle}
+                                        </p>
                                       )}
                                     </div>
-                                    <div className="text-right shrink-0">
+                                    <div className="text-right shrink-0 space-y-0.5">
                                       {item.meta && (
-                                        <p className="text-[12.5px] font-medium text-zinc-300">{item.meta}</p>
+                                        <p
+                                          style={NUMERAL_STYLE}
+                                          className="text-[12.5px] font-semibold text-zinc-200 tabular-nums"
+                                        >
+                                          {item.meta}
+                                        </p>
                                       )}
                                       {item.badge && (
-                                        <span className="text-[11px] font-bold uppercase tracking-wide text-sky-400">
+                                        <span className="inline-flex items-center rounded-md border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-semibold text-sky-300">
                                           {item.badge}
                                         </span>
                                       )}
